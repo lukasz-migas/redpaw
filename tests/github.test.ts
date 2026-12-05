@@ -1,0 +1,196 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { githubActions } from "../src/server/ci.ts";
+import { Cache } from "../src/server/config.ts";
+import { attachmentLocation, createIssue } from "../src/server/github.ts";
+import { commentOnPull, mapPull, mergePull, reviewPull } from "../src/server/pulls.ts";
+
+// the token normally comes from `gh auth token`
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: (_file: string, _args: string[], _options: unknown, done: (e: null, out: string, err: string) => void) =>
+    done(null, "test-token\n", ""),
+}));
+
+interface Call {
+  method: string;
+  url: string;
+  body: unknown;
+  authorization: string | undefined;
+}
+
+describe("GitHub writes", () => {
+  let calls: Call[];
+  let answer: { status: number; body: unknown };
+
+  beforeEach(() => {
+    calls = [];
+    answer = { status: 201, body: {} };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      calls.push({
+        method: init.method ?? "GET",
+        url,
+        body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+        authorization: (init.headers as Record<string, string>).Authorization,
+      });
+      return new Response(JSON.stringify(answer.body), { status: answer.status });
+    });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reruns and cancels workflow runs through the CI provider", async () => {
+    const ci = githubActions(new Cache(":memory:"));
+    await ci.rerun("o/r", 42, true);
+    await ci.rerun("o/r", 42, false);
+    await ci.cancel("o/r", 43);
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      "POST https://api.github.com/repos/o/r/actions/runs/42/rerun-failed-jobs",
+      "POST https://api.github.com/repos/o/r/actions/runs/42/rerun",
+      "POST https://api.github.com/repos/o/r/actions/runs/43/cancel",
+    ]);
+    expect(calls[0]?.authorization).toBe("Bearer test-token");
+  });
+
+  it("reports GitHub's own message when a write is refused", async () => {
+    answer = { status: 409, body: { message: "Cannot cancel a workflow run that is completed." } };
+    await expect(githubActions(new Cache(":memory:")).cancel("o/r", 1)).rejects.toThrow(
+      "Cannot cancel a workflow run that is completed.",
+    );
+  });
+
+  it("creates an issue", async () => {
+    answer = { status: 201, body: { number: 7, html_url: "https://github.com/o/r/issues/7" } };
+    const created = await createIssue({ slug: "o/r", title: "Bug", body: "It broke", labels: ["bug"], assignees: ["me"] });
+    expect(created).toEqual({ number: 7, url: "https://github.com/o/r/issues/7" });
+    expect(calls[0]).toMatchObject({
+      method: "POST",
+      url: "https://api.github.com/repos/o/r/issues",
+      body: { title: "Bug", body: "It broke", labels: ["bug"], assignees: ["me"] },
+    });
+  });
+
+  it("comments on, reviews and merges a pull request", async () => {
+    await commentOnPull("o/r", 5, "Looks good");
+    await reviewPull("o/r", 5, "APPROVE", "");
+    await reviewPull("o/r", 5, "REQUEST_CHANGES", "Please rename");
+    await mergePull("o/r", 5, "squash", "abc123");
+    expect(calls.map(({ method, url, body }) => ({ method, url: url.replace("https://api.github.com", ""), body }))).toEqual([
+      { method: "POST", url: "/repos/o/r/issues/5/comments", body: { body: "Looks good" } },
+      { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "APPROVE", body: "" } },
+      { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "REQUEST_CHANGES", body: "Please rename" } },
+      { method: "PUT", url: "/repos/o/r/pulls/5/merge", body: { merge_method: "squash", sha: "abc123" } },
+    ]);
+  });
+});
+
+describe("attachmentLocation", () => {
+  const upload = "https://github.com/user-attachments/assets/0a1b2c3d-0000-4000-8000-00000000abcd";
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("returns the signed address GitHub forwards the token to, without following it", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      seen.push({ url, init });
+      return new Response(null, { status: 302, headers: { location: "https://storage.example/signed?x=1" } });
+    });
+    expect(await attachmentLocation(upload)).toBe("https://storage.example/signed?x=1");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe(upload);
+    expect(seen[0]?.init.redirect).toBe("manual");
+    expect((seen[0]?.init.headers as Record<string, string>).Authorization).toBe("Bearer test-token");
+  });
+
+  it("is null when GitHub does not forward", async () => {
+    vi.stubGlobal("fetch", async () => new Response("Not Found", { status: 404 }));
+    expect(await attachmentLocation(upload)).toBeNull();
+  });
+
+  it("never sends the token to any other address", async () => {
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    for (const url of [
+      "https://evil.example/user-attachments/assets/0a1b2c3d",
+      "https://github.com.evil.example/user-attachments/assets/0a1b2c3d",
+      "https://github.com/user-attachments/assets/0a1b2c3d/../../../settings",
+      "https://github.com/user-attachments/assets/0a1b2c3d?next=x",
+      "http://github.com/user-attachments/assets/0a1b2c3d",
+      "https://api.github.com/user",
+    ]) {
+      await expect(attachmentLocation(url)).rejects.toThrow("Not the address of a GitHub upload");
+    }
+    expect(fetched).not.toHaveBeenCalled();
+  });
+});
+
+describe("mapPull", () => {
+  const comment = (login: string | null, body: string) => ({
+    author: login ? { login } : null, body, createdAt: "2026-01-02T00:00:00Z", url: "c",
+  });
+  const repository = {
+    mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false, viewerDefaultMergeMethod: "SQUASH",
+    pullRequest: {
+      number: 5, title: "Add thing", url: "https://github.com/o/r/pull/5", body: "Why", state: "OPEN", isDraft: false,
+      mergeable: "MERGEABLE", reviewDecision: "REVIEW_REQUIRED", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-03T00:00:00Z",
+      additions: 3, deletions: 1, changedFiles: 2, headRefName: "thing", baseRefName: "main", headRefOid: "f00", viewerDidAuthor: false,
+      author: { login: "ann" },
+      comments: { nodes: [comment("bob", "Nice")] },
+      reviews: { nodes: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED", body: "Hmm", submittedAt: "2026-01-02T12:00:00Z", url: "r" }] },
+      reviewThreads: {
+        nodes: [
+          { isResolved: false, isOutdated: false, path: "src/a.ts", line: 12, diffSide: "RIGHT", comments: { nodes: [comment("bob", "Typo")] } },
+          { isResolved: true, isOutdated: true, path: "src/a.ts", line: 3, diffSide: "LEFT", comments: { nodes: [comment(null, "Old")] } },
+        ],
+      },
+      commits: {
+        nodes: [{
+          commit: {
+            statusCheckRollup: {
+              state: "FAILURE",
+              contexts: {
+                nodes: [
+                  { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "d1" },
+                  { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null, detailsUrl: "d2" },
+                  { __typename: "StatusContext", context: "deploy/preview", state: "SUCCESS", targetUrl: "d3" },
+                  { __typename: "StatusContext", context: "license", state: "PENDING", targetUrl: null },
+                ],
+              },
+            },
+          },
+        }],
+      },
+    },
+  };
+  const files = [
+    { filename: "src/a.ts", status: "modified", additions: 2, deletions: 1, patch: "@@ -1 +1,2 @@\n-a\n+b\n+c" },
+    { filename: "logo.png", previous_filename: "old.png", status: "renamed", additions: 0, deletions: 0 },
+  ];
+
+  it("maps a pull request with its checks, conversation and files", () => {
+    const pull = mapPull("o/r", repository, files);
+    expect(pull).toMatchObject({
+      slug: "o/r", number: 5, author: "ann", viewerIsAuthor: false, headRef: "thing", baseRef: "main", headSha: "f00",
+      mergeable: "MERGEABLE", checks: "FAILURE", mergeMethods: ["squash", "merge"],
+    });
+    expect(pull.checkRuns).toEqual([
+      { name: "test", status: "completed", conclusion: "failure", url: "d1" },
+      { name: "lint", status: "in_progress", conclusion: null, url: "d2" },
+      { name: "deploy/preview", status: "completed", conclusion: "success", url: "d3" },
+      { name: "license", status: "in_progress", conclusion: null, url: null },
+    ]);
+    expect(pull.reviews[0]).toMatchObject({ author: "bob", state: "CHANGES_REQUESTED", createdAt: "2026-01-02T12:00:00Z" });
+    // an outdated thread no longer has a line in the current diff
+    expect(pull.threads.map((thread) => [thread.line, thread.side, thread.isResolved])).toEqual([
+      [12, "RIGHT", false],
+      [null, "LEFT", true],
+    ]);
+    expect(pull.files[0]).toMatchObject({ path: "src/a.ts", patch: "@@ -1 +1,2 @@\n-a\n+b\n+c" });
+    expect(pull.files[1]).toMatchObject({ path: "logo.png", from: "old.png", patch: null });
+    expect(pull.files[0]?.url).toMatch(/^https:\/\/github\.com\/o\/r\/pull\/5\/files#diff-[0-9a-f]{64}$/);
+    expect(pull.files[0]?.url).not.toBe(pull.files[1]?.url);
+  });
+
+  it("tolerates a pull request without checks", () => {
+    const bare = { ...repository, pullRequest: { ...repository.pullRequest, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } } };
+    expect(mapPull("o/r", bare, [])).toMatchObject({ checks: null, checkRuns: [], files: [] });
+  });
+});

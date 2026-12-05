@@ -1,0 +1,124 @@
+/** Pure functions that turn a snapshot into what the board displays. */
+
+import type { IssueSummary, LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "./types.ts";
+
+/** One row of the board: a local clone, its GitHub side, or both. */
+export interface RepoRow {
+  /** Stable key, also used for hiding: lower-cased slug, or the path for local-only repos. */
+  key: string;
+  name: string;
+  /** GitHub owner, or "local" for repos without a GitHub origin. */
+  owner: string;
+  local: LocalRepo | null;
+  remote: RemoteRepo | null;
+}
+
+/** Row key of a local clone: lower-cased slug, or the path when it has no GitHub origin. */
+export function localKey(local: LocalRepo): string {
+  return local.slug?.toLowerCase() ?? local.path;
+}
+
+/** Join local clones and GitHub repos into rows, sorted by owner then name. */
+export function buildRows(snapshot: Snapshot): RepoRow[] {
+  const rows = new Map<string, RepoRow>();
+  for (const local of snapshot.local) {
+    const key = localKey(local);
+    const existing = rows.get(key);
+    if (existing) continue; // a second clone of the same repo; the first one wins
+    rows.set(key, {
+      key,
+      name: local.slug?.split("/")[1] ?? local.name,
+      owner: local.slug?.split("/")[0] ?? "local",
+      local,
+      remote: snapshot.remote[key] ?? null,
+    });
+  }
+  for (const [key, remote] of Object.entries(snapshot.remote)) {
+    if (rows.has(key)) continue;
+    const [owner = "", name = ""] = remote.slug.split("/");
+    rows.set(key, { key, name, owner, local: null, remote });
+  }
+  return [...rows.values()].sort(
+    (a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name),
+  );
+}
+
+/** True when a worktree holds work that exists nowhere else. */
+export function hasLocalWork(worktree: WorktreeState): boolean {
+  return (
+    worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0
+  );
+}
+
+/** Totals across every worktree of a repo. */
+export function localTotals(local: LocalRepo): {
+  changed: number;
+  untracked: number;
+  ahead: number;
+  behind: number;
+  busyWorktrees: number;
+} {
+  const totals = { changed: 0, untracked: 0, ahead: 0, behind: 0, busyWorktrees: 0 };
+  for (const worktree of local.worktrees) {
+    totals.changed += worktree.changed + worktree.conflicted;
+    totals.untracked += worktree.untracked;
+    totals.ahead += worktree.ahead;
+    totals.behind += worktree.behind;
+    if (hasLocalWork(worktree)) totals.busyWorktrees += 1;
+  }
+  return totals;
+}
+
+export interface Attention {
+  /** Repos whose default branch has failing checks. */
+  failingCi: RepoRow[];
+  /** PRs by other people waiting for the viewer's review. */
+  reviewRequested: { row: RepoRow; pull: PullSummary }[];
+  /** The viewer's own PRs that are failing, approved or have changes requested. */
+  myPulls: { row: RepoRow; pull: PullSummary; reason: "failing" | "approved" | "changes requested" }[];
+  /** Open issues assigned to the viewer. */
+  assignedIssues: { row: RepoRow; issue: IssueSummary }[];
+  /** Repos with uncommitted or unpushed work in any worktree. */
+  localWork: RepoRow[];
+}
+
+function isFailing(state: PullSummary["checks"]): boolean {
+  return state === "FAILURE" || state === "ERROR";
+}
+
+/** Work out what needs the viewer's attention. Rows are expected to be already filtered. */
+export function buildAttention(rows: RepoRow[], viewer: string | null): Attention {
+  const me = viewer?.toLowerCase() ?? null;
+  const attention: Attention = {
+    failingCi: [],
+    reviewRequested: [],
+    myPulls: [],
+    assignedIssues: [],
+    localWork: [],
+  };
+  for (const row of rows) {
+    if (row.local?.worktrees.some(hasLocalWork)) attention.localWork.push(row);
+    const remote = row.remote;
+    if (!remote) continue;
+    if (isFailing(remote.defaultBranchChecks)) attention.failingCi.push(row);
+    if (!me) continue;
+    for (const pull of remote.pulls) {
+      if (pull.author?.toLowerCase() === me) {
+        if (pull.isDraft) continue;
+        if (isFailing(pull.checks)) attention.myPulls.push({ row, pull, reason: "failing" });
+        else if (pull.reviewDecision === "CHANGES_REQUESTED")
+          attention.myPulls.push({ row, pull, reason: "changes requested" });
+        else if (pull.reviewDecision === "APPROVED")
+          attention.myPulls.push({ row, pull, reason: "approved" });
+      } else if (pull.reviewRequested.some((login) => login.toLowerCase() === me)) {
+        attention.reviewRequested.push({ row, pull });
+      }
+    }
+    for (const issue of remote.issues) {
+      if (issue.assignees.some((login) => login.toLowerCase() === me)) {
+        attention.assignedIssues.push({ row, issue });
+      }
+    }
+  }
+  return attention;
+}

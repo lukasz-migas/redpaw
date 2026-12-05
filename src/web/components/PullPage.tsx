@@ -1,0 +1,424 @@
+/**
+ * One pull request on one page: checks, description, conversation, review actions and the full
+ * diff. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
+ */
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, ExternalLink, GitMerge, MessageSquarePlus } from "lucide-react";
+import { type ReactNode, useMemo, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { filePatch, patchSides } from "../../shared/diff.ts";
+import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
+import { ago, post, usePull } from "../api.ts";
+import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
+import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
+import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
+
+type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
+
+/** Diffs longer than this start collapsed, so a huge file does not bury the rest. */
+const LARGE_FILE_LINES = 400;
+const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
+/** One shared empty list, so a file without threads gets the same array on every render. */
+const NO_THREADS: PullThread[] = [];
+
+const REVIEW_STATE: Record<PullReview["state"], string> = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "requested changes",
+  COMMENTED: "reviewed",
+  DISMISSED: "review dismissed",
+  PENDING: "review pending",
+};
+const DECISION = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes requested",
+  REVIEW_REQUIRED: "review required",
+} as const;
+const METHOD: Record<MergeMethod, string> = {
+  merge: "Merge commit",
+  squash: "Squash and merge",
+  rebase: "Rebase and merge",
+};
+
+function Section({ title, aside, children }: { title: ReactNode; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</h2>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Checks({ pull }: { pull: PullDetail }) {
+  if (pull.checkRuns.length === 0) return <p className="text-sm text-muted-foreground">No checks.</p>;
+  const failed = pull.checkRuns.filter((check) => runTone(check) === "bad").length;
+  const running = pull.checkRuns.filter((check) => runTone(check) === "busy").length;
+  return (
+    <details open={failed > 0} className="rounded-lg border bg-card">
+      <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm">
+        <CheckIcon state={pull.checks} />
+        {pull.checkRuns.length} checks
+        {failed > 0 && `, ${failed} failed`}
+        {running > 0 && `, ${running} running`}
+      </summary>
+      <ul className="divide-y border-t">
+        {pull.checkRuns.map((check) => (
+          <li key={`${check.name} ${check.url}`} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+            <ToneIcon tone={runTone(check)} label={runLabel(check)} />
+            <span className="min-w-0 flex-1 truncate">{check.name}</span>
+            <span className="text-xs text-muted-foreground">{runLabel(check)}</span>
+            {check.url && (
+              <a href={check.url} target="_blank" rel="noreferrer" aria-label={`Open ${check.name}`}>
+                <ExternalLink className="size-3.5 text-muted-foreground hover:text-foreground" />
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function Conversation({ pull, now }: { pull: PullDetail; now: number }) {
+  const entries = [
+    ...pull.comments.map((comment) => ({ ...comment, verb: "commented" })),
+    ...pull.reviews
+      // a review with no text and no verdict only carries line comments, which the diff shows
+      .filter((review) => review.state !== "PENDING" && (review.body.trim() || review.state !== "COMMENTED"))
+      .map((review) => ({ ...review, verb: REVIEW_STATE[review.state] })),
+  ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (entries.length === 0) return <p className="text-sm text-muted-foreground">No comments yet.</p>;
+  return (
+    <ul className="space-y-2">
+      {entries.map((entry) => (
+        <li key={entry.url} className="space-y-1 rounded-lg border bg-card px-3 py-2">
+          <p className="text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{entry.author ?? "unknown"}</span> {entry.verb},{" "}
+            <a href={entry.url} target="_blank" rel="noreferrer" className="hover:underline">
+              {ago(entry.createdAt, now)} ago
+            </a>
+          </p>
+          {entry.body.trim() && <Markdown text={entry.body} />}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function FileDiff({
+  file,
+  threads,
+  diffStyle,
+  now,
+}: {
+  file: PullFile;
+  threads: PullThread[];
+  diffStyle: DiffStyle;
+  now: number;
+}) {
+  const [open, setOpen] = useState(file.additions + file.deletions <= LARGE_FILE_LINES);
+  const patch = useMemo(() => filePatch(file), [file]);
+  // threads whose line is not in the diff (any more) are listed above it instead of inside it
+  const [inline, loose] = useMemo(() => {
+    const sides = patchSides(file.patch ?? "");
+    const inline = threads.filter((thread) => sides.has(`${thread.side}:${thread.line}`));
+    return [inline, threads.filter((thread) => !inline.includes(thread))];
+  }, [file.patch, threads]);
+  return (
+    <details
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="overflow-hidden rounded-lg border bg-card"
+    >
+      <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-sm">
+        <span className="min-w-0 truncate font-mono text-xs" title={file.path}>
+          {file.from && <span className="text-muted-foreground">{file.from} to </span>}
+          {file.path}
+        </span>
+        {file.status !== "modified" && <Badge variant="outline">{file.status}</Badge>}
+        <span className="ml-auto shrink-0 font-mono text-xs">
+          <span className="text-emerald-500">+{file.additions}</span>{" "}
+          <span className="text-red-500">-{file.deletions}</span>
+        </span>
+        <a
+          href={file.url}
+          target="_blank"
+          rel="noreferrer"
+          className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          title="Line comments are written on GitHub"
+        >
+          <MessageSquarePlus className="size-3.5" /> Comment on GitHub
+        </a>
+      </summary>
+      <div className="border-t">
+        {loose.length > 0 && (
+          <div className="space-y-2 border-b px-3 py-2">
+            <p className="text-xs text-muted-foreground">Comments on earlier versions of this file</p>
+            {loose.map((thread) => (
+              <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
+            ))}
+          </div>
+        )}
+        {patch ? (
+          // a closed file is not drawn at all, so a huge diff costs nothing until it is opened
+          open && <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
+        ) : (
+          <p className="px-3 py-2 text-xs text-muted-foreground">
+            {file.additions + file.deletions === 0
+              ? "No text changes to show (binary file, or renamed without edits)."
+              : "This diff is too large for GitHub to send. Open it on GitHub."}
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | null }) {
+  const client = useQueryClient();
+  const [text, setText] = useState("");
+  const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
+  const [confirming, setConfirming] = useState(false);
+  const act = useMutation({
+    mutationFn: (action: PullAction) =>
+      post(`/api/pull/${action}`, {
+        slug: pull.slug,
+        number: pull.number,
+        body: text,
+        method,
+        headSha: pull.headSha,
+      }),
+    onSuccess: (_data, action) => {
+      if (action === "checkout") return;
+      setText("");
+      return client.invalidateQueries({ queryKey: ["pull", pull.slug.toLowerCase(), pull.number] });
+    },
+    onSettled: () => setConfirming(false),
+  });
+  const busy = act.isPending;
+  const blocked = pull.isDraft
+    ? "Draft pull requests cannot be merged."
+    : pull.mergeable === "CONFLICTING"
+      ? "This branch has conflicts with the base branch."
+      : !method
+        ? "This repository allows no merge method."
+        : null;
+
+  return (
+    <div className="space-y-3 rounded-lg border bg-card p-3">
+      <textarea
+        className={TEXTAREA}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        placeholder="Leave a comment (markdown)"
+        aria-label="Comment"
+      />
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={busy || !text.trim()} onClick={() => act.mutate("comment")}>
+          Comment
+        </Button>
+        {!pull.viewerIsAuthor && (
+          <>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => act.mutate("approve")}>
+              Approve
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || !text.trim()}
+              title="Needs a comment saying what should change"
+              onClick={() => act.mutate("request-changes")}
+            >
+              Request changes
+            </Button>
+          </>
+        )}
+        {clonePath && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            title={`Switches ${clonePath} to this pull request's branch`}
+            onClick={() => act.mutate("checkout")}
+          >
+            Check out locally
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+        {pull.mergeMethods.length > 1 && (
+          <select
+            className={`${SELECT} w-auto`}
+            aria-label="Merge method"
+            value={method}
+            onChange={(event) => setMethod(event.target.value as MergeMethod)}
+          >
+            {pull.mergeMethods.map((name) => (
+              <option key={name} value={name}>
+                {METHOD[name]}
+              </option>
+            ))}
+          </select>
+        )}
+        <Button size="sm" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>
+          <GitMerge /> Merge
+        </Button>
+        {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+      </div>
+
+      {act.isSuccess && act.variables === "checkout" && (
+        <p className="text-xs text-muted-foreground">Checked out in {clonePath}.</p>
+      )}
+      <ErrorText error={act.error} />
+
+      <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Merge pull request #{pull.number}?</DialogTitle>
+            <DialogDescription>
+              {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be
+              undone from here.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button disabled={busy} onClick={() => act.mutate("merge")}>
+              {busy ? "Merging" : "Merge"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export function PullPage({
+  slug,
+  number,
+  clonePath,
+  now,
+}: {
+  slug: string;
+  number: number;
+  /** Main clone of the repo on this machine, if there is one. */
+  clonePath: string | null;
+  now: number;
+}) {
+  const { data: pull, error, isLoading } = usePull(slug, number);
+  const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
+  // kept between renders so a diff is only redrawn when its own threads change
+  const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
+  const back = (
+    <a href="#/" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+      <ArrowLeft className="size-3.5" /> Board
+    </a>
+  );
+  if (!pull) {
+    return (
+      <div className="space-y-3">
+        {back}
+        {isLoading && <p className="text-sm text-muted-foreground">Loading pull request</p>}
+        <ErrorText error={error} className="text-sm" />
+      </div>
+    );
+  }
+
+  const state = pull.state === "OPEN" ? (pull.isDraft ? "draft" : "open") : pull.state.toLowerCase();
+  return (
+    <MarkdownRepo value={pull.slug}>
+      <article className="space-y-6">
+        <header className="space-y-2">
+          {back}
+          <h1 className="text-lg font-semibold leading-snug">
+            {pull.title} <span className="font-normal text-muted-foreground">#{pull.number}</span>
+          </h1>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <Badge variant={pull.state === "OPEN" && !pull.isDraft ? "default" : "outline"}>{state}</Badge>
+            <span>
+              {pull.slug}: {pull.author ?? "unknown"} wants to merge{" "}
+              <span className="font-mono text-foreground">{pull.headRef}</span> into{" "}
+              <span className="font-mono text-foreground">{pull.baseRef}</span>, updated {ago(pull.updatedAt, now)} ago
+            </span>
+            {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
+            {pull.mergeable === "CONFLICTING" && <Badge variant="destructive">conflicts</Badge>}
+            <a href={pull.url} target="_blank" rel="noreferrer" className="ml-auto flex items-center gap-1 hover:text-foreground">
+              <ExternalLink className="size-3.5" /> GitHub
+            </a>
+          </div>
+        </header>
+
+        <Section title="Checks">
+          <Checks pull={pull} />
+        </Section>
+
+        <Section title="Description">
+          {pull.body.trim() ? (
+            <Markdown text={pull.body} className="rounded-lg border bg-card px-3 py-2" />
+          ) : (
+            <p className="text-sm text-muted-foreground">No description.</p>
+          )}
+        </Section>
+
+        <Section title="Conversation">
+          <Conversation pull={pull} now={now} />
+          {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
+          {pull.state === "OPEN" && <Actions key={pull.headSha} pull={pull} clonePath={clonePath} />}
+        </Section>
+
+        <Section
+          title={
+            <>
+              Files changed <span className="text-muted-foreground/60">{pull.changedFiles}</span>{" "}
+              <span className="font-mono normal-case tracking-normal">
+                <span className="text-emerald-500">+{pull.additions}</span>{" "}
+                <span className="text-red-500">-{pull.deletions}</span>
+              </span>
+            </>
+          }
+          aside={
+            <div className="flex gap-1">
+              {DIFF_STYLES.map((style) => (
+                <Button
+                  key={style}
+                  variant={style === diffStyle ? "secondary" : "ghost"}
+                  size="xs"
+                  aria-pressed={style === diffStyle}
+                  onClick={() => setDiffStyle(style)}
+                >
+                  {style === "split" ? "Side by side" : "Unified"}
+                </Button>
+              ))}
+            </div>
+          }
+        >
+          {pull.files.map((file) => (
+            <FileDiff
+              key={file.path}
+              file={file}
+              threads={threadsByFile.get(file.path) ?? NO_THREADS}
+              diffStyle={diffStyle}
+              now={now}
+            />
+          ))}
+          {pull.changedFiles > pull.files.length && (
+            <p className="text-sm text-muted-foreground">
+              Showing the first {pull.files.length} of {pull.changedFiles} files.{" "}
+              <a href={`${pull.url}/files`} target="_blank" rel="noreferrer" className="underline">
+                See all on GitHub
+              </a>
+            </p>
+          )}
+        </Section>
+      </article>
+    </MarkdownRepo>
+  );
+}

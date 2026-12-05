@@ -1,0 +1,44 @@
+---
+status: accepted
+date: 2026-12-05
+---
+
+# Use the installed git binary, with a fixed and narrow set of operations
+
+redpaw shells out to the user's `git` instead of using a git library, so the user's credentials,
+commit signing, hooks and config apply exactly as they do in a terminal. The API exposes only fixed
+operations and never an endpoint that runs an arbitrary command, because the server is a remote
+control for every configured repo and will be reachable from a phone (ADR 0012).
+
+## Write scope
+
+Allowed: stage whole files, commit, push, fetch, fast-forward pull, including "fetch all" and
+"pull all" across repos.
+
+Never: force-push, discard or reset local changes, delete branches.
+
+Merges and every bulk action ask for confirmation.
+
+## Considered Options
+
+- **isomorphic-git or libgit2 bindings.** Would bypass credential helpers, signing and hooks, or
+  need a native module.
+- **Hunk staging, branch management, rebase, conflict resolution in the UI.** Left to the editor or
+  terminal, reached by an "open in" button. The dashboard's advantage is cross-repo bulk actions,
+  not being a git client.
+
+## Consequences
+
+- Read commands run with `--no-optional-locks` so background polling never blocks the user's own
+  git commands.
+- Git processes are capped (8 at once) with a timeout.
+- A commit takes exactly the files chosen in the dialog, whole (`git commit --only`). Hunks staged
+  by hand for one of those files are committed as part of the whole file; changes staged for other
+  files stay staged and are not committed.
+- File names from a request must be paths `git status` reports, and are passed to git as literal
+  names, never as patterns.
+- Every write names a worktree by path, and the path must be a worktree already on the board.
+- "Open in" starts one of a fixed list of editors and terminals, chosen in the settings by id. The
+  command line is never taken from a request or from the config file.
+- Checking out a pull request runs `gh pr checkout` in the main clone, because it handles forks. It
+  is the one write that does not go through `git` directly.

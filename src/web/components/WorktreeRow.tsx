@@ -1,0 +1,104 @@
+/** One worktree in the repo drill-down, with its local actions: commit, push, pull, open in. */
+
+import { useMutation } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, Code, GitCommitHorizontal, Terminal } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { hasLocalWork } from "../../shared/board.ts";
+import type { LocalRepo, WorktreeState } from "../../shared/types.ts";
+import { post } from "../api.ts";
+import { ErrorText } from "./form.tsx";
+import { WorkChips } from "./status.tsx";
+
+export function WorktreeRow({
+  repo,
+  worktree,
+  onCommit,
+}: {
+  repo: LocalRepo;
+  worktree: WorktreeState;
+  onCommit: () => void;
+}) {
+  // one action at a time per worktree; the board refreshes itself when the server is done
+  const action = useMutation({
+    mutationFn: ({ url, target }: { url: string; target?: "editor" | "terminal" }) =>
+      post(url, { path: worktree.path, target }),
+  });
+  const running = (url: string) => action.isPending && action.variables?.url === url;
+  const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
+
+  return (
+    <li className="space-y-1.5 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-mono text-sm">{worktree.branch ?? `detached ${worktree.head ?? ""}`}</span>
+        {worktree.isMain && <Badge variant="outline">main clone</Badge>}
+        <span className="ml-auto flex items-center gap-1">
+          <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
+          {!hasLocalWork(worktree) && worktree.behind === 0 && (
+            <span className="text-xs text-muted-foreground/60">clean</span>
+          )}
+        </span>
+      </div>
+      <div className="truncate font-mono text-xs text-muted-foreground" title={worktree.path}>
+        {worktree.path}
+      </div>
+      <div className="text-xs text-muted-foreground/70">
+        {worktree.error ??
+          (worktree.upstream ? `tracks ${worktree.upstream}` : repo.origin ? "no upstream branch" : "no remote")}
+        {worktree.conflicted > 0 && `, ${worktree.conflicted} conflicted`}
+      </div>
+      {!worktree.error && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {dirty && (
+            <Button variant="outline" size="xs" onClick={onCommit}>
+              <GitCommitHorizontal /> Commit
+            </Button>
+          )}
+          {worktree.ahead > 0 && worktree.branch && repo.origin && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={action.isPending}
+              onClick={() => action.mutate({ url: "/api/git/push" })}
+            >
+              <ArrowUp /> {running("/api/git/push") ? "Pushing" : worktree.upstream ? "Push" : "Publish branch"}
+            </Button>
+          )}
+          {worktree.behind > 0 && (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={action.isPending}
+              onClick={() => action.mutate({ url: "/api/git/pull" })}
+            >
+              <ArrowDown /> {running("/api/git/pull") ? "Pulling" : "Pull"}
+            </Button>
+          )}
+          <span className="ml-auto flex gap-1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Open in editor"
+              title="Open in editor"
+              disabled={action.isPending}
+              onClick={() => action.mutate({ url: "/api/open", target: "editor" })}
+            >
+              <Code />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Open in terminal"
+              title="Open in terminal"
+              disabled={action.isPending}
+              onClick={() => action.mutate({ url: "/api/open", target: "terminal" })}
+            >
+              <Terminal />
+            </Button>
+          </span>
+        </div>
+      )}
+      <ErrorText error={action.error} />
+    </li>
+  );
+}

@@ -1,0 +1,28 @@
+---
+status: accepted
+date: 2026-12-05
+---
+
+# A plain JSON API with a single-page app, on Node with built-in SQLite
+
+The server is a small Hono app exposing a plain JSON API plus one server-sent event stream, and the
+UI is a Vite + React single-page app (Tailwind, shadcn/ui, TanStack Query). We chose this over a
+full-stack framework because the phone client and any later client talk to the same API, and a
+board of cached data feels fastest as a client-rendered app.
+
+## Considered Options
+
+- **Next.js or another server-rendering framework.** Adds server rendering that a local tool does
+  not need and ties the UI to the server process.
+- **better-sqlite3.** Rejected for Node's built-in `node:sqlite`: a native module is the most common
+  reason an `npm install` fails on someone else's machine.
+- **Bun.** Installed locally, but Node is what users already have.
+
+## Consequences
+
+- Requires Node 24 or newer.
+- Server TypeScript runs directly through Node's type stripping, so server code uses only erasable
+  syntax and explicit `.ts` import extensions. Publishing to npm will need a compile step, because
+  Node does not strip types inside `node_modules`.
+- SQLite is a cache only (ETag responses and the last GitHub snapshot). Settings live in a JSON file
+  so they stay readable and hand-editable.

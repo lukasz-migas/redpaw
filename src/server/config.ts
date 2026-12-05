@@ -1,0 +1,94 @@
+/** User settings (JSON file) and the response cache (SQLite), both in one home folder. */
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { APP_NAME, type Config, EDITORS, TERMINALS } from "../shared/types.ts";
+
+const SLUG_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+
+/** Folder holding config.json and cache.db. Override with REDPAW_HOME. */
+export function homeDir(): string {
+  const dir = process.env.REDPAW_HOME ?? path.join(os.homedir(), ".config", APP_NAME);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function isSlug(value: unknown): value is string {
+  return typeof value === "string" && SLUG_PATTERN.test(value);
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string" && item !== "") : [];
+}
+
+/** Coerce untrusted input (file contents or a request body) into a valid Config. */
+export function normaliseConfig(input: unknown): Config {
+  const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const pins = Array.isArray(raw.pins) ? raw.pins : [];
+  return {
+    roots: [...new Set(strings(raw.roots).map((dir) => path.resolve(expandHome(dir))))],
+    repos: [...new Set(strings(raw.repos).map((dir) => path.resolve(expandHome(dir))))],
+    remoteOnly: [...new Set(strings(raw.remoteOnly).filter(isSlug))],
+    hidden: [...new Set(strings(raw.hidden))],
+    pins: pins.flatMap((pin) => {
+      const p = (pin && typeof pin === "object" ? pin : {}) as Record<string, unknown>;
+      if (!isSlug(p.slug) || typeof p.workflowId !== "number" || typeof p.branch !== "string") {
+        return [];
+      }
+      return [
+        {
+          id: `${p.slug.toLowerCase()}#${p.workflowId}#${p.branch}`,
+          slug: p.slug,
+          workflowId: p.workflowId,
+          workflowName: typeof p.workflowName === "string" ? p.workflowName : String(p.workflowId),
+          branch: p.branch,
+        },
+      ];
+    }),
+    editor: oneOf(EDITORS, raw.editor, "vscode"),
+    terminal: oneOf(TERMINALS, raw.terminal, "terminal"),
+  };
+}
+
+function oneOf<K extends string>(choices: Record<K, string>, value: unknown, fallback: K): K {
+  return typeof value === "string" && Object.hasOwn(choices, value) ? (value as K) : fallback;
+}
+
+function expandHome(dir: string): string {
+  return dir === "~" || dir.startsWith("~/") ? path.join(os.homedir(), dir.slice(1)) : dir;
+}
+
+export function loadConfig(): Config {
+  try {
+    return normaliseConfig(JSON.parse(readFileSync(path.join(homeDir(), "config.json"), "utf8")));
+  } catch {
+    return normaliseConfig({});
+  }
+}
+
+export function saveConfig(config: Config): void {
+  writeFileSync(path.join(homeDir(), "config.json"), `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/** Small persistent key-value cache, used for ETag responses and the last GitHub snapshot. */
+export class Cache {
+  private readonly db: DatabaseSync;
+
+  constructor(file: string = path.join(homeDir(), "cache.db")) {
+    this.db = new DatabaseSync(file);
+    this.db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  }
+
+  get<T>(key: string): T | null {
+    const row = this.db.prepare("SELECT value FROM kv WHERE key = ?").get(key);
+    return row ? (JSON.parse(String(row.value)) as T) : null;
+  }
+
+  set(key: string, value: unknown): void {
+    this.db
+      .prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, JSON.stringify(value));
+  }
+}

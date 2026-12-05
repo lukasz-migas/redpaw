@@ -1,0 +1,43 @@
+---
+status: accepted
+date: 2026-12-05
+---
+
+# Pull request review on one page, without writing line comments
+
+GitHub reviews well, but reading a pull request means clicking through several pages. redpaw shows
+everything on one page (AI summary, checks, full diff, existing review comments read-only) with
+PR-level actions: comment, approve, request changes, merge, check out locally. Writing a line comment
+is the one thing that sends the user to GitHub, through a per-file link that opens at that file.
+
+We stopped there because threaded inline review is the most expensive piece of UI in the whole idea
+and github.com already does it well.
+
+## Consequences
+
+- The page is built (plan step 2). Diffs are drawn by `@pierre/diffs` (Apache-2.0, highlights with
+  Shiki): syntax highlighting, unified or side-by-side, existing line comments under their lines.
+  It replaced a small renderer of our own that had none of that. We chose it over
+  `@git-diff-view/react` (lighter, GitHub look, highlight.js) because it does more that later steps
+  can use: plain file rendering, line selection, loading full files to expand hidden context.
+- The cost is weight: about 390 kB of script for the page plus one chunk per language, loaded only
+  when a pull request is opened. The board does not load any of it.
+- GitHub returns bare hunks per file, so the app adds the `diff --git` header the library needs.
+  Hidden context cannot be expanded yet; that needs the full files from GitHub.
+- Highlighting runs on the main thread. If big pull requests feel slow, the library's worker pool
+  is the next thing to try.
+- Descriptions and comments are rendered as GitHub-flavoured markdown with `react-markdown` and
+  `remark-gfm`. Raw HTML in them is dropped, except `<img>` tags, which become pictures.
+- Mentions and `#12` or `owner/repo#12` references are linked by a small step of our own. It
+  cannot check that the user or issue exists, as GitHub does, so any `@word` in plain text becomes
+  a link. A reference links to the issue address, which GitHub forwards to the pull request.
+- Pictures are shown. One uploaded to GitHub needs a login in a private repo, so the page asks the
+  server (`/api/image`), which asks GitHub with the token and sends the browser on to the signed,
+  short-lived address GitHub answers with. The route accepts GitHub upload addresses only, so the
+  token goes nowhere else. Any other picture is loaded straight from its host, without a referrer;
+  that host does see the request, the one place the page contacts a server other than GitHub.
+- GitHub sends no diff for binary files and very large files; those show a link instead. At most
+  300 files are loaded per pull request.
+- Merging sends the head commit the page was showing, so GitHub refuses the merge if the branch
+  moved in the meantime.
+- Issues on the board still link to GitHub; only creating one happens in the app.

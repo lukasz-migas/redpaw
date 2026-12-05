@@ -1,0 +1,212 @@
+/**
+ * The only operations that change a clone: stage whole files and commit, push, fetch,
+ * fast-forward pull, and checking out a pull request. Nothing here force-pushes, discards
+ * changes or deletes a branch, and none of it runs a command taken from a request (ADR 0007).
+ */
+
+import { execFile, spawn } from "node:child_process";
+import {
+  type BulkResult,
+  EDITORS,
+  type EditorId,
+  type FileChange,
+  type LocalRepo,
+  type TerminalId,
+} from "../shared/types.ts";
+import { git, parseStatus } from "./git.ts";
+
+/** Hooks, signing and network round trips can be slow. */
+const WRITE_TIMEOUT_MS = 120_000;
+
+const WRITE_ENV = {
+  // fail instead of waiting for a password nobody can type
+  GIT_TERMINAL_PROMPT: "0",
+  // file names from a request are names, never patterns
+  GIT_LITERAL_PATHSPECS: "1",
+};
+
+function write(cwd: string, args: string[]): Promise<string> {
+  return git(cwd, args, { timeout: WRITE_TIMEOUT_MS, env: WRITE_ENV });
+}
+
+/** Everything after the first `count` space-separated fields. Paths may contain spaces. */
+function tail(record: string, count: number): string {
+  let index = 0;
+  for (let n = 0; n < count; n += 1) index = record.indexOf(" ", index) + 1;
+  return record.slice(index);
+}
+
+function kindOf(xy: string): FileChange["kind"] {
+  if (xy.includes("R") || xy.includes("C")) return "renamed";
+  if (xy.includes("D")) return "deleted";
+  if (xy.includes("A")) return "added";
+  return "modified";
+}
+
+/** Parse `git status --porcelain=v2 -z` into one entry per changed path. */
+export function parseChanges(output: string): FileChange[] {
+  const records = output.split("\0");
+  const changes: FileChange[] = [];
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i] ?? "";
+    const type = record[0];
+    if (type === "?") {
+      changes.push({ path: record.slice(2), kind: "untracked", staged: false });
+    } else if (type === "u") {
+      changes.push({ path: tail(record, 10), kind: "conflicted", staged: false });
+    } else if (type === "1" || type === "2") {
+      const xy = record.slice(2, 4);
+      const change: FileChange = {
+        path: tail(record, type === "1" ? 8 : 9),
+        kind: kindOf(xy),
+        staged: xy[0] !== ".",
+      };
+      if (type === "2") {
+        // a rename is followed by its old path as a record of its own
+        change.from = records[i + 1] ?? "";
+        i += 1;
+      }
+      changes.push(change);
+    }
+  }
+  return changes.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Changed and untracked paths of a worktree. */
+export async function listChanges(cwd: string): Promise<FileChange[]> {
+  return parseChanges(await git(cwd, ["status", "--porcelain=v2", "-z"]));
+}
+
+/**
+ * Commit exactly the given files, whole. Each must be a path `listChanges` reports.
+ * Changes staged for other files are left staged and are not part of the commit.
+ */
+export async function commit(cwd: string, files: string[], message: string): Promise<void> {
+  if (!message.trim()) throw new Error("The commit message is empty");
+  if (files.length === 0) throw new Error("No files selected");
+  const changes = await listChanges(cwd);
+  if (changes.some((change) => change.kind === "conflicted")) {
+    throw new Error("This worktree has conflicts. Resolve them in your editor first.");
+  }
+  const known = new Map(changes.map((change) => [change.path, change]));
+  const paths: string[] = [];
+  const untracked: string[] = [];
+  for (const file of files) {
+    const change = known.get(file);
+    if (!change) throw new Error(`Not a changed file: ${file}`);
+    paths.push(file);
+    if (change.from) paths.push(change.from); // the removal half of a rename
+    if (change.kind === "untracked") untracked.push(file);
+  }
+  // only untracked files need adding; --only takes tracked files straight from the worktree
+  if (untracked.length > 0) await write(cwd, ["add", "--", ...untracked]);
+  await write(cwd, ["commit", "--only", "-m", message, "--", ...paths]);
+}
+
+/** Push the current branch. A branch without an upstream is published to origin under its own name. */
+export async function push(cwd: string): Promise<void> {
+  const status = parseStatus(await git(cwd, ["status", "--porcelain=v2", "--branch"]));
+  if (!status.branch) throw new Error("HEAD is detached, so there is no branch to push");
+  await write(cwd, status.upstream ? ["push"] : ["push", "--set-upstream", "origin", status.branch]);
+}
+
+/** Fetch every remote of a repo. */
+export async function fetchRepo(cwd: string): Promise<void> {
+  await write(cwd, ["fetch", "--all"]);
+}
+
+/** Pull the current branch, only if that is a fast-forward. Returns git's one-line summary. */
+export async function pull(cwd: string): Promise<string> {
+  const output = await write(cwd, ["pull", "--ff-only"]);
+  return output.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Done";
+}
+
+/**
+ * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch.
+ * One failure never stops the rest; each repo or worktree reports its own outcome.
+ */
+export async function bulk(action: "fetch" | "pull", repos: LocalRepo[]): Promise<BulkResult[]> {
+  const attempt = async (path: string, name: string, run: () => Promise<string>): Promise<BulkResult> => {
+    try {
+      return { path, name, ok: true, message: await run() };
+    } catch (error) {
+      return { path, name, ok: false, message: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  const perRepo = await Promise.all(
+    repos
+      .filter((repo) => repo.origin && !repo.error)
+      .map(async (repo): Promise<BulkResult[]> => {
+        if (action === "fetch") {
+          return [await attempt(repo.path, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
+        }
+        const results: BulkResult[] = [];
+        // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
+        for (const worktree of repo.worktrees) {
+          if (!worktree.upstream) continue;
+          const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
+          results.push(await attempt(worktree.path, name, () => pull(worktree.path)));
+        }
+        return results;
+      }),
+  );
+  return perRepo.flat();
+}
+
+/** Check out a pull request in a clone with `gh pr checkout`, which also handles forks. */
+export function checkoutPull(cwd: string, number: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    execFile(
+      "gh",
+      ["pr", "checkout", String(number)],
+      { cwd, timeout: WRITE_TIMEOUT_MS, env: { ...process.env, ...WRITE_ENV, GH_PROMPT_DISABLED: "1" } },
+      (error, _stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve()),
+    );
+  });
+}
+
+const MAC_APP: Record<EditorId | TerminalId, string> = {
+  vscode: "Visual Studio Code",
+  cursor: "Cursor",
+  zed: "Zed",
+  pycharm: "PyCharm",
+  terminal: "Terminal",
+  iterm: "iTerm",
+  ghostty: "Ghostty",
+  warp: "Warp",
+};
+
+const EDITOR_COMMAND: Record<EditorId, string> = {
+  vscode: "code",
+  cursor: "cursor",
+  zed: "zed",
+  pycharm: "pycharm",
+};
+
+/**
+ * Open a folder in one of the known editors or terminals, on the machine the server runs on.
+ * macOS opens the app by name; Linux runs the editor's command, or the system default terminal.
+ */
+export function openIn(dir: string, app: EditorId | TerminalId): Promise<void> {
+  if (process.platform === "darwin") {
+    return new Promise<void>((resolve, reject) => {
+      execFile("open", ["-a", MAC_APP[app], dir], { timeout: 10_000 }, (error, _stdout, stderr) =>
+        error ? reject(new Error(stderr.trim() || error.message)) : resolve(),
+      );
+    });
+  }
+  if (process.platform === "win32") {
+    return Promise.reject(new Error("Opening apps is not supported on Windows yet"));
+  }
+  const isEditor = Object.hasOwn(EDITORS, app);
+  const command = isEditor ? EDITOR_COMMAND[app as EditorId] : "x-terminal-emulator";
+  return new Promise<void>((resolve, reject) => {
+    // detached, because a terminal keeps running long after this request is answered
+    const child = spawn(command, isEditor ? [dir] : [], { cwd: dir, detached: true, stdio: "ignore" });
+    child.once("error", (error) => reject(new Error(`Could not start ${command}: ${error.message}`)));
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}

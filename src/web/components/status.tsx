@@ -1,0 +1,166 @@
+/** Small status indicators shared across the board. Every state has an icon and a label, never colour alone. */
+
+import {
+  ArrowDown,
+  ArrowUp,
+  Circle,
+  CircleCheck,
+  CircleDashed,
+  CircleSlash,
+  CircleX,
+  FileDiff,
+  FilePlus,
+  GitBranch,
+  LoaderCircle,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import { localTotals } from "../../shared/board.ts";
+import type { CheckState, LocalRepo, RunSummary, WorktreeState } from "../../shared/types.ts";
+
+export type Tone = "ok" | "bad" | "busy" | "off";
+
+const TONE_CLASS: Record<Tone, string> = {
+  ok: "text-emerald-500",
+  bad: "text-red-500",
+  busy: "text-amber-500",
+  off: "text-muted-foreground/60",
+};
+
+export function checkTone(state: CheckState): Tone {
+  if (state === "SUCCESS") return "ok";
+  if (state === "FAILURE" || state === "ERROR") return "bad";
+  if (state === "PENDING" || state === "EXPECTED") return "busy";
+  return "off";
+}
+
+export function runTone(run: Pick<RunSummary, "status" | "conclusion">): Tone {
+  if (run.status !== "completed") return "busy";
+  if (run.conclusion === "success") return "ok";
+  if (run.conclusion === "failure" || run.conclusion === "timed_out" || run.conclusion === "startup_failure") {
+    return "bad";
+  }
+  return "off"; // cancelled, skipped, neutral
+}
+
+/** Human label for a run: its conclusion once finished, otherwise its status. */
+export function runLabel(run: Pick<RunSummary, "status" | "conclusion">): string {
+  return (run.status === "completed" ? (run.conclusion ?? "completed") : run.status).replace(/_/g, " ");
+}
+
+export function ToneIcon({ tone, label, className }: { tone: Tone; label: string; className?: string }) {
+  const Icon = { ok: CircleCheck, bad: CircleX, busy: LoaderCircle, off: CircleDashed }[tone];
+  return (
+    <span title={label} className="inline-flex">
+      <Icon
+        aria-label={label}
+        className={cn("size-4 shrink-0", TONE_CLASS[tone], tone === "busy" && "animate-spin", className)}
+      />
+    </span>
+  );
+}
+
+export function CheckIcon({ state, className }: { state: CheckState; className?: string }) {
+  const label = state ? `Checks: ${state.toLowerCase()}` : "No checks";
+  return <ToneIcon tone={checkTone(state)} label={label} className={className} />;
+}
+
+/** One finished or running workflow run as a small coloured mark. */
+export function RunMark({ run }: { run: RunSummary }) {
+  const tone = runTone(run);
+  const Icon = { ok: Circle, bad: CircleX, busy: LoaderCircle, off: CircleSlash }[tone];
+  return (
+    <a
+      href={run.url}
+      target="_blank"
+      rel="noreferrer"
+      title={`#${run.runNumber} ${runLabel(run)}: ${run.title}`}
+      className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Icon
+        aria-label={`Run ${run.runNumber} ${runLabel(run)}`}
+        className={cn(
+          "size-3.5",
+          TONE_CLASS[tone],
+          tone === "ok" && "fill-current",
+          tone === "busy" && "animate-spin",
+        )}
+      />
+    </a>
+  );
+}
+
+function Chip({ title, tone, children }: { title: string; tone?: "warn" | "info"; children: ReactNode }) {
+  return (
+    <span
+      title={title}
+      className={cn(
+        "inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 font-mono text-[0.7rem] leading-none tabular-nums",
+        tone === "warn" && "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+        tone === "info" && "border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400",
+        !tone && "text-muted-foreground",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** Chips for uncommitted, untracked, unpushed and behind counts. Renders nothing when all are zero. */
+export function WorkChips({
+  changed,
+  untracked,
+  ahead,
+  behind,
+}: Pick<WorktreeState, "changed" | "untracked" | "ahead" | "behind">) {
+  return (
+    <>
+      {changed > 0 && (
+        <Chip tone="warn" title={`${changed} changed file${changed === 1 ? "" : "s"} not committed`}>
+          <FileDiff className="size-3" />
+          {changed}
+        </Chip>
+      )}
+      {untracked > 0 && (
+        <Chip tone="warn" title={`${untracked} untracked file${untracked === 1 ? "" : "s"}`}>
+          <FilePlus className="size-3" />
+          {untracked}
+        </Chip>
+      )}
+      {ahead > 0 && (
+        <Chip tone="info" title={`${ahead} commit${ahead === 1 ? "" : "s"} not pushed`}>
+          <ArrowUp className="size-3" />
+          {ahead}
+        </Chip>
+      )}
+      {behind > 0 && (
+        <Chip title={`${behind} commit${behind === 1 ? "" : "s"} behind upstream`}>
+          <ArrowDown className="size-3" />
+          {behind}
+        </Chip>
+      )}
+    </>
+  );
+}
+
+/** Local state of a whole repo, summed over its worktrees. */
+export function LocalSummary({ local }: { local: LocalRepo }) {
+  const totals = localTotals(local);
+  const extraWorktrees = local.worktrees.length - 1;
+  if (local.error) return <span className="text-xs text-red-500">{local.error}</span>;
+  const clean = totals.busyWorktrees === 0 && totals.behind === 0;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <WorkChips {...totals} />
+      {extraWorktrees > 0 && (
+        <Chip
+          title={`${local.worktrees.length} worktrees, ${totals.busyWorktrees} with uncommitted or unpushed work`}
+        >
+          <GitBranch className="size-3" />
+          {local.worktrees.length}
+        </Chip>
+      )}
+      {clean && extraWorktrees <= 0 && <span className="text-xs text-muted-foreground/60">clean</span>}
+    </span>
+  );
+}

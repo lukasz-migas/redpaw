@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { buildAttention, buildRows, localTotals } from "../src/shared/board.ts";
+import type { LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
+
+const worktree = (over: Partial<WorktreeState> = {}): WorktreeState => ({
+  path: "/r/app", branch: "main", head: "abc1234", upstream: "origin/main",
+  ahead: 0, behind: 0, changed: 0, untracked: 0, conflicted: 0, isMain: true, ...over,
+});
+const local = (over: Partial<LocalRepo> = {}): LocalRepo => ({
+  path: "/r/app", name: "app", origin: "git@github.com:Org/App.git", slug: "Org/App",
+  worktrees: [worktree()], lastCommit: null, ...over,
+});
+const pull = (over: Partial<PullSummary> = {}): PullSummary => ({
+  number: 1, title: "t", url: "u", isDraft: false, updatedAt: "2026-01-01T00:00:00Z", author: "me",
+  headRef: "b", reviewDecision: null, checks: null, reviewRequested: [], ...over,
+});
+const remote = (over: Partial<RemoteRepo> = {}): RemoteRepo => ({
+  slug: "Org/App", url: "https://github.com/Org/App", isPrivate: true, isArchived: false,
+  defaultBranch: "main", defaultBranchChecks: "SUCCESS", pulls: [], pullCount: 0, issues: [], issueCount: 0, ...over,
+});
+const snapshot = (over: Partial<Snapshot>): Snapshot => ({
+  viewer: "Me", local: [], remote: {}, pins: [], githubError: null, localAt: null, remoteAt: null, pinsAt: null, ...over,
+});
+
+describe("buildRows", () => {
+  it("joins local and remote by slug regardless of case, and keeps one-sided repos", () => {
+    const rows = buildRows(
+      snapshot({
+        local: [local(), local({ path: "/r/notes", name: "notes", origin: null, slug: null })],
+        remote: { "org/app": remote(), "zed/remote-only": remote({ slug: "Zed/remote-only" }) },
+      }),
+    );
+    expect(rows.map((row) => [row.owner, row.name, !!row.local, !!row.remote])).toEqual([
+      ["local", "notes", true, false],
+      ["Org", "App", true, true],
+      ["Zed", "remote-only", false, true],
+    ]);
+  });
+});
+
+describe("localTotals", () => {
+  it("sums across worktrees", () => {
+    const totals = localTotals(
+      local({ worktrees: [worktree({ changed: 2, ahead: 1 }), worktree({ isMain: false, untracked: 3 }), worktree({ isMain: false })] }),
+    );
+    expect(totals).toEqual({ changed: 2, untracked: 3, ahead: 1, behind: 0, busyWorktrees: 2 });
+  });
+});
+
+describe("buildAttention", () => {
+  const rows = buildRows(
+    snapshot({
+      local: [local({ worktrees: [worktree(), worktree({ isMain: false, ahead: 2 })] })],
+      remote: {
+        "org/app": remote({
+          defaultBranchChecks: "FAILURE",
+          pulls: [
+            pull({ number: 1, checks: "FAILURE" }),
+            pull({ number: 2, reviewDecision: "APPROVED" }),
+            pull({ number: 3, reviewDecision: "CHANGES_REQUESTED" }),
+            pull({ number: 4, checks: "FAILURE", isDraft: true }),
+            pull({ number: 5 }),
+            pull({ number: 6, author: "other", reviewRequested: ["ME"] }),
+            pull({ number: 7, author: "other" }),
+          ],
+          issues: [
+            { number: 9, title: "i", url: "u", updatedAt: "", author: "x", assignees: ["me"], labels: [] },
+            { number: 10, title: "j", url: "u", updatedAt: "", author: "x", assignees: [], labels: [] },
+          ],
+        }),
+      },
+    }),
+  );
+
+  it("collects each kind of attention item", () => {
+    const attention = buildAttention(rows, "Me");
+    expect(attention.failingCi.map((row) => row.name)).toEqual(["App"]);
+    expect(attention.localWork.map((row) => row.name)).toEqual(["App"]);
+    expect(attention.myPulls.map((item) => [item.pull.number, item.reason])).toEqual([
+      [1, "failing"],
+      [2, "approved"],
+      [3, "changes requested"],
+    ]);
+    expect(attention.reviewRequested.map((item) => item.pull.number)).toEqual([6]);
+    expect(attention.assignedIssues.map((item) => item.issue.number)).toEqual([9]);
+  });
+
+  it("still reports CI and local work before the viewer is known", () => {
+    const attention = buildAttention(rows, null);
+    expect(attention.failingCi).toHaveLength(1);
+    expect(attention.localWork).toHaveLength(1);
+    expect(attention.myPulls).toHaveLength(0);
+  });
+});

@@ -1,0 +1,187 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readLocalRepos } from "../src/server/git.ts";
+import { bulk, commit, fetchRepo, listChanges, parseChanges, pull, push } from "../src/server/gitActions.ts";
+
+describe("parseChanges", () => {
+  it("reads every record type, including paths with spaces and renames", () => {
+    const output = [
+      "1 .M N... 100644 100644 100644 aaa bbb src/my file.ts",
+      "1 A. N... 000000 100644 100644 000 bbb added.ts",
+      "1 .D N... 100644 100644 000000 aaa aaa gone.ts",
+      "2 R. N... 100644 100644 100644 aaa bbb R100 new name.ts",
+      "old name.ts",
+      "u UU N... 100644 100644 100644 100644 aaa bbb ccc clash.ts",
+      "? notes/",
+      "",
+    ].join("\0");
+    expect(parseChanges(output)).toEqual([
+      { path: "added.ts", kind: "added", staged: true },
+      { path: "clash.ts", kind: "conflicted", staged: false },
+      { path: "gone.ts", kind: "deleted", staged: false },
+      { path: "new name.ts", from: "old name.ts", kind: "renamed", staged: true },
+      { path: "notes/", kind: "untracked", staged: false },
+      { path: "src/my file.ts", kind: "modified", staged: false },
+    ]);
+  });
+});
+
+describe("write actions on real repos", () => {
+  let root: string;
+  let app: string;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  /** A clone of upstream.git that can commit without any global git config. */
+  const clone = (name: string): string => {
+    git(root, "clone", "upstream.git", name);
+    const dir = path.join(root, name);
+    git(dir, "config", "user.name", "t");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "commit.gpgsign", "false");
+    return dir;
+  };
+  const write = (dir: string, file: string, text: string) => writeFileSync(path.join(dir, file), text);
+  const committedFiles = (dir: string) => git(dir, "show", "--name-only", "--format=", "HEAD").split("\n").sort();
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-write-")));
+    git(root, "init", "--bare", "-b", "main", "upstream.git");
+    app = clone("app");
+    write(app, "a.txt", "one\n");
+    write(app, "keep.txt", "keep\n");
+    git(app, "add", ".");
+    git(app, "commit", "-m", "first");
+    git(app, "push", "-u", "origin", "HEAD:main");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("commits only the chosen files and leaves other staged work alone", async () => {
+    write(app, "a.txt", "two\n");
+    write(app, "new file.txt", "new\n");
+    write(app, "other.txt", "staged by the user\n");
+    git(app, "add", "other.txt");
+
+    await commit(app, ["a.txt", "new file.txt"], "second");
+
+    expect(git(app, "log", "-1", "--format=%s")).toBe("second");
+    expect(committedFiles(app)).toEqual(["a.txt", "new file.txt"]);
+    expect(await listChanges(app)).toEqual([{ path: "other.txt", kind: "added", staged: true }]);
+    git(app, "rm", "--cached", "-q", "other.txt");
+    rmSync(path.join(app, "other.txt"));
+  });
+
+  it("commits a staged rename and an unstaged deletion", async () => {
+    git(app, "mv", "a.txt", "b.txt");
+    rmSync(path.join(app, "keep.txt"));
+    expect(await listChanges(app)).toEqual([
+      { path: "b.txt", from: "a.txt", kind: "renamed", staged: true },
+      { path: "keep.txt", kind: "deleted", staged: false },
+    ]);
+
+    await commit(app, ["b.txt", "keep.txt"], "rename and delete");
+
+    expect(await listChanges(app)).toEqual([]);
+    expect(git(app, "ls-files").split("\n").sort()).toEqual(["b.txt", "new file.txt"]);
+  });
+
+  it("refuses files that are not changed, an empty selection and an empty message", async () => {
+    write(app, "b.txt", "three\n");
+    await expect(commit(app, ["nope.txt"], "x")).rejects.toThrow("Not a changed file");
+    await expect(commit(app, [":(glob)**"], "x")).rejects.toThrow("Not a changed file");
+    await expect(commit(app, [], "x")).rejects.toThrow("No files selected");
+    await expect(commit(app, ["b.txt"], "  ")).rejects.toThrow("empty");
+    expect(git(app, "log", "-1", "--format=%s")).toBe("rename and delete");
+    await commit(app, ["b.txt"], "third");
+  });
+
+  it("commits an untracked folder and treats pattern characters in names literally", async () => {
+    mkdirSync(path.join(app, "docs"));
+    write(app, "docs/guide.md", "guide\n");
+    write(app, "odd[1]*.txt", "odd\n");
+    write(app, "odd1x.txt", "would match odd[1]*.txt as a pattern\n");
+    expect((await listChanges(app)).map((change) => change.path)).toEqual(["docs/", "odd[1]*.txt", "odd1x.txt"]);
+
+    await commit(app, ["docs/", "odd[1]*.txt"], "folder and odd name");
+
+    expect(committedFiles(app)).toEqual(["docs/guide.md", "odd[1]*.txt"]);
+    expect(await listChanges(app)).toEqual([{ path: "odd1x.txt", kind: "untracked", staged: false }]);
+    rmSync(path.join(app, "odd1x.txt"));
+  });
+
+  it("makes the first commit of a new repo", async () => {
+    git(root, "init", "-b", "main", "fresh");
+    const fresh = path.join(root, "fresh");
+    git(fresh, "config", "user.name", "t");
+    git(fresh, "config", "user.email", "t@example.com");
+    git(fresh, "config", "commit.gpgsign", "false");
+    write(fresh, "p.txt", "p\n");
+    write(fresh, "q.txt", "q\n");
+    await commit(fresh, ["p.txt"], "initial");
+    expect(committedFiles(fresh)).toEqual(["p.txt"]);
+    expect(await listChanges(fresh)).toEqual([{ path: "q.txt", kind: "untracked", staged: false }]);
+  });
+
+  it("pushes to the upstream, and publishes a branch that has none", async () => {
+    await push(app);
+    expect(git(root, "--git-dir=upstream.git", "log", "-1", "--format=%s", "main")).toBe("folder and odd name");
+
+    git(app, "switch", "-q", "-c", "feature");
+    write(app, "b.txt", "feature\n");
+    await commit(app, ["b.txt"], "on feature");
+    await push(app);
+    expect(git(root, "--git-dir=upstream.git", "log", "-1", "--format=%s", "feature")).toBe("on feature");
+    expect(git(app, "rev-parse", "--abbrev-ref", "feature@{upstream}")).toBe("origin/feature");
+    git(app, "switch", "-q", "main");
+  });
+
+  it("pulls a fast-forward and refuses anything else", async () => {
+    const other = clone("other");
+    write(other, "from-other.txt", "1\n");
+    git(other, "add", ".");
+    git(other, "commit", "-m", "from other");
+    git(other, "push");
+
+    await fetchRepo(app);
+    expect(git(app, "rev-list", "--count", "HEAD..origin/main")).toBe("1");
+    await pull(app);
+    expect(git(app, "log", "-1", "--format=%s")).toBe("from other");
+
+    // diverge: one new commit on each side
+    write(other, "from-other.txt", "2\n");
+    git(other, "commit", "-am", "other again");
+    git(other, "push");
+    write(app, "b.txt", "local\n");
+    await commit(app, ["b.txt"], "local only");
+    await expect(pull(app)).rejects.toThrow();
+    expect(git(app, "log", "-1", "--format=%s")).toBe("local only");
+  });
+
+  it("runs fetch and pull across repos and reports each outcome", async () => {
+    const behind = clone("behind"); // cloned after the divergence, so already current
+    const other = path.join(root, "other");
+    write(other, "from-other.txt", "3\n");
+    git(other, "commit", "-am", "third from other");
+    git(other, "push");
+    renameSync(path.join(root, "fresh"), path.join(root, "zz-fresh")); // no origin: skipped
+
+    const repos = await readLocalRepos([root], []);
+    const fetched = await bulk("fetch", repos);
+    expect(fetched.map((result) => [result.name, result.ok])).toEqual([
+      ["app", true],
+      ["behind", true],
+      ["other", true],
+    ]);
+
+    const pulled = await bulk("pull", await readLocalRepos([root], []));
+    const byName = Object.fromEntries(pulled.map((result) => [result.name, result]));
+    expect(byName.behind?.ok).toBe(true);
+    expect(git(behind, "log", "-1", "--format=%s")).toBe("third from other");
+    expect(byName.other).toMatchObject({ ok: true, message: "Already up to date." });
+    expect(byName.app?.ok).toBe(false); // diverged, so not a fast-forward
+    expect(git(app, "log", "-1", "--format=%s")).toBe("local only");
+  });
+});

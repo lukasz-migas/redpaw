@@ -1,0 +1,171 @@
+/** Where repos come from: scanned folders, individual clones, and GitHub repos without a clone. */
+
+import { Plus, X } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { type Config, EDITORS, type EditorId, TERMINALS, type TerminalId } from "../../shared/types.ts";
+import { Field, SELECT } from "./form.tsx";
+
+type ListKey = "roots" | "repos" | "remoteOnly" | "hidden";
+
+function EditableList({
+  title,
+  help,
+  placeholder,
+  items,
+  onAdd,
+  onRemove,
+}: {
+  title: string;
+  help: string;
+  placeholder?: string;
+  items: string[];
+  onAdd?: (value: string) => void;
+  onRemove: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const value = draft.trim();
+    if (!value) return;
+    onAdd?.(value);
+    setDraft("");
+  };
+  return (
+    <section className="space-y-1.5">
+      <h3 className="text-sm font-medium">{title}</h3>
+      <p className="text-xs text-muted-foreground">{help}</p>
+      {items.length > 0 && (
+        <ul className="divide-y rounded-lg border">
+          {items.map((item) => (
+            <li key={item} className="flex items-center gap-2 py-1 pl-3 pr-1">
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={item}>
+                {item}
+              </span>
+              <Button variant="ghost" size="icon-xs" aria-label={`Remove ${item}`} onClick={() => onRemove(item)}>
+                <X />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {onAdd && (
+        <form onSubmit={submit} className="flex gap-2">
+          <Input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={placeholder}
+            aria-label={title}
+            className="font-mono text-xs"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+          />
+          <Button type="submit" variant="outline" disabled={!draft.trim()}>
+            <Plus /> Add
+          </Button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+export function SettingsDialog({
+  open,
+  config,
+  onClose,
+  onSave,
+}: {
+  open: boolean;
+  config: Config;
+  onClose: () => void;
+  onSave: (config: Config) => void;
+}) {
+  const add = (key: ListKey) => (value: string) =>
+    onSave({ ...config, [key]: [...new Set([...config[key], value])] });
+  const remove = (key: ListKey) => (value: string) =>
+    onSave({ ...config, [key]: config[key].filter((item) => item !== value) });
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Settings</DialogTitle>
+          <DialogDescription>
+            Choose which repositories appear on the board. Changes apply straight away.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-5">
+          <EditableList
+            title="Folders to scan"
+            help="Every git repository directly inside these folders is added."
+            placeholder="~/Documents/GitHub"
+            items={config.roots}
+            onAdd={add("roots")}
+            onRemove={remove("roots")}
+          />
+          <EditableList
+            title="Individual repositories"
+            help="Paths of clones that live somewhere else."
+            placeholder="~/work/some-repo"
+            items={config.repos}
+            onAdd={add("repos")}
+            onRemove={remove("repos")}
+          />
+          <EditableList
+            title="GitHub only"
+            help="Repositories to track without a local clone, as owner/name."
+            placeholder="owner/name"
+            items={config.remoteOnly}
+            onAdd={add("remoteOnly")}
+            onRemove={remove("remoteOnly")}
+          />
+          {config.hidden.length > 0 && (
+            <EditableList
+              title="Hidden"
+              help="Hidden repositories stay off the board and out of the attention lists. Remove one to show it again."
+              items={config.hidden}
+              onRemove={remove("hidden")}
+            />
+          )}
+          <section className="space-y-1.5">
+            <h3 className="text-sm font-medium">Open in</h3>
+            <p className="text-xs text-muted-foreground">
+              Apps the editor and terminal buttons of a worktree start, on the machine that runs the server.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Editor">
+                <select
+                  className={SELECT}
+                  value={config.editor}
+                  onChange={(event) => onSave({ ...config, editor: event.target.value as EditorId })}
+                >
+                  {Object.entries(EDITORS).map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Terminal">
+                <select
+                  className={SELECT}
+                  value={config.terminal}
+                  onChange={(event) => onSave({ ...config, terminal: event.target.value as TerminalId })}
+                >
+                  {Object.entries(TERMINALS).map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          </section>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

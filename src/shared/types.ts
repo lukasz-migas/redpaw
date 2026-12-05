@@ -1,0 +1,289 @@
+/** Types shared by the server and the web app. */
+
+/** Product name; also set in package.json and index.html. */
+export const APP_NAME = "redpaw";
+
+/**
+ * Apps the "open in" buttons can launch. A fixed list on purpose: the API never runs a command
+ * that comes from a request or from the config file.
+ */
+export const EDITORS = { vscode: "VS Code", cursor: "Cursor", zed: "Zed", pycharm: "PyCharm" } as const;
+export const TERMINALS = { terminal: "Terminal", iterm: "iTerm", ghostty: "Ghostty", warp: "Warp" } as const;
+export type EditorId = keyof typeof EDITORS;
+export type TerminalId = keyof typeof TERMINALS;
+
+/** State of one git worktree (the main clone is also a worktree). */
+export interface WorktreeState {
+  path: string;
+  /** Branch name, or null when HEAD is detached. */
+  branch: string | null;
+  /** Abbreviated commit id of HEAD, or null for a repo without commits. */
+  head: string | null;
+  /** Upstream branch, or null when none is configured or it is gone. */
+  upstream: string | null;
+  /** Commits not pushed: ahead of upstream, or not on any remote when there is no upstream. */
+  ahead: number;
+  behind: number;
+  /** Tracked files with staged or unstaged changes. */
+  changed: number;
+  untracked: number;
+  conflicted: number;
+  isMain: boolean;
+  error?: string;
+}
+
+/** A local clone together with all of its worktrees. */
+export interface LocalRepo {
+  /** Path of the main worktree. */
+  path: string;
+  name: string;
+  origin: string | null;
+  /** "owner/name" when origin points at github.com, otherwise null. */
+  slug: string | null;
+  worktrees: WorktreeState[];
+  lastCommit: { subject: string; date: string } | null;
+  error?: string;
+}
+
+export type CheckState = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED" | null;
+export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+
+export interface PullSummary {
+  number: number;
+  title: string;
+  url: string;
+  isDraft: boolean;
+  updatedAt: string;
+  author: string | null;
+  headRef: string;
+  reviewDecision: ReviewDecision;
+  checks: CheckState;
+  /** Logins of users whose review is requested (team requests are not expanded). */
+  reviewRequested: string[];
+}
+
+export interface IssueSummary {
+  number: number;
+  title: string;
+  url: string;
+  updatedAt: string;
+  author: string | null;
+  assignees: string[];
+  labels: { name: string; color: string }[];
+}
+
+/** What GitHub knows about a repo. */
+export interface RemoteRepo {
+  slug: string;
+  url: string;
+  isPrivate: boolean;
+  isArchived: boolean;
+  defaultBranch: string | null;
+  defaultBranchChecks: CheckState;
+  /** Most recently updated open PRs (capped); pullCount is the true total. */
+  pulls: PullSummary[];
+  pullCount: number;
+  /** Most recently updated open issues (capped); issueCount is the true total. */
+  issues: IssueSummary[];
+  issueCount: number;
+  error?: string;
+}
+
+/** A pinned workflow: one workflow on one branch of one repo. */
+export interface Pin {
+  id: string;
+  slug: string;
+  workflowId: number;
+  workflowName: string;
+  branch: string;
+}
+
+export interface StepSummary {
+  number: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+}
+
+export interface JobSummary {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+  steps: StepSummary[];
+}
+
+export interface RunSummary {
+  id: number;
+  runNumber: number;
+  /** queued, in_progress, completed, waiting, ... */
+  status: string;
+  /** success, failure, cancelled, skipped, ... or null while running. */
+  conclusion: string | null;
+  title: string;
+  event: string;
+  sha: string;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Present only for runs that are still active. */
+  jobs?: JobSummary[];
+}
+
+export interface PinState {
+  pin: Pin;
+  runs: RunSummary[];
+  error?: string;
+}
+
+export interface Workflow {
+  id: number;
+  name: string;
+  path: string;
+  state: string;
+}
+
+/** User settings, stored as JSON in the config folder. */
+export interface Config {
+  /** Folders whose direct children are scanned for git repos. */
+  roots: string[];
+  /** Individually added repo paths. */
+  repos: string[];
+  /** "owner/name" repos tracked without a local clone. */
+  remoteOnly: string[];
+  /** Hidden repos, by slug or (for local-only repos) by path. */
+  hidden: string[];
+  pins: Pin[];
+  /** App opened by "open in editor". */
+  editor: EditorId;
+  /** App opened by "open in terminal". */
+  terminal: TerminalId;
+}
+
+/** One changed path in a worktree, as listed in the commit dialog. */
+export interface FileChange {
+  path: string;
+  /** Previous path of a rename or copy. */
+  from?: string;
+  kind: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
+  /** At least part of the change is already in the index. */
+  staged: boolean;
+}
+
+/** Outcome of one repo or worktree in a "fetch all" or "pull all". */
+export interface BulkResult {
+  path: string;
+  name: string;
+  ok: boolean;
+  message: string;
+}
+
+export type RunAction = "rerun" | "rerun-failed" | "cancel";
+
+/** Labels and people that can be put on a new issue. */
+export interface IssueOptions {
+  labels: { name: string; color: string }[];
+  assignees: string[];
+}
+
+export interface NewIssue {
+  slug: string;
+  title: string;
+  body: string;
+  labels: string[];
+  assignees: string[];
+}
+
+export interface PullComment {
+  author: string | null;
+  body: string;
+  createdAt: string;
+  url: string;
+}
+
+export interface PullReview extends PullComment {
+  state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
+}
+
+/** A review conversation attached to a line of a file. */
+export interface PullThread {
+  path: string;
+  /** Line in the current diff, or null when the code it was written on has changed since. */
+  line: number | null;
+  /** LEFT is the old version of the file, RIGHT the new one. */
+  side: "LEFT" | "RIGHT";
+  isResolved: boolean;
+  comments: PullComment[];
+}
+
+export interface PullFile {
+  path: string;
+  from?: string;
+  /** added, removed, modified, renamed, ... */
+  status: string;
+  additions: number;
+  deletions: number;
+  /** Unified diff hunks; null for binary files and diffs too large for GitHub to return. */
+  patch: string | null;
+  /** Link to this file in the pull request on GitHub, where line comments are written. */
+  url: string;
+}
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+/** One check on a pull request, in the same vocabulary as a workflow run. */
+export interface PullCheck {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string | null;
+}
+
+/** Everything the pull request page shows. */
+export interface PullDetail {
+  slug: string;
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  author: string | null;
+  viewerIsAuthor: boolean;
+  headRef: string;
+  baseRef: string;
+  /** Full commit id of the head; merging is refused if it has moved since the page loaded. */
+  headSha: string;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  reviewDecision: ReviewDecision;
+  checks: CheckState;
+  checkRuns: PullCheck[];
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  createdAt: string;
+  updatedAt: string;
+  comments: PullComment[];
+  reviews: PullReview[];
+  threads: PullThread[];
+  /** Capped; changedFiles is the true total. */
+  files: PullFile[];
+  /** Merge methods the repo allows, the default one first. */
+  mergeMethods: MergeMethod[];
+}
+
+/** Everything the board shows, pushed to the browser whenever a part changes. */
+export interface Snapshot {
+  /** Login of the authenticated GitHub user, or null before the first fetch. */
+  viewer: string | null;
+  local: LocalRepo[];
+  /** Keyed by lower-cased slug. */
+  remote: Record<string, RemoteRepo>;
+  pins: PinState[];
+  /** Set when GitHub cannot be reached at all (for example gh is not logged in). */
+  githubError: string | null;
+  localAt: string | null;
+  remoteAt: string | null;
+  pinsAt: string | null;
+}
