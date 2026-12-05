@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAttention, buildRows, localTotals } from "../src/shared/board.ts";
+import { buildAttention, buildRows, localTotals, slugFromInput } from "../src/shared/board.ts";
 import type { LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
 
 const worktree = (over: Partial<WorktreeState> = {}): WorktreeState => ({
@@ -35,6 +35,46 @@ describe("buildRows", () => {
       ["Org", "App", true, true],
       ["Zed", "remote-only", false, true],
     ]);
+  });
+
+  it("shows the worktrees of a second clone of the same repo in its row, marked as another clone", () => {
+    const second = local({
+      path: "/elsewhere/app",
+      slug: "org/app",
+      worktrees: [worktree({ path: "/elsewhere/app", ahead: 2 })],
+    });
+    const rows = buildRows(snapshot({ local: [local(), second], remote: { "org/app": remote() } }));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.local?.path).toBe("/r/app");
+    expect(rows[0]?.local?.worktrees.map((w) => [w.path, w.clone])).toEqual([
+      ["/r/app", undefined],
+      ["/elsewhere/app", "/elsewhere/app"],
+    ]);
+    expect(buildAttention(rows, null).localWork).toHaveLength(1); // its unpushed commits count
+    expect(second.worktrees[0]?.clone).toBeUndefined(); // the snapshot is left as it was
+  });
+});
+
+describe("slugFromInput", () => {
+  it("accepts owner/name and GitHub addresses of a repo", () => {
+    for (const input of [
+      "Org/App",
+      "  Org/App ",
+      "https://github.com/Org/App",
+      "https://github.com/Org/App/",
+      "github.com/Org/App/pull/3",
+      "https://www.github.com/Org/App?tab=readme",
+      "https://github.com/Org/App.git",
+      "git@github.com:Org/App.git",
+    ]) {
+      expect([input, slugFromInput(input)]).toEqual([input, "Org/App"]);
+    }
+  });
+
+  it("refuses anything else", () => {
+    for (const input of ["", "App", "a/b/c", "https://gitlab.com/Org/App", "https://github.com/Org", "owner name/x"]) {
+      expect([input, slugFromInput(input)]).toEqual([input, null]);
+    }
   });
 });
 

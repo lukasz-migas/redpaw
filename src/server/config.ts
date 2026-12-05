@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pinId } from "../shared/board.ts";
 import { AI_PROVIDERS, APP_NAME, type Config, EDITORS, TERMINALS } from "../shared/types.ts";
 
 const SLUG_PATTERN = /^[\w.-]+\/[\w.-]+$/;
@@ -15,6 +16,11 @@ export function homeDir(): string {
   const dir = process.env.REDPAW_HOME ?? path.join(os.homedir(), ".config", APP_NAME);
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/** True for a plain JSON object, the only shape a config can have. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function isSlug(value: unknown): value is string {
@@ -29,6 +35,7 @@ function strings(value: unknown): string[] {
 export function normaliseConfig(input: unknown): Config {
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const pins = Array.isArray(raw.pins) ? raw.pins : [];
+  const pinIds = new Set<string>();
   return {
     roots: [...new Set(strings(raw.roots).map((dir) => path.resolve(expandHome(dir))))],
     repos: [...new Set(strings(raw.repos).map((dir) => path.resolve(expandHome(dir))))],
@@ -39,9 +46,13 @@ export function normaliseConfig(input: unknown): Config {
       if (!isSlug(p.slug) || typeof p.workflowId !== "number" || typeof p.branch !== "string") {
         return [];
       }
+      // the same workflow and branch pinned twice would share an id, so unpinning one removed both
+      const id = pinId(p.slug, p.workflowId, p.branch);
+      if (pinIds.has(id)) return [];
+      pinIds.add(id);
       return [
         {
-          id: `${p.slug.toLowerCase()}#${p.workflowId}#${p.branch}`,
+          id,
           slug: p.slug,
           workflowId: p.workflowId,
           workflowName: typeof p.workflowName === "string" ? p.workflowName : String(p.workflowId),
@@ -64,12 +75,27 @@ function expandHome(dir: string): string {
   return dir === "~" || dir.startsWith("~/") ? path.join(os.homedir(), dir.slice(1)) : dir;
 }
 
+/**
+ * Read config.json. Only a missing file means defaults: a file that cannot be read or parsed
+ * throws, naming the file, because the next change in the UI would overwrite it.
+ */
 export function loadConfig(): Config {
+  const file = path.join(homeDir(), "config.json");
+  let text: string;
   try {
-    return normaliseConfig(JSON.parse(readFileSync(path.join(homeDir(), "config.json"), "utf8")));
-  } catch {
-    return normaliseConfig({});
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return normaliseConfig({});
+    throw new Error(`Could not read ${file}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isRecord(parsed)) throw new Error(`${file} does not hold a JSON object`);
+  return normaliseConfig(parsed);
 }
 
 export function saveConfig(config: Config): void {

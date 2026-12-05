@@ -23,7 +23,7 @@ import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
-import { isSlug, normaliseConfig } from "./config.ts";
+import { isRecord, isSlug, normaliseConfig } from "./config.ts";
 import { bulk, checkoutPull, commit, fetchRepo, listChanges, openIn, pull, push } from "./gitActions.ts";
 import { attachmentLocation, createIssue, issueOptions, listBranches } from "./github.ts";
 import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
@@ -220,25 +220,34 @@ export function createApp(
   app.get("/api/events", (c) =>
     streamSSE(c, async (stream) => {
       const device = c.get("device");
-      await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
-      const unsubscribe = board.subscribe((patch) => {
-        void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
-      });
       let unwatch: (() => void) | undefined;
-      await new Promise<void>((resolve) => {
+      // watched before the first write: a browser that leaves during it would otherwise never be noticed
+      const closed = new Promise<void>((resolve) => {
         stream.onAbort(resolve);
         // a revoked device stops getting updates at once, not when it next reconnects
         if (device) unwatch = remote.onChange(() => !remote.has(device.id) && resolve());
       });
-      unwatch?.();
-      unsubscribe();
+      // subscribed before the snapshot is sent, so no update falls between the two
+      const unsubscribe = board.subscribe((patch) => {
+        void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
+      });
+      try {
+        await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
+        await closed;
+      } finally {
+        unwatch?.();
+        unsubscribe();
+      }
     }),
   );
 
   app.get("/api/config", (c) => c.json(board.config));
 
   app.put("/api/config", async (c) => {
-    const config = normaliseConfig(await c.req.json().catch(() => null));
+    const body: unknown = await c.req.json().catch(() => null);
+    // an empty or broken body would otherwise be saved as an empty config, wiping the settings
+    if (!isRecord(body)) return c.json({ error: "The body must be a JSON object" }, 400);
+    const config = normaliseConfig(body);
     board.setConfig(config);
     return c.json(config);
   });

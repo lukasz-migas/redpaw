@@ -17,4 +17,5 @@ when any one of them has uncommitted or unpushed work.
 - A worktree with no upstream branch still reports unpushed work: the count is the commits on HEAD
   that are on no remote at all. A plain ahead/behind comparison would report zero there.
 - A repo with no remote has nowhere to push, so nothing in it counts as unpushed.
-- Two separate clones of the same GitHub repo show as one row; the first clone found wins.
+- Two separate clones of the same GitHub repo show as one row. The worktrees of the second clone
+  are listed under it as well, marked as another clone, so their work is not hidden.

@@ -18,13 +18,39 @@ export function localKey(local: LocalRepo): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 
-/** Join local clones and GitHub repos into rows, sorted by owner then name. */
+/** Id of a pinned workflow: one workflow on one branch of one repo, whatever the slug's case. */
+export function pinId(slug: string, workflowId: number, branch: string): string {
+  return `${slug.toLowerCase()}#${workflowId}#${branch}`;
+}
+
+const GITHUB_ADDRESS =
+  /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/i;
+
+/**
+ * The "owner/name" a user typed or pasted: the slug itself, or any github.com address of the repo
+ * (web page, clone URL, SSH remote). Null for anything else.
+ */
+export function slugFromInput(value: string): string | null {
+  const text = value.trim();
+  if (/^[\w.-]+\/[\w.-]+$/.test(text)) return text;
+  const match = GITHUB_ADDRESS.exec(text);
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
+/**
+ * Join local clones and GitHub repos into rows, sorted by owner then name. A second clone of the
+ * same GitHub repo joins the row of the first, its worktrees marked with the clone they belong to.
+ */
 export function buildRows(snapshot: Snapshot): RepoRow[] {
   const rows = new Map<string, RepoRow>();
   for (const local of snapshot.local) {
     const key = localKey(local);
     const existing = rows.get(key);
-    if (existing) continue; // a second clone of the same repo; the first one wins
+    if (existing?.local) {
+      const others = local.worktrees.map((worktree) => ({ ...worktree, clone: local.path }));
+      existing.local = { ...existing.local, worktrees: [...existing.local.worktrees, ...others] };
+      continue;
+    }
     rows.set(key, {
       key,
       name: local.slug?.split("/")[1] ?? local.name,

@@ -14,8 +14,9 @@ import {
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
+import { slugFromInput } from "../../shared/board.ts";
 import { useAiStatus } from "../api.ts";
-import { Field, SELECT } from "./form.tsx";
+import { ErrorText, Field, SELECT } from "./form.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "hidden";
 
@@ -24,6 +25,8 @@ function EditableList({
   help,
   placeholder,
   items,
+  parse,
+  invalid,
   onAdd,
   onRemove,
 }: {
@@ -31,15 +34,25 @@ function EditableList({
   help: string;
   placeholder?: string;
   items: string[];
+  /** Turn what was typed into the value to add, or null when it is not valid. */
+  parse?: (value: string) => string | null;
+  /** Shown when `parse` refuses the input. */
+  invalid?: string;
   onAdd?: (value: string) => void;
   onRemove: (value: string) => void;
 }) {
   const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const value = draft.trim();
     if (!value) return;
-    onAdd?.(value);
+    const parsed = parse ? parse(value) : value;
+    if (parsed === null) {
+      setError(invalid ?? "This value is not valid");
+      return;
+    }
+    onAdd?.(parsed);
     setDraft("");
   };
   return (
@@ -64,7 +77,11 @@ function EditableList({
         <form onSubmit={submit} className="flex gap-2">
           <Input
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setError(null);
+            }}
+            aria-invalid={error !== null}
             placeholder={placeholder}
             aria-label={title}
             className="font-mono text-xs"
@@ -77,6 +94,7 @@ function EditableList({
           </Button>
         </form>
       )}
+      <ErrorText error={error} />
     </section>
   );
 }
@@ -189,9 +207,11 @@ export function SettingsDialog({
           />
           <EditableList
             title="GitHub only"
-            help="Repositories to track without a local clone, as owner/name."
+            help="Repositories to track without a local clone, as owner/name or a GitHub address."
             placeholder="owner/name"
             items={config.remoteOnly}
+            parse={slugFromInput}
+            invalid="Enter owner/name, or paste the repository's GitHub address."
             onAdd={add("remoteOnly")}
             onRemove={remove("remoteOnly")}
           />

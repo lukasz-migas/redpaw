@@ -31,7 +31,13 @@ export function WorktreeRow({
     <li className="space-y-1.5 px-3 py-2">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-sm">{worktree.branch ?? `detached ${worktree.head ?? ""}`}</span>
-        {worktree.isMain && <Badge variant="outline">main clone</Badge>}
+        {worktree.clone ? (
+          <Badge variant="outline" title={`Part of the clone in ${worktree.clone}`}>
+            other clone
+          </Badge>
+        ) : (
+          worktree.isMain && <Badge variant="outline">main clone</Badge>
+        )}
         <span className="ml-auto flex items-center gap-1">
           <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
           {!hasLocalWork(worktree) && worktree.behind === 0 && (

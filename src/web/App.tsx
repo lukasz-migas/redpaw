@@ -14,7 +14,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, localKey } from "../shared/board.ts";
+import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
 import { APP_NAME } from "../shared/types.ts";
 import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
@@ -301,7 +301,12 @@ function Board({
         rows={onGitHub}
         initialKey={pinDialog.key}
         onClose={() => setPinDialog((state) => ({ ...state, open: false }))}
-        onPin={(pin) => saveConfig({ ...config, pins: [...config.pins, { ...pin, id: "" }] })}
+        onPin={(pin) => {
+          const id = pinId(pin.slug, pin.workflowId, pin.branch);
+          if (!config.pins.some((existing) => existing.id === id)) {
+            saveConfig({ ...config, pins: [...config.pins, { ...pin, id }] });
+          }
+        }}
       />
       <IssueDialog
         open={issueDialog.open}

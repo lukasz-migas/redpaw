@@ -33,6 +33,11 @@ export interface WorktreeState {
   untracked: number;
   conflicted: number;
   isMain: boolean;
+  /**
+   * Main path of the separate clone this worktree belongs to, when the board shows it under the
+   * row of another clone of the same repo. Set by `buildRows` only.
+   */
+  clone?: string;
   error?: string;
 }
 

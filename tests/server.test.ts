@@ -1,14 +1,15 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
-import { Cache, normaliseConfig } from "../src/server/config.ts";
+import { Cache, loadConfig, normaliseConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
 import { Remote } from "../src/server/remote.ts";
-import type { JobSummary, RunDetail, Summary } from "../src/shared/types.ts";
+import type { Config, JobSummary, RunDetail, Snapshot, Summary } from "../src/shared/types.ts";
 
 describe("normaliseConfig", () => {
   it("fills defaults for junk input", () => {
@@ -37,6 +38,45 @@ describe("normaliseConfig", () => {
     expect(config.pins).toEqual([
       { id: "owner/repo#7#main", slug: "Owner/Repo", workflowId: 7, workflowName: "CI", branch: "main" },
     ]);
+  });
+
+  it("keeps one pin per workflow and branch", () => {
+    const pin = { slug: "Owner/Repo", workflowId: 7, workflowName: "CI", branch: "main" };
+    const config = normaliseConfig({ pins: [pin, { ...pin, slug: "owner/repo" }, { ...pin, branch: "dev" }] });
+    expect(config.pins.map((p) => p.id)).toEqual(["owner/repo#7#main", "owner/repo#7#dev"]);
+  });
+});
+
+describe("loadConfig", () => {
+  const previous = process.env.REDPAW_HOME;
+  let home = "";
+  const useHome = (contents?: string) => {
+    home = mkdtempSync(path.join(os.tmpdir(), "redpaw-config-"));
+    process.env.REDPAW_HOME = home;
+    if (contents !== undefined) writeFileSync(path.join(home, "config.json"), contents);
+  };
+  afterEach(() => {
+    if (previous === undefined) delete process.env.REDPAW_HOME;
+    else process.env.REDPAW_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("uses defaults only when there is no file", () => {
+    useHome();
+    expect(loadConfig()).toEqual(normaliseConfig({}));
+  });
+
+  it("reads a valid file", () => {
+    useHome(JSON.stringify({ remoteOnly: ["o/r"], editor: "zed" }));
+    expect(loadConfig()).toMatchObject({ remoteOnly: ["o/r"], editor: "zed" });
+  });
+
+  it("refuses a file that is not a JSON object, naming the file", () => {
+    for (const contents of ['{"roots": ["~/code"],}', "", "[]"]) {
+      useHome(contents);
+      expect(() => loadConfig()).toThrow(path.join(home, "config.json"));
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 
@@ -277,5 +317,81 @@ describe("request guard", () => {
     expect((await get({ host: "evil.example:4317" })).status).toBe(403);
     expect((await get({ host: "127.0.0.1:4317", origin: "https://evil.example" })).status).toBe(403);
     expect((await get({})).status).toBe(403);
+  });
+});
+
+describe("PUT /api/config", () => {
+  const saved: Config[] = [];
+  const board = { snapshot: {}, config: {}, setConfig: (config: Config) => void saved.push(config) } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const put = (body: string) =>
+    app.request("/api/config", {
+      method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json" },
+      body,
+    }, LOCAL);
+
+  it("refuses a body that is not a JSON object, so the settings are never wiped", async () => {
+    for (const body of ["", "not json", "null", "[]", '"x"']) {
+      expect([body, (await put(body)).status]).toEqual([body, 400]);
+    }
+    expect(saved).toEqual([]);
+  });
+
+  it("saves the normalised config", async () => {
+    const response = await put(JSON.stringify({ remoteOnly: ["o/r"] }));
+    expect(response.status).toBe(200);
+    expect(saved).toEqual([normaliseConfig({ remoteOnly: ["o/r"] })]);
+  });
+});
+
+describe("GET /api/events", () => {
+  const listeners = new Set<(patch: Partial<Snapshot>) => void>();
+  const board = {
+    snapshot: { viewer: "old" },
+    config: {},
+    subscribe: (listener: (patch: Partial<Snapshot>) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const open = () => app.request("/api/events", { headers: { host: "localhost" } }, LOCAL);
+
+  /** Read the stream until `until` shows up or nothing more arrives for a while. */
+  async function read(response: Response, until: string): Promise<string> {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes(until)) {
+      const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 200));
+      const chunk = await Promise.race([reader.read(), timeout]);
+      if (!chunk || chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    await reader.cancel();
+    return text;
+  }
+
+  afterEach(() => {
+    board.snapshot = { viewer: "old" } as Snapshot;
+  });
+
+  it("stops listening when the browser leaves before reading the snapshot", async () => {
+    const response = await open();
+    await response.body!.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(listeners.size).toBe(0);
+  });
+
+  it("sends an update that lands before the snapshot has been read", async () => {
+    const response = await open();
+    board.snapshot = { viewer: "new" } as Snapshot;
+    for (const listener of listeners) listener({ viewer: "new" });
+    const text = await read(response, "event: patch");
+    expect(text).toContain('event: snapshot\ndata: {"viewer":"old"}');
+    expect(text).toContain('event: patch\ndata: {"viewer":"new"}');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(listeners.size).toBe(0);
   });
 });

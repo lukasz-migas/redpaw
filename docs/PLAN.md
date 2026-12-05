@@ -121,6 +121,59 @@ Open items from step 4:
 - [ ] Look at the remote access dialog, the pairing screen and the alerts in a browser
 - [ ] Browser notifications on phones need a service worker; today a phone only gets the count
 
+## Review findings (2026-12-05)
+
+From a code review that read only the step 1 code. All ten were checked against the current code
+and still applied. Worst first. All ten fixed on 2026-12-05, each with a test that fails on the old
+code; the refusal to start on a broken `config.json` was also tried for real.
+
+Settings lost or server down:
+
+- [x] `src/server/app.ts`, `PUT /api/config`: a body that is empty or not JSON is saved as an empty
+      config and wipes the settings. Answer 400 unless the body is a JSON object. With a test.
+- [x] `src/server/config.ts`, `loadConfig`: a `config.json` with a syntax error counts as empty, and
+      the next change in the UI overwrites it. Refuse to start, naming the file and the error; only
+      a missing file means defaults. With a test.
+- [x] `src/server/board.ts`, `tick` and `setConfig`: a refresh that throws (for example a locked
+      `cache.db`) is an unhandled rejection and exits the server. Catch and log, and let the remote
+      run that follows a local scan still happen. With a test.
+
+Stale or missing live data:
+
+- [x] `src/server/board.ts`, `tick`: while a local scan is still running, the remote fetch starts
+      with an empty or old repo list and then runs a second time. Treat remote as not due while
+      local is busy or a chained remote run is waiting. With a test.
+- [x] `src/server/app.ts`, `GET /api/events`: a browser that disconnects during the first write
+      leaves a listener behind, so the board keeps polling with no page open. Register the abort
+      handler before the first await. With a test.
+- [x] `src/server/app.ts`, `GET /api/events`: an update that lands between sending the snapshot
+      and subscribing is lost, and the page stays stale. Subscribe first, then send the snapshot.
+      With a test.
+
+Board behaviour:
+
+- [x] `src/server/config.ts`, `normaliseConfig`, and `onPin` in `src/web/App.tsx`: the same
+      workflow and branch can be pinned twice, and unpinning one removes both. Drop duplicate pins
+      by id, and do not add a pin that is already there. With a test.
+- [x] `src/shared/board.ts`, `buildRows`: a second clone of the same GitHub repo is left off the
+      board, so its uncommitted or unpushed work is never shown. Merge its worktrees into the
+      existing row, marked as another clone (ADR 0008). With a test.
+
+Nits:
+
+- [x] `src/web/api.ts`, `useSnapshot`: after an error response the event stream is closed for good
+      and the page says "reconnecting" forever. When the stream is closed, open a new one after a
+      delay.
+- [x] `src/web/components/SettingsDialog.tsx`, "GitHub only": an entry that is not `owner/name`
+      appears and then vanishes without a word. Accept a pasted GitHub address as well, and show an
+      error for anything else. With a test for the parsing.
+
+Still to review:
+
+- [ ] Run `/code-review` in the redpaw folder. The review above ran in a stale copy that held only
+      step 1, so git writes, pull request actions, the test view, AI summaries and remote access
+      have not been reviewed.
+
 ## Later
 
 - [ ] Publish as one npm package with a single command (needs a server compile step, ADR 0003)

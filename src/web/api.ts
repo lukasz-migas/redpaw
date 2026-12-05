@@ -134,6 +134,9 @@ export function useRemote(enabled: boolean) {
   });
 }
 
+/** Wait before opening a new event stream after the server answered with an error. */
+const RECONNECT_MS = 5_000;
+
 /** The board snapshot, kept current by the server pushing patches. */
 export function useSnapshot(): { snapshot: Snapshot | undefined; connected: boolean } {
   const client = useQueryClient();
@@ -145,20 +148,30 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
   });
 
   useEffect(() => {
-    const events = new EventSource("/api/events");
-    events.onopen = () => setConnected(true);
-    events.onerror = () => {
-      setConnected(false); // the browser reconnects on its own
-      void client.invalidateQueries({ queryKey: ["session"] }); // unless this device was revoked
+    let events: EventSource;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      events = new EventSource("/api/events");
+      events.onopen = () => setConnected(true);
+      events.onerror = () => {
+        setConnected(false);
+        void client.invalidateQueries({ queryKey: ["session"] }); // in case this device was revoked
+        // the browser retries a dropped connection itself, but gives up for good after an error response
+        if (events.readyState === EventSource.CLOSED) retry = setTimeout(connect, RECONNECT_MS);
+      };
+      events.addEventListener("snapshot", (event) => {
+        client.setQueryData(["snapshot"], JSON.parse(event.data));
+      });
+      events.addEventListener("patch", (event) => {
+        const patch = JSON.parse(event.data) as Partial<Snapshot>;
+        client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, ...patch } : old));
+      });
     };
-    events.addEventListener("snapshot", (event) => {
-      client.setQueryData(["snapshot"], JSON.parse(event.data));
-    });
-    events.addEventListener("patch", (event) => {
-      const patch = JSON.parse(event.data) as Partial<Snapshot>;
-      client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, ...patch } : old));
-    });
-    return () => events.close();
+    connect();
+    return () => {
+      clearTimeout(retry);
+      events.close();
+    };
   }, [client]);
 
   return { snapshot: data, connected };
