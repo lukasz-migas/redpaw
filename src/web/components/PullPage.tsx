@@ -8,17 +8,24 @@ import { ArrowLeft, ExternalLink, GitMerge, MessageSquarePlus } from "lucide-rea
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, usePull } from "../api.ts";
-import { runHref, runIdOf } from "../route.ts";
+import { boardHref, runHref, runIdOf } from "../route.ts";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { Section } from "./Section.tsx";
-import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 import { SummaryPanel } from "./Summary.tsx";
+import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 
 type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
 
@@ -284,8 +291,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
           <DialogHeader>
             <DialogTitle>Merge pull request #{pull.number}?</DialogTitle>
             <DialogDescription>
-              {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be
-              undone from here.
+              {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be undone
+              from here.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -319,7 +326,10 @@ export function PullPage({
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
   const back = (
-    <a href="#/" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+    <a
+      href={boardHref()}
+      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+    >
       <ArrowLeft className="size-3.5" /> Board
     </a>
   );
@@ -351,7 +361,12 @@ export function PullPage({
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
             {pull.mergeable === "CONFLICTING" && <Badge variant="destructive">conflicts</Badge>}
-            <a href={pull.url} target="_blank" rel="noreferrer" className="ml-auto flex items-center gap-1 hover:text-foreground">
+            <a
+              href={pull.url}
+              target="_blank"
+              rel="noreferrer"
+              className="ml-auto flex items-center gap-1 hover:text-foreground"
+            >
               <ExternalLink className="size-3.5" /> GitHub
             </a>
           </div>

@@ -77,7 +77,11 @@ describe("parseWorktreeList", () => {
 describe("readLocalRepos", () => {
   let root: string;
   const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe" });
+    execFileSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+      { cwd, stdio: "pipe" },
+    );
 
   beforeAll(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-")));
@@ -119,7 +123,14 @@ describe("readLocalRepos", () => {
     expect(app.lastCommit?.subject).toBe("second");
     expect(app.worktrees).toHaveLength(2);
     const main = app.worktrees.find((worktree) => worktree.isMain)!;
-    expect(main).toMatchObject({ branch: "main", upstream: "origin/main", ahead: 1, behind: 0, changed: 1, untracked: 1 });
+    expect(main).toMatchObject({
+      branch: "main",
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 0,
+      changed: 1,
+      untracked: 1,
+    });
     const agent = app.worktrees.find((worktree) => !worktree.isMain)!;
     // no upstream: unpushed work is still counted against the remotes
     expect(agent).toMatchObject({ branch: "agent", upstream: null, ahead: 1, changed: 0, untracked: 0 });

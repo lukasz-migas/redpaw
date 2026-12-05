@@ -64,16 +64,12 @@ export function buildRows(snapshot: Snapshot): RepoRow[] {
     const [owner = "", name = ""] = remote.slug.split("/");
     rows.set(key, { key, name, owner, local: null, remote });
   }
-  return [...rows.values()].sort(
-    (a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name),
-  );
+  return [...rows.values()].sort((a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name));
 }
 
 /** True when a worktree holds work that exists nowhere else. */
 export function hasLocalWork(worktree: WorktreeState): boolean {
-  return (
-    worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0
-  );
+  return worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0;
 }
 
 /** Totals across every worktree of a repo. */
@@ -134,8 +130,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
         if (isFailing(pull.checks)) attention.myPulls.push({ row, pull, reason: "failing" });
         else if (pull.reviewDecision === "CHANGES_REQUESTED")
           attention.myPulls.push({ row, pull, reason: "changes requested" });
-        else if (pull.reviewDecision === "APPROVED")
-          attention.myPulls.push({ row, pull, reason: "approved" });
+        else if (pull.reviewDecision === "APPROVED") attention.myPulls.push({ row, pull, reason: "approved" });
       } else if (pull.reviewRequested.some((login) => login.toLowerCase() === me)) {
         attention.reviewRequested.push({ row, pull });
       }

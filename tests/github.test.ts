@@ -61,7 +61,13 @@ describe("GitHub writes", () => {
 
   it("creates an issue", async () => {
     answer = { status: 201, body: { number: 7, html_url: "https://github.com/o/r/issues/7" } };
-    const created = await createIssue({ slug: "o/r", title: "Bug", body: "It broke", labels: ["bug"], assignees: ["me"] });
+    const created = await createIssue({
+      slug: "o/r",
+      title: "Bug",
+      body: "It broke",
+      labels: ["bug"],
+      assignees: ["me"],
+    });
     expect(created).toEqual({ number: 7, url: "https://github.com/o/r/issues/7" });
     expect(calls[0]).toMatchObject({
       method: "POST",
@@ -75,7 +81,9 @@ describe("GitHub writes", () => {
     await reviewPull("o/r", 5, "APPROVE", "");
     await reviewPull("o/r", 5, "REQUEST_CHANGES", "Please rename");
     await mergePull("o/r", 5, "squash", "abc123");
-    expect(calls.map(({ method, url, body }) => ({ method, url: url.replace("https://api.github.com", ""), body }))).toEqual([
+    expect(
+      calls.map(({ method, url, body }) => ({ method, url: url.replace("https://api.github.com", ""), body })),
+    ).toEqual([
       { method: "POST", url: "/repos/o/r/issues/5/comments", body: { body: "Looks good" } },
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "APPROVE", body: "" } },
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "REQUEST_CHANGES", body: "Please rename" } },
@@ -125,39 +133,91 @@ describe("attachmentLocation", () => {
 
 describe("mapPull", () => {
   const comment = (login: string | null, body: string) => ({
-    author: login ? { login } : null, body, createdAt: "2026-01-02T00:00:00Z", url: "c",
+    author: login ? { login } : null,
+    body,
+    createdAt: "2026-01-02T00:00:00Z",
+    url: "c",
   });
   const repository = {
-    mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false, viewerDefaultMergeMethod: "SQUASH",
+    mergeCommitAllowed: true,
+    squashMergeAllowed: true,
+    rebaseMergeAllowed: false,
+    viewerDefaultMergeMethod: "SQUASH",
     pullRequest: {
-      number: 5, title: "Add thing", url: "https://github.com/o/r/pull/5", body: "Why", state: "OPEN", isDraft: false,
-      mergeable: "MERGEABLE", reviewDecision: "REVIEW_REQUIRED", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-03T00:00:00Z",
-      additions: 3, deletions: 1, changedFiles: 2, headRefName: "thing", baseRefName: "main", headRefOid: "f00", viewerDidAuthor: false,
+      number: 5,
+      title: "Add thing",
+      url: "https://github.com/o/r/pull/5",
+      body: "Why",
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      reviewDecision: "REVIEW_REQUIRED",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-03T00:00:00Z",
+      additions: 3,
+      deletions: 1,
+      changedFiles: 2,
+      headRefName: "thing",
+      baseRefName: "main",
+      headRefOid: "f00",
+      viewerDidAuthor: false,
       author: { login: "ann" },
       comments: { nodes: [comment("bob", "Nice")] },
-      reviews: { nodes: [{ author: { login: "bob" }, state: "CHANGES_REQUESTED", body: "Hmm", submittedAt: "2026-01-02T12:00:00Z", url: "r" }] },
+      reviews: {
+        nodes: [
+          {
+            author: { login: "bob" },
+            state: "CHANGES_REQUESTED",
+            body: "Hmm",
+            submittedAt: "2026-01-02T12:00:00Z",
+            url: "r",
+          },
+        ],
+      },
       reviewThreads: {
         nodes: [
-          { isResolved: false, isOutdated: false, path: "src/a.ts", line: 12, diffSide: "RIGHT", comments: { nodes: [comment("bob", "Typo")] } },
-          { isResolved: true, isOutdated: true, path: "src/a.ts", line: 3, diffSide: "LEFT", comments: { nodes: [comment(null, "Old")] } },
+          {
+            isResolved: false,
+            isOutdated: false,
+            path: "src/a.ts",
+            line: 12,
+            diffSide: "RIGHT",
+            comments: { nodes: [comment("bob", "Typo")] },
+          },
+          {
+            isResolved: true,
+            isOutdated: true,
+            path: "src/a.ts",
+            line: 3,
+            diffSide: "LEFT",
+            comments: { nodes: [comment(null, "Old")] },
+          },
         ],
       },
       commits: {
-        nodes: [{
-          commit: {
-            statusCheckRollup: {
-              state: "FAILURE",
-              contexts: {
-                nodes: [
-                  { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: "d1" },
-                  { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null, detailsUrl: "d2" },
-                  { __typename: "StatusContext", context: "deploy/preview", state: "SUCCESS", targetUrl: "d3" },
-                  { __typename: "StatusContext", context: "license", state: "PENDING", targetUrl: null },
-                ],
+        nodes: [
+          {
+            commit: {
+              statusCheckRollup: {
+                state: "FAILURE",
+                contexts: {
+                  nodes: [
+                    {
+                      __typename: "CheckRun",
+                      name: "test",
+                      status: "COMPLETED",
+                      conclusion: "FAILURE",
+                      detailsUrl: "d1",
+                    },
+                    { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null, detailsUrl: "d2" },
+                    { __typename: "StatusContext", context: "deploy/preview", state: "SUCCESS", targetUrl: "d3" },
+                    { __typename: "StatusContext", context: "license", state: "PENDING", targetUrl: null },
+                  ],
+                },
               },
             },
           },
-        }],
+        ],
       },
     },
   };
@@ -169,8 +229,16 @@ describe("mapPull", () => {
   it("maps a pull request with its checks, conversation and files", () => {
     const pull = mapPull("o/r", repository, files);
     expect(pull).toMatchObject({
-      slug: "o/r", number: 5, author: "ann", viewerIsAuthor: false, headRef: "thing", baseRef: "main", headSha: "f00",
-      mergeable: "MERGEABLE", checks: "FAILURE", mergeMethods: ["squash", "merge"],
+      slug: "o/r",
+      number: 5,
+      author: "ann",
+      viewerIsAuthor: false,
+      headRef: "thing",
+      baseRef: "main",
+      headSha: "f00",
+      mergeable: "MERGEABLE",
+      checks: "FAILURE",
+      mergeMethods: ["squash", "merge"],
     });
     expect(pull.checkRuns).toEqual([
       { name: "test", status: "completed", conclusion: "failure", url: "d1" },
@@ -178,7 +246,11 @@ describe("mapPull", () => {
       { name: "deploy/preview", status: "completed", conclusion: "success", url: "d3" },
       { name: "license", status: "in_progress", conclusion: null, url: null },
     ]);
-    expect(pull.reviews[0]).toMatchObject({ author: "bob", state: "CHANGES_REQUESTED", createdAt: "2026-01-02T12:00:00Z" });
+    expect(pull.reviews[0]).toMatchObject({
+      author: "bob",
+      state: "CHANGES_REQUESTED",
+      createdAt: "2026-01-02T12:00:00Z",
+    });
     // an outdated thread no longer has a line in the current diff
     expect(pull.threads.map((thread) => [thread.line, thread.side, thread.isResolved])).toEqual([
       [12, "RIGHT", false],
@@ -191,7 +263,10 @@ describe("mapPull", () => {
   });
 
   it("tolerates a pull request without checks", () => {
-    const bare = { ...repository, pullRequest: { ...repository.pullRequest, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } } };
+    const bare = {
+      ...repository,
+      pullRequest: { ...repository.pullRequest, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } },
+    };
     expect(mapPull("o/r", bare, [])).toMatchObject({ checks: null, checkRuns: [], files: [] });
   });
 });
@@ -218,9 +293,19 @@ describe("GitHub Actions reads", () => {
     const steps = [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }];
     serve({
       "/actions/runs/42": {
-        id: 42, run_number: 9, status: "completed", conclusion: "failure", display_title: "Fix parser", event: "push",
-        head_sha: "abcdef1234567890", html_url: "https://github.com/o/r/actions/runs/42", created_at: "c", updated_at: "u",
-        name: "CI", head_branch: "main", run_attempt: 2,
+        id: 42,
+        run_number: 9,
+        status: "completed",
+        conclusion: "failure",
+        display_title: "Fix parser",
+        event: "push",
+        head_sha: "abcdef1234567890",
+        html_url: "https://github.com/o/r/actions/runs/42",
+        created_at: "c",
+        updated_at: "u",
+        name: "CI",
+        head_branch: "main",
+        run_attempt: 2,
       },
       "/actions/runs/42/jobs?per_page=100": {
         jobs: [{ id: 7, name: "tests", status: "completed", conclusion: "failure", html_url: "j", steps }],
@@ -232,10 +317,27 @@ describe("GitHub Actions reads", () => {
       branch: "main",
       attempt: 2,
       run: {
-        id: 42, runNumber: 9, status: "completed", conclusion: "failure", title: "Fix parser", event: "push",
-        sha: "abcdef1", url: "https://github.com/o/r/actions/runs/42", createdAt: "c", updatedAt: "u",
+        id: 42,
+        runNumber: 9,
+        status: "completed",
+        conclusion: "failure",
+        title: "Fix parser",
+        event: "push",
+        sha: "abcdef1",
+        url: "https://github.com/o/r/actions/runs/42",
+        createdAt: "c",
+        updatedAt: "u",
       },
-      jobs: [{ id: 7, name: "tests", status: "completed", conclusion: "failure", url: "j", steps }],
+      jobs: [
+        {
+          id: 7,
+          name: "tests",
+          status: "completed",
+          conclusion: "failure",
+          url: "j",
+          steps: steps.map((step) => ({ ...step, startedAt: null, completedAt: null })),
+        },
+      ],
     });
   });
 

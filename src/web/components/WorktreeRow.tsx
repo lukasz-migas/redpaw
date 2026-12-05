@@ -1,7 +1,7 @@
-/** One worktree in the repo drill-down, with its local actions: commit, push, pull, open in. */
+/** One worktree on the repo page, with its local actions (push, pull, open in) and its uncommitted changes. */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Code, GitCommitHorizontal, Terminal } from "lucide-react";
+import { ArrowDown, ArrowUp, Code, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { hasLocalWork } from "../../shared/board.ts";
@@ -9,16 +9,9 @@ import type { LocalRepo, WorktreeState } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { ErrorText } from "./form.tsx";
 import { WorkChips } from "./status.tsx";
+import { WorktreeChanges } from "./WorktreeChanges.tsx";
 
-export function WorktreeRow({
-  repo,
-  worktree,
-  onCommit,
-}: {
-  repo: LocalRepo;
-  worktree: WorktreeState;
-  onCommit: () => void;
-}) {
+export function WorktreeRow({ repo, worktree }: { repo: LocalRepo; worktree: WorktreeState }) {
   // one action at a time per worktree; the board refreshes itself when the server is done
   const action = useMutation({
     mutationFn: ({ url, target }: { url: string; target?: "editor" | "terminal" }) =>
@@ -28,7 +21,7 @@ export function WorktreeRow({
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
 
   return (
-    <li className="space-y-1.5 px-3 py-2">
+    <li className="space-y-2 px-3 py-3">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-sm">{worktree.branch ?? `detached ${worktree.head ?? ""}`}</span>
         {worktree.clone ? (
@@ -55,11 +48,6 @@ export function WorktreeRow({
       </div>
       {!worktree.error && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {dirty && (
-            <Button variant="outline" size="xs" onClick={onCommit}>
-              <GitCommitHorizontal /> Commit
-            </Button>
-          )}
           {worktree.ahead > 0 && worktree.branch && repo.origin && (
             <Button
               variant="outline"
@@ -105,6 +93,7 @@ export function WorktreeRow({
         </div>
       )}
       <ErrorText error={action.error} />
+      {dirty && !worktree.error && <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} />}
     </li>
   );
 }

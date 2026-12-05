@@ -78,12 +78,7 @@ export function RunMark({ slug, run }: { slug: string; run: RunSummary }) {
     >
       <Icon
         aria-label={`Run ${run.runNumber} ${runLabel(run)}`}
-        className={cn(
-          "size-3.5",
-          TONE_CLASS[tone],
-          tone === "ok" && "fill-current",
-          tone === "busy" && "animate-spin",
-        )}
+        className={cn("size-3.5", TONE_CLASS[tone], tone === "ok" && "fill-current", tone === "busy" && "animate-spin")}
       />
     </a>
   );
@@ -152,9 +147,7 @@ export function LocalSummary({ local }: { local: LocalRepo }) {
     <span className="flex flex-wrap items-center gap-1">
       <WorkChips {...totals} />
       {extraWorktrees > 0 && (
-        <Chip
-          title={`${local.worktrees.length} worktrees, ${totals.busyWorktrees} with uncommitted or unpushed work`}
-        >
+        <Chip title={`${local.worktrees.length} worktrees, ${totals.busyWorktrees} with uncommitted or unpushed work`}>
           <GitBranch className="size-3" />
           {local.worktrees.length}
         </Chip>

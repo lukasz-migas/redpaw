@@ -5,11 +5,26 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pinId } from "../shared/board.ts";
-import { AI_PROVIDERS, APP_NAME, type Config, EDITORS, TERMINALS } from "../shared/types.ts";
+import {
+  AI_PROVIDERS,
+  type AiChoice,
+  APP_NAME,
+  CLAUDE_MODELS,
+  type Config,
+  DEFAULT_SHORTCUTS,
+  EDITORS,
+  MAX_INSTRUCTIONS,
+  SHORTCUT_ACTIONS,
+  type ShortcutAction,
+  type Shortcuts,
+  TERMINALS,
+} from "../shared/types.ts";
 
 const SLUG_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 /** An Ollama model name such as "llama3.2:3b" or "hf.co/user/model:Q4". */
 const MODEL_PATTERN = /^[\w.:/-]{1,120}$/;
+/** A key combo: optional modifiers, then one character or a key name such as "ArrowUp". */
+const COMBO_PATTERN = /^(?:mod\+)?(?:alt\+)?(?:shift\+)?(?:[^\s+]|[A-Za-z][A-Za-z0-9]{1,19})$/;
 
 /** Folder holding config.json and cache.db. Override with REDPAW_HOME. */
 export function homeDir(): string {
@@ -62,9 +77,46 @@ export function normaliseConfig(input: unknown): Config {
     }),
     editor: oneOf(EDITORS, raw.editor, "vscode"),
     terminal: oneOf(TERMINALS, raw.terminal, "terminal"),
-    ai: oneOf(AI_PROVIDERS, raw.ai, "none"),
+    // settings saved before commit messages had their own provider kept the summary one at the top level
+    summaryAi: aiChoice(isRecord(raw.summaryAi) ? raw.summaryAi : { ...raw, provider: raw.ai }),
+    commitAi: aiChoice(raw.commitAi),
+    pullInstructions: instructions(raw.pullInstructions),
+    runInstructions: instructions(raw.runInstructions),
+    commitInstructions: instructions(raw.commitInstructions),
+    shortcuts: shortcuts(raw.shortcuts),
+  };
+}
+
+function aiChoice(value: unknown): AiChoice {
+  const raw = isRecord(value) ? value : {};
+  return {
+    provider: oneOf(AI_PROVIDERS, raw.provider, "none"),
+    claudeModel: oneOf(CLAUDE_MODELS, raw.claudeModel, "sonnet"),
     ollamaModel: typeof raw.ollamaModel === "string" && MODEL_PATTERN.test(raw.ollamaModel) ? raw.ollamaModel : "",
   };
+}
+
+function instructions(value: unknown): string {
+  return typeof value === "string" ? value.trim().slice(0, MAX_INSTRUCTIONS) : "";
+}
+
+/**
+ * Valid combos per action, defaults for an action the input does not mention. A combo bound to two
+ * actions stays with the first, so one key press never does two things.
+ */
+function shortcuts(value: unknown): Shortcuts {
+  const raw = isRecord(value) ? value : {};
+  const taken = new Set<string>();
+  const result = { ...DEFAULT_SHORTCUTS };
+  for (const action of Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]) {
+    const combos = Array.isArray(raw[action]) ? strings(raw[action]) : DEFAULT_SHORTCUTS[action];
+    result[action] = combos.filter((combo) => {
+      if (!COMBO_PATTERN.test(combo) || taken.has(combo)) return false;
+      taken.add(combo);
+      return true;
+    });
+  }
+  return result;
 }
 
 function oneOf<K extends string>(choices: Record<K, string>, value: unknown, fallback: K): K {

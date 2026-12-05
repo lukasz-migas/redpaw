@@ -96,8 +96,7 @@ export class Board {
 
   private tick(): void {
     const now = Date.now();
-    const due = (slice: Slice, every: number) =>
-      !this.busy.has(slice) && now - this.lastRun[slice] >= every;
+    const due = (slice: Slice, every: number) => !this.busy.has(slice) && now - this.lastRun[slice] >= every;
     // remote reads its repo list from the local scan, so it waits while a scan is running or a
     // remote run is already queued behind one
     const remoteDue = due("remote", REMOTE_EVERY_MS) && !this.busy.has("local") && !this.remoteQueued;

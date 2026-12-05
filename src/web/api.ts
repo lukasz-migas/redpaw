@@ -1,7 +1,7 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   AiStatus,
   Config,
@@ -10,6 +10,7 @@ import type {
   JobReport,
   PullDetail,
   RemoteStatus,
+  RepoRun,
   RunDetail,
   Session,
   Snapshot,
@@ -34,12 +35,27 @@ export function post<T = unknown>(url: string, body: unknown): Promise<T> {
   });
 }
 
-/** Changed and untracked files of a worktree, for the commit dialog. Always read fresh. */
-export function useChanges(path: string | null) {
+/**
+ * Changed and untracked files of a worktree. `stamp` is anything that changes when the board sees
+ * the worktree change (counts, HEAD), so the list is read again then.
+ */
+export function useChanges(path: string | null, stamp = "") {
   return useQuery({
-    queryKey: ["changes", path],
+    queryKey: ["changes", path, stamp],
     queryFn: () => json<FileChange[]>(`/api/git/changes?path=${encodeURIComponent(path ?? "")}`),
     enabled: path !== null,
+    placeholderData: (previous) => previous,
+    gcTime: 0,
+  });
+}
+
+/** The diff of one changed file of a worktree, against HEAD. */
+export function useFileDiff(path: string, file: string | null, stamp = "") {
+  return useQuery({
+    queryKey: ["file-diff", path, file, stamp],
+    queryFn: () =>
+      json<{ patch: string }>(`/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file ?? "")}`),
+    enabled: file !== null,
     gcTime: 0,
   });
 }
@@ -73,13 +89,38 @@ export function useRun(slug: string, runId: number) {
   });
 }
 
-/** Log tail, annotations and parsed test results of a job, fetched once the job is opened. */
-export function useJob(slug: string, jobId: number, enabled: boolean) {
+/** Key of a repo's recent runs in the query cache. */
+export function repoRunsKey(slug: string): string[] {
+  return ["repo-runs", slug.toLowerCase()];
+}
+
+/** Recent runs of every workflow of a repo, read again more often while one is in flight. */
+export function useRepoRuns(slug: string | null) {
   return useQuery({
-    queryKey: ["job", slug.toLowerCase(), jobId],
+    queryKey: repoRunsKey(slug ?? ""),
+    queryFn: () => json<RepoRun[]>(`/api/runs?slug=${encodeURIComponent(slug ?? "")}`),
+    enabled: slug !== null,
+    staleTime: 10_000,
+    refetchInterval: (query) => (query.state.data?.some((run) => run.status !== "completed") ? 10_000 : 60_000),
+  });
+}
+
+/** How often the log of a job in progress is read again. */
+const LIVE_LOG_MS = 5_000;
+
+/**
+ * Log tail, annotations and parsed test results of a job, fetched once the job is opened. With
+ * `live` (the job is still running) the log so far is read again every few seconds, under a key
+ * of its own so the finished job's full report replaces it.
+ */
+export function useJob(slug: string, jobId: number, enabled: boolean, live = false) {
+  return useQuery({
+    queryKey: ["job", slug.toLowerCase(), jobId, ...(live ? ["live"] : [])],
     queryFn: () => json<JobReport>(`/api/job?slug=${encodeURIComponent(slug)}&jobId=${jobId}`),
     enabled,
-    staleTime: Number.POSITIVE_INFINITY, // a finished job does not change; a rerun makes a new one
+    // a finished job does not change; a rerun makes a new one
+    staleTime: live ? 0 : Number.POSITIVE_INFINITY,
+    refetchInterval: live ? LIVE_LOG_MS : false,
   });
 }
 
@@ -198,8 +239,10 @@ export function useSaveConfig(): (config: Config) => void {
 }
 
 export function useRefresh(): { refresh: () => void; refreshing: boolean } {
-  const mutation = useMutation({ mutationFn: () => json("/api/refresh", { method: "POST" }) });
-  return { refresh: () => mutation.mutate(), refreshing: mutation.isPending };
+  const { mutate, isPending } = useMutation({ mutationFn: () => json("/api/refresh", { method: "POST" }) });
+  // stable, so a keyboard shortcut can hold on to it
+  const refresh = useCallback(() => mutate(), [mutate]);
+  return { refresh, refreshing: isPending };
 }
 
 /** Workflows and branches of a repo, fetched when the pin picker selects it. */
@@ -207,9 +250,7 @@ export function useWorkflows(slug: string | null) {
   return useQuery({
     queryKey: ["workflows", slug],
     queryFn: () =>
-      json<{ workflows: Workflow[]; branches: string[] }>(
-        `/api/workflows?slug=${encodeURIComponent(slug ?? "")}`,
-      ),
+      json<{ workflows: Workflow[]; branches: string[] }>(`/api/workflows?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
     staleTime: 60_000,
   });

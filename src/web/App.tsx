@@ -3,10 +3,12 @@ import {
   Bell,
   CirclePlus,
   CloudDownload,
+  Moon,
   RefreshCw,
   Search,
   Settings,
   Smartphone,
+  Sun,
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
@@ -15,34 +17,53 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
-import { APP_NAME } from "../shared/types.ts";
+import { APP_NAME, type Pin, type ShortcutAction } from "../shared/types.ts";
 import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
 import { AlertsDialog } from "./components/AlertsDialog.tsx";
-import { AttentionPanel } from "./components/AttentionPanel.tsx";
+import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TabBar } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
-import { PinStrip } from "./components/PinStrip.tsx";
+import { PinsTab } from "./components/PinsTab.tsx";
 import { RemoteDialog } from "./components/RemoteDialog.tsx";
-import { RepoSheet } from "./components/RepoSheet.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
-import { pairCode, useRoute } from "./route.ts";
+import { pairCode, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
+import { actionFor, comboOf } from "./shortcuts.ts";
+import { setDark, useApplyTheme, useDark } from "./theme.ts";
 
-/** Loaded on first use: the diff viewer it brings is far heavier than the rest of the app. */
+/** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
 const RunPage = lazy(() => import("./components/RunPage.tsx").then((module) => ({ default: module.RunPage })));
+const RepoPage = lazy(() => import("./components/RepoPage.tsx").then((module) => ({ default: module.RepoPage })));
+
+/** The board tab each "go to" shortcut opens. */
+const TAB_ACTIONS: Record<
+  Exclude<ShortcutAction, "search" | "newIssue" | "refresh" | "settings" | "toggleTheme">,
+  Tab
+> = {
+  goAttention: "attention",
+  goLocal: "local",
+  goReviews: "reviews",
+  goIssues: "issues",
+  goRepos: "repos",
+  goPins: "pins",
+};
 
 /** True while the user is typing somewhere or a dialog is open, when single-key shortcuts must stay quiet. */
 function shortcutsBlocked(target: EventTarget | null): boolean {
   if (document.querySelector('[role="dialog"]')) return true;
-  return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+  return (
+    target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+  );
 }
 
 /** The board for this machine and for paired devices; anything else gets the pairing screen. */
 export function App() {
+  useApplyTheme();
   const session = useSession();
   if (!session) return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
   if (!session.local && !session.paired) return <PairPage code={pairCode(window.location.hash)} />;
@@ -61,14 +82,16 @@ function Board({
   const { refresh, refreshing } = useRefresh();
   const now = useNow();
   const route = useRoute();
+  const tab = useTab();
+  const dark = useDark();
 
-  const [openKey, setOpenKey] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
 
@@ -88,28 +111,42 @@ function Board({
     reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
   });
 
-  const routeKey = route?.slug.toLowerCase() ?? null;
+  /** Row key of the repo the current page is about, if any. */
+  const routeKey = route ? (route.page === "repo" ? route.key : route.slug.toLowerCase()) : null;
 
-  const routeId = route ? (route.page === "pull" ? route.number : route.runId) : null;
+  const routeId = route ? (route.page === "pull" ? route.number : route.page === "run" ? route.runId : null) : null;
 
-  // a page starts at its top, without the repo sheet that led to it
+  // a page starts at its top
   useEffect(() => {
-    if (!routeKey) return;
-    setOpenKey(null);
-    window.scrollTo(0, 0);
+    if (routeKey) window.scrollTo(0, 0);
   }, [routeKey, route?.page, routeId]);
 
-  // "c" creates an issue, as on github.com
+  // the "Board" link of a page leads back to the tab the user came from
   useEffect(() => {
+    if (!route) rememberTab(tab);
+  }, [route, tab]);
+
+  // keyboard shortcuts from the settings; by default "c" creates an issue, as on github.com, and "/" and Cmd+K search
+  const shortcuts = config?.shortcuts;
+  useEffect(() => {
+    if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "c" || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (shortcutsBlocked(event.target)) return;
+      if (event.isComposing) return;
+      const combo = comboOf(event);
+      const action = combo ? actionFor(shortcuts, combo) : null;
+      // a combo with Cmd or Ctrl works anywhere; a plain key would get in the way of typing
+      if (!combo || !action || (!combo.startsWith("mod+") && shortcutsBlocked(event.target))) return;
       event.preventDefault();
-      setIssueDialog({ open: true, key: routeKey });
+      if (action === "search") setPaletteOpen((open) => !open);
+      else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
+      else if (action === "refresh") refresh();
+      else if (action === "settings") setSettingsOpen(true);
+      else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
+      else window.location.hash = tabHref(TAB_ACTIONS[action]);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [routeKey]);
+  }, [routeKey, shortcuts, refresh]);
 
   if (!snapshot || !config) {
     return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
@@ -118,7 +155,19 @@ function Board({
   // pins the user just removed disappear at once, before the server confirms
   const pinIds = new Set(config.pins.map((pin) => pin.id));
   const pins = snapshot.pins.filter((state) => pinIds.has(state.pin.id));
-  const openRow = rows.find((row) => row.key === openKey) ?? null;
+  const routeRow = rows.find((row) => row.key === routeKey) ?? null;
+  const signedIn = Boolean(snapshot.viewer);
+  const counts: Record<Tab, number> = {
+    attention: attention.failingCi.length + attention.myPulls.length,
+    local: attention.localWork.length,
+    reviews: attention.reviewRequested.length,
+    issues: attention.assignedIssues.length,
+    repos: shown.length,
+    pins: pins.length,
+  };
+  const addPin = (pin: Pin) => {
+    if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
+  };
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   const onGitHub = rows.filter((row) => row.remote && !row.remote.error);
   // the same repos the server's bulk actions cover: every clone with a remote that is not hidden
@@ -127,21 +176,36 @@ function Board({
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-10 border-b bg-background/85 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2">
-          <h1 className="text-sm font-semibold tracking-tight">
-            <a href="#/">{APP_NAME}</a>
+        <div className="mx-auto flex max-w-(--page-width) items-center gap-3 px-4 py-2">
+          <h1 className="shrink-0 text-sm font-semibold tracking-tight">
+            <a href="#/" className="flex items-center gap-2">
+              {/* the icon of the theme the page shows, which can differ from the system's */}
+              <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="size-6" />
+              {APP_NAME}
+            </a>
           </h1>
           <span className="hidden truncate text-xs text-muted-foreground sm:inline">
             {shown.length} repositories
             {snapshot.viewer && `, signed in as ${snapshot.viewer}`}
           </span>
-          <span className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+          <button
+            type="button"
+            onClick={() => setPaletteOpen(true)}
+            className="ml-auto flex h-7 items-center gap-2 rounded-lg border bg-muted/40 px-2 text-xs text-muted-foreground hover:text-foreground sm:w-56"
+            aria-label="Search"
+            title="Search (/ or Cmd+K)"
+          >
+            <Search className="size-3.5" />
+            <span className="hidden sm:inline">Search</span>
+            <kbd className="ml-auto hidden rounded border px-1 text-[10px] sm:inline">/</kbd>
+          </button>
+          <span className="flex items-center gap-2 text-xs text-muted-foreground">
             {!connected && (
               <span className="flex items-center gap-1 text-amber-500">
                 <WifiOff className="size-3.5" /> reconnecting
               </span>
             )}
-            <span className="hidden sm:inline" title="Time since the last successful update">
+            <span className="hidden lg:inline" title="Time since the last successful update">
               GitHub {ago(snapshot.remoteAt, now)}, local {ago(snapshot.localAt, now)}
             </span>
           </span>
@@ -175,7 +239,14 @@ function Board({
           >
             <ArrowDownToLine />
           </Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Refresh now" title="Refresh now" disabled={refreshing} onClick={refresh}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Refresh now"
+            title="Refresh now"
+            disabled={refreshing}
+            onClick={refresh}
+          >
             <RefreshCw className={cn(refreshing && "animate-spin")} />
           </Button>
           <Button
@@ -193,18 +264,39 @@ function Board({
               </span>
             )}
           </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+            title={dark ? "Switch to light theme" : "Switch to dark theme"}
+            onClick={() => setDark(!dark)}
+          >
+            {dark ? <Sun /> : <Moon />}
+          </Button>
           {local && (
-            <Button variant="ghost" size="icon-sm" aria-label="Remote access" title="Remote access" onClick={() => setRemoteOpen(true)}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Remote access"
+              title="Remote access"
+              onClick={() => setRemoteOpen(true)}
+            >
               <Smartphone />
             </Button>
           )}
-          <Button variant="ghost" size="icon-sm" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => setSettingsOpen(true)}
+          >
             <Settings />
           </Button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-8 px-4 py-6">
+      <main className="mx-auto max-w-(--page-width) space-y-6 px-4 py-6">
         {snapshot.githubError && (
           <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
             <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
@@ -225,8 +317,26 @@ function Board({
                 clonePath={rows.find((row) => row.key === routeKey)?.local?.path ?? null}
                 now={now}
               />
-            ) : (
+            ) : route.page === "run" ? (
               <RunPage key={`${routeKey}#${route.runId}`} slug={route.slug} runId={route.runId} now={now} />
+            ) : (
+              <RepoPage
+                key={route.key}
+                row={routeRow}
+                hidden={routeRow !== null && hidden.has(routeRow.key)}
+                now={now}
+                onToggleHidden={() => {
+                  if (!routeRow) return;
+                  const next = hidden.has(routeRow.key)
+                    ? config.hidden.filter((key) => key !== routeRow.key)
+                    : [...config.hidden, routeRow.key];
+                  saveConfig({ ...config, hidden: next });
+                }}
+                onPin={() => setPinDialog({ open: true, key: routeKey })}
+                onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
+                pinnedIds={pinIds}
+                onPinRun={addPin}
+              />
             )}
           </Suspense>
         ) : unconfigured ? (
@@ -239,74 +349,59 @@ function Board({
           </section>
         ) : (
           <>
-            <PinStrip
-              pins={pins}
-              now={now}
-              onAdd={() => setPinDialog({ open: true, key: null })}
-              onRemove={(id) => saveConfig({ ...config, pins: config.pins.filter((pin) => pin.id !== id) })}
-            />
+            <TabBar tab={tab} counts={counts} />
 
-            <AttentionPanel attention={attention} now={now} onOpenRepo={setOpenKey} />
-
-            <section aria-labelledby="repos-heading">
-              <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-                <h2 id="repos-heading" className="text-sm font-medium text-muted-foreground">
-                  Repositories
-                </h2>
-                <div className="relative ml-auto w-full sm:w-64">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={filter}
-                    onChange={(event) => setFilter(event.target.value)}
-                    placeholder="Filter repositories"
-                    aria-label="Filter repositories"
-                    className="pl-8"
-                  />
-                </div>
-                {hidden.size > 0 && (
-                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={showHidden}
-                      onChange={(event) => setShowHidden(event.target.checked)}
+            {tab === "attention" && <AttentionTab attention={attention} now={now} />}
+            {tab === "local" && <LocalTab rows={attention.localWork} />}
+            {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
+            {tab === "issues" && <IssuesTab issues={attention.assignedIssues} now={now} signedIn={signedIn} />}
+            {tab === "repos" && (
+              <section aria-label="Repositories" className="space-y-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={filter}
+                      onChange={(event) => setFilter(event.target.value)}
+                      placeholder="Filter repositories"
+                      aria-label="Filter repositories"
+                      className="pl-8"
                     />
-                    Show {hidden.size} hidden
-                  </label>
-                )}
-              </div>
-              <RepoTable rows={tableRows} hidden={hidden} now={now} onOpenRepo={setOpenKey} />
-            </section>
+                  </div>
+                  {hidden.size > 0 && (
+                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={showHidden}
+                        onChange={(event) => setShowHidden(event.target.checked)}
+                      />
+                      Show {hidden.size} hidden
+                    </label>
+                  )}
+                </div>
+                <RepoTable rows={tableRows} hidden={hidden} now={now} />
+              </section>
+            )}
+            {tab === "pins" && (
+              <PinsTab
+                pins={pins}
+                now={now}
+                onAdd={() => setPinDialog({ open: true, key: null })}
+                onRemove={(id) => saveConfig({ ...config, pins: config.pins.filter((pin) => pin.id !== id) })}
+              />
+            )}
           </>
         )}
       </main>
 
-      <RepoSheet
-        row={openRow}
-        hidden={openRow !== null && hidden.has(openRow.key)}
-        now={now}
-        onClose={() => setOpenKey(null)}
-        onToggleHidden={() => {
-          if (!openRow) return;
-          const next = hidden.has(openRow.key)
-            ? config.hidden.filter((key) => key !== openRow.key)
-            : [...config.hidden, openRow.key];
-          saveConfig({ ...config, hidden: next });
-        }}
-        onPin={() => setPinDialog({ open: true, key: openKey })}
-        onNewIssue={() => setIssueDialog({ open: true, key: openKey })}
-      />
+      <CommandPalette open={paletteOpen} rows={showHidden ? rows : shown} onClose={() => setPaletteOpen(false)} />
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
       <PinDialog
         open={pinDialog.open}
         rows={onGitHub}
         initialKey={pinDialog.key}
         onClose={() => setPinDialog((state) => ({ ...state, open: false }))}
-        onPin={(pin) => {
-          const id = pinId(pin.slug, pin.workflowId, pin.branch);
-          if (!config.pins.some((existing) => existing.id === id)) {
-            saveConfig({ ...config, pins: [...config.pins, { ...pin, id }] });
-          }
-        }}
+        onPin={(pin) => addPin({ ...pin, id: pinId(pin.slug, pin.workflowId, pin.branch) })}
       />
       <IssueDialog
         open={issueDialog.open}

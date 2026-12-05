@@ -15,6 +15,63 @@ export type TerminalId = keyof typeof TERMINALS;
 /** Where AI summaries come from (ADR 0011). Off by default: a summary sends code to the provider. */
 export const AI_PROVIDERS = { none: "Off", claude: "Claude", ollama: "Ollama" } as const;
 export type AiProviderId = keyof typeof AI_PROVIDERS;
+/** Models the claude CLI accepts by alias; each follows the newest model of its family. */
+export const CLAUDE_MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" } as const;
+export type ClaudeModelId = keyof typeof CLAUDE_MODELS;
+/** A provider and the model it runs, chosen separately for each AI feature. */
+export interface AiChoice {
+  provider: AiProviderId;
+  /** Model the claude CLI runs. */
+  claudeModel: ClaudeModelId;
+  /** Model Ollama runs, as `ollama list` names it; empty until one is chosen. */
+  ollamaModel: string;
+}
+
+/** A commit message written by AI, for the commit form to fill in. */
+export interface CommitDraft {
+  title: string;
+  /** Empty for a change the title says all about. */
+  body: string;
+  /** Who wrote it, for example "Claude Haiku". */
+  provider: string;
+}
+
+/** Longest extra instruction text kept for one kind of summary. */
+export const MAX_INSTRUCTIONS = 2000;
+
+/** Actions the user can bind keys to, with what the settings call them. */
+export const SHORTCUT_ACTIONS = {
+  search: "Search the board",
+  newIssue: "New issue",
+  refresh: "Refresh",
+  settings: "Open settings",
+  toggleTheme: "Switch light and dark",
+  goAttention: "Go to Needs attention",
+  goLocal: "Go to Uncommitted or unpushed",
+  goReviews: "Go to Reviews",
+  goIssues: "Go to Issues",
+  goRepos: "Go to Repositories",
+  goPins: "Go to Pinned workflows",
+} as const;
+export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
+/**
+ * Keys bound to each action, as combos such as "mod+k" or "c" (see src/web/shortcuts.ts). An
+ * action can have several, or none.
+ */
+export type Shortcuts = Record<ShortcutAction, string[]>;
+export const DEFAULT_SHORTCUTS: Shortcuts = {
+  search: ["mod+k", "/"],
+  newIssue: ["c"],
+  refresh: [],
+  settings: [],
+  toggleTheme: [],
+  goAttention: [],
+  goLocal: [],
+  goReviews: [],
+  goIssues: [],
+  goRepos: [],
+  goPins: [],
+};
 
 /** State of one git worktree (the main clone is also a worktree). */
 export interface WorktreeState {
@@ -112,6 +169,9 @@ export interface StepSummary {
   name: string;
   status: string;
   conclusion: string | null;
+  /** When the step started and finished (to the second), or null when it has not. */
+  startedAt: string | null;
+  completedAt: string | null;
 }
 
 export interface JobSummary {
@@ -138,6 +198,13 @@ export interface RunSummary {
   updatedAt: string;
   /** Present only for runs that are still active. */
   jobs?: JobSummary[];
+}
+
+/** A recent run of any workflow of a repo, for the repo page. */
+export interface RepoRun extends RunSummary {
+  workflowId: number;
+  workflowName: string;
+  branch: string | null;
 }
 
 export interface PinState {
@@ -168,10 +235,18 @@ export interface Config {
   editor: EditorId;
   /** App opened by "open in terminal". */
   terminal: TerminalId;
-  /** Provider of AI summaries. */
-  ai: AiProviderId;
-  /** Model Ollama runs, as `ollama list` names it; empty until one is chosen. */
-  ollamaModel: string;
+  /** Who writes summaries of pull requests and failed runs. */
+  summaryAi: AiChoice;
+  /** Who writes commit messages. */
+  commitAi: AiChoice;
+  /** The user's own instructions, added to those for pull request summaries; may be empty. */
+  pullInstructions: string;
+  /** The user's own instructions, added to those for failed run summaries; may be empty. */
+  runInstructions: string;
+  /** The user's own instructions, added to those for commit messages; may be empty. */
+  commitInstructions: string;
+  /** Keyboard shortcuts of the board. */
+  shortcuts: Shortcuts;
 }
 
 /** One workflow run with all of its jobs, for the run page. */
@@ -219,10 +294,21 @@ export interface TestReport {
 }
 
 /** What the run page shows for one job beyond its steps. */
+/** The log lines one step of a job wrote. */
+export interface StepLog {
+  /** The step's number in its job. */
+  number: number;
+  lines: LogLine[];
+  /** Earlier lines of the step left out, so a chatty step does not weigh down the page. */
+  omitted: number;
+}
+
 export interface JobReport {
   job: JobSummary;
   /** The end of the log up to the failure; empty while the job runs or when the log cannot be read. */
   log: LogLine[];
+  /** The log cut into steps; only steps that wrote something are present. */
+  steps: StepLog[];
   /** Why the log could not be read, for example because GitHub has deleted it. */
   logError: string | null;
   annotations: Annotation[];

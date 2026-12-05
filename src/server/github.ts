@@ -1,17 +1,10 @@
 /** GitHub access: token from the gh CLI, GraphQL and REST helpers, repo overviews and issues. */
 
 import { execFile } from "node:child_process";
-import type {
-  CheckState,
-  IssueOptions,
-  IssueSummary,
-  NewIssue,
-  PullSummary,
-  RemoteRepo,
-} from "../shared/types.ts";
+import { isAttachmentUrl } from "../shared/markdown.ts";
+import type { CheckState, IssueOptions, IssueSummary, NewIssue, PullSummary, RemoteRepo } from "../shared/types.ts";
 import { APP_NAME } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
-import { isAttachmentUrl } from "../shared/markdown.ts";
 import { isSlug } from "./config.ts";
 
 const API = "https://api.github.com";
@@ -86,6 +79,7 @@ const REPO_FIELDS = `
   }`;
 
 // GitHub responses are loosely typed on purpose; each is read by exactly one mapping function.
+// biome-ignore lint/suspicious/noExplicitAny: see the comment above
 export type Json = any;
 
 /** Run a GraphQL query. Returns the whole payload, because `errors` can accompany partial `data`. */
@@ -138,8 +132,7 @@ export function mapRepository(node: Json): RemoteRepo {
     isPrivate: node.isPrivate,
     isArchived: node.isArchived,
     defaultBranch: node.defaultBranchRef?.name ?? null,
-    defaultBranchChecks: (node.defaultBranchRef?.target?.statusCheckRollup?.state ??
-      null) as CheckState,
+    defaultBranchChecks: (node.defaultBranchRef?.target?.statusCheckRollup?.state ?? null) as CheckState,
     pulls,
     pullCount: node.pullRequests?.totalCount ?? pulls.length,
     issues,
@@ -168,9 +161,7 @@ function failedRepo(slug: string, error: string): RemoteRepo {
  * Returns the viewer login and the repos keyed by lower-cased slug. Repos that cannot be
  * read (renamed, deleted, no access) come back with `error` set instead of failing the batch.
  */
-export async function fetchRepos(
-  slugs: string[],
-): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
+export async function fetchRepos(slugs: string[]): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
   const valid = slugs.filter(isSlug);
   const batches: string[][] = [];
   for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) {

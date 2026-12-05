@@ -1,20 +1,30 @@
 /**
- * One workflow run on one page: its jobs and steps, and for a finished job the test results read
- * from its log, its annotations and the end of the log with error lines marked (ADR 0009).
+ * One workflow run on one page: its jobs and steps, the log of any step (the failed or running one
+ * open first, read again every few seconds while the job runs), and for a finished job the test
+ * results read from its log and its annotations (ADR 0009).
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Ban, ExternalLink, RotateCw } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { JobSummary, LogLine, RunAction, RunDetail, TestReport } from "../../shared/types.ts";
+import type {
+  JobSummary,
+  LogLine,
+  RunAction,
+  RunDetail,
+  StepLog,
+  StepSummary,
+  TestReport,
+} from "../../shared/types.ts";
 import { ago, post, useJob, useRun, useRunReports } from "../api.ts";
+import { boardHref } from "../route.ts";
 import { ErrorText } from "./form.tsx";
 import { Section } from "./Section.tsx";
-import { runLabel, runTone, ToneIcon } from "./status.tsx";
 import { SummaryPanel } from "./Summary.tsx";
+import { runLabel, runTone, ToneIcon } from "./status.tsx";
 
 /** The failures of a report beyond this many are counted, not listed. */
 const MAX_FAILURES = 50;
@@ -49,12 +59,23 @@ export function TestResults({ report }: { report: TestReport }) {
   );
 }
 
-/** The end of a job log. It opens scrolled to the bottom, where the failure is. */
+/**
+ * The end of a job log. It opens scrolled to the bottom, where the failure is, and stays there as
+ * lines arrive unless the reader has scrolled up.
+ */
 export function LogTail({ lines }: { lines: LogLine[] }) {
+  const box = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new lines are the reason to scroll
+  useLayoutEffect(() => {
+    if (box.current && atEnd.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines]);
   return (
     <pre
-      ref={(node) => {
-        if (node) node.scrollTop = node.scrollHeight;
+      ref={box}
+      onScroll={(event) => {
+        const node = event.currentTarget;
+        atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
       }}
       className="max-h-[32rem] overflow-auto rounded-lg border bg-muted/30 py-2 font-mono text-xs leading-5"
     >
@@ -68,8 +89,18 @@ export function LogTail({ lines }: { lines: LogLine[] }) {
   );
 }
 
-function JobDetails({ slug, job }: { slug: string; job: JobSummary }) {
-  const { data: report, error, isLoading } = useJob(slug, job.id, true);
+function JobDetails({
+  slug,
+  job,
+  step,
+}: {
+  slug: string;
+  job: JobSummary;
+  /** Number of the step whose log to show; null for the end of the whole log. */
+  step: number | null;
+}) {
+  const live = job.status !== "completed";
+  const { data: report, error, isLoading } = useJob(slug, job.id, true, live);
   if (!report) {
     return (
       <>
@@ -103,21 +134,71 @@ function JobDetails({ slug, job }: { slug: string; job: JobSummary }) {
           ))}
         </ul>
       )}
-      {report.log.length > 0 ? (
-        <LogTail lines={report.log} />
+      {step !== null && report.steps.length > 0 ? (
+        <StepLogView
+          step={job.steps.find((entry) => entry.number === step)}
+          log={report.steps.find((entry) => entry.number === step)}
+        />
+      ) : report.log.length > 0 ? (
+        <>
+          <p className="text-xs text-muted-foreground">End of the log</p>
+          <LogTail lines={report.log} />
+        </>
       ) : (
         <p className="text-xs text-muted-foreground">
-          {report.logError ? `The log could not be read: ${report.logError}` : "No log yet."}
+          {report.logError && live ? (
+            <>
+              GitHub has no log for this job yet ({report.logError}); it may offer it only once the job finishes.{" "}
+              <a href={job.url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                Watch it live on GitHub
+              </a>
+            </>
+          ) : report.logError ? (
+            `The log could not be read: ${report.logError}`
+          ) : (
+            "No log yet."
+          )}
         </p>
       )}
     </>
   );
 }
 
+/** The log of one step, or a note when the step wrote nothing. */
+function StepLogView({ step, log }: { step: StepSummary | undefined; log: StepLog | undefined }) {
+  if (!log || log.lines.length === 0) {
+    const started = step?.status === "in_progress" || step?.status === "completed";
+    return (
+      <p className="text-xs text-muted-foreground">
+        {step?.name ?? "This step"} {started ? "wrote nothing to the log yet." : "has not started yet."}
+      </p>
+    );
+  }
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        Log of <span className="font-medium text-foreground">{step?.name ?? `step ${log.number}`}</span>
+        {log.omitted > 0 && `, last ${log.lines.length} lines (${log.omitted} earlier lines left out)`}
+      </p>
+      <LogTail lines={log.lines} />
+    </>
+  );
+}
+
 function Job({ slug, job }: { slug: string; job: JobSummary }) {
   const tone = runTone(job);
-  const [open, setOpen] = useState(tone === "bad");
-  const finished = job.status === "completed";
+  // failed jobs and jobs in progress are the ones worth watching
+  const [open, setOpen] = useState(tone === "bad" || job.status === "in_progress");
+  // a queued or skipped job has written no log
+  const readable = job.status === "in_progress" || (job.status === "completed" && job.conclusion !== "skipped");
+  // until the reader picks a step: the failed one, or the one running now (following it as it moves)
+  const [picked, setPicked] = useState<number | null | undefined>(undefined);
+  const step =
+    picked !== undefined
+      ? picked
+      : (job.steps.find((entry) => runTone(entry) === "bad")?.number ??
+        job.steps.find((entry) => entry.status === "in_progress")?.number ??
+        null);
   return (
     <details
       open={open}
@@ -134,21 +215,45 @@ function Job({ slug, job }: { slug: string; job: JobSummary }) {
       </summary>
       {open && (
         <div className="space-y-3 border-t px-3 py-2">
-          <ol className="space-y-0.5">
-            {job.steps.map((step) => (
-              <li
-                key={step.number}
-                className={cn(
-                  "flex items-center gap-1.5 text-xs",
-                  runTone(step) === "bad" ? "font-medium text-foreground" : "text-muted-foreground",
-                )}
-              >
-                <ToneIcon tone={runTone(step)} label={runLabel(step)} className="size-3" />
-                {step.name}
-              </li>
-            ))}
+          <ol className="space-y-px">
+            {job.steps.map((entry) => {
+              const selected = readable && entry.number === step;
+              const content = (
+                <>
+                  <ToneIcon tone={runTone(entry)} label={runLabel(entry)} className="size-3" />
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  {entry.startedAt && entry.completedAt && (
+                    <span className="shrink-0 text-muted-foreground/70">
+                      {ago(entry.startedAt, Date.parse(entry.completedAt))}
+                    </span>
+                  )}
+                </>
+              );
+              const className = cn(
+                "flex w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-xs",
+                runTone(entry) === "bad" ? "font-medium text-foreground" : "text-muted-foreground",
+                selected && "bg-muted text-foreground",
+              );
+              return (
+                <li key={entry.number}>
+                  {readable ? (
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      title={selected ? "Show the end of the whole log" : "Show the log of this step"}
+                      className={cn(className, "hover:bg-muted/60")}
+                      onClick={() => setPicked(selected ? null : entry.number)}
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <div className={className}>{content}</div>
+                  )}
+                </li>
+              );
+            })}
           </ol>
-          {finished && job.conclusion !== "skipped" && <JobDetails slug={slug} job={job} />}
+          {readable && <JobDetails slug={slug} job={job} step={step} />}
         </div>
       )}
     </details>
@@ -201,7 +306,10 @@ function RunActions({ run }: { run: RunDetail }) {
 export function RunPage({ slug, runId, now }: { slug: string; runId: number; now: number }) {
   const { data: run, error, isLoading } = useRun(slug, runId);
   const back = (
-    <a href="#/" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+    <a
+      href={boardHref()}
+      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+    >
       <ArrowLeft className="size-3.5" /> Board
     </a>
   );
@@ -240,7 +348,12 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
             at <span className="font-mono">{run.run.sha}</span>, {run.run.event}
             {run.attempt > 1 && `, attempt ${run.attempt}`}, updated {ago(run.run.updatedAt, now)} ago
           </span>
-          <a href={run.run.url} target="_blank" rel="noreferrer" className="ml-auto flex items-center gap-1 hover:text-foreground">
+          <a
+            href={run.run.url}
+            target="_blank"
+            rel="noreferrer"
+            className="ml-auto flex items-center gap-1 hover:text-foreground"
+          >
             <ExternalLink className="size-3.5" /> GitHub
           </a>
         </div>

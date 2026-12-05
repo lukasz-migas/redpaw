@@ -4,8 +4,18 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AiProvider, aiProvider, aiStatus } from "../src/server/ai.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import { pullMaterial, runMaterial, summarise, summaryKey } from "../src/server/summaries.ts";
+import {
+  COMMIT_DIFF_BUDGET,
+  commitMaterial,
+  parseCommitMessage,
+  pullMaterial,
+  runMaterial,
+  summarise,
+  summaryKey,
+  withUserInstructions,
+} from "../src/server/summaries.ts";
 import type { JobReport, PullDetail, RunDetail } from "../src/shared/types.ts";
+import { MAX_INSTRUCTIONS } from "../src/shared/types.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -21,21 +31,69 @@ function fakeClaude(script: string): void {
 }
 
 describe("settings", () => {
-  it("keeps summaries off unless a known provider is chosen", () => {
-    expect(normaliseConfig({})).toMatchObject({ ai: "none", ollamaModel: "" });
-    expect(normaliseConfig({ ai: "gpt", ollamaModel: "llama3.2; rm -rf ~" })).toMatchObject({ ai: "none", ollamaModel: "" });
-    expect(normaliseConfig({ ai: "ollama", ollamaModel: "hf.co/user/model:Q4" })).toMatchObject({
-      ai: "ollama",
+  const choice = (input: unknown) => normaliseConfig({ commitAi: input }).commitAi;
+
+  it("keeps each AI feature off unless a known provider is chosen", () => {
+    expect(normaliseConfig({})).toMatchObject({
+      summaryAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+      commitAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+    });
+    expect(choice({ provider: "gpt", ollamaModel: "llama3.2; rm -rf ~", claudeModel: "gpt-5" })).toEqual({
+      provider: "none",
+      claudeModel: "sonnet",
+      ollamaModel: "",
+    });
+    expect(choice({ provider: "ollama", ollamaModel: "hf.co/user/model:Q4" })).toMatchObject({
+      provider: "ollama",
       ollamaModel: "hf.co/user/model:Q4",
     });
-    expect(aiProvider(normaliseConfig({}))).toBeNull();
-    expect(aiProvider(normaliseConfig({ ai: "ollama" }))).toBeNull(); // no model chosen yet
-    expect(aiProvider(normaliseConfig({ ai: "claude" }))?.label).toBe("Claude");
+    expect(aiProvider(choice({}))).toBeNull();
+    expect(aiProvider(choice({ provider: "ollama" }))).toBeNull(); // no model chosen yet
+    expect(aiProvider(choice({ provider: "claude" }))?.label).toBe("Claude Sonnet");
+    expect(aiProvider(choice({ provider: "claude", claudeModel: "haiku" }))?.label).toBe("Claude Haiku");
+  });
+
+  it("reads the summary provider of settings saved before each feature had its own", () => {
+    const old = normaliseConfig({ ai: "ollama", ollamaModel: "llama3.2" });
+    expect(old.summaryAi).toEqual({ provider: "ollama", claudeModel: "sonnet", ollamaModel: "llama3.2" });
+    expect(old.commitAi.provider).toBe("none");
+  });
+
+  it("keeps instructions short", () => {
+    const long = normaliseConfig({ pullInstructions: `  ${"x".repeat(5000)}  `, runInstructions: 4 });
+    expect(long.pullInstructions).toHaveLength(MAX_INSTRUCTIONS);
+    expect(long.runInstructions).toBe("");
+  });
+
+  it("splits a commit message into title and body", () => {
+    expect(parseCommitMessage("```text\nTitle: Fix the parser\n\nIt broke on tabs.\n```")).toEqual({
+      title: "Fix the parser",
+      body: "It broke on tabs.",
+    });
+    expect(parseCommitMessage("  Bump version  ")).toEqual({ title: "Bump version", body: "" });
+  });
+
+  it("sends commit diffs that fit and names the rest", () => {
+    const material = commitMaterial([
+      { path: "a.ts", kind: "modified", patch: "diff --git a/a.ts b/a.ts\n+x" },
+      { path: "big.json", kind: "added", patch: "x".repeat(COMMIT_DIFF_BUDGET + 1) },
+      { path: "logo.png", kind: "added", patch: "" },
+    ]);
+    expect(material).toContain("+x");
+    expect(material).toContain("big.json (added)\nlogo.png (added)");
+    expect(material.length).toBeLessThan(1000);
+  });
+
+  it("adds the user's instructions after the built-in ones", () => {
+    expect(withUserInstructions("Built in.", "  ")).toBe("Built in.");
+    expect(withUserInstructions("Built in.", "Answer in German.")).toBe(
+      "Built in.\n\nThe maintainer also asks:\nAnswer in German.",
+    );
   });
 });
 
 describe("claude provider", () => {
-  const claude = aiProvider(normaliseConfig({ ai: "claude" })) as AiProvider;
+  const claude = aiProvider(normaliseConfig({ commitAi: { provider: "claude" } }).commitAi) as AiProvider;
 
   it("passes the material on stdin and switches every tool off", async () => {
     // answers with its arguments, one per line, and then what it was sent
@@ -47,6 +105,16 @@ describe("claude provider", () => {
     expect(args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--safe-mode", "--disable-slash-commands"]));
     expect(args[args.indexOf("--system-prompt") + 1]).toBe("Summarise this.");
     expect(args).not.toContain("the --model opus diff");
+    expect(args[args.indexOf("--model") + 1]).toBe("sonnet");
+  });
+
+  it("runs the model chosen in the settings", async () => {
+    fakeClaude('for arg in "$@"; do echo "$arg"; done; cat > /dev/null');
+    const haiku = aiProvider(
+      normaliseConfig({ commitAi: { provider: "claude", claudeModel: "haiku" } }).commitAi,
+    ) as AiProvider;
+    const args = (await haiku.complete("i", "m")).split("\n");
+    expect(args[args.indexOf("--model") + 1]).toBe("haiku");
   });
 
   it("reports what the CLI said when it fails", async () => {
@@ -65,7 +133,9 @@ describe("claude provider", () => {
 });
 
 describe("ollama provider", () => {
-  const ollama = aiProvider(normaliseConfig({ ai: "ollama", ollamaModel: "llama3.2" })) as AiProvider;
+  const ollama = aiProvider(
+    normaliseConfig({ commitAi: { provider: "ollama", ollamaModel: "llama3.2" } }).commitAi,
+  ) as AiProvider;
 
   it("asks the local server and returns the answer", async () => {
     const calls: { url: string; body: unknown }[] = [];
@@ -114,7 +184,12 @@ describe("summary material", () => {
     baseRef: "main",
     body: "Because.",
     changedFiles: 5,
-    files: [file("a.ts", "@@ -1 +1 @@\n-old\n+new"), file("huge.json", "x".repeat(80_000)), file("logo.png", null), file("b.ts", "@@ small")],
+    files: [
+      file("a.ts", "@@ -1 +1 @@\n-old\n+new"),
+      file("huge.json", "x".repeat(80_000)),
+      file("logo.png", null),
+      file("b.ts", "@@ small"),
+    ],
   } as unknown as PullDetail;
 
   it("sends the diff within a budget and names what was left out", () => {
@@ -137,14 +212,36 @@ describe("summary material", () => {
       jobs: [failed, { ...failed, id: 2 }, { ...failed, id: 3, conclusion: "success" }],
     } as unknown as RunDetail;
     const report: JobReport = {
-      job: { ...failed, steps: [{ number: 3, name: "Run tests", status: "completed", conclusion: "failure" }] },
+      job: {
+        ...failed,
+        steps: [
+          {
+            number: 3,
+            name: "Run tests",
+            status: "completed",
+            conclusion: "failure",
+            startedAt: null,
+            completedAt: null,
+          },
+        ],
+      },
       log: [{ text: "E   boom", error: true }],
+      steps: [],
       logError: null,
       annotations: [{ level: "failure", title: null, message: "exit code 1", path: ".github", line: 7 }],
       tests: [{ source: "pytest", passed: 3, failed: 1, skipped: 0, failures: [{ name: "test_a", message: "boom" }] }],
     };
     const material = runMaterial(run, [report]);
-    for (const text of ["Workflow: CI", "Job: tests", "Failed steps: Run tests", "pytest: 1 failed, 3 passed", "  test_a: boom", "exit code 1", "End of the log:\nE   boom", "1 more failed jobs are not shown."]) {
+    for (const text of [
+      "Workflow: CI",
+      "Job: tests",
+      "Failed steps: Run tests",
+      "pytest: 1 failed, 3 passed",
+      "  test_a: boom",
+      "exit code 1",
+      "End of the log:\nE   boom",
+      "1 more failed jobs are not shown.",
+    ]) {
       expect(material).toContain(text);
     }
   });

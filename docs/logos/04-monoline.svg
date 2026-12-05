@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 220" role="img" aria-label="redpaw logo, single-line outline red panda">
+  <title>redpaw - monoline</title>
+  <g transform="translate(10 10)" fill="none" stroke="#0F766E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- ears -->
+    <path d="M48 88 C 32 62 34 40 42 28 C 58 30 76 44 86 60"/>
+    <path d="M152 88 C 168 62 166 40 158 28 C 142 30 124 44 114 60"/>
+    <path d="M54 74 C 48 60 48 50 50 44 C 58 48 64 54 68 60"/>
+    <path d="M146 74 C 152 60 152 50 150 44 C 142 48 136 54 132 60"/>
+    <!-- head -->
+    <path d="M100 52 C 140 52 164 74 168 100 L 182 116 L 166 120 C 160 146 132 162 100 162 C 68 162 40 146 34 120 L 18 116 L 32 100 C 36 74 60 52 100 52 Z" fill="#fff"/>
+    <!-- muzzle and tear marks as one flowing line each side -->
+    <path d="M78 108 Q 68 128 86 146 Q 100 154 114 146 Q 132 128 122 108"/>
+    <!-- brows -->
+    <path d="M66 80 Q 74 74 84 78"/>
+    <path d="M134 80 Q 126 74 116 78"/>
+    <!-- eyes -->
+    <circle cx="78" cy="98" r="5" fill="#0F766E" stroke="none"/>
+    <circle cx="122" cy="98" r="5" fill="#0F766E" stroke="none"/>
+    <!-- nose and mouth -->
+    <path d="M93 120 L 107 120 L 100 128 Z" fill="#F97360" stroke="#F97360" stroke-width="3"/>
+    <path d="M100 128 L 100 133 M 92 134 Q 96 139 100 133 Q 104 139 108 134"/>
+  </g>
+  <text x="222" y="136" font-family="'Quicksand', 'Avenir Next', 'Helvetica Neue', sans-serif" font-size="80" font-weight="500" letter-spacing="1" fill="#0F766E">red<tspan fill="#F97360">paw</tspan></text>
+</svg>

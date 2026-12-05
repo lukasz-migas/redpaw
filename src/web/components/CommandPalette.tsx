@@ -1,0 +1,179 @@
+/** Quick search over repos, open pull requests and issues of the board, opened with a shortcut ("/" or Cmd+K unless changed). */
+
+import { CircleDot, FolderGit2, GitPullRequest, type LucideIcon, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { cn } from "@/lib/utils";
+import type { RepoRow } from "../../shared/board.ts";
+import { pullHref, repoHref } from "../route.ts";
+
+/** Results shown at most; typing more narrows them down. */
+const MAX_RESULTS = 50;
+
+export interface PaletteItem {
+  id: string;
+  kind: "repo" | "pull" | "issue";
+  title: string;
+  /** Muted text after the title: the repo, the number. */
+  detail: string;
+  href: string;
+}
+
+const ICON: Record<PaletteItem["kind"], LucideIcon> = {
+  repo: FolderGit2,
+  pull: GitPullRequest,
+  issue: CircleDot,
+};
+
+/** Every repo, open pull request and open issue the board knows, repos first. */
+export function paletteItems(rows: RepoRow[]): PaletteItem[] {
+  const repos: PaletteItem[] = [];
+  const pulls: PaletteItem[] = [];
+  const issues: PaletteItem[] = [];
+  for (const row of rows) {
+    const name = `${row.owner}/${row.name}`;
+    repos.push({
+      id: `repo:${row.key}`,
+      kind: "repo",
+      title: name,
+      detail: row.local?.path ?? "",
+      href: repoHref(row.key),
+    });
+    for (const pull of row.remote?.pulls ?? []) {
+      pulls.push({
+        id: `pull:${pull.url}`,
+        kind: "pull",
+        title: pull.title,
+        detail: `${name} #${pull.number}`,
+        href: pullHref(row.remote?.slug ?? name, pull.number),
+      });
+    }
+    for (const issue of row.remote?.issues ?? []) {
+      issues.push({
+        id: `issue:${issue.url}`,
+        kind: "issue",
+        title: issue.title,
+        detail: `${name} #${issue.number}`,
+        href: issue.url,
+      });
+    }
+  }
+  return [...repos, ...pulls, ...issues];
+}
+
+/**
+ * Items whose title and detail contain every word of the query, in any order. Items matched in
+ * the title come before those matched only in the detail; otherwise the input order is kept.
+ */
+export function searchItems(items: PaletteItem[], query: string): PaletteItem[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return items.slice(0, MAX_RESULTS);
+  const inTitle: PaletteItem[] = [];
+  const inDetail: PaletteItem[] = [];
+  for (const item of items) {
+    const title = item.title.toLowerCase();
+    const text = `${title} ${item.detail.toLowerCase()}`;
+    if (!words.every((word) => text.includes(word))) continue;
+    (words.every((word) => title.includes(word)) ? inTitle : inDetail).push(item);
+  }
+  return [...inTitle, ...inDetail].slice(0, MAX_RESULTS);
+}
+
+function go(item: PaletteItem): void {
+  if (item.href.startsWith("#")) window.location.hash = item.href;
+  else window.open(item.href, "_blank", "noreferrer");
+}
+
+export function CommandPalette({ open, rows, onClose }: { open: boolean; rows: RepoRow[]; onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const items = useMemo(() => paletteItems(rows), [rows]);
+  const results = useMemo(() => searchItems(items, query), [items, query]);
+
+  // a fresh search each time it opens
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    setActive(0);
+  }, [open]);
+  useEffect(() => {
+    list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  const choose = (item: PaletteItem | undefined) => {
+    if (!item) return;
+    onClose();
+    go(item);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        className="top-[15%] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl data-open:zoom-in-100"
+      >
+        <DialogTitle className="sr-only">Search</DialogTitle>
+        <DialogDescription className="sr-only">Repositories, pull requests and issues on the board</DialogDescription>
+        <div className="flex items-center gap-2 border-b px-3">
+          <Search className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActive(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") setActive((index) => Math.min(index + 1, results.length - 1));
+              else if (event.key === "ArrowUp") setActive((index) => Math.max(index - 1, 0));
+              else if (event.key === "Enter") choose(results[active]);
+              else return;
+              event.preventDefault();
+            }}
+            placeholder="Search repositories, pull requests and issues"
+            aria-label="Search"
+            aria-controls="palette-results"
+            aria-activedescendant={results[active] ? `palette-${active}` : undefined}
+            className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          />
+          <kbd className="rounded border px-1.5 text-[10px] text-muted-foreground">esc</kbd>
+        </div>
+        <div
+          id="palette-results"
+          ref={list}
+          role="listbox"
+          aria-label="Results"
+          className="max-h-96 overflow-y-auto py-1"
+        >
+          {results.map((item, index) => {
+            const Icon = ICON[item.kind];
+            return (
+              <div
+                key={item.id}
+                id={`palette-${index}`}
+                data-index={index}
+                role="option"
+                aria-selected={index === active}
+                tabIndex={-1}
+                onMouseMove={() => setActive(index)}
+                onClick={() => choose(item)}
+                onKeyDown={(event) => event.key === "Enter" && choose(item)}
+                className={cn(
+                  "flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm",
+                  index === active && "bg-muted",
+                )}
+              >
+                <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{item.title}</span>
+                <span className="ml-auto shrink-0 truncate pl-2 text-xs text-muted-foreground">
+                  {item.kind === "repo" ? "" : item.detail}
+                </span>
+              </div>
+            );
+          })}
+          {results.length === 0 && <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matches.</p>}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

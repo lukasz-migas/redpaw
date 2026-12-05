@@ -4,7 +4,14 @@ import { useMutation } from "@tanstack/react-query";
 import { CircleCheck, CircleX } from "lucide-react";
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import type { BulkResult } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { ErrorText } from "./form.tsx";
@@ -12,8 +19,7 @@ import { ErrorText } from "./form.tsx";
 const TEXT = {
   fetch: {
     title: "Fetch all repositories",
-    explain: (count: number) =>
-      `Runs git fetch in ${count} repositories. Nothing in your working folders changes.`,
+    explain: (count: number) => `Runs git fetch in ${count} repositories. Nothing in your working folders changes.`,
     go: "Fetch all",
     busy: "Fetching",
   },
@@ -55,9 +61,7 @@ export function BulkDialog({
         <DialogHeader>
           <DialogTitle>{text.title}</DialogTitle>
           <DialogDescription>
-            {run.data
-              ? `${results.length - failed} succeeded, ${failed} failed.`
-              : text.explain(count)}
+            {run.data ? `${results.length - failed} succeeded, ${failed} failed.` : text.explain(count)}
           </DialogDescription>
         </DialogHeader>
 

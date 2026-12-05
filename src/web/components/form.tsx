@@ -12,6 +12,7 @@ export const TEXTAREA = cn(CONTROL, "min-h-24 resize-y py-1.5");
 /** A labelled form control. */
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: the control is passed in as children
     <label className="block space-y-1">
       <span className="text-xs font-medium text-muted-foreground">{label}</span>
       {children}

@@ -8,11 +8,12 @@ import { type CSSProperties, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
+import { useDark } from "../theme.ts";
 import { Markdown } from "./Markdown.tsx";
 
 export type DiffStyle = "unified" | "split";
 
-/** Sizes that match the rest of the page; colours come from the library's dark theme. */
+/** Sizes that match the rest of the page; colours come from the library's light or dark theme. */
 const STYLE = { "--diffs-font-size": "12px", "--diffs-line-height": "20px" } as CSSProperties;
 
 /** One review conversation, read-only. */
@@ -53,6 +54,7 @@ export function Diff({
   diffStyle: DiffStyle;
   now: number;
 }) {
+  const dark = useDark();
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -68,11 +70,11 @@ export function Diff({
   const options = useMemo(
     (): FileDiffOptions<PullThread[], undefined> => ({
       diffStyle,
-      themeType: "dark",
+      themeType: dark ? "dark" : "light",
       // the page draws its own file header, with the link to comment on GitHub
       disableFileHeader: true,
     }),
-    [diffStyle],
+    [diffStyle, dark],
   );
   return (
     <PatchDiff

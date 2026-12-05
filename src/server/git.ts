@@ -15,12 +15,13 @@ const waiting: (() => void)[] = [];
 /**
  * Run git in a directory and return stdout. At most MAX_GIT_PROCESSES run at once.
  * `timeout` (milliseconds) and `env` (added to the server's environment) are for the slower
- * commands that talk to a remote.
+ * commands that talk to a remote. `okCodes` lists exit codes that still count as success, such
+ * as 1 from `git diff --no-index` when the files differ.
  */
 export async function git(
   cwd: string,
   args: string[],
-  options: { timeout?: number; env?: Record<string, string> } = {},
+  options: { timeout?: number; env?: Record<string, string>; okCodes?: number[] } = {},
 ): Promise<string> {
   if (running >= MAX_GIT_PROCESSES) await new Promise<void>((resolve) => waiting.push(resolve));
   running += 1;
@@ -37,7 +38,8 @@ export async function git(
           env: options.env ? { ...process.env, ...options.env } : process.env,
         },
         (error, stdout, stderr) => {
-          if (error) reject(new Error(stderr.trim() || error.message));
+          const ok = !error || (typeof error.code === "number" && options.okCodes?.includes(error.code));
+          if (!ok) reject(new Error(stderr.trim() || error.message));
           else resolve(stdout);
         },
       );
@@ -120,11 +122,7 @@ export function parseStatus(output: string): ParsedStatus {
   return status;
 }
 
-async function readWorktree(
-  worktreePath: string,
-  isMain: boolean,
-  hasRemote: boolean,
-): Promise<WorktreeState> {
+async function readWorktree(worktreePath: string, isMain: boolean, hasRemote: boolean): Promise<WorktreeState> {
   try {
     const status = parseStatus(await git(worktreePath, ["status", "--porcelain=v2", "--branch"]));
     if (!status.upstream && status.head && hasRemote) {

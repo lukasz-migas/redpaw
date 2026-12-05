@@ -138,7 +138,9 @@ export function RemoteDialog({ open, now, onClose }: { open: boolean; now: numbe
                 <Linked text={change.error.message} />
               </p>
             )}
-            {status.doorError && <p className={WARNING}>The port for remote devices could not be opened: {status.doorError}</p>}
+            {status.doorError && (
+              <p className={WARNING}>The port for remote devices could not be opened: {status.doorError}</p>
+            )}
 
             <Part title="Pair a device">
               {!chosen ? (
@@ -167,7 +169,12 @@ export function RemoteDialog({ open, now, onClose }: { open: boolean; now: numbe
               ) : (
                 <div className="flex items-center gap-2">
                   <p className={`flex-1 ${HELP}`}>Shows a code for one device, valid for ten minutes.</p>
-                  <Button variant="outline" size="sm" disabled={startPairing.isPending} onClick={() => startPairing.mutate()}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={startPairing.isPending}
+                    onClick={() => startPairing.mutate()}
+                  >
                     Show pairing code
                   </Button>
                 </div>

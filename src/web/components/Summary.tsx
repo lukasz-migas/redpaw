@@ -35,7 +35,7 @@ export function SummaryPanel({
 }) {
   const client = useQueryClient();
   const config = useConfig();
-  const enabled = config !== undefined && config.ai !== "none";
+  const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
     mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id }),
@@ -44,7 +44,7 @@ export function SummaryPanel({
   if (!config || !enabled) return null;
 
   const summary = saved.data?.summary ?? null;
-  const provider = AI_PROVIDERS[config.ai];
+  const provider = AI_PROVIDERS[config.summaryAi.provider];
   return (
     <Section
       title="AI summary"

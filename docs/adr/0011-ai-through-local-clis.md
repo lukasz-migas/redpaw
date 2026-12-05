@@ -43,6 +43,13 @@ commit or run id, so nothing is summarised twice.
   any project folder, with the material on stdin and never on the command line; the instructions say
   to treat it as data; and the answer is rendered with pictures as plain links, so it cannot make
   the browser send anything anywhere.
-- Claude runs as `claude --print --model sonnet`. `--bare` is not used because it turns off the
+- Claude runs as `claude --print --model <alias>`, with Sonnet, Opus or Haiku chosen in the settings
+  (Sonnet by default). The user can add their own instructions for each kind of summary; they go
+  after the built-in ones.
+- Commit messages are a second AI feature with their own provider, model and instructions, so a
+  small fast model can write them while a larger one writes summaries. "Write with AI" in the commit
+  form sends the diffs of the selected files (within the same 70 000 character budget) and fills in
+  the title and description. They are not cached. Settings saved before this kept the summary
+  provider at the top level (`ai`, `ollamaModel`); they are read as the summary choice. `--bare` is not used because it turns off the
   subscription login. Ollama is asked at `http://127.0.0.1:11434` with the model chosen in the
   settings from the ones it has installed.

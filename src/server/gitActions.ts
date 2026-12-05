@@ -77,6 +77,41 @@ export async function listChanges(cwd: string): Promise<FileChange[]> {
   return parseChanges(await git(cwd, ["status", "--porcelain=v2", "-z"]));
 }
 
+/** Untracked files of an untracked folder shown in one diff, at most. */
+const MAX_FOLDER_FILES = 50;
+
+/**
+ * The diff of one changed path against HEAD, staged and unstaged parts together. The path must be
+ * one `listChanges` reports. An untracked file shows as wholly added; an untracked folder as each
+ * of its files added. Empty when git sees no textual change (a binary file, a mode change).
+ */
+export async function fileDiff(cwd: string, file: string): Promise<string> {
+  const change = (await listChanges(cwd)).find((entry) => entry.path === file);
+  if (!change) throw new Error(`Not a changed file: ${file}`);
+  if (change.kind === "untracked") {
+    const files = file.endsWith("/")
+      ? (await git(cwd, ["ls-files", "-z", "--others", "--exclude-standard", "--", file], { env: WRITE_ENV }))
+          .split("\0")
+          .filter(Boolean)
+          .slice(0, MAX_FOLDER_FILES)
+      : [file];
+    const patches = await Promise.all(
+      files.map((name) =>
+        git(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", name], { okCodes: [1] }),
+      ),
+    );
+    return patches.join("");
+  }
+  const hasHead = await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"]).then(
+    () => true,
+    () => false,
+  );
+  // before the first commit, compare with the empty tree
+  const base = hasHead ? "HEAD" : (await git(cwd, ["hash-object", "-t", "tree", "/dev/null"])).trim();
+  const paths = change.from ? [change.from, file] : [file];
+  return git(cwd, ["diff", "--no-color", "--no-ext-diff", "-M", base, "--", ...paths], { env: WRITE_ENV });
+}
+
 /**
  * Commit exactly the given files, whole. Each must be a path `listChanges` reports.
  * Changes staged for other files are left staged and are not part of the commit.
@@ -118,7 +153,12 @@ export async function fetchRepo(cwd: string): Promise<void> {
 /** Pull the current branch, only if that is a fast-forward. Returns git's one-line summary. */
 export async function pull(cwd: string): Promise<string> {
   const output = await write(cwd, ["pull", "--ff-only"]);
-  return output.split("\n").find((line) => line.trim() !== "")?.trim() ?? "Done";
+  return (
+    output
+      .split("\n")
+      .find((line) => line.trim() !== "")
+      ?.trim() ?? "Done"
+  );
 }
 
 /**

@@ -1,14 +1,7 @@
 /** One pull request in full, and the pull-request-level actions (ADR 0010). */
 
 import { createHash } from "node:crypto";
-import type {
-  CheckState,
-  MergeMethod,
-  PullCheck,
-  PullComment,
-  PullDetail,
-  PullFile,
-} from "../shared/types.ts";
+import type { CheckState, MergeMethod, PullCheck, PullComment, PullDetail, PullFile } from "../shared/types.ts";
 import { graphql, type Json, restGet, restSend } from "./github.ts";
 
 /** Files fetched per pull request: three pages of 100. */
@@ -148,10 +141,7 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
     const files: Json[] = [];
     for (let page = 1; page <= MAX_FILE_PAGES; page += 1) {
       // not cached: the list changes with every push, and a row per pull request would pile up
-      const batch = (await restGet(
-        null,
-        `/repos/${slug}/pulls/${number}/files?per_page=100&page=${page}`,
-      )) as Json[];
+      const batch = (await restGet(null, `/repos/${slug}/pulls/${number}/files?per_page=100&page=${page}`)) as Json[];
       files.push(...batch);
       if (batch.length < 100) break;
     }
@@ -184,11 +174,6 @@ export async function reviewPull(
  * Merge a pull request. `headSha` is the head commit the user was looking at; GitHub refuses the
  * merge if the branch has moved since, so nothing unseen is merged.
  */
-export async function mergePull(
-  slug: string,
-  number: number,
-  method: MergeMethod,
-  headSha: string,
-): Promise<void> {
+export async function mergePull(slug: string, number: number, method: MergeMethod, headSha: string): Promise<void> {
   await restSend("PUT", `/repos/${slug}/pulls/${number}/merge`, { merge_method: method, sha: headSha });
 }

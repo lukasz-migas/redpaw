@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
@@ -9,19 +10,54 @@ import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, loadConfig, normaliseConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
 import { Remote } from "../src/server/remote.ts";
-import type { Config, JobSummary, RunDetail, Snapshot, Summary } from "../src/shared/types.ts";
+import {
+  type Config,
+  DEFAULT_SHORTCUTS,
+  type JobSummary,
+  type RunDetail,
+  type Snapshot,
+  type Summary,
+} from "../src/shared/types.ts";
 
 describe("normaliseConfig", () => {
   it("fills defaults for junk input", () => {
     expect(normaliseConfig("nope")).toEqual({
-      roots: [], repos: [], remoteOnly: [], hidden: [], pins: [], editor: "vscode", terminal: "terminal",
-      ai: "none", ollamaModel: "",
+      roots: [],
+      repos: [],
+      remoteOnly: [],
+      hidden: [],
+      pins: [],
+      editor: "vscode",
+      terminal: "terminal",
+      summaryAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+      commitAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+      pullInstructions: "",
+      runInstructions: "",
+      commitInstructions: "",
+      shortcuts: DEFAULT_SHORTCUTS,
     });
   });
 
+  it("keeps valid shortcuts, each combo for one action only", () => {
+    const { shortcuts } = normaliseConfig({
+      shortcuts: { search: ["mod+p", "bad combo", 3], newIssue: ["mod+p", "n"], refresh: "r" },
+    });
+    expect(shortcuts.search).toEqual(["mod+p"]);
+    expect(shortcuts.newIssue).toEqual(["n"]);
+    expect(shortcuts.refresh).toEqual([]);
+    expect(shortcuts.goPins).toEqual(DEFAULT_SHORTCUTS.goPins); // not mentioned, so the default
+    expect(normaliseConfig({ shortcuts: { search: [] } }).shortcuts.search).toEqual([]);
+  });
+
   it("accepts only known editors and terminals", () => {
-    expect(normaliseConfig({ editor: "pycharm", terminal: "ghostty" })).toMatchObject({ editor: "pycharm", terminal: "ghostty" });
-    expect(normaliseConfig({ editor: "rm -rf ~", terminal: 7 })).toMatchObject({ editor: "vscode", terminal: "terminal" });
+    expect(normaliseConfig({ editor: "pycharm", terminal: "ghostty" })).toMatchObject({
+      editor: "pycharm",
+      terminal: "ghostty",
+    });
+    expect(normaliseConfig({ editor: "rm -rf ~", terminal: 7 })).toMatchObject({
+      editor: "vscode",
+      terminal: "terminal",
+    });
   });
 
   it("resolves paths, drops invalid slugs and pins, derives pin ids", () => {
@@ -93,29 +129,75 @@ describe("Cache", () => {
 describe("mapRepository", () => {
   it("maps a GraphQL repository node", () => {
     const repo = mapRepository({
-      nameWithOwner: "Org/App", url: "https://github.com/Org/App", isPrivate: true, isArchived: false,
+      nameWithOwner: "Org/App",
+      url: "https://github.com/Org/App",
+      isPrivate: true,
+      isArchived: false,
       defaultBranchRef: { name: "main", target: { statusCheckRollup: { state: "FAILURE" } } },
       pullRequests: {
         totalCount: 31,
-        nodes: [{
-          number: 4, title: "Fix", url: "u", isDraft: false, updatedAt: "d", headRefName: "fix", reviewDecision: "APPROVED",
-          author: { login: "me" },
-          reviewRequests: { nodes: [{ requestedReviewer: { login: "rev" } }, { requestedReviewer: {} }, { requestedReviewer: null }] },
-          commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
-        }],
+        nodes: [
+          {
+            number: 4,
+            title: "Fix",
+            url: "u",
+            isDraft: false,
+            updatedAt: "d",
+            headRefName: "fix",
+            reviewDecision: "APPROVED",
+            author: { login: "me" },
+            reviewRequests: {
+              nodes: [{ requestedReviewer: { login: "rev" } }, { requestedReviewer: {} }, { requestedReviewer: null }],
+            },
+            commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+          },
+        ],
       },
       issues: {
         totalCount: 1,
-        nodes: [{ number: 2, title: "Bug", url: "u", updatedAt: "d", author: null, assignees: { nodes: [{ login: "me" }] }, labels: { nodes: [{ name: "bug", color: "d73a4a" }] } }],
+        nodes: [
+          {
+            number: 2,
+            title: "Bug",
+            url: "u",
+            updatedAt: "d",
+            author: null,
+            assignees: { nodes: [{ login: "me" }] },
+            labels: { nodes: [{ name: "bug", color: "d73a4a" }] },
+          },
+        ],
       },
     });
-    expect(repo).toMatchObject({ slug: "Org/App", defaultBranch: "main", defaultBranchChecks: "FAILURE", pullCount: 31, issueCount: 1 });
-    expect(repo.pulls[0]).toMatchObject({ number: 4, author: "me", checks: null, reviewRequested: ["rev"], reviewDecision: "APPROVED" });
-    expect(repo.issues[0]).toMatchObject({ number: 2, author: null, assignees: ["me"], labels: [{ name: "bug", color: "d73a4a" }] });
+    expect(repo).toMatchObject({
+      slug: "Org/App",
+      defaultBranch: "main",
+      defaultBranchChecks: "FAILURE",
+      pullCount: 31,
+      issueCount: 1,
+    });
+    expect(repo.pulls[0]).toMatchObject({
+      number: 4,
+      author: "me",
+      checks: null,
+      reviewRequested: ["rev"],
+      reviewDecision: "APPROVED",
+    });
+    expect(repo.issues[0]).toMatchObject({
+      number: 2,
+      author: null,
+      assignees: ["me"],
+      labels: [{ name: "bug", color: "d73a4a" }],
+    });
   });
 
   it("tolerates an empty repository", () => {
-    const repo = mapRepository({ nameWithOwner: "o/e", url: "u", isPrivate: false, isArchived: false, defaultBranchRef: null });
+    const repo = mapRepository({
+      nameWithOwner: "o/e",
+      url: "u",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranchRef: null,
+    });
     expect(repo).toMatchObject({ defaultBranch: null, defaultBranchChecks: null, pulls: [], issues: [] });
   });
 });
@@ -126,7 +208,9 @@ const failedJob: JobSummary = {
   status: "completed",
   conclusion: "failure",
   url: "https://github.com/Org/App/actions/runs/3/job/7",
-  steps: [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }],
+  steps: [
+    { number: 1, name: "Run tests", status: "completed", conclusion: "failure", startedAt: null, completedAt: null },
+  ],
 };
 const failedRun: RunDetail = {
   slug: "Org/App",
@@ -134,8 +218,16 @@ const failedRun: RunDetail = {
   branch: "main",
   attempt: 2,
   run: {
-    id: 3, runNumber: 12, status: "completed", conclusion: "failure", title: "Fix parser", event: "push", sha: "abc1234",
-    url: "https://github.com/Org/App/actions/runs/3", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:05:00Z",
+    id: 3,
+    runNumber: 12,
+    status: "completed",
+    conclusion: "failure",
+    title: "Fix parser",
+    event: "push",
+    sha: "abc1234",
+    url: "https://github.com/Org/App/actions/runs/3",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:05:00Z",
   },
   jobs: [failedJob, { ...failedJob, id: 8, name: "lint", conclusion: "success" }],
 };
@@ -147,9 +239,11 @@ const noRemote = (): Remote => new Remote(4318, null);
 const noCi: CiProvider = {
   listWorkflows: async () => [],
   listRuns: async () => [],
+  listRepoRuns: async () => [],
   getRun: async () => failedRun,
   getJob: async () => failedJob,
-  jobLog: async () => "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
+  jobLog: async () =>
+    "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
   annotations: async () => [],
   reportFiles: async () => [],
   rerun: async () => undefined,
@@ -174,19 +268,34 @@ describe("write routes", () => {
   };
   const app = createApp(board, new Cache(":memory:"), ci, noRemote());
   const post = (url: string, body: unknown) =>
-    app.request(url, {
-      method: "POST",
-      headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }, LOCAL);
+    app.request(
+      url,
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
 
   it("refuses folders that are not worktrees on the board", async () => {
-    for (const url of ["/api/git/commit", "/api/git/push", "/api/git/pull", "/api/git/fetch", "/api/open"]) {
+    for (const url of [
+      "/api/git/commit",
+      "/api/git/commit-message",
+      "/api/git/push",
+      "/api/git/pull",
+      "/api/git/fetch",
+      "/api/open",
+    ]) {
       const response = await post(url, { path: "/etc", files: ["passwd"], message: "x", target: "editor" });
       expect([url, response.status]).toEqual([url, 400]);
     }
     const changes = await app.request("/api/git/changes?path=/r/elsewhere", { headers: { host: "localhost" } }, LOCAL);
     expect(changes.status).toBe(400);
+    const diff = await app.request("/api/git/diff?path=/etc&file=passwd", { headers: { host: "localhost" } }, LOCAL);
+    expect(diff.status).toBe(400);
+    const runs = await app.request("/api/runs?slug=other/repo", { headers: { host: "localhost" } }, LOCAL);
+    expect(runs.status).toBe(400);
     expect(refreshed).toEqual([]);
   });
 
@@ -212,7 +321,11 @@ describe("write routes", () => {
 
   it("fetches pictures only from GitHub's upload addresses", async () => {
     for (const url of ["", "https://example.com/a.png", "https://github.com/Org/App/settings", "file:///etc/passwd"]) {
-      const response = await app.request(`/api/image?url=${encodeURIComponent(url)}`, { headers: { host: "localhost" } }, LOCAL);
+      const response = await app.request(
+        `/api/image?url=${encodeURIComponent(url)}`,
+        { headers: { host: "localhost" } },
+        LOCAL,
+      );
       expect([url, response.status]).toEqual([url, 400]);
     }
   });
@@ -220,7 +333,10 @@ describe("write routes", () => {
   it("passes run actions to the CI provider with the repo name as GitHub spells it", async () => {
     expect((await post("/api/runs/rerun-failed", { slug: "org/app", runId: 9 })).status).toBe(200);
     expect((await post("/api/runs/cancel", { slug: "ORG/APP", runId: 10 })).status).toBe(200);
-    expect(ciCalls).toEqual([["rerun", "Org/App", 9, true], ["cancel", "Org/App", 10]]);
+    expect(ciCalls).toEqual([
+      ["rerun", "Org/App", 9, true],
+      ["cancel", "Org/App", 10],
+    ]);
     expect(refreshed).toEqual(["pins", "pins"]);
   });
 });
@@ -238,21 +354,30 @@ describe("test view and summary routes", () => {
       return "The parser **broke**.";
     },
   };
-  const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), (config) => (config.ai === "none" ? null : provider));
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), (choice) =>
+    choice.provider === "none" ? null : provider,
+  );
   const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
   const post = (body: unknown) =>
-    app.request("/api/summary", {
-      method: "POST",
-      headers: { host: "localhost", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }, LOCAL);
+    app.request(
+      "/api/summary",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
 
   it("serves a run and the report of a job", async () => {
     expect(await (await get("/api/run?slug=org/app&runId=3")).json()).toEqual(failedRun);
     const report = await (await get("/api/job?slug=org/app&jobId=7")).json();
     expect(report).toMatchObject({
       job: { name: "tests" },
-      log: [{ text: "E   boom", error: true }, { text: "Process completed with exit code 1.", error: true }],
+      log: [
+        { text: "E   boom", error: true },
+        { text: "Process completed with exit code 1.", error: true },
+      ],
     });
     expect(await (await get("/api/run/reports?slug=org/app&runId=3&attempt=2")).json()).toEqual([]);
   });
@@ -292,14 +417,81 @@ describe("test view and summary routes", () => {
 
   it("writes nothing while summaries are off", async () => {
     const off = { ...board, config: normaliseConfig({}) } as unknown as Board;
-    const quiet = createApp(off, new Cache(":memory:"), noCi, noRemote(), (config) => (config.ai === "none" ? null : provider));
-    const response = await quiet.request("/api/summary", {
-      method: "POST",
-      headers: { host: "localhost", "content-type": "application/json" },
-      body: JSON.stringify({ kind: "run", slug: "org/app", id: 3 }),
-    }, LOCAL);
+    const quiet = createApp(off, new Cache(":memory:"), noCi, noRemote(), (choice) =>
+      choice.provider === "none" ? null : provider,
+    );
+    const response = await quiet.request(
+      "/api/summary",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify({ kind: "run", slug: "org/app", id: 3 }),
+      },
+      LOCAL,
+    );
     expect(response.status).toBe(400);
     expect(asked).toHaveLength(1); // still only the call of the test above
+  });
+});
+
+describe("commit message route", () => {
+  let dir = "";
+  const asked: { instructions: string; material: string }[] = [];
+  const provider: AiProvider = {
+    label: "Test model",
+    complete: async (instructions, material) => {
+      asked.push({ instructions, material });
+      return "```\nAdd a greeting\n\nSays hello to new users.\n```";
+    },
+  };
+  const appFor = (config: Config) => {
+    const board = {
+      snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
+      config,
+    } as unknown as Board;
+    return createApp(board, new Cache(":memory:"), noCi, noRemote(), (choice) =>
+      choice.provider === "none" ? null : provider,
+    );
+  };
+  const ask = (config: Config, files: string[]) =>
+    appFor(config).request(
+      "/api/git/commit-message",
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify({ path: dir, files }),
+      },
+      LOCAL,
+    );
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-message-")));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    writeFileSync(path.join(dir, "hello.txt"), "hello\n");
+    writeFileSync(path.join(dir, "other.txt"), "not chosen\n");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("sends only the chosen files, with the user's instructions, and splits the answer", async () => {
+    const config = normaliseConfig({
+      commitAi: { provider: "claude" },
+      commitInstructions: "Use Conventional Commits.",
+    });
+    const response = await ask(config, ["hello.txt"]);
+    expect(await response.json()).toEqual({
+      title: "Add a greeting",
+      body: "Says hello to new users.",
+      provider: "Test model",
+    });
+    expect(asked.at(-1)?.material).toContain("+hello");
+    expect(asked.at(-1)?.material).not.toContain("not chosen");
+    expect(asked.at(-1)?.instructions).toContain("Use Conventional Commits.");
+  });
+
+  it("asks nobody while commit messages are off", async () => {
+    const before = asked.length;
+    const response = await ask(normaliseConfig({ summaryAi: { provider: "claude" } }), ["hello.txt"]);
+    expect(response.status).toBe(400);
+    expect(asked.length).toBe(before);
   });
 });
 
@@ -322,14 +514,22 @@ describe("request guard", () => {
 
 describe("PUT /api/config", () => {
   const saved: Config[] = [];
-  const board = { snapshot: {}, config: {}, setConfig: (config: Config) => void saved.push(config) } as unknown as Board;
+  const board = {
+    snapshot: {},
+    config: {},
+    setConfig: (config: Config) => void saved.push(config),
+  } as unknown as Board;
   const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
   const put = (body: string) =>
-    app.request("/api/config", {
-      method: "PUT",
-      headers: { host: "localhost", "content-type": "application/json" },
-      body,
-    }, LOCAL);
+    app.request(
+      "/api/config",
+      {
+        method: "PUT",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body,
+      },
+      LOCAL,
+    );
 
   it("refuses a body that is not a JSON object, so the settings are never wiped", async () => {
     for (const body of ["", "not json", "null", "[]", '"x"']) {

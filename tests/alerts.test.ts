@@ -6,7 +6,18 @@ import { diffAlerts } from "../src/web/alerts.ts";
 const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
 
 function run(id: number, status: string, conclusion: string | null): RunSummary {
-  return { id, runNumber: id, status, conclusion, title: "t", event: "push", sha: "abc", url: "u", createdAt: "d", updatedAt: "d" };
+  return {
+    id,
+    runNumber: id,
+    status,
+    conclusion,
+    title: "t",
+    event: "push",
+    sha: "abc",
+    url: "u",
+    createdAt: "d",
+    updatedAt: "d",
+  };
 }
 
 function pins(...runs: RunSummary[]): PinState[] {
@@ -43,12 +54,16 @@ describe("diffAlerts", () => {
   });
 
   it("says nothing about a workflow that was just pinned or has no runs", () => {
-    expect(diffAlerts({ pins: [], reviews: null }, { pins: pins(run(1, "completed", "failure")), reviews: null })).toEqual([]);
-    expect(diffAlerts({ pins: pins(run(1, "completed", "failure")), reviews: null }, { pins: pins(), reviews: null })).toEqual([]);
+    expect(
+      diffAlerts({ pins: [], reviews: null }, { pins: pins(run(1, "completed", "failure")), reviews: null }),
+    ).toEqual([]);
+    expect(
+      diffAlerts({ pins: pins(run(1, "completed", "failure")), reviews: null }, { pins: pins(), reviews: null }),
+    ).toEqual([]);
     // the first run of a pinned workflow that had none
-    expect(diffAlerts({ pins: pins(), reviews: null }, { pins: pins(run(1, "queued", null)), reviews: null })).toMatchObject([
-      { title: "CI started" },
-    ]);
+    expect(
+      diffAlerts({ pins: pins(), reviews: null }, { pins: pins(run(1, "queued", null)), reviews: null }),
+    ).toMatchObject([{ title: "CI started" }]);
   });
 
   it("tells about a review that was newly requested", () => {

@@ -5,7 +5,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import os from "node:os";
-import type { AiStatus, Config } from "../shared/types.ts";
+import { type AiChoice, type AiStatus, CLAUDE_MODELS, type ClaudeModelId } from "../shared/types.ts";
 
 export interface AiProvider {
   /** Shown next to a summary, for example "Claude". */
@@ -23,38 +23,40 @@ const OLLAMA_TIMEOUT = 300_000;
  * and other customisations (hooks, plugins, CLAUDE.md) are off, so text inside the material cannot
  * make it do anything.
  */
-const claude: AiProvider = {
-  label: "Claude",
-  complete: (instructions, material) =>
-    new Promise<string>((resolve, reject) => {
-      const args = [
-        "--print",
-        ...["--tools", ""],
-        "--strict-mcp-config",
-        "--safe-mode",
-        "--disable-slash-commands",
-        "--no-session-persistence",
-        ...["--system-prompt", instructions],
-        ...["--output-format", "text"],
-        ...["--model", "sonnet"],
-      ];
-      // run outside any project, so there are no project files or instructions to pick up
-      const child = spawn("claude", args, { cwd: os.tmpdir(), timeout: CLAUDE_TIMEOUT });
-      let output = "";
-      let errors = "";
-      child.stdout.on("data", (chunk) => (output += chunk));
-      child.stderr.on("data", (chunk) => (errors += chunk));
-      child.on("error", () => reject(new Error("Could not start the claude CLI. Is it installed?")));
-      child.on("close", (code, signal) => {
-        if (signal) reject(new Error("Claude took too long and was stopped"));
-        else if (code !== 0 || !output.trim()) {
-          reject(new Error((errors.trim() || output.trim() || `claude exited with code ${code}`).slice(0, 500)));
-        } else resolve(output.trim());
-      });
-      child.stdin.on("error", () => undefined); // the close handler reports a process that died early
-      child.stdin.end(material);
-    }),
-};
+function claude(model: ClaudeModelId): AiProvider {
+  return {
+    label: `Claude ${CLAUDE_MODELS[model]}`,
+    complete: (instructions, material) =>
+      new Promise<string>((resolve, reject) => {
+        const args = [
+          "--print",
+          ...["--tools", ""],
+          "--strict-mcp-config",
+          "--safe-mode",
+          "--disable-slash-commands",
+          "--no-session-persistence",
+          ...["--system-prompt", instructions],
+          ...["--output-format", "text"],
+          ...["--model", model],
+        ];
+        // run outside any project, so there are no project files or instructions to pick up
+        const child = spawn("claude", args, { cwd: os.tmpdir(), timeout: CLAUDE_TIMEOUT });
+        let output = "";
+        let errors = "";
+        child.stdout.on("data", (chunk) => (output += chunk));
+        child.stderr.on("data", (chunk) => (errors += chunk));
+        child.on("error", () => reject(new Error("Could not start the claude CLI. Is it installed?")));
+        child.on("close", (code, signal) => {
+          if (signal) reject(new Error("Claude took too long and was stopped"));
+          else if (code !== 0 || !output.trim()) {
+            reject(new Error((errors.trim() || output.trim() || `claude exited with code ${code}`).slice(0, 500)));
+          } else resolve(output.trim());
+        });
+        child.stdin.on("error", () => undefined); // the close handler reports a process that died early
+        child.stdin.end(material);
+      }),
+  };
+}
 
 /** A model run by a local Ollama server. Nothing leaves the machine. */
 function ollama(model: string): AiProvider {
@@ -77,10 +79,10 @@ function ollama(model: string): AiProvider {
   };
 }
 
-/** The provider chosen in the settings, or null when summaries are off or not fully set up. */
-export function aiProvider(config: Config): AiProvider | null {
-  if (config.ai === "claude") return claude;
-  if (config.ai === "ollama" && config.ollamaModel) return ollama(config.ollamaModel);
+/** The provider chosen in the settings for one feature, or null when it is off or not fully set up. */
+export function aiProvider(choice: AiChoice): AiProvider | null {
+  if (choice.provider === "claude") return claude(choice.claudeModel);
+  if (choice.provider === "ollama" && choice.ollamaModel) return ollama(choice.ollamaModel);
   return null;
 }
 

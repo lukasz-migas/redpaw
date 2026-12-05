@@ -50,7 +50,11 @@ export function parseJunit(xml: string, source: string): TestReport | null {
       const name = text(test["@_name"]);
       failures.push({
         name: suite ? `${suite}::${name}` : name,
-        message: message.split("\n").find((line) => line.trim())?.trim() ?? "",
+        message:
+          message
+            .split("\n")
+            .find((line) => line.trim())
+            ?.trim() ?? "",
       });
     } else if (test.skipped !== undefined) skipped++;
   }

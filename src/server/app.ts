@@ -9,7 +9,8 @@ import { streamSSE } from "hono/streaming";
 import { localKey } from "../shared/board.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
-  Config,
+  AiChoice,
+  CommitDraft,
   Device,
   LocalRepo,
   MergeMethod,
@@ -24,18 +25,24 @@ import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { isRecord, isSlug, normaliseConfig } from "./config.ts";
-import { bulk, checkoutPull, commit, fetchRepo, listChanges, openIn, pull, push } from "./gitActions.ts";
+import { bulk, checkoutPull, commit, fetchRepo, fileDiff, listChanges, openIn, pull, push } from "./gitActions.ts";
 import { attachmentLocation, createIssue, issueOptions, listBranches } from "./github.ts";
 import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
+  COMMIT_DIFF_BUDGET,
+  COMMIT_INSTRUCTIONS,
+  type CommitFile,
+  commitMaterial,
   MAX_FAILED_JOBS,
   PULL_INSTRUCTIONS,
+  parseCommitMessage,
   pullMaterial,
   RUN_INSTRUCTIONS,
   runMaterial,
   summarise,
   summaryKey,
+  withUserInstructions,
 } from "./summaries.ts";
 import { tailscaleServe, tailscaleStatus, tailscaleUnserve } from "./tailscale.ts";
 import { jobReport, runReports } from "./testview.ts";
@@ -91,7 +98,7 @@ export function createApp(
   cache: Cache,
   ci: CiProvider,
   remote: Remote,
-  ai: (config: Config) => AiProvider | null = aiProvider,
+  ai: (choice: AiChoice) => AiProvider | null = aiProvider,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -266,6 +273,14 @@ export function createApp(
     return attempt(c, 500, () => listChanges(found.worktree.path));
   });
 
+  /** The diff of one changed file of a worktree, against HEAD. */
+  app.get("/api/git/diff", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const file = c.req.query("file") ?? "";
+    return attempt(c, 500, async () => ({ patch: await fileDiff(found.worktree.path, file) }));
+  });
+
   /** Commit the chosen files, whole, and optionally push. */
   app.post("/api/git/commit", async (c) => {
     const body = await readBody(c);
@@ -279,6 +294,33 @@ export function createApp(
       } finally {
         await board.run("local"); // also after a failure: the commit may have landed before the push failed
       }
+    });
+  });
+
+  /** A commit message for the chosen files, written by the provider chosen for commit messages. */
+  app.post("/api/git/commit-message", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const provider = ai(board.config.commitAi);
+    if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
+    const { path } = found.worktree;
+    const chosen = new Set(strings(body.files));
+    return attempt(c, 502, async (): Promise<CommitDraft> => {
+      const changes = (await listChanges(path)).filter((change) => chosen.has(change.path));
+      if (changes.length === 0) throw new Error("No files selected");
+      // read diffs one by one until there is no room left to send them
+      const files: CommitFile[] = [];
+      let room = COMMIT_DIFF_BUDGET;
+      for (const change of changes) {
+        const patch = room > 0 ? await fileDiff(path, change.path) : null;
+        if (patch && patch.length <= room) room -= patch.length; // one that does not fit is left out, the rest may fit
+        files.push({ path: change.path, kind: change.kind, patch });
+      }
+      const instructions = withUserInstructions(COMMIT_INSTRUCTIONS, board.config.commitInstructions);
+      const message = parseCommitMessage(await provider.complete(instructions, commitMaterial(files)));
+      if (!message.title) throw new Error(`${provider.label} did not answer with a commit message`);
+      return { ...message, provider: provider.label };
     });
   });
 
@@ -341,6 +383,13 @@ export function createApp(
       const [workflows, branches] = await Promise.all([ci.listWorkflows(slug), listBranches(cache, slug)]);
       return { workflows, branches };
     });
+  });
+
+  /** Recent runs of every workflow of a repo on the board, for its page. */
+  app.get("/api/runs", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    return attempt(c, 502, () => ci.listRepoRuns(slug));
   });
 
   const runActions: Record<RunAction, (slug: string, runId: number) => Promise<void>> = {
@@ -418,21 +467,23 @@ export function createApp(
     const body = await readBody(c);
     const target = numbered(body.slug, body.id);
     if (!target || (body.kind !== "pull" && body.kind !== "run")) return unknownNumbered(c);
-    const provider = ai(board.config);
+    const provider = ai(board.config.summaryAi);
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
     const { slug, id } = target;
+    const pullInstructions = withUserInstructions(PULL_INSTRUCTIONS, board.config.pullInstructions);
+    const runInstructions = withUserInstructions(RUN_INSTRUCTIONS, board.config.runInstructions);
     return attempt(c, 502, async () => {
       if (body.kind === "pull") {
         const pull = await fetchPull(slug, id);
         const key = summaryKey("pull", slug, pull.headSha);
-        return { summary: await summarise(cache, key, provider, PULL_INSTRUCTIONS, pullMaterial(pull)) };
+        return { summary: await summarise(cache, key, provider, pullInstructions, pullMaterial(pull)) };
       }
       const run = await ci.getRun(slug, id);
       const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
       if (failed.length === 0) throw new Error("This run has no failed jobs to explain");
       const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
       const key = summaryKey("run", slug, `${id}:${run.attempt}`);
-      return { summary: await summarise(cache, key, provider, RUN_INSTRUCTIONS, runMaterial(run, reports)) };
+      return { summary: await summarise(cache, key, provider, runInstructions, runMaterial(run, reports)) };
     });
   });
 

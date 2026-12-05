@@ -29,6 +29,18 @@ export const RUN_INSTRUCTIONS =
   "If the log does not show the cause, say so instead of guessing. " +
   UNTRUSTED;
 
+export const COMMIT_INSTRUCTIONS =
+  "You write the git commit message for a set of changes. Answer with the message only, as plain text " +
+  "without markdown, code fences or quotes: first a title in the imperative mood, at most 72 characters " +
+  "and without a trailing period; then a blank line and a short body that says what changed and why, " +
+  "wrapped at 72 characters. Leave the body out when the title says it all. " +
+  UNTRUSTED;
+
+/** The built-in instructions, followed by the user's own from the settings when there are any. */
+export function withUserInstructions(instructions: string, extra: string): string {
+  return extra.trim() ? `${instructions}\n\nThe maintainer also asks:\n${extra.trim()}` : instructions;
+}
+
 /**
  * The cache key of a summary. `ref` is what the summary was made from and changes when that
  * changes: the head commit of a pull request, or "runId:attempt" of a run.
@@ -77,6 +89,45 @@ export function runMaterial(run: RunDetail, reports: JobReport[]): string {
   const failed = run.jobs.filter((job) => job.conclusion === "failure").length;
   if (failed > reports.length) parts.push(`${failed - reports.length} more failed jobs are not shown.`);
   return parts.join("\n\n");
+}
+
+/** One file to commit and its diff; `patch` is null when it was not read because the budget ran out. */
+export interface CommitFile {
+  path: string;
+  kind: string;
+  patch: string | null;
+}
+
+/** The diffs of the files to commit, as much as fits the budget, naming the files left out. */
+export function commitMaterial(files: CommitFile[]): string {
+  const parts: string[] = [];
+  const leftOut: string[] = [];
+  let room = DIFF_BUDGET;
+  for (const file of files) {
+    if (file.patch?.trim() && file.patch.length <= room) {
+      room -= file.patch.length;
+      parts.push(file.patch);
+    } else leftOut.push(`${file.path} (${file.kind})`);
+  }
+  if (leftOut.length > 0) parts.push(`Also changed, diff not shown (too large, or binary):\n${leftOut.join("\n")}`);
+  return parts.join("\n");
+}
+
+/** Room left for diffs in commit material, for reading only as many diffs as can be sent. */
+export const COMMIT_DIFF_BUDGET = DIFF_BUDGET;
+
+/** Split an answer into title and body, dropping code fences and a "Title:" label a model may add. */
+export function parseCommitMessage(text: string): { title: string; body: string } {
+  const lines = text
+    .replace(/^```\w*\n?|\n?```\s*$/g, "")
+    .trim()
+    .split("\n");
+  const title = (lines.shift() ?? "").replace(/^(?:#+\s*|title:\s*)/i, "").trim();
+  const body = lines
+    .join("\n")
+    .replace(/^\s*body:\s*/i, "")
+    .trim();
+  return { title, body };
 }
 
 const running = new Map<string, Promise<Summary>>();
