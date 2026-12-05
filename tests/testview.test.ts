@@ -1,0 +1,299 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { CiProvider } from "../src/server/ci.ts";
+import { Cache } from "../src/server/config.ts";
+import { cleanLog, logTail } from "../src/server/logs.ts";
+import { parseTests } from "../src/server/parsers/index.ts";
+import { parseJunit } from "../src/server/parsers/junit.ts";
+import { jobReport, runReports } from "../src/server/testview.ts";
+import { unzip } from "../src/server/zip.ts";
+import type { JobSummary } from "../src/shared/types.ts";
+
+// real job logs, see tests/fixtures/logs/README.md
+const fixture = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
+const log = (name: string): string[] => cleanLog(fixture(`logs/${name}.log`));
+
+describe("cleanLog and logTail", () => {
+  it("strips timestamps and colour codes", () => {
+    const lines = cleanLog("﻿2026-12-05T13:15:25.1857393Z \x1b[31;1mFAILED\x1b[0m tests/a.py\r\n2026-12-05T13:15:26.0000000Z ");
+    expect(lines).toEqual(["FAILED tests/a.py", ""]);
+    expect(log("vitest").some((line) => /\x1b|^\d{4}-\d\d-\d\dT/.test(line))).toBe(false);
+  });
+
+  it("ends at the failed step and marks the lines of the failure", () => {
+    const tail = logTail(log("pytest"));
+    expect(tail.at(-1)).toEqual({ text: "Process completed with exit code 1.", error: true });
+    expect(tail.some((line) => line.text.startsWith("Post job cleanup"))).toBe(false);
+    expect(tail.some((line) => line.text.includes("##["))).toBe(false);
+    const errors = tail.filter((line) => line.error).map((line) => line.text);
+    expect(errors).toContain("E           RuntimeError: The request instance has not been set on this response.");
+    expect(errors.some((text) => text.includes("1 failed, 1419 passed"))).toBe(true);
+  });
+
+  it("keeps the last lines only, and does not call a count of zero an error", () => {
+    const lines = [...Array.from({ length: 300 }, (_, index) => `line ${index}`), "##[group]Run tests", "##[endgroup]"];
+    lines.push("test result: ok. 3 passed; 0 failed; 0 ignored", "no errors found", "error: linking failed");
+    const tail = logTail(lines, 5);
+    expect(tail).toEqual([
+      { text: "Run tests", error: false },
+      { text: "test result: ok. 3 passed; 0 failed; 0 ignored", error: false },
+      { text: "no errors found", error: false },
+      { text: "error: linking failed", error: true },
+    ]);
+    expect(logTail([])).toEqual([]);
+  });
+});
+
+describe("log parsers on saved CI logs", () => {
+  it("reads pytest, taking the test name from the traceback when the summary does not list it", () => {
+    expect(parseTests(log("pytest"))).toEqual([
+      {
+        source: "pytest",
+        passed: 1419,
+        failed: 1,
+        skipped: 1,
+        failures: [
+          {
+            name: "test_digest_auth_case_insensitive_params",
+            message: "RuntimeError: The request instance has not been set on this response.",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("reads pytest's short summary, and counts errors as failures", () => {
+    const [report] = parseTests([
+      "=========================== short test summary info ============================",
+      'FAILED tests/test_sample.py::test_compares - AssertionError: quotes " and <ta...',
+      "ERROR tests/test_sample.py::test_errors - RuntimeError: fixture broke",
+      "============== 2 failed, 2 passed, 1 skipped, 1 error in 0.02s ===============",
+    ]);
+    expect(report).toMatchObject({ passed: 2, failed: 3, skipped: 1 });
+    expect(report?.failures.map((failure) => failure.name)).toEqual([
+      "tests/test_sample.py::test_compares",
+      "tests/test_sample.py::test_errors",
+    ]);
+  });
+
+  it("reads cargo test, adding up its test binaries", () => {
+    const [report, ...others] = parseTests(log("cargo-test"));
+    expect(others).toEqual([]);
+    // three binaries ran in the step: 192 + 0 + 4448 passed, 0 + 9 + 16 ignored
+    expect(report).toMatchObject({ source: "cargo test", passed: 4640, failed: 7, skipped: 25 });
+    expect(report?.failures).toHaveLength(7);
+    expect(report?.failures[1]).toEqual({
+      name: "git_sha256::sha256_basic",
+      message: "tests/testsuite/git_sha256.rs:268:10: ---- expected: tests/testsuite/git_sha256.rs:260:27",
+    });
+  });
+
+  it("reads cargo-nextest without counting the output of its failed tests twice", () => {
+    const [report, ...others] = parseTests(log("cargo-nextest"));
+    expect(others).toEqual([]);
+    expect(report).toMatchObject({ source: "cargo nextest", passed: 1207, failed: 3, skipped: 12 });
+    expect(report?.failures).toEqual(
+      ["acquire_drop", "add_permits", "rwlock_write_drop"].map((start) => ({
+        name: expect.stringMatching(new RegExp(`^tokio::sync_semaphore ${start}_recovers_`)),
+        message: expect.stringMatching(/^tokio\/tests\/sync_semaphore\.rs:\d+:13: waker panic$/),
+      })),
+    );
+  });
+
+  it("reads vitest", () => {
+    expect(parseTests(log("vitest"))).toEqual([
+      {
+        source: "vitest",
+        passed: 1855,
+        failed: 1,
+        skipped: 99,
+        failures: [
+          {
+            name: "main test/config/deps-optimizer.test.ts:59 > optimizer preserves export * from deps with CJS main and ESM module field",
+            message: "Error: Snapshot `optimizer preserves export * from deps with CJS main and ESM module field 1` mismatched",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("reads jest, listing each failed test once", () => {
+    const [report, ...others] = parseTests(log("jest"));
+    expect(others).toEqual([]);
+    expect(report).toMatchObject({ source: "jest", passed: 47419, failed: 2, skipped: 26 });
+    expect(report?.failures.map((failure) => failure.name)).toEqual([
+      "ConfigCacheTestCases › loader-threads › error-message › error-message should pre-compile to fill disk cache (2nd)",
+      "ConfigCacheTestCases › loader-threads › error-message › error-message should compile",
+    ]);
+  });
+
+  it("falls back to the failed files when a jest reporter does not print test names", () => {
+    expect(parseTests(log("jest-custom-reporter"))).toEqual([
+      {
+        source: "jest",
+        passed: 61626,
+        failed: 1,
+        skipped: 28,
+        failures: [
+          {
+            name: "packages/babel-helper-fixtures/test/index.js",
+            message: "task files > reads the files that are in the task directory",
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("finds nothing in a log without tests", () => {
+    expect(parseTests(["Run npm run build", "error TS2322: Type 'string' is not assignable", "Tests are fine"])).toEqual([]);
+  });
+});
+
+describe("JUnit reports", () => {
+  // written by pytest 9 for a small sample; only the local path and host name were replaced
+  const xml = fixture("junit/pytest.xml");
+
+  it("reads test cases, failures, errors and skips", () => {
+    const report = parseJunit(xml, "results/pytest.xml");
+    expect(report).toMatchObject({ source: "results/pytest.xml", passed: 2, failed: 3, skipped: 1 });
+    expect(report?.failures).toEqual([
+      { name: "tests.test_sample::test_compares", message: 'AssertionError: quotes " and <tags> & more' },
+      { name: "tests.test_sample::test_errors", message: 'failed on setup with "RuntimeError: fixture broke"' },
+      { name: "tests.test_sample.TestGroup::test_param[2]", message: "assert 2 < 2" },
+    ]);
+  });
+
+  it("takes the message from the text when there is no attribute, and survives odd markup", () => {
+    const report = parseJunit(
+      `<testsuite><testcase name='a > b' classname="s"><failure><![CDATA[\n expected <1>\n got 2]]></failure></testcase>
+       <testcase name="c"/><testcase name="d"><system-out>fine</system-out></testcase></testsuite>`,
+      "x",
+    );
+    expect(report).toEqual({
+      source: "x",
+      passed: 2,
+      failed: 1,
+      skipped: 0,
+      failures: [{ name: "s::a > b", message: "expected <1>" }],
+    });
+    expect(parseJunit("<coverage/>", "x")).toBeNull();
+  });
+});
+
+describe("unzip", () => {
+  // made with the zip tool: reports/pytest.xml and coverage.xml deflated or stored, notes.txt stored
+  const zip = readFileSync(new URL("./fixtures/junit/artifact.zip", import.meta.url));
+
+  it("unpacks the wanted files, deflated or stored", () => {
+    const xml = unzip(zip, (name) => name.endsWith(".xml"), 1_000_000, 10);
+    expect(xml.map((entry) => entry.name)).toEqual(["reports/pytest.xml", "coverage.xml"]);
+    expect(xml[0]?.data.toString("utf8")).toBe(fixture("junit/pytest.xml"));
+    expect(unzip(zip, (name) => name === "notes.txt", 1_000, 10)[0]?.data.toString("utf8")).toBe(
+      "plain notes, stored without compression\n",
+    );
+  });
+
+  it("respects the limits and refuses what is not a zip", () => {
+    expect(unzip(zip, () => true, 1_000, 10).map((entry) => entry.name)).toEqual(["coverage.xml", "notes.txt"]);
+    expect(unzip(zip, () => true, 1_000_000, 1)).toHaveLength(1);
+    expect(() => unzip(Buffer.from("not a zip file at all, just text"), () => true, 1_000, 10)).toThrow(
+      "invalid zip data",
+    );
+  });
+
+  it("does not unpack more than a file claims to hold", () => {
+    // understate the size of reports/pytest.xml in the directory, as a zip bomb would;
+    // the last copy of the name is the one in the directory, 46 bytes into its entry
+    const lying = Buffer.from(zip);
+    lying.writeUInt32LE(100, lying.lastIndexOf("reports/pytest.xml") - 46 + 24);
+    let unpacked: number;
+    try {
+      unpacked = unzip(lying, (name) => name === "reports/pytest.xml", 1_000, 10)[0]?.data.length ?? -1;
+    } catch {
+      unpacked = 0;
+    }
+    expect(unpacked).toBeGreaterThanOrEqual(0);
+    expect(unpacked).toBeLessThanOrEqual(100);
+  });
+});
+
+describe("job and run reports", () => {
+  const job: JobSummary = {
+    id: 7,
+    name: "tests",
+    status: "completed",
+    conclusion: "failure",
+    url: "https://github.com/o/r/actions/runs/1/job/7",
+    steps: [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }],
+  };
+  const stub = (overrides: Partial<CiProvider>): { ci: CiProvider; calls: string[] } => {
+    const calls: string[] = [];
+    const never = async (): Promise<never> => {
+      throw new Error("not expected");
+    };
+    const ci: CiProvider = {
+      listWorkflows: never,
+      listRuns: never,
+      getRun: never,
+      rerun: never,
+      cancel: never,
+      getJob: async () => job,
+      jobLog: async () => fixture("logs/pytest.log"),
+      annotations: async () => [{ level: "failure", title: null, message: "exit code 1", path: ".github", line: 1 }],
+      reportFiles: async () => [],
+      ...overrides,
+    };
+    for (const name of Object.keys(ci) as (keyof CiProvider)[]) {
+      const original = ci[name] as (...args: unknown[]) => Promise<unknown>;
+      (ci as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        calls.push(name);
+        return original(...args);
+      };
+    }
+    return { ci, calls };
+  };
+
+  it("puts log tail, annotations and parsed tests together, and reads a finished job only once", async () => {
+    const { ci, calls } = stub({});
+    const cache = new Cache(":memory:");
+    const report = await jobReport(ci, cache, "O/R", 7);
+    expect(report.job).toEqual(job);
+    expect(report.logError).toBeNull();
+    expect(report.log.at(-1)?.text).toBe("Process completed with exit code 1.");
+    expect(report.annotations).toHaveLength(1);
+    expect(report.tests).toMatchObject([{ source: "pytest", failed: 1 }]);
+    expect(await jobReport(ci, cache, "o/r", 7)).toEqual(report);
+    expect(calls).toEqual(["getJob", "jobLog", "annotations"]);
+  });
+
+  it("does not read the log of a job in flight, and says why a log is missing", async () => {
+    const cache = new Cache(":memory:");
+    const running = stub({ getJob: async () => ({ ...job, status: "in_progress", conclusion: null }) });
+    expect(await jobReport(running.ci, cache, "o/r", 7)).toMatchObject({ log: [], tests: [], logError: null });
+    expect(running.calls).toEqual(["getJob"]);
+
+    const gone = stub({
+      jobLog: async () => {
+        throw new Error("GitHub responded 410 Gone");
+      },
+    });
+    expect(await jobReport(gone.ci, cache, "o/r", 7)).toMatchObject({ log: [], logError: "GitHub responded 410 Gone" });
+    await jobReport(gone.ci, cache, "o/r", 7);
+    expect(gone.calls.filter((name) => name === "getJob")).toHaveLength(2); // a failed read is tried again
+  });
+
+  it("reads report files once per attempt of a run", async () => {
+    const { ci, calls } = stub({
+      reportFiles: async () => [
+        { name: "results/pytest.xml", text: fixture("junit/pytest.xml") },
+        { name: "results/coverage.xml", text: "<coverage/>" },
+      ],
+    });
+    const cache = new Cache(":memory:");
+    const reports = await runReports(ci, cache, "o/r", 1, 1);
+    expect(reports).toMatchObject([{ source: "results/pytest.xml", failed: 3 }]);
+    expect(await runReports(ci, cache, "o/r", 1, 1)).toEqual(reports);
+    await runReports(ci, cache, "o/r", 1, 2);
+    expect(calls).toEqual(["reportFiles", "reportFiles"]);
+  });
+});

@@ -17,6 +17,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals } from "../../shared/board.ts";
 import type { CheckState, LocalRepo, RunSummary, WorktreeState } from "../../shared/types.ts";
+import { runHref } from "../route.ts";
 
 export type Tone = "ok" | "bad" | "busy" | "off";
 
@@ -65,15 +66,13 @@ export function CheckIcon({ state, className }: { state: CheckState; className?:
   return <ToneIcon tone={checkTone(state)} label={label} className={className} />;
 }
 
-/** One finished or running workflow run as a small coloured mark. */
-export function RunMark({ run }: { run: RunSummary }) {
+/** One finished or running workflow run as a small coloured mark that opens the run's page. */
+export function RunMark({ slug, run }: { slug: string; run: RunSummary }) {
   const tone = runTone(run);
   const Icon = { ok: Circle, bad: CircleX, busy: LoaderCircle, off: CircleSlash }[tone];
   return (
     <a
-      href={run.url}
-      target="_blank"
-      rel="noreferrer"
+      href={runHref(slug, run.id)}
       title={`#${run.runNumber} ${runLabel(run)}: ${run.title}`}
       className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >

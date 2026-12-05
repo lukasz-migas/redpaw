@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PinState, RunAction } from "../../shared/types.ts";
 import { ago, post } from "../api.ts";
+import { runHref } from "../route.ts";
 import { ErrorText } from "./form.tsx";
 import { RunMark, runLabel, runTone, ToneIcon } from "./status.tsx";
 
@@ -49,12 +50,7 @@ function PinCard({ state, now, onRemove }: { state: PinState; now: number; onRem
         <p className="text-xs text-red-500">{state.error}</p>
       ) : latest ? (
         <>
-          <a
-            href={latest.url}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-1.5 text-xs hover:underline"
-          >
+          <a href={runHref(pin.slug, latest.id)} className="flex items-center gap-1.5 text-xs hover:underline">
             <ToneIcon tone={tone} label={runLabel(latest)} className="size-3.5" />
             <span className="capitalize">{runLabel(latest)}</span>
             <span className="text-muted-foreground">{ago(latest.updatedAt, now)} ago</span>
@@ -80,7 +76,7 @@ function PinCard({ state, now, onRemove }: { state: PinState; now: number; onRem
           <div className="mt-auto flex items-center gap-1">
             {/* oldest on the left, newest on the right */}
             {[...runs].reverse().map((run) => (
-              <RunMark key={run.id} run={run} />
+              <RunMark key={run.id} slug={pin.slug} run={run} />
             ))}
             <span className="ml-auto flex gap-1">
               {latest.status !== "completed" ? (

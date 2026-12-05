@@ -1,0 +1,88 @@
+2026-12-03T11:07:53.6198381Z ##[group]Run pnpm run test:ci:e2e
+2026-12-03T11:07:53.6198681Z [36;1mpnpm run test:ci:e2e[0m
+2026-12-03T11:07:53.6199071Z shell: sh -e {0}
+2026-12-03T11:07:53.6199249Z env:
+2026-12-03T11:07:53.6199518Z   PLAYWRIGHT_BROWSERS_PATH: /home/runner/work/vitest/vitest/.cache/ms-playwright
+2026-12-03T11:07:53.6199831Z   PNPM_CONFIG_TRUST_LOCKFILE: true
+2026-12-03T11:07:53.6200048Z   VITEST_CI_FLAKINESS: true
+2026-12-03T11:07:53.6200299Z   FLAKINESS_COMMIT_ID: 287b7a9ece73cf5a28b19a7f95c5b9b6ef66225d
+2026-12-03T11:07:53.6200559Z   FK_ENV_VITE: 7
+2026-12-03T11:07:53.6201851Z   FLAKINESS_ACCESS_TOKEN: ***
+2026-12-03T11:07:53.6202100Z   PNPM_HOME: /github/home/setup-pnpm/node_modules/.bin
+2026-12-03T11:07:53.6202345Z ##[endgroup]
+2026-12-03T11:07:54.4898596Z $ CI=true pnpm --filter @vitest/test-e2e run test
+2026-12-03T11:07:55.0538403Z $ vitest
+2026-12-03T11:07:55.2514428Z [33mTesting types with tsc and vue-tsc is an experimental feature.
+2026-12-03T11:07:55.2515350Z Breaking changes might not follow SemVer, please pin Vitest's version when using it.[39m
+2026-12-03T11:07:55.3029821Z 
+2026-12-03T11:07:55.3030897Z [1m[30m[46m RUN [49m[39m[22m [36mv5.2.0-beta.1 [39m[90m/__w/vitest/vitest/test/e2e[39m
+2026-12-03T11:07:55.3031364Z 
+2026-12-03T11:08:39.5174965Z  DEPRECATED  `browser.traceView.enabled` is deprecated. Use `browser.traceView.mode` instead.
+2026-12-03T11:09:22.8121618Z Testing types with tsc and vue-tsc is an experimental feature.
+2026-12-03T11:09:22.8122812Z Breaking changes might not follow SemVer, please pin Vitest's version when using it.
+2026-12-03T11:09:33.4291831Z [2m11:09:33 AM[22m [33m[1m[vite][22m[39m [33m[2m(ssr)[22m[39m Failed to load source map for /__w/vitest/vitest/test/e2e/test/stacktraces.test.ts.
+2026-12-03T11:09:33.4293169Z Error: An error occurred while trying to read the map file at index.js.map
+2026-12-03T11:09:33.4294565Z Error: ENOENT: no such file or directory, open '/__w/vitest/vitest/test/e2e/test/index.js.map'
+2026-12-03T11:09:33.4295265Z     at open (node:internal/fs/promises:1345:25)
+2026-12-03T11:09:33.4295737Z     at Object.readFile (node:internal/fs/promises:2003:14)
+2026-12-03T11:09:33.4297025Z     at extractSourcemapFromFile (file:///__w/vitest/vitest/node_modules/.pnpm/vite@7.3.8_@types+node@26.6.6_jiti@2.7.0_lightningcss@1.30.2_sass-embedded@1.108.2_sass_5b4e89ff8ae80f25f2a71fc0e236f01c/node_modules/vite/dist/node/chunks/config.js:8066:65)
+2026-12-03T11:09:33.4298954Z     at loadAndTransform (file:///__w/vitest/vitest/node_modules/.pnpm/vite@7.3.8_@types+node@26.6.6_jiti@2.7.0_lightningcss@1.30.2_sass-embedded@1.108.2_sass_5b4e89ff8ae80f25f2a71fc0e236f01c/node_modules/vite/dist/node/chunks/config.js:22885:22)
+2026-12-03T11:09:50.2994399Z ----------|---------|----------|---------|---------|-------------------
+2026-12-03T11:09:50.2995049Z File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
+2026-12-03T11:09:50.2995580Z ----------|---------|----------|---------|---------|-------------------
+2026-12-03T11:09:50.2996343Z All files |       0 |        0 |       0 |       0 |                   
+2026-12-03T11:09:50.3002462Z ----------|---------|----------|---------|---------|-------------------
+2026-12-03T11:10:32.0694802Z Debugger listening on ws://127.0.0.1:46761/ef757403-0f32-444d-a976-fe84a03eb10b
+2026-12-03T11:10:32.0695556Z For help, see: https://nodejs.org/learn/getting-started/debugging
+2026-12-03T11:10:58.4758519Z  [31m❯[39m [30m[45m main [49m[39m test/config/deps-optimizer.test.ts [2m([22m[2m4 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 306[2mms[22m[39m
+2026-12-03T11:10:58.4759737Z [31m   [31m×[31m optimizer preserves export * from deps with CJS main and ESM module field[39m[32m 113[2mms[22m[39m
+2026-12-03T11:12:13.7134130Z 
+2026-12-03T11:12:13.7137565Z [31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+2026-12-03T11:12:13.7138279Z 
+2026-12-03T11:12:13.7139690Z [41m[1m FAIL [22m[49m [30m[45m main [49m[39m test/config/deps-optimizer.test.ts[2m:59[22m[2m > [22moptimizer preserves export * from deps with CJS main and ESM module field
+2026-12-03T11:12:13.7141080Z [31m[1mError[22m: Snapshot `optimizer preserves export * from deps with CJS main and ESM module field 1` mismatched[39m
+2026-12-03T11:12:13.7142111Z 
+2026-12-03T11:12:13.7142559Z - Expected
+2026-12-03T11:12:13.7142862Z + Received
+2026-12-03T11:12:13.7143005Z 
+2026-12-03T11:12:13.7143094Z   {
+2026-12-03T11:12:13.7143334Z     "basic.test.ts": {
+2026-12-03T11:12:13.7143680Z -     "re-exports": "passed",
+2026-12-03T11:12:13.7144022Z +     "re-exports": [
+2026-12-03T11:12:13.7144527Z +       "expected [ 'render' ] to deeply equal [ 'render', 'screen', 'waitFor' ]",
+2026-12-03T11:12:13.7144973Z +     ],
+2026-12-03T11:12:13.7145211Z     },
+2026-12-03T11:12:13.7145445Z   }
+2026-12-03T11:12:13.7145569Z 
+2026-12-03T11:12:13.7146130Z [36m [2m❯[22m test/config/deps-optimizer.test.ts:[2m96:23[22m[39m
+2026-12-03T11:12:13.7162121Z     [90m 94|[39m     }[33m,[39m
+2026-12-03T11:12:13.7163303Z     [90m 95|[39m   )
+2026-12-03T11:12:13.7163945Z     [90m 96|[39m   [34mexpect[39m([34merrorTree[39m())[33m.[39m[34mtoMatchInlineSnapshot[39m([32m`
+2026-12-03T11:12:13.7164578Z     [90m   |[39m                       [31m^[39m
+2026-12-03T11:12:13.7164953Z     [90m 97|[39m     {
+2026-12-03T11:12:13.7165335Z     [90m 98|[39m       "basic.test.ts": {
+2026-12-03T11:12:13.7165632Z 
+2026-12-03T11:12:13.7166671Z [31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+2026-12-03T11:12:13.7166888Z 
+2026-12-03T11:12:13.7167730Z 
+2026-12-03T11:12:13.7179258Z [2m  Snapshots [22m [1m[31m1 failed[39m[22m
+2026-12-03T11:12:13.7183548Z [2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m209 passed[39m[22m[2m | [22m[33m2 skipped[39m[90m (212)[39m
+2026-12-03T11:12:13.7193753Z [2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m1855 passed[39m[22m[2m | [22m[33m99 skipped[39m[2m | [22m[90m1 todo[39m[90m (1956)[39m
+2026-12-03T11:12:13.7195084Z [2mType Errors [22m [2mno errors[22m
+2026-12-03T11:12:13.7196354Z [2m       Seed [22m 178588909285697
+2026-12-03T11:12:13.7198606Z [2m      Cache [22m [33m280 transformed[39m[2m · saved to ../../node_modules/.vitest-cache[22m
+2026-12-03T11:12:13.7199214Z [2m   Start at [22m 11:07:55
+2026-12-03T11:12:13.7204753Z [2m   Duration [22m 258.40s[2m (tests 98%, import 1%)[22m
+2026-12-03T11:12:13.7217418Z 
+2026-12-03T11:12:13.7489138Z [flakiness.io] ⚠ Renamed 12 tests with duplicate names (duplicates: 'rename').
+2026-12-03T11:12:14.7540637Z [flakiness.io] ✓ Uploaded to https://flakiness.io/Vitest/vitest/run/16131
+2026-12-03T11:12:14.7541056Z 
+2026-12-03T11:12:14.7541485Z Flakiness report written to /__w/vitest/vitest/test/e2e/flakiness-report
+2026-12-03T11:12:14.7541750Z 
+2026-12-03T11:12:14.8064321Z /__w/vitest/vitest/test/e2e:
+2026-12-03T11:12:14.8064774Z [ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL] @vitest/test-e2e@ test: `vitest`
+2026-12-03T11:12:14.8065077Z Exit status 1
+2026-12-03T11:12:14.8526524Z [ELIFECYCLE] Command failed with exit code 1.
+2026-12-03T11:12:14.8782442Z ##[error]Process completed with exit code 1.
+2026-12-03T11:12:14.8894830Z Post job cleanup.
+2026-12-03T11:12:14.8898766Z ##[start-action display=Cache Playwright v1.65.1;id=__4984272b-be42-41ac-8495-858f80435fa5.playwright-cache]

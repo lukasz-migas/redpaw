@@ -18,6 +18,7 @@ import { useRoute } from "./route.ts";
 
 /** Loaded on first use: the diff viewer it brings is far heavier than the rest of the app. */
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
+const RunPage = lazy(() => import("./components/RunPage.tsx").then((module) => ({ default: module.RunPage })));
 
 /** True while the user is typing somewhere or a dialog is open, when single-key shortcuts must stay quiet. */
 function shortcutsBlocked(target: EventTarget | null): boolean {
@@ -54,12 +55,14 @@ export function App() {
 
   const routeKey = route?.slug.toLowerCase() ?? null;
 
-  // a pull request page starts at its top, without the repo sheet that led to it
+  const routeId = route ? (route.page === "pull" ? route.number : route.runId) : null;
+
+  // a page starts at its top, without the repo sheet that led to it
   useEffect(() => {
     if (!routeKey) return;
     setOpenKey(null);
     window.scrollTo(0, 0);
-  }, [routeKey, route?.number]);
+  }, [routeKey, route?.page, routeId]);
 
   // "c" creates an issue, as on github.com
   useEffect(() => {
@@ -158,14 +161,18 @@ export function App() {
         )}
 
         {route ? (
-          <Suspense fallback={<p className="text-sm text-muted-foreground">Loading pull request</p>}>
-            <PullPage
-              key={`${routeKey}#${route.number}`}
-              slug={route.slug}
-              number={route.number}
-              clonePath={rows.find((row) => row.key === routeKey)?.local?.path ?? null}
-              now={now}
-            />
+          <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+            {route.page === "pull" ? (
+              <PullPage
+                key={`${routeKey}#${route.number}`}
+                slug={route.slug}
+                number={route.number}
+                clonePath={rows.find((row) => row.key === routeKey)?.local?.path ?? null}
+                now={now}
+              />
+            ) : (
+              <RunPage key={`${routeKey}#${route.runId}`} slug={route.slug} runId={route.runId} now={now} />
+            )}
           </Suspense>
         ) : unconfigured ? (
           <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">

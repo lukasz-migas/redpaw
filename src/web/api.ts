@@ -2,7 +2,19 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { Config, FileChange, IssueOptions, PullDetail, Snapshot, Workflow } from "../shared/types.ts";
+import type {
+  AiStatus,
+  Config,
+  FileChange,
+  IssueOptions,
+  JobReport,
+  PullDetail,
+  RunDetail,
+  Snapshot,
+  Summary,
+  TestReport,
+  Workflow,
+} from "../shared/types.ts";
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -46,6 +58,58 @@ export function usePull(slug: string, number: number) {
     queryKey: ["pull", slug.toLowerCase(), number],
     queryFn: () => json<PullDetail>(`/api/pull?slug=${encodeURIComponent(slug)}&number=${number}`),
     staleTime: 30_000,
+  });
+}
+
+/** One workflow run with its jobs, polled while it is in flight. */
+export function useRun(slug: string, runId: number) {
+  return useQuery({
+    queryKey: ["run", slug.toLowerCase(), runId],
+    queryFn: () => json<RunDetail>(`/api/run?slug=${encodeURIComponent(slug)}&runId=${runId}`),
+    staleTime: 10_000,
+    refetchInterval: (query) => (query.state.data?.run.status === "completed" ? false : 10_000),
+  });
+}
+
+/** Log tail, annotations and parsed test results of a job, fetched once the job is opened. */
+export function useJob(slug: string, jobId: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ["job", slug.toLowerCase(), jobId],
+    queryFn: () => json<JobReport>(`/api/job?slug=${encodeURIComponent(slug)}&jobId=${jobId}`),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY, // a finished job does not change; a rerun makes a new one
+  });
+}
+
+/** Test results from the report files of a finished run. */
+export function useRunReports(run: RunDetail) {
+  const query = `slug=${encodeURIComponent(run.slug)}&runId=${run.run.id}&attempt=${run.attempt}`;
+  return useQuery({
+    queryKey: ["run-reports", run.slug.toLowerCase(), run.run.id, run.attempt],
+    queryFn: () => json<TestReport[]>(`/api/run/reports?${query}`),
+    enabled: run.run.status === "completed",
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/** Which AI providers the server's machine has, for the settings dialog. */
+export function useAiStatus(enabled: boolean) {
+  return useQuery({ queryKey: ["ai"], queryFn: () => json<AiStatus>("/api/ai"), enabled, staleTime: 30_000 });
+}
+
+/** The key under which a summary is kept in the query cache. */
+export function summaryQueryKey(kind: "pull" | "run", slug: string, ref: string): string[] {
+  return ["summary", kind, slug.toLowerCase(), ref];
+}
+
+/** The AI summary already written for a commit ("pull") or a run attempt ("run"), if any. */
+export function useSummary(kind: "pull" | "run", slug: string, ref: string, enabled: boolean) {
+  const query = `kind=${kind}&slug=${encodeURIComponent(slug)}&ref=${encodeURIComponent(ref)}`;
+  return useQuery({
+    queryKey: summaryQueryKey(kind, slug, ref),
+    queryFn: () => json<{ summary: Summary | null }>(`/api/summary?${query}`),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }
 

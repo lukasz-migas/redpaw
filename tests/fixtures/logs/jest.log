@@ -1,0 +1,358 @@
+2026-12-05T11:53:00.5375764Z ##[group]Run yarn test:basic --ci
+2026-12-05T11:53:00.5376129Z [36;1myarn test:basic --ci[0m
+2026-12-05T11:53:00.5394794Z shell: /usr/bin/bash -e {0}
+2026-12-05T11:53:00.5395167Z ##[endgroup]
+2026-12-05T11:53:00.6408713Z yarn run v1.22.22
+2026-12-05T11:53:00.6725287Z $ yarn test:base --testMatch "<rootDir>/test/*.basictest.js" --ci
+2026-12-05T11:53:00.8127381Z $ node --expose-gc --max-old-space-size=4096 --experimental-vm-modules --trace-deprecation node_modules/jest-cli/bin/jest --workerIdleMemoryLimit=512MB --logHeapUsage --testMatch '<rootDir>/test/*.basictest.js' --ci
+2026-12-05T11:53:02.1665333Z jest-haste-map: Haste module naming collision: pkg
+2026-12-05T11:53:02.1666277Z   The following files share their name; please adjust your hasteImpl:
+2026-12-05T11:53:02.1666930Z     * <rootDir>/test/cases/entry-exports-field/imports/package.json
+2026-12-05T11:53:02.1667903Z     * <rootDir>/test/configCases/asset-modules/only-hash-url/package.json
+2026-12-05T11:53:02.1668294Z 
+2026-12-05T11:53:02.2164837Z jest-haste-map: Haste module naming collision: css-order
+2026-12-05T11:53:02.2165639Z   The following files share their name; please adjust your hasteImpl:
+2026-12-05T11:53:02.2166223Z     * <rootDir>/test/configCases/css/css-order/package.json
+2026-12-05T11:53:02.2167310Z     * <rootDir>/test/configCases/css/css-order-concatenate-modules/package.json
+2026-12-05T11:53:02.2167939Z 
+2026-12-05T11:53:02.2168205Z jest-haste-map: Haste module naming collision: css-order2
+2026-12-05T11:53:02.2169248Z   The following files share their name; please adjust your hasteImpl:
+2026-12-05T11:53:02.2169903Z     * <rootDir>/test/configCases/css/css-order-reexport/package.json
+2026-12-05T11:53:02.2170462Z     * <rootDir>/test/configCases/css/css-order3/package.json
+2026-12-05T11:53:02.2170790Z 
+2026-12-05T11:53:02.6612300Z jest-haste-map: Haste module naming collision: dependency
+2026-12-05T11:53:02.6613158Z   The following files share their name; please adjust your hasteImpl:
+2026-12-05T11:53:02.6613738Z     * <rootDir>/test/configCases/css/css-order3/dependency/package.json
+2026-12-05T11:53:02.6614372Z     * <rootDir>/test/configCases/css/css-order-reexport/dependency/package.json
+2026-12-05T11:53:02.6614798Z 
+2026-12-05T11:53:02.7072698Z jest-haste-map: Haste module naming collision: foo
+2026-12-05T11:53:02.7073366Z   The following files share their name; please adjust your hasteImpl:
+2026-12-05T11:53:02.7074217Z     * <rootDir>/test/configCases/resolve/context-resolve-with-ignore/a/foo/package.json
+2026-12-05T11:53:02.7074978Z     * <rootDir>/test/configCases/resolve/context-resolve-with-ignore/b/foo/package.json
+2026-12-05T11:53:02.7075322Z 
+2026-12-05T11:53:03.5689116Z PASS test/Cli.basictest.js (27 MB heap size)
+2026-12-05T11:53:04.8839714Z PASS test/RoundTripConfigCases.basictest.js (55 MB heap size)
+2026-12-05T11:53:16.6437621Z PASS test/StatsTestCases.basictest.js (13.406 s, 142 MB heap size)
+2026-12-05T11:53:21.7483445Z PASS test/TestCasesNormal.basictest.js (16.741 s, 204 MB heap size)
+2026-12-05T11:55:49.2435610Z PASS test/ConfigTestCases.basictest.js (151.887 s, 899 MB heap size)
+2026-12-05T11:57:59.0149117Z FAIL test/ConfigCacheTestCases.basictest.js (294.902 s, 729 MB heap size)
+2026-12-05T11:57:59.0498833Z   ● Console
+2026-12-05T11:57:59.0499152Z 
+2026-12-05T11:57:59.0499349Z     console.warn
+2026-12-05T11:57:59.0500100Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (293kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0500579Z 
+2026-12-05T11:57:59.0501065Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0501612Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0502142Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0503186Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0503634Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0504392Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0505125Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0505455Z 
+2026-12-05T11:57:59.0505683Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0506437Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0507325Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0507838Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0508464Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0509140Z       at MapObjectSerializer.serialize (lib/serialization/MapObjectSerializer.js:19:12)
+2026-12-05T11:57:59.0509853Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0510416Z       at PlainObjectSerializer.serialize (lib/serialization/PlainObjectSerializer.js:95:13)
+2026-12-05T11:57:59.0510922Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0511441Z       at PlainObjectSerializer.serialize (lib/serialization/PlainObjectSerializer.js:95:13)
+2026-12-05T11:57:59.0511915Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0512284Z       at CssModule.serialize (lib/module/Module.js:1429:3)
+2026-12-05T11:57:59.0512687Z       at CssModule.serialize (lib/module/NormalModule.js:2528:9)
+2026-12-05T11:57:59.0513050Z       at CssModule.serialize (lib/css/CssModule.js:211:9)
+2026-12-05T11:57:59.0513439Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0513915Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0514390Z       at MapObjectSerializer.serialize (lib/serialization/MapObjectSerializer.js:22:12)
+2026-12-05T11:57:59.0515010Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0515560Z       at PackContentItems.serialize (lib/cache/PackFileCacheStrategy.js:854:4)
+2026-12-05T11:57:59.0516017Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0516437Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0516841Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0517466Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0517962Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0518539Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0518855Z       at lib/serialization/SerializerMiddleware.js:173:16
+2026-12-05T11:57:59.0519193Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0519526Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0519764Z 
+2026-12-05T11:57:59.0519855Z     console.warn
+2026-12-05T11:57:59.0520472Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (574kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0520932Z 
+2026-12-05T11:57:59.0521446Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0521995Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0522495Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0522958Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0523451Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0524084Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0525121Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0525375Z 
+2026-12-05T11:57:59.0525611Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0526488Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0526942Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0527437Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0527855Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0528406Z       at ConstDependency.serialize (lib/dependencies/core/ConstDependency.js:78:5)
+2026-12-05T11:57:59.0528994Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0529602Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0530263Z       at ArraySerializer.serialize (lib/serialization/ArraySerializer.js:18:37)
+2026-12-05T11:57:59.0530806Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0531310Z       at CssModule.serialize (lib/module/Module.js:1430:3)
+2026-12-05T11:57:59.0531838Z       at CssModule.serialize (lib/module/NormalModule.js:2528:9)
+2026-12-05T11:57:59.0532280Z       at CssModule.serialize (lib/css/CssModule.js:211:9)
+2026-12-05T11:57:59.0532792Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0533331Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0533928Z       at MapObjectSerializer.serialize (lib/serialization/MapObjectSerializer.js:22:12)
+2026-12-05T11:57:59.0534546Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0535260Z       at PackContentItems.serialize (lib/cache/PackFileCacheStrategy.js:854:4)
+2026-12-05T11:57:59.0536347Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0536853Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0537711Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0538244Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0538706Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0539152Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0539527Z       at lib/serialization/SerializerMiddleware.js:173:16
+2026-12-05T11:57:59.0539942Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0540369Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0540826Z 
+2026-12-05T11:57:59.0540996Z     console.warn
+2026-12-05T11:57:59.0541760Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (574kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0542457Z 
+2026-12-05T11:57:59.0543080Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0543791Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0545718Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0546429Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0546826Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0547763Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0548512Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0548784Z 
+2026-12-05T11:57:59.0549012Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0549875Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0550437Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0550918Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0551339Z       at process (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0551987Z       at ReplaceSourceSerializer.serialize (lib/util/registerExternalSerializer.js:170:5)
+2026-12-05T11:57:59.0568924Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0569628Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0570222Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0570719Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0571215Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0571701Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:425:41)
+2026-12-05T11:57:59.0572268Z       at lib/serialization/BinaryMiddleware.js:294:9
+2026-12-05T11:57:59.0572733Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0573117Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0573607Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0573812Z 
+2026-12-05T11:57:59.0573935Z     console.warn
+2026-12-05T11:57:59.0574551Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (574kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0574976Z 
+2026-12-05T11:57:59.0575490Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0576040Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0576590Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0577010Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0577567Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0578127Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0578680Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0578906Z 
+2026-12-05T11:57:59.0579100Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0579557Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0579993Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0580545Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0580924Z       at process (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0581388Z       at ReplaceSourceSerializer.serialize (lib/util/registerExternalSerializer.js:170:5)
+2026-12-05T11:57:59.0581876Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0582359Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0582812Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0583172Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0583487Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0583903Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:425:41)
+2026-12-05T11:57:59.0584368Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:424:29)
+2026-12-05T11:57:59.0584862Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:424:29)
+2026-12-05T11:57:59.0585367Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:424:29)
+2026-12-05T11:57:59.0585752Z       at lib/serialization/BinaryMiddleware.js:294:9
+2026-12-05T11:57:59.0586181Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0586540Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0586878Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0587104Z 
+2026-12-05T11:57:59.0587340Z     console.warn
+2026-12-05T11:57:59.0588096Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (168kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0588698Z 
+2026-12-05T11:57:59.0589229Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0589969Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0590704Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0591239Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0591619Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0592185Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0592737Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0592945Z 
+2026-12-05T11:57:59.0593141Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0593594Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0594055Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0594410Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0594958Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0595458Z       at ConstDependency.serialize (lib/dependencies/core/ConstDependency.js:78:5)
+2026-12-05T11:57:59.0595893Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0596394Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0596845Z       at ArraySerializer.serialize (lib/serialization/ArraySerializer.js:18:37)
+2026-12-05T11:57:59.0597435Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0597846Z       at CssModule.serialize (lib/module/Module.js:1430:3)
+2026-12-05T11:57:59.0598219Z       at CssModule.serialize (lib/module/NormalModule.js:2528:9)
+2026-12-05T11:57:59.0598620Z       at CssModule.serialize (lib/css/CssModule.js:211:9)
+2026-12-05T11:57:59.0599018Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0599595Z       at Object.process [as write] (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0600066Z       at MapObjectSerializer.serialize (lib/serialization/MapObjectSerializer.js:22:12)
+2026-12-05T11:57:59.0600559Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0600978Z       at PackContentItems.serialize (lib/cache/PackFileCacheStrategy.js:854:4)
+2026-12-05T11:57:59.0601436Z       at ClassSerializer.serialize (lib/util/makeSerializable.js:54:7)
+2026-12-05T11:57:59.0601834Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0602249Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0602695Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0603043Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0603364Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0603715Z       at lib/serialization/SerializerMiddleware.js:173:16
+2026-12-05T11:57:59.0604020Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0604379Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0604594Z 
+2026-12-05T11:57:59.0604709Z     console.warn
+2026-12-05T11:57:59.0605345Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (168kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0605819Z 
+2026-12-05T11:57:59.0606237Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0606775Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0607456Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0608026Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0608474Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0609208Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0609994Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0610299Z 
+2026-12-05T11:57:59.0610517Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0611144Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0611700Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0612167Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0612711Z       at process (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0613294Z       at ReplaceSourceSerializer.serialize (lib/util/registerExternalSerializer.js:170:5)
+2026-12-05T11:57:59.0613764Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0614297Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0614702Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0615073Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0615421Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0615809Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:425:41)
+2026-12-05T11:57:59.0616231Z       at lib/serialization/BinaryMiddleware.js:294:9
+2026-12-05T11:57:59.0616605Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0616941Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0617508Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0617758Z 
+2026-12-05T11:57:59.0617890Z     console.warn
+2026-12-05T11:57:59.0618484Z       [webpack.cache.PackFileCacheStrategy] Serializing big strings (168kiB) impacts deserialization performance (consider using Buffer instead and decode when needed)
+2026-12-05T11:57:59.0619086Z 
+2026-12-05T11:57:59.0619571Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0620090Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0620663Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0621121Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0621457Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0622006Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0622549Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0622837Z 
+2026-12-05T11:57:59.0623071Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0623531Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0623994Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0624329Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0624781Z       at process (lib/serialization/ObjectMiddleware.js:687:22)
+2026-12-05T11:57:59.0625294Z       at ReplaceSourceSerializer.serialize (lib/util/registerExternalSerializer.js:170:5)
+2026-12-05T11:57:59.0625747Z       at process (lib/serialization/ObjectMiddleware.js:784:18)
+2026-12-05T11:57:59.0626163Z       at ObjectMiddleware.serialize (lib/serialization/ObjectMiddleware.js:879:5)
+2026-12-05T11:57:59.0626597Z       at lib/serialization/ObjectMiddleware.js:826:16
+2026-12-05T11:57:59.0626971Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0628291Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0628680Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:425:41)
+2026-12-05T11:57:59.0629182Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:424:29)
+2026-12-05T11:57:59.0629669Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:424:29)
+2026-12-05T11:57:59.0630160Z       at BinaryMiddleware._serialize (lib/serialization/BinaryMiddleware.js:424:29)
+2026-12-05T11:57:59.0630570Z       at lib/serialization/BinaryMiddleware.js:294:9
+2026-12-05T11:57:59.0630933Z       at lib/serialization/SerializerMiddleware.js:184:13
+2026-12-05T11:57:59.0631268Z       at lib/util/memoize.js:28:12
+2026-12-05T11:57:59.0631588Z       at serialize (lib/serialization/FileMiddleware.js:164:21)
+2026-12-05T11:57:59.0631829Z 
+2026-12-05T11:57:59.0631964Z     console.warn
+2026-12-05T11:57:59.0632948Z       [webpack.LoaderThreads] /home/runner/work/webpack/webpack/test/configCases/loader-threads/remote-fallback/loader.js runs on the main thread: Passing a function to webpack's objects is not supported in a loader thread; the module builds on the main thread instead. Set `threads: false` on its rule to skip the attempt.
+2026-12-05T11:57:59.0633784Z 
+2026-12-05T11:57:59.0634203Z     [0m [90m  95 |[39m 	warn[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0634847Z      [90m  96 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m
+2026-12-05T11:57:59.0635416Z     [31m[1m>[22m[39m[90m  97 |[39m 		console[33m.[39mwarn(l[33m,[39m [33m...[39margs)[33m;[39m
+2026-12-05T11:57:59.0635897Z      [90m     |[39m 		        [31m[1m^[22m[39m
+2026-12-05T11:57:59.0636214Z      [90m  98 |[39m 	}[33m,[39m
+2026-12-05T11:57:59.0636773Z      [90m  99 |[39m 	error[33m:[39m ([90m/** @type {string} */[39m l[33m,[39m [90m/** @type {Args} */[39m [33m...[39margs) [33m=>[39m {
+2026-12-05T11:57:59.0637425Z      [90m 100 |[39m 		appendErrors[33m.[39mpush(l)[33m;[39m[0m
+2026-12-05T11:57:59.0637773Z 
+2026-12-05T11:57:59.0637967Z       at Object.warn (test/templates/ConfigTestCases.js:97:11)
+2026-12-05T11:57:59.0638504Z       at Compiler.logger [as infrastructureLogger] (lib/logging/createConsoleLogger.js:144:13)
+2026-12-05T11:57:59.0638937Z       at Logger.<anonymous> (lib/Compiler.js:526:11)
+2026-12-05T11:57:59.0639312Z       at Logger.warn (lib/logging/Logger.js:69:19)
+2026-12-05T11:57:59.0639670Z       at lib/loaders/LoaderThreadsPlugin.js:559:9
+2026-12-05T11:57:59.0639856Z 
+2026-12-05T11:57:59.0640277Z   ● ConfigCacheTestCases › loader-threads › error-message › error-message should pre-compile to fill disk cache (2nd)
+2026-12-05T11:57:59.0640634Z 
+2026-12-05T11:57:59.0640789Z     InfrastructureLogs while compiling:
+2026-12-05T11:57:59.0640974Z 
+2026-12-05T11:57:59.0641224Z     message = Pack got invalid because of write to: Compilation/modules|/home/runner/work/webpack/web...
+2026-12-05T11:57:59.0641548Z 
+2026-12-05T11:57:59.0641844Z     message = Pack got invalid because of write to: Compilation/modules|/home/runner/work/webpack/web...
+2026-12-05T11:57:59.0642117Z 
+2026-12-05T11:57:59.0642299Z     [0m [90m 277 |[39m 			[36mreturn[39m (
+2026-12-05T11:57:59.0642615Z      [90m 278 |[39m 				fail(
+2026-12-05T11:57:59.0643007Z     [31m[1m>[22m[39m[90m 279 |[39m 					[36mnew[39m [33mError[39m(
+2026-12-05T11:57:59.0643423Z      [90m     |[39m 					[31m[1m^[22m[39m
+2026-12-05T11:57:59.0643958Z      [90m 280 |[39m 						[32m`${upper}s while compiling:\n\n${array.map(explain).join("\n\n")}`[39m
+2026-12-05T11:57:59.0644330Z      [90m 281 |[39m 					)
+2026-12-05T11:57:59.0644651Z      [90m 282 |[39m 				)[33m,[39m[0m
+2026-12-05T11:57:59.0644829Z 
+2026-12-05T11:57:59.0645059Z       at checkArrayExpectation (test/helpers/checkArrayExpectation.js:279:6)
+2026-12-05T11:57:59.0645483Z       at test/templates/ConfigTestCases.js:556:12
+2026-12-05T11:57:59.0645841Z       at lib/MultiCompiler.js:835:5
+2026-12-05T11:57:59.0646156Z       at done (lib/util/async.js:62:4)
+2026-12-05T11:57:59.0646445Z       at lib/util/async.js:22:3
+2026-12-05T11:57:59.0646726Z       at done (lib/Compiler.js:2144:43)
+2026-12-05T11:57:59.0647081Z       at lib/errors/HookWebpackError.js:101:2
+2026-12-05T11:57:59.0647654Z       at _done (eval at create (node_modules/tapable/lib/HookCodeFactory.js:102:10), <anonymous>:9:1)
+2026-12-05T11:57:59.0648199Z       at eval (eval at create (node_modules/tapable/lib/HookCodeFactory.js:102:10), <anonymous>:34:22)
+2026-12-05T11:57:59.0648499Z 
+2026-12-05T11:57:59.0648810Z   ● ConfigCacheTestCases › loader-threads › error-message › error-message should compile
+2026-12-05T11:57:59.0649069Z 
+2026-12-05T11:57:59.0649205Z     InfrastructureLogs while compiling:
+2026-12-05T11:57:59.0649427Z 
+2026-12-05T11:57:59.0649702Z     message = Pack got invalid because of write to: Compilation/modules|/home/runner/work/webpack/web...
+2026-12-05T11:57:59.0649967Z 
+2026-12-05T11:57:59.0650236Z     message = Pack got invalid because of write to: Compilation/modules|/home/runner/work/webpack/web...
+2026-12-05T11:57:59.0650526Z 
+2026-12-05T11:57:59.0650687Z     [0m [90m 277 |[39m 			[36mreturn[39m (
+2026-12-05T11:57:59.0651030Z      [90m 278 |[39m 				fail(
+2026-12-05T11:57:59.0651420Z     [31m[1m>[22m[39m[90m 279 |[39m 					[36mnew[39m [33mError[39m(
+2026-12-05T11:57:59.0651802Z      [90m     |[39m 					[31m[1m^[22m[39m
+2026-12-05T11:57:59.0652260Z      [90m 280 |[39m 						[32m`${upper}s while compiling:\n\n${array.map(explain).join("\n\n")}`[39m
+2026-12-05T11:57:59.0652662Z      [90m 281 |[39m 					)
+2026-12-05T11:57:59.0652980Z      [90m 282 |[39m 				)[33m,[39m[0m
+2026-12-05T11:57:59.0653132Z 
+2026-12-05T11:57:59.0653376Z       at checkArrayExpectation (test/helpers/checkArrayExpectation.js:279:6)
+2026-12-05T11:57:59.0653794Z       at onCompiled (test/templates/ConfigTestCases.js:661:10)
+2026-12-05T11:57:59.0654164Z       at test/templates/ConfigTestCases.js:801:13
+2026-12-05T11:57:59.0654486Z       at lib/MultiCompiler.js:835:5
+2026-12-05T11:57:59.0654811Z       at done (lib/util/async.js:62:4)
+2026-12-05T11:57:59.0655128Z       at lib/util/async.js:22:3
+2026-12-05T11:57:59.0655458Z       at done (lib/Compiler.js:2144:43)
+2026-12-05T11:57:59.0655761Z       at lib/errors/HookWebpackError.js:101:2
+2026-12-05T11:57:59.0656237Z       at _done (eval at create (node_modules/tapable/lib/HookCodeFactory.js:102:10), <anonymous>:9:1)
+2026-12-05T11:57:59.0656794Z       at eval (eval at create (node_modules/tapable/lib/HookCodeFactory.js:102:10), <anonymous>:34:22)
+2026-12-05T11:57:59.0657224Z 
+2026-12-05T11:57:59.2728557Z Test Suites: 1 failed, 5 passed, 6 total
+2026-12-05T11:57:59.2729432Z Tests:       2 failed, 26 skipped, 47419 passed, 47447 total
+2026-12-05T11:57:59.2729963Z Snapshots:   2211 passed, 2211 total
+2026-12-05T11:57:59.2730395Z Time:        296.448 s
+2026-12-05T11:57:59.2730762Z Ran all test suites.
+2026-12-05T11:57:59.5822838Z error Command failed with exit code 1.
+2026-12-05T11:57:59.5823623Z info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.
+2026-12-05T11:57:59.5983770Z error Command failed with exit code 1.
+2026-12-05T11:57:59.5984651Z info Visit https://yarnpkg.com/en/docs/cli/run for documentation about this command.
+2026-12-05T11:57:59.6075700Z ##[error]Process completed with exit code 1.
+2026-12-05T11:57:59.6189386Z Post job cleanup.
+2026-12-05T11:57:59.6862449Z [command]/usr/bin/git version

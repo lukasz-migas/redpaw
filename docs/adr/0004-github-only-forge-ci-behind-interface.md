@@ -17,7 +17,11 @@ board, with local state only.
 
 - The interface is `CiProvider` in `src/server/ci.ts`, extracted in plan step 2: list workflows,
   list runs, rerun, cancel. The board and the API depend on it; `githubActions` is the only
-  implementation. Step 3 adds what the test view needs (logs, annotations, artifacts).
+  implementation.
+- Step 3 added what the test view needs: one run with its jobs, one job, the end of a job's log as
+  plain text, a job's annotations, and the XML report files a run stored. The log is handed over
+  as the CI system wrote it; cleaning it (`src/server/logs.ts`) knows the GitHub Actions line
+  format and will need a second variant for a second provider.
 - A pin still names its repo by GitHub slug. A second provider will need a provider field on the
   pin; it was not added ahead of time.
 - Multiple GitHub accounts are deferred; the token lookup is a single function so adding them later

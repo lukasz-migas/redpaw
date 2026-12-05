@@ -1,0 +1,181 @@
+2026-12-05T14:32:32.5972434Z ##[group]Run cargo test -p cargo
+2026-12-05T14:32:32.5972754Z [36;1mcargo test -p cargo[0m
+2026-12-05T14:32:32.5991973Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-05T14:32:32.5992279Z env:
+2026-12-05T14:32:32.5992441Z   MDBOOK_VERSION: 0.5.1
+2026-12-05T14:32:32.5993106Z   CARGO_PROFILE_DEV_DEBUG: 1
+2026-12-05T14:32:32.5993324Z   CARGO_PROFILE_TEST_DEBUG: 1
+2026-12-05T14:32:32.5993536Z   CARGO_INCREMENTAL: 0
+2026-12-05T14:32:32.5993735Z   CARGO_PUBLIC_NETWORK_TESTS: 1
+2026-12-05T14:32:32.5993964Z   CARGO_TEST_REQUIRE_EXTERNAL_TOOLS: 1
+2026-12-05T14:32:32.5994197Z ##[endgroup]
+2026-12-05T14:32:32.6397657Z     Updating crates.io index
+2026-12-05T14:32:33.1972124Z  Downloading crates ...
+2026-12-05T14:32:33.2656396Z   Downloaded defmt-parser v1.0.0
+2026-12-05T14:32:33.2674123Z   Downloaded defmt-macros v1.1.0
+2026-12-05T14:32:33.2754236Z   Downloaded digest v0.11.3
+2026-12-05T14:32:33.2787790Z   Downloaded displaydoc v0.2.6
+2026-12-05T14:32:33.2874555Z   Downloaded gix-filter v0.36.1
+2026-12-05T14:34:29.9663593Z     Finished `test` profile [unoptimized + partial debuginfo] target(s) in 1m 57s
+2026-12-05T14:34:30.0359655Z      Running unittests src/lib.rs (target/debug/build/cargo/18f795281c7bd4dc/out/cargo-18f795281c7bd4dc)
+2026-12-05T14:34:30.0414169Z 
+2026-12-05T14:34:30.0414379Z running 192 tests
+2026-12-05T14:34:34.9232520Z 
+2026-12-05T14:34:34.9232784Z test result: ok. 192 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.88s
+2026-12-05T14:34:34.9233155Z 
+2026-12-05T14:34:34.9246478Z      Running tests/build-std/main.rs (target/debug/build/cargo/08d1c619d586316c/out/build_std-08d1c619d586316c)
+2026-12-05T14:34:34.9288255Z 
+2026-12-05T14:34:34.9288415Z running 9 tests
+2026-12-05T14:34:34.9293412Z 
+2026-12-05T14:34:34.9293641Z test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-05T14:34:34.9293959Z 
+2026-12-05T14:34:34.9294278Z      Running tests/testsuite/main.rs (target/debug/build/cargo/5834afdf04dc87da/out/testsuite-5834afdf04dc87da)
+2026-12-05T14:34:34.9334409Z 
+2026-12-05T14:34:34.9334573Z running 4471 tests
+2026-12-05T14:36:39.2316600Z test git_sha256::sha256_and_sha1_deps_coexist ... FAILED
+2026-12-05T14:36:39.3882532Z test git_sha256::sha256_basic ... FAILED
+2026-12-05T14:36:39.5417534Z test git_sha256::sha256_dep_with_rev ... FAILED
+2026-12-05T14:36:39.5536364Z test git_sha256::sha256_fetch_with_cli ... FAILED
+2026-12-05T14:36:39.8397096Z test git_sha256::sha256_lockfile_and_cache_dir ... FAILED
+2026-12-05T14:36:40.0487870Z test git_sha256::sha256_offline_with_cached_db ... FAILED
+2026-12-05T14:36:40.1834902Z test git_sha256::sha256_update_dep ... FAILED
+2026-12-05T14:37:37.2569276Z From file:///home/runner/work/cargo/cargo/target/tmp/cit/testsuite/member_errors/member_manifest_version_error/registry
+2026-12-05T14:37:37.2581113Z  * [new ref]         HEAD       -> origin/HEAD
+2026-12-05T14:39:30.9617090Z 
+2026-12-05T14:39:30.9617167Z failures:
+2026-12-05T14:39:30.9617265Z 
+2026-12-05T14:39:30.9617409Z ---- git_sha256::sha256_and_sha1_deps_coexist stdout ----
+2026-12-05T14:39:30.9617873Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9618163Z 
+2026-12-05T14:39:30.9618439Z thread 'git_sha256::sha256_and_sha1_deps_coexist' (72359) panicked at tests/testsuite/git_sha256.rs:525:10:
+2026-12-05T14:39:30.9618810Z 
+2026-12-05T14:39:30.9619216Z [31m---- expected: tests/testsuite/git_sha256.rs:513:13[0m
+2026-12-05T14:39:30.9620023Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9622312Z [2m   1[0m [2m   1[0m [2m|[0m [2m[UPDATING] git repository `[ROOTURL]/dep1`
+2026-12-05T14:39:30.9622936Z [0m[2m   2[0m [2m   2[0m [2m|[0m [2m[UPDATING] git repository `[ROOTURL]/dep256`
+2026-12-05T14:39:30.9623508Z [0m[2m   3[0m [2m   3[0m [2m|[0m [2m[LOCKING] 2 packages to highest compatible versions
+2026-12-05T14:39:30.9624019Z [0m[2m   4[0m [2m   4[0m [2m|[0m [2m[CHECKING] dep256 v1.0.0 ([ROOTURL]/dep256#[..])
+2026-12-05T14:39:30.9624501Z [0m[2m   5[0m [2m   5[0m [2m|[0m [2m[CHECKING] dep1 v1.0.0 ([ROOTURL]/dep1#[..])
+2026-12-05T14:39:30.9624968Z [0m[2m   6[0m [2m   6[0m [2m|[0m [2m[CHECKING] foo v0.0.0 ([ROOT]/foo)
+2026-12-05T14:39:30.9625612Z [0m[2m   7[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9626443Z [0m     [2m   7[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9626950Z [0m
+2026-12-05T14:39:30.9627163Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9627334Z 
+2026-12-05T14:39:30.9627337Z 
+2026-12-05T14:39:30.9627439Z ---- git_sha256::sha256_basic stdout ----
+2026-12-05T14:39:30.9627800Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9628090Z 
+2026-12-05T14:39:30.9628315Z thread 'git_sha256::sha256_basic' (72452) panicked at tests/testsuite/git_sha256.rs:268:10:
+2026-12-05T14:39:30.9628630Z 
+2026-12-05T14:39:30.9628817Z [31m---- expected: tests/testsuite/git_sha256.rs:260:27[0m
+2026-12-05T14:39:30.9629466Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9629905Z [2m   1[0m [2m   1[0m [2m|[0m [2m[UPDATING] git repository `[ROOTURL]/dep1`
+2026-12-05T14:39:30.9631222Z [0m[2m   2[0m [2m   2[0m [2m|[0m [2m[LOCKING] 1 package to highest compatible version
+2026-12-05T14:39:30.9631742Z [0m[2m   3[0m [2m   3[0m [2m|[0m [2m[CHECKING] dep1 v1.0.0 ([ROOTURL]/dep1#[..])
+2026-12-05T14:39:30.9632189Z [0m[2m   4[0m [2m   4[0m [2m|[0m [2m[CHECKING] foo v0.0.0 ([ROOT]/foo)
+2026-12-05T14:39:30.9632861Z [0m[2m   5[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9633692Z [0m     [2m   5[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9634190Z [0m
+2026-12-05T14:39:30.9634398Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9634567Z 
+2026-12-05T14:39:30.9634575Z 
+2026-12-05T14:39:30.9634692Z ---- git_sha256::sha256_dep_with_rev stdout ----
+2026-12-05T14:39:30.9635072Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9635360Z 
+2026-12-05T14:39:30.9635601Z thread 'git_sha256::sha256_dep_with_rev' (72503) panicked at tests/testsuite/git_sha256.rs:374:10:
+2026-12-05T14:39:30.9635944Z 
+2026-12-05T14:39:30.9636160Z [31m---- expected: tests/testsuite/git_sha256.rs:366:27[0m
+2026-12-05T14:39:30.9636487Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9636836Z [2m   1[0m [2m   1[0m [2m|[0m [2m[UPDATING] git repository `[ROOTURL]/dep1`
+2026-12-05T14:39:30.9637321Z [0m[2m   2[0m [2m   2[0m [2m|[0m [2m[LOCKING] 1 package to highest compatible version
+2026-12-05T14:39:30.9637843Z [0m[2m   3[0m [2m   3[0m [2m|[0m [2m[CHECKING] dep1 v1.0.0 ([ROOTURL]/dep1?rev=[..]#[..])
+2026-12-05T14:39:30.9638311Z [0m[2m   4[0m [2m   4[0m [2m|[0m [2m[CHECKING] foo v0.0.0 ([ROOT]/foo)
+2026-12-05T14:39:30.9638953Z [0m[2m   5[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9639777Z [0m     [2m   5[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9641049Z [0m
+2026-12-05T14:39:30.9641269Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9641440Z 
+2026-12-05T14:39:30.9641443Z 
+2026-12-05T14:39:30.9641563Z ---- git_sha256::sha256_fetch_with_cli stdout ----
+2026-12-05T14:39:30.9641984Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -v -Zgit=sha256`
+2026-12-05T14:39:30.9642288Z 
+2026-12-05T14:39:30.9642538Z thread 'git_sha256::sha256_fetch_with_cli' (72508) panicked at tests/testsuite/git_sha256.rs:572:10:
+2026-12-05T14:39:30.9642884Z 
+2026-12-05T14:39:30.9643068Z [31m---- expected: tests/testsuite/git_sha256.rs:561:27[0m
+2026-12-05T14:39:30.9643393Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9643768Z [2m   1[0m [2m   1[0m [2m|[0m [2m[UPDATING] git repository `[ROOTURL]/alias/dep1`
+2026-12-05T14:39:30.9644427Z [0m[2m   2[0m [2m   2[0m [2m|[0m [2m[RUNNING] `git [..] fetch [..] [..][ROOTURL]/alias/dep1[..] [..]+HEAD:refs/remotes/origin/HEAD[..]`
+2026-12-05T14:39:30.9644951Z [0m[2m   3[0m [2m   3[0m [2m|[0m [2m...
+2026-12-05T14:39:30.9645369Z [0m[2m   4[0m [2m   4[0m [2m|[0m [2m[CHECKING] dep1 v1.0.0 ([ROOTURL]/alias/dep1#[..])
+2026-12-05T14:39:30.9646120Z [0m[2m   5[0m [2m   5[0m [2m|[0m [2m[RUNNING] `rustc --crate-name dep1 [..] [ROOT]/home/.cargo/git/checkouts/dep1-[HASH]-sha256/[..]/src/lib.rs [..]`
+2026-12-05T14:39:30.9646776Z [0m[2m   6[0m [2m   6[0m [2m|[0m [2m[CHECKING] foo v0.0.0 ([ROOT]/foo)
+2026-12-05T14:39:30.9647212Z [0m[2m   7[0m [2m   7[0m [2m|[0m [2m[RUNNING] `rustc --crate-name foo [..]`
+2026-12-05T14:39:30.9647871Z [0m[2m   8[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9648946Z [0m     [2m   8[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9649531Z [0m
+2026-12-05T14:39:30.9649748Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9649927Z 
+2026-12-05T14:39:30.9649930Z 
+2026-12-05T14:39:30.9650064Z ---- git_sha256::sha256_lockfile_and_cache_dir stdout ----
+2026-12-05T14:39:30.9650671Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9651153Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9651443Z 
+2026-12-05T14:39:30.9651726Z thread 'git_sha256::sha256_lockfile_and_cache_dir' (72666) panicked at tests/testsuite/git_sha256.rs:333:10:
+2026-12-05T14:39:30.9652097Z 
+2026-12-05T14:39:30.9652312Z [31m---- expected: tests/testsuite/git_sha256.rs:329:27[0m
+2026-12-05T14:39:30.9652637Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9653177Z [2m   1[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9653995Z [0m     [2m   1[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9654495Z [0m
+2026-12-05T14:39:30.9654701Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9654873Z 
+2026-12-05T14:39:30.9654876Z 
+2026-12-05T14:39:30.9655008Z ---- git_sha256::sha256_offline_with_cached_db stdout ----
+2026-12-05T14:39:30.9655411Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9655872Z running `/home/runner/work/cargo/cargo/target/debug/cargo check --frozen`
+2026-12-05T14:39:30.9656360Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256 --frozen`
+2026-12-05T14:39:30.9656679Z 
+2026-12-05T14:39:30.9656957Z thread 'git_sha256::sha256_offline_with_cached_db' (72781) panicked at tests/testsuite/git_sha256.rs:475:10:
+2026-12-05T14:39:30.9657327Z 
+2026-12-05T14:39:30.9657509Z [31m---- expected: tests/testsuite/git_sha256.rs:471:27[0m
+2026-12-05T14:39:30.9657833Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9658365Z [2m   1[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9659505Z [0m     [2m   1[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9659999Z [0m
+2026-12-05T14:39:30.9660426Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9660622Z 
+2026-12-05T14:39:30.9660625Z 
+2026-12-05T14:39:30.9660740Z ---- git_sha256::sha256_update_dep stdout ----
+2026-12-05T14:39:30.9661118Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9661598Z running `/home/runner/work/cargo/cargo/target/debug/cargo update -Zgit=sha256`
+2026-12-05T14:39:30.9662079Z running `/home/runner/work/cargo/cargo/target/debug/cargo check -Zgit=sha256`
+2026-12-05T14:39:30.9662365Z 
+2026-12-05T14:39:30.9662605Z thread 'git_sha256::sha256_update_dep' (72799) panicked at tests/testsuite/git_sha256.rs:430:10:
+2026-12-05T14:39:30.9662937Z 
+2026-12-05T14:39:30.9663177Z [31m---- expected: tests/testsuite/git_sha256.rs:424:27[0m
+2026-12-05T14:39:30.9663499Z [32m++++ actual:   stderr[0m
+2026-12-05T14:39:30.9663856Z [2m   1[0m [2m   1[0m [2m|[0m [2m[CHECKING] dep1 v1.0.0 ([ROOTURL]/dep1#[..])
+2026-12-05T14:39:30.9664296Z [0m[2m   2[0m [2m   2[0m [2m|[0m [2m[CHECKING] foo v0.0.0 ([ROOT]/foo)
+2026-12-05T14:39:30.9664924Z [0m[2m   3[0m      [31m-[0m [31m[FINISHED] `dev` profile [unoptimized + [0m[4m[31mfull[0m[31m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9665770Z [0m     [2m   3[0m [32m+[0m [32m[FINISHED] `dev` profile [unoptimized + [0m[4m[32mpartial[0m[32m debuginfo] target(s) in [ELAPSED]s
+2026-12-05T14:39:30.9666269Z [0m
+2026-12-05T14:39:30.9666785Z [2mUpdate with SNAPSHOTS=overwrite[0m
+2026-12-05T14:39:30.9666981Z 
+2026-12-05T14:39:30.9666985Z 
+2026-12-05T14:39:30.9666988Z 
+2026-12-05T14:39:30.9667062Z failures:
+2026-12-05T14:39:30.9667250Z     git_sha256::sha256_and_sha1_deps_coexist
+2026-12-05T14:39:30.9667500Z     git_sha256::sha256_basic
+2026-12-05T14:39:30.9667721Z     git_sha256::sha256_dep_with_rev
+2026-12-05T14:39:30.9667953Z     git_sha256::sha256_fetch_with_cli
+2026-12-05T14:39:30.9668199Z     git_sha256::sha256_lockfile_and_cache_dir
+2026-12-05T14:39:30.9668463Z     git_sha256::sha256_offline_with_cached_db
+2026-12-05T14:39:30.9668719Z     git_sha256::sha256_update_dep
+2026-12-05T14:39:30.9668864Z 
+2026-12-05T14:39:30.9669127Z test result: FAILED. 4448 passed; 7 failed; 16 ignored; 0 measured; 0 filtered out; finished in 296.03s
+2026-12-05T14:39:30.9669478Z 
+2026-12-05T14:39:30.9669644Z error: test failed, to rerun pass `-p cargo --test testsuite`
+2026-12-05T14:39:30.9873217Z ##[error]Process completed with exit code 101.
+2026-12-05T14:39:31.0042210Z Post job cleanup.
+2026-12-05T14:39:31.9008152Z [command]/usr/bin/git version

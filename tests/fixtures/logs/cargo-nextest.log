@@ -1,0 +1,263 @@
+2026-12-04T13:53:26.0186348Z ##[group]Run set -euxo pipefail
+2026-12-04T13:53:26.0186660Z [36;1mset -euxo pipefail[0m
+2026-12-04T13:53:26.0187023Z [36;1mRUSTFLAGS="$RUSTFLAGS -C panic=abort -Zpanic-abort-tests" cargo nextest run \[0m
+2026-12-04T13:53:26.0187435Z [36;1m  --workspace \[0m
+2026-12-04T13:53:26.0187772Z [36;1m  --exclude tokio-macros \[0m
+2026-12-04T13:53:26.0188030Z [36;1m  --exclude tests-build \[0m
+2026-12-04T13:53:26.0188299Z [36;1m  --features $TOKIO_STABLE_FEATURES \[0m
+2026-12-04T13:53:26.0188552Z [36;1m  --tests[0m
+2026-12-04T13:53:26.0225351Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-04T13:53:26.0225670Z env:
+2026-12-04T13:53:26.0225880Z   RUSTFLAGS: -Dwarnings
+2026-12-04T13:53:26.0226095Z   RUST_BACKTRACE: 1
+2026-12-04T13:53:26.0226305Z   RUSTUP_WINDOWS_PATH_ADD_BIN: 1
+2026-12-04T13:53:26.0226542Z   rust_stable: stable
+2026-12-04T13:53:26.0226755Z   rust_nightly: nightly-2026-03-01
+2026-12-04T13:53:26.0227078Z   rust_miri_nightly: nightly-2026-08-17
+2026-12-04T13:53:26.0227352Z   rust_emscripten_nightly: nightly-2026-08-17
+2026-12-04T13:53:26.0227624Z   emsdk_version: 7.0.0
+2026-12-04T13:53:26.0227834Z   rust_clippy: 1.95
+2026-12-04T13:53:26.0228024Z   rust_min: 1.85
+2026-12-04T13:53:26.0228230Z   TOKIO_STABLE_FEATURES: full,test-util
+2026-12-04T13:53:26.0228495Z   CARGO_HOME: /home/runner/.cargo
+2026-12-04T13:53:26.0228735Z   CARGO_INCREMENTAL: 0
+2026-12-04T13:53:26.0228952Z   CARGO_TERM_COLOR: always
+2026-12-04T13:53:26.0229169Z   CACHE_ON_FAILURE: false
+2026-12-04T13:53:26.0229379Z ##[endgroup]
+2026-12-04T13:53:26.0288240Z + RUSTFLAGS='-Dwarnings -C panic=abort -Zpanic-abort-tests'
+2026-12-04T13:53:26.0288748Z + cargo nextest run --workspace --exclude tokio-macros --exclude tests-build --features full,test-util --tests
+2026-12-04T13:53:26.0910485Z [1m[92m    Updating[0m crates.io index
+2026-12-04T13:53:26.6199129Z [1m[92m     Locking[0m 201 packages to latest compatible versions
+2026-12-04T13:53:26.6260895Z [1m[92m      Adding[0m criterion v0.5.1 [1m[33m(available: v0.8.2)[0m
+2026-12-04T13:53:26.6282502Z [1m[92m      Adding[0m hashbrown v0.15.5 [1m[33m(available: v0.17.2)[0m
+2026-12-04T13:53:26.6298887Z [1m[92m      Adding[0m minicov v0.3.8 [1m[33m(available: v0.3.9)[0m
+2026-12-04T13:53:26.6302927Z [1m[92m      Adding[0m mockall v0.13.1 [1m[33m(available: v0.15.0)[0m
+2026-12-04T13:53:26.6310406Z [1m[92m      Adding[0m parking_lot v0.12.5 [1m[33m(available: v0.13.0)[0m
+2026-12-04T13:53:26.6324672Z [1m[92m      Adding[0m rand v0.9.5 [1m[33m(available: v0.10.4)[0m
+2026-12-04T13:53:26.6326704Z [1m[92m      Adding[0m rand_chacha v0.9.0 [1m[33m(available: v0.10.0)[0m
+2026-12-04T13:53:26.6414406Z [1m[92m      Adding[0m tracing-mock v0.1.0-beta.1 [1m[33m(available: v0.1.0-beta.3)[0m
+2026-12-04T13:53:26.6440998Z [1m[92m      Adding[0m windows-sys v0.61.2 [1m[33m(available: v0.101.0)[0m
+2026-12-04T13:53:26.6501159Z [1m[92m Downloading[0m crates ...
+2026-12-04T13:53:26.7782897Z [1m[92m  Downloaded[0m autocfg v1.5.1
+2026-12-04T13:53:26.7811373Z [1m[92m  Downloaded[0m anstyle v1.0.15
+2026-12-04T13:53:26.7823925Z [1m[92m  Downloaded[0m anes v0.1.6
+2026-12-04T13:53:26.7889789Z [1m[92m  Downloaded[0m async-stream-impl v0.3.6
+2026-12-04T13:53:26.7909093Z [1m[92m  Downloaded[0m async-stream v0.3.6
+2026-12-04T13:53:30.7002701Z [1m[33mwarning[0m[1m: building proc macro crate with `panic=abort` or `panic=immediate-abort` may crash the compiler should the proc-macro panic[0m
+2026-12-04T13:53:30.7003480Z 
+2026-12-04T13:53:30.9792583Z [1m[33mwarning[0m: `tokio-macros` (lib) generated 1 warning
+2026-12-04T13:54:06.4621528Z [1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 39.09s
+2026-12-04T13:54:07.0788047Z ────────────
+2026-12-04T13:54:07.0789291Z [32;1m Nextest run[0m ID [1mb2f70b26-3633-4ece-888a-bedd4e861d75[0m with nextest profile: [1mdefault[0m
+2026-12-04T13:54:07.0790056Z [32;1m    Starting[0m [1m2087[0m tests across [1m259[0m binaries ([1m12[0m tests [33;1mskipped[0m)
+2026-12-04T13:54:15.1609303Z [31;1m        FAIL[0m [   0.286s] (1207/2087) [35;1mtokio::sync_semaphore[0m [34;1macquire_drop_recovers_remaining_permits_on_waker_panic[0m
+2026-12-04T13:54:15.1630156Z [31;1m [0m [31;1mstdout[0m [31;1m───[0m
+2026-12-04T13:54:15.1630612Z 
+2026-12-04T13:54:15.1631019Z     running 1 test
+2026-12-04T13:54:15.1631375Z     test acquire_drop_recovers_remaining_permits_on_waker_panic ... FAILED
+2026-12-04T13:54:15.1641065Z 
+2026-12-04T13:54:15.1641393Z     failures:
+2026-12-04T13:54:15.1641528Z 
+2026-12-04T13:54:15.1641723Z     ---- acquire_drop_recovers_remaining_permits_on_waker_panic stdout ----
+2026-12-04T13:54:15.1642173Z     ---- acquire_drop_recovers_remaining_permits_on_waker_panic stderr ----
+2026-12-04T13:54:15.1642418Z 
+2026-12-04T13:54:15.1642422Z 
+2026-12-04T13:54:15.1642489Z     failures:
+2026-12-04T13:54:15.1642716Z         acquire_drop_recovers_remaining_permits_on_waker_panic
+2026-12-04T13:54:15.1642923Z 
+2026-12-04T13:54:15.1643169Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 35 filtered out; finished in 0.28s
+2026-12-04T13:54:15.1643679Z     [0m
+2026-12-04T13:54:15.1643952Z [31;1m [0m [31;1mstderr[0m [31;1m───[0m
+2026-12-04T13:54:15.1644114Z 
+2026-12-04T13:54:15.1644379Z     [0m[31;1mthread 'main' (20578) panicked at tokio/tests/sync_semaphore.rs:537:13:[0m
+2026-12-04T13:54:15.1644748Z     [31;1mwaker panic[0m
+2026-12-04T13:54:15.1644949Z     stack backtrace:
+2026-12-04T13:54:15.1645168Z        0: __rustc::rust_begin_unwind
+2026-12-04T13:54:15.1645548Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:689:5
+2026-12-04T13:54:15.1645956Z        1: core::panicking::panic_fmt
+2026-12-04T13:54:15.1646313Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/panicking.rs:80:14
+2026-12-04T13:54:15.1646947Z        2: <sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::PanicOnWake as futures_task::arc_wake::ArcWake>::wake_by_ref
+2026-12-04T13:54:15.1647467Z                  at ./tests/sync_semaphore.rs:537:13
+2026-12-04T13:54:15.1647950Z        3: <sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::PanicOnWake as futures_task::arc_wake::ArcWake>::wake
+2026-12-04T13:54:15.1648619Z                  at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-task-0.3.34/src/arc_wake.rs:32:9
+2026-12-04T13:54:15.1649276Z        4: futures_task::waker::wake_arc_raw::<sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::PanicOnWake>
+2026-12-04T13:54:15.1649914Z                  at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-task-0.3.34/src/waker.rs:48:5
+2026-12-04T13:54:15.1650352Z        5: <core::task::wake::Waker>::wake
+2026-12-04T13:54:15.1650826Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/task/wake.rs:448:18
+2026-12-04T13:54:15.1651223Z        6: <tokio::util::wake_list::WakeList>::wake_all
+2026-12-04T13:54:15.1651742Z                  at ./src/util/wake_list.rs:71:19
+2026-12-04T13:54:15.1652053Z        7: <tokio::sync::batch_semaphore::Semaphore>::add_permits_locked
+2026-12-04T13:54:15.1652378Z                  at ./src/sync/batch_semaphore.rs:424:20
+2026-12-04T13:54:15.1652707Z        8: <tokio::sync::batch_semaphore::Acquire as core::ops::drop::Drop>::drop
+2026-12-04T13:54:15.1652997Z                  at ./src/sync/batch_semaphore.rs:801:28
+2026-12-04T13:54:15.1653223Z        9: core::ptr::drop_in_place::<tokio::sync::batch_semaphore::Acquire>
+2026-12-04T13:54:15.1653510Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ptr/mod.rs:809:1
+2026-12-04T13:54:15.1840924Z       10: core::ptr::drop_in_place::<<tokio::sync::semaphore::Semaphore>::acquire_many::{closure#0}>
+2026-12-04T13:54:15.1841319Z                  at ./src/sync/semaphore.rs:673:45
+2026-12-04T13:54:15.1841737Z       11: core::ptr::drop_in_place::<alloc::boxed::Box<<tokio::sync::semaphore::Semaphore>::acquire_many::{closure#0}>>
+2026-12-04T13:54:15.1842287Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ptr/mod.rs:809:1
+2026-12-04T13:54:15.1842859Z       12: core::ptr::drop_in_place::<core::pin::Pin<alloc::boxed::Box<<tokio::sync::semaphore::Semaphore>::acquire_many::{closure#0}>>>
+2026-12-04T13:54:15.1843431Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ptr/mod.rs:809:1
+2026-12-04T13:54:15.1843971Z       13: core::mem::drop::<core::pin::Pin<alloc::boxed::Box<<tokio::sync::semaphore::Semaphore>::acquire_many::{closure#0}>>>
+2026-12-04T13:54:15.1844512Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/mem/mod.rs:975:1
+2026-12-04T13:54:15.1845051Z       14: sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#1}
+2026-12-04T13:54:15.1845448Z                  at ./tests/sync_semaphore.rs:566:53
+2026-12-04T13:54:15.1846068Z       15: <core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#1}> as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.1846852Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/panic/unwind_safe.rs:274:9
+2026-12-04T13:54:15.1847612Z       16: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#1}>, ()>
+2026-12-04T13:54:15.1848371Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:581:40
+2026-12-04T13:54:15.1849078Z       17: std::panicking::catch_unwind::<(), core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#1}>>
+2026-12-04T13:54:15.1849791Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:544:19
+2026-12-04T13:54:15.1850473Z       18: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#1}>, ()>
+2026-12-04T13:54:15.1851251Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panic.rs:359:14
+2026-12-04T13:54:15.1851697Z       19: sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic
+2026-12-04T13:54:15.1852064Z                  at ./tests/sync_semaphore.rs:566:15
+2026-12-04T13:54:15.1852437Z       20: sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#0}
+2026-12-04T13:54:15.1852805Z                  at ./tests/sync_semaphore.rs:528:60
+2026-12-04T13:54:15.1853333Z       21: <sync_semaphore::acquire_drop_recovers_remaining_permits_on_waker_panic::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.1853988Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.1854707Z       22: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.1855293Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.1856049Z     note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.[0m
+2026-12-04T13:54:15.1856373Z 
+2026-12-04T13:54:15.1856619Z [31;1m  Cancelling[0m due to [31;1mtest failure[0m: [1m3[0m tests still running
+2026-12-04T13:54:15.2892659Z [31;1m        FAIL[0m [   0.379s] (1208/2087) [35;1mtokio::sync_semaphore[0m [34;1madd_permits_recovers_remaining_permits_on_waker_panic[0m
+2026-12-04T13:54:15.2894006Z [31;1m [0m [31;1mstdout[0m [31;1m───[0m
+2026-12-04T13:54:15.2894310Z 
+2026-12-04T13:54:15.2894461Z     running 1 test
+2026-12-04T13:54:15.2894855Z     test add_permits_recovers_remaining_permits_on_waker_panic ... FAILED
+2026-12-04T13:54:15.2895105Z 
+2026-12-04T13:54:15.2895181Z     failures:
+2026-12-04T13:54:15.2895277Z 
+2026-12-04T13:54:15.2895480Z     ---- add_permits_recovers_remaining_permits_on_waker_panic stdout ----
+2026-12-04T13:54:15.2895856Z     ---- add_permits_recovers_remaining_permits_on_waker_panic stderr ----
+2026-12-04T13:54:15.2896011Z 
+2026-12-04T13:54:15.2896014Z 
+2026-12-04T13:54:15.2896059Z     failures:
+2026-12-04T13:54:15.2896206Z         add_permits_recovers_remaining_permits_on_waker_panic
+2026-12-04T13:54:15.2896341Z 
+2026-12-04T13:54:15.2896496Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 35 filtered out; finished in 0.38s
+2026-12-04T13:54:15.2896768Z     [0m
+2026-12-04T13:54:15.2896930Z [31;1m [0m [31;1mstderr[0m [31;1m───[0m
+2026-12-04T13:54:15.2897040Z 
+2026-12-04T13:54:15.2897219Z     [0m[31;1mthread 'main' (20602) panicked at tokio/tests/sync_semaphore.rs:485:13:[0m
+2026-12-04T13:54:15.2897467Z     [31;1mwaker panic[0m
+2026-12-04T13:54:15.2897602Z     stack backtrace:
+2026-12-04T13:54:15.2897749Z        0: __rustc::rust_begin_unwind
+2026-12-04T13:54:15.2898001Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:689:5
+2026-12-04T13:54:15.2898249Z        1: core::panicking::panic_fmt
+2026-12-04T13:54:15.2898493Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/panicking.rs:80:14
+2026-12-04T13:54:15.2898953Z        2: <sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::PanicOnWake as futures_task::arc_wake::ArcWake>::wake_by_ref
+2026-12-04T13:54:15.2899513Z                  at ./tests/sync_semaphore.rs:485:13
+2026-12-04T13:54:15.2899995Z        3: <sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::PanicOnWake as futures_task::arc_wake::ArcWake>::wake
+2026-12-04T13:54:15.2900770Z                  at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-task-0.3.34/src/arc_wake.rs:32:9
+2026-12-04T13:54:15.2901423Z        4: futures_task::waker::wake_arc_raw::<sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::PanicOnWake>
+2026-12-04T13:54:15.2902050Z                  at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-task-0.3.34/src/waker.rs:48:5
+2026-12-04T13:54:15.2902508Z        5: <core::task::wake::Waker>::wake
+2026-12-04T13:54:15.2902882Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/task/wake.rs:448:18
+2026-12-04T13:54:15.2903282Z        6: <tokio::util::wake_list::WakeList>::wake_all
+2026-12-04T13:54:15.2903552Z                  at ./src/util/wake_list.rs:71:19
+2026-12-04T13:54:15.2903926Z        7: <tokio::sync::batch_semaphore::Semaphore>::add_permits_locked
+2026-12-04T13:54:15.2904196Z                  at ./src/sync/batch_semaphore.rs:424:20
+2026-12-04T13:54:15.2904402Z        8: <tokio::sync::batch_semaphore::Semaphore>::release
+2026-12-04T13:54:15.2904597Z                  at ./src/sync/batch_semaphore.rs:244:14
+2026-12-04T13:54:15.2904787Z        9: <tokio::sync::semaphore::Semaphore>::add_permits
+2026-12-04T13:54:15.2904972Z                  at ./src/sync/semaphore.rs:569:21
+2026-12-04T13:54:15.2905382Z       10: sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#1}
+2026-12-04T13:54:15.2905627Z                  at ./tests/sync_semaphore.rs:506:56
+2026-12-04T13:54:15.2905943Z       11: <sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#1} as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.2906350Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.2906828Z       12: <core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#1}> as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.2907435Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/panic/unwind_safe.rs:274:9
+2026-12-04T13:54:15.2907927Z       13: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#1}>, ()>
+2026-12-04T13:54:15.2908491Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:581:40
+2026-12-04T13:54:15.2909189Z       14: std::panicking::catch_unwind::<(), core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#1}>>
+2026-12-04T13:54:15.2909948Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:544:19
+2026-12-04T13:54:15.2910775Z       15: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#1}>, ()>
+2026-12-04T13:54:15.2911476Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panic.rs:359:14
+2026-12-04T13:54:15.2912005Z       16: sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic
+2026-12-04T13:54:15.2912390Z                  at ./tests/sync_semaphore.rs:506:19
+2026-12-04T13:54:15.2912807Z       17: sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#0}
+2026-12-04T13:54:15.2913234Z                  at ./tests/sync_semaphore.rs:476:59
+2026-12-04T13:54:15.2913790Z       18: <sync_semaphore::add_permits_recovers_remaining_permits_on_waker_panic::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.2914495Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.2915102Z       19: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.2915693Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.2916387Z     note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.[0m
+2026-12-04T13:54:15.2916707Z 
+2026-12-04T13:54:15.5008819Z [31;1m        FAIL[0m [   0.408s] (1209/2087) [35;1mtokio::sync_semaphore[0m [34;1mrwlock_write_drop_recovers_permits_on_waker_panic[0m
+2026-12-04T13:54:15.5009326Z [31;1m [0m [31;1mstdout[0m [31;1m───[0m
+2026-12-04T13:54:15.5009444Z 
+2026-12-04T13:54:15.5009500Z     running 1 test
+2026-12-04T13:54:15.5009678Z     test rwlock_write_drop_recovers_permits_on_waker_panic ... FAILED
+2026-12-04T13:54:15.5009829Z 
+2026-12-04T13:54:15.5009881Z     failures:
+2026-12-04T13:54:15.5009949Z 
+2026-12-04T13:54:15.5010061Z     ---- rwlock_write_drop_recovers_permits_on_waker_panic stdout ----
+2026-12-04T13:54:15.5010321Z     ---- rwlock_write_drop_recovers_permits_on_waker_panic stderr ----
+2026-12-04T13:54:15.5010465Z 
+2026-12-04T13:54:15.5010468Z 
+2026-12-04T13:54:15.5010511Z     failures:
+2026-12-04T13:54:15.5010814Z         rwlock_write_drop_recovers_permits_on_waker_panic
+2026-12-04T13:54:15.5011000Z 
+2026-12-04T13:54:15.5011222Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 35 filtered out; finished in 0.40s
+2026-12-04T13:54:15.5011851Z     [0m
+2026-12-04T13:54:15.5012078Z [31;1m [0m [31;1mstderr[0m [31;1m───[0m
+2026-12-04T13:54:15.5012189Z 
+2026-12-04T13:54:15.5012361Z     [0m[31;1mthread 'main' (20678) panicked at tokio/tests/sync_semaphore.rs:586:13:[0m
+2026-12-04T13:54:15.5012608Z     [31;1mwaker panic[0m
+2026-12-04T13:54:15.5012740Z     stack backtrace:
+2026-12-04T13:54:15.5012882Z        0: __rustc::rust_begin_unwind
+2026-12-04T13:54:15.5013127Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:689:5
+2026-12-04T13:54:15.5013485Z        1: core::panicking::panic_fmt
+2026-12-04T13:54:15.5013721Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/panicking.rs:80:14
+2026-12-04T13:54:15.5014116Z        2: <sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::PanicOnWake as futures_task::arc_wake::ArcWake>::wake_by_ref
+2026-12-04T13:54:15.5014436Z                  at ./tests/sync_semaphore.rs:586:13
+2026-12-04T13:54:15.5014750Z        3: <sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::PanicOnWake as futures_task::arc_wake::ArcWake>::wake
+2026-12-04T13:54:15.5015182Z                  at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-task-0.3.34/src/arc_wake.rs:32:9
+2026-12-04T13:54:15.5015598Z        4: futures_task::waker::wake_arc_raw::<sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::PanicOnWake>
+2026-12-04T13:54:15.5016001Z                  at /home/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-task-0.3.34/src/waker.rs:48:5
+2026-12-04T13:54:15.5016279Z        5: <core::task::wake::Waker>::wake
+2026-12-04T13:54:15.5016521Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/task/wake.rs:448:18
+2026-12-04T13:54:15.5016777Z        6: <tokio::util::wake_list::WakeList>::wake_all
+2026-12-04T13:54:15.5016954Z                  at ./src/util/wake_list.rs:71:19
+2026-12-04T13:54:15.5017162Z        7: <tokio::sync::batch_semaphore::Semaphore>::add_permits_locked
+2026-12-04T13:54:15.5017371Z                  at ./src/sync/batch_semaphore.rs:424:20
+2026-12-04T13:54:15.5017565Z        8: <tokio::sync::batch_semaphore::Semaphore>::release
+2026-12-04T13:54:15.5017757Z                  at ./src/sync/batch_semaphore.rs:244:14
+2026-12-04T13:54:15.5018001Z        9: <tokio::sync::rwlock::write_guard::RwLockWriteGuard<()> as core::ops::drop::Drop>::drop
+2026-12-04T13:54:15.5018256Z                  at ./src/sync/rwlock/write_guard.rs:446:16
+2026-12-04T13:54:15.5018495Z       10: core::ptr::drop_in_place::<tokio::sync::rwlock::write_guard::RwLockWriteGuard<()>>
+2026-12-04T13:54:15.5018809Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ptr/mod.rs:809:1
+2026-12-04T13:54:15.5019099Z       11: core::mem::drop::<tokio::sync::rwlock::write_guard::RwLockWriteGuard<()>>
+2026-12-04T13:54:15.5019384Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/mem/mod.rs:975:1
+2026-12-04T13:54:15.5019690Z       12: sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#1}
+2026-12-04T13:54:15.5019928Z                  at ./tests/sync_semaphore.rs:607:53
+2026-12-04T13:54:15.5020315Z       13: <core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#1}> as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.5020966Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/panic/unwind_safe.rs:274:9
+2026-12-04T13:54:15.5022002Z       14: std::panicking::catch_unwind::do_call::<core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#1}>, ()>
+2026-12-04T13:54:15.5023065Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:581:40
+2026-12-04T13:54:15.5024136Z       15: std::panicking::catch_unwind::<(), core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#1}>>
+2026-12-04T13:54:15.5024958Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panicking.rs:544:19
+2026-12-04T13:54:15.5025487Z       16: std::panic::catch_unwind::<core::panic::unwind_safe::AssertUnwindSafe<sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#1}>, ()>
+2026-12-04T13:54:15.5025953Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/std/src/panic.rs:359:14
+2026-12-04T13:54:15.5026377Z       17: sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic
+2026-12-04T13:54:15.5026682Z                  at ./tests/sync_semaphore.rs:607:15
+2026-12-04T13:54:15.5026910Z       18: sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#0}
+2026-12-04T13:54:15.5027144Z                  at ./tests/sync_semaphore.rs:576:55
+2026-12-04T13:54:15.5027447Z       19: <sync_semaphore::rwlock_write_drop_recovers_permits_on_waker_panic::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.5027836Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.5028181Z       20: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+2026-12-04T13:54:15.5028515Z                  at /rustc/38c0de8dcb14d42290042521be9958d37f3fa390/library/core/src/ops/function.rs:250:5
+2026-12-04T13:54:15.5028899Z     note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.[0m
+2026-12-04T13:54:15.5029086Z 
+2026-12-04T13:54:22.4889890Z ────────────
+2026-12-04T13:54:22.4890339Z [31;1m     Summary[0m [  15.410s] [1m1210[0m/[1m2087[0m tests run: [1m1207[0m [32;1mpassed[0m, [1m3[0m [31;1mfailed[0m, [1m12[0m [33;1mskipped[0m
+2026-12-04T13:54:22.4891286Z [31;1m        FAIL[0m [   0.286s] (1207/2087) [35;1mtokio::sync_semaphore[0m [34;1macquire_drop_recovers_remaining_permits_on_waker_panic[0m
+2026-12-04T13:54:22.4892119Z [31;1m        FAIL[0m [   0.379s] (1208/2087) [35;1mtokio::sync_semaphore[0m [34;1madd_permits_recovers_remaining_permits_on_waker_panic[0m
+2026-12-04T13:54:22.4892622Z [31;1m        FAIL[0m [   0.408s] (1209/2087) [35;1mtokio::sync_semaphore[0m [34;1mrwlock_write_drop_recovers_permits_on_waker_panic[0m
+2026-12-04T13:54:22.4893191Z [33;1mwarning[0m: [1m877[0m/[1m2087[0m tests were not run due to [33;1mtest failure[0m (run with [1m--no-fail-fast[0m to run all tests, or run with [1m--max-fail[0m)
+2026-12-04T13:54:22.4903791Z [31;1merror[0m: test run failed
+2026-12-04T13:54:22.4929837Z ##[error]Process completed with exit code 100.
+2026-12-04T13:54:22.5015384Z Post job cleanup.
+2026-12-04T13:54:22.5595660Z [command]/usr/bin/git version

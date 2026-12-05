@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="2" skipped="1" tests="6" time="0.020" timestamp="2026-12-05T16:52:47.720534+00:00" hostname="host"><testcase classname="tests.test_sample" name="test_passes" time="0.000" /><testcase classname="tests.test_sample" name="test_compares" time="0.000"><failure message="AssertionError: quotes &quot; and &lt;tags&gt; &amp; more&#10;assert 'a &lt; b' == 'a &gt; b'&#10;  &#10;  - a &gt; b&#10;  ?   ^&#10;  + a &lt; b&#10;  ?   ^">def test_compares():
+&gt;       assert "a &lt; b" == "a &gt; b", 'quotes " and &lt;tags&gt; &amp; more'
+E       AssertionError: quotes " and &lt;tags&gt; &amp; more
+E       assert 'a &lt; b' == 'a &gt; b'
+E         
+E         - a &gt; b
+E         ?   ^
+E         + a &lt; b
+E         ?   ^
+
+tests/test_sample.py:9: AssertionError</failure></testcase><testcase classname="tests.test_sample" name="test_skipped" time="0.000"><skipped type="pytest.skip" message="not today">/work/tests/test_sample.py:12: not today</skipped></testcase><testcase classname="tests.test_sample" name="test_errors" time="0.000"><error message="failed on setup with &quot;RuntimeError: fixture broke&quot;">@pytest.fixture
+    def broken():
+&gt;       raise RuntimeError("fixture broke")
+E       RuntimeError: fixture broke
+
+tests/test_sample.py:19: RuntimeError</error></testcase><testcase classname="tests.test_sample.TestGroup" name="test_param[1]" time="0.000" /><testcase classname="tests.test_sample.TestGroup" name="test_param[2]" time="0.000"><failure message="assert 2 &lt; 2">self = &lt;test_sample.TestGroup object at 0x105056e90&gt;, value = 2
+
+    @pytest.mark.parametrize("value", [1, 2])
+    def test_param(self, value):
+&gt;       assert value &lt; 2
+E       assert 2 &lt; 2
+
+tests/test_sample.py:29: AssertionError</failure></testcase></testsuite></testsuites>

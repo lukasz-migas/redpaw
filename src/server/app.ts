@@ -7,7 +7,8 @@ import { type Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { localKey } from "../shared/board.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
-import type { LocalRepo, MergeMethod, RunAction, WorktreeState } from "../shared/types.ts";
+import type { Config, LocalRepo, MergeMethod, RunAction, Summary, WorktreeState } from "../shared/types.ts";
+import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
@@ -15,6 +16,16 @@ import { isSlug, normaliseConfig } from "./config.ts";
 import { bulk, checkoutPull, commit, fetchRepo, listChanges, openIn, pull, push } from "./gitActions.ts";
 import { attachmentLocation, createIssue, issueOptions, listBranches } from "./github.ts";
 import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
+import {
+  MAX_FAILED_JOBS,
+  PULL_INSTRUCTIONS,
+  pullMaterial,
+  RUN_INSTRUCTIONS,
+  runMaterial,
+  summarise,
+  summaryKey,
+} from "./summaries.ts";
+import { jobReport, runReports } from "./testview.ts";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
@@ -41,8 +52,16 @@ async function readBody(c: Context): Promise<Record<string, unknown>> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-/** Build the API. The server only listens on loopback; these checks also stop other web pages from calling it. */
-export function createApp(board: Board, cache: Cache, ci: CiProvider): Hono {
+/**
+ * Build the API. The server only listens on loopback; these checks also stop other web pages from
+ * calling it. `ai` picks the summary provider for the current settings; tests pass their own.
+ */
+export function createApp(
+  board: Board,
+  cache: Cache,
+  ci: CiProvider,
+  ai: (config: Config) => AiProvider | null = aiProvider,
+): Hono {
   const app = new Hono();
 
   /** The worktree a request names, if the board knows it. Requests never reach any other folder. */
@@ -211,6 +230,78 @@ export function createApp(board: Board, cache: Cache, ci: CiProvider): Hono {
       });
     });
   }
+
+  // ---- test view ----
+
+  /** A repo on the board and a positive number, the shape of every run and job request. */
+  const numbered = (slug: unknown, id: unknown): { slug: string; id: number } | null => {
+    const tracked = trackedSlug(slug);
+    const parsed = typeof id === "string" ? Number(id) : id;
+    if (!tracked || typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed <= 0) return null;
+    return { slug: tracked, id: parsed };
+  };
+  const unknownNumbered = (c: Context) =>
+    c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
+
+  /** One run with its jobs and steps. */
+  app.get("/api/run", async (c) => {
+    const target = numbered(c.req.query("slug"), c.req.query("runId"));
+    if (!target) return unknownNumbered(c);
+    return attempt(c, 502, () => ci.getRun(target.slug, target.id));
+  });
+
+  /** Test results from the report files of a finished run. */
+  app.get("/api/run/reports", async (c) => {
+    const target = numbered(c.req.query("slug"), c.req.query("runId"));
+    const tries = Number(c.req.query("attempt"));
+    if (!target || !Number.isSafeInteger(tries) || tries <= 0) return unknownNumbered(c);
+    return attempt(c, 502, () => runReports(ci, cache, target.slug, target.id, tries));
+  });
+
+  /** Log tail, annotations and parsed test results of one job. */
+  app.get("/api/job", async (c) => {
+    const target = numbered(c.req.query("slug"), c.req.query("jobId"));
+    if (!target) return unknownNumbered(c);
+    return attempt(c, 502, () => jobReport(ci, cache, target.slug, target.id));
+  });
+
+  // ---- AI summaries ----
+
+  app.get("/api/ai", (c) => attempt(c, 500, aiStatus));
+
+  /** The summary made earlier from the given commit or run attempt, if any. Never calls a provider. */
+  app.get("/api/summary", (c) => {
+    const kind = c.req.query("kind");
+    const slug = trackedSlug(c.req.query("slug"));
+    const ref = c.req.query("ref") ?? "";
+    if ((kind !== "pull" && kind !== "run") || !slug || !/^[\w:.-]{1,80}$/.test(ref)) {
+      return c.json({ error: "kind, slug and ref are required" }, 400);
+    }
+    return c.json({ summary: cache.get<Summary>(summaryKey(kind, slug, ref)) });
+  });
+
+  /** Write a summary of a pull request or of a failed run with the provider from the settings. */
+  app.post("/api/summary", async (c) => {
+    const body = await readBody(c);
+    const target = numbered(body.slug, body.id);
+    if (!target || (body.kind !== "pull" && body.kind !== "run")) return unknownNumbered(c);
+    const provider = ai(board.config);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const { slug, id } = target;
+    return attempt(c, 502, async () => {
+      if (body.kind === "pull") {
+        const pull = await fetchPull(slug, id);
+        const key = summaryKey("pull", slug, pull.headSha);
+        return { summary: await summarise(cache, key, provider, PULL_INSTRUCTIONS, pullMaterial(pull)) };
+      }
+      const run = await ci.getRun(slug, id);
+      const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
+      if (failed.length === 0) throw new Error("This run has no failed jobs to explain");
+      const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
+      const key = summaryKey("run", slug, `${id}:${run.attempt}`);
+      return { summary: await summarise(cache, key, provider, RUN_INSTRUCTIONS, runMaterial(run, reports)) };
+    });
+  });
 
   // ---- issues ----
 

@@ -5,17 +5,20 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, GitMerge, MessageSquarePlus } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, usePull } from "../api.ts";
+import { runHref, runIdOf } from "../route.ts";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { Section } from "./Section.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
+import { SummaryPanel } from "./Summary.tsx";
 
 type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
 
@@ -43,18 +46,6 @@ const METHOD: Record<MergeMethod, string> = {
   rebase: "Rebase and merge",
 };
 
-function Section({ title, aside, children }: { title: ReactNode; aside?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</h2>
-        {aside}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function Checks({ pull }: { pull: PullDetail }) {
   if (pull.checkRuns.length === 0) return <p className="text-sm text-muted-foreground">No checks.</p>;
   const failed = pull.checkRuns.filter((check) => runTone(check) === "bad").length;
@@ -68,18 +59,28 @@ function Checks({ pull }: { pull: PullDetail }) {
         {running > 0 && `, ${running} running`}
       </summary>
       <ul className="divide-y border-t">
-        {pull.checkRuns.map((check) => (
-          <li key={`${check.name} ${check.url}`} className="flex items-center gap-2 px-3 py-1.5 text-sm">
-            <ToneIcon tone={runTone(check)} label={runLabel(check)} />
-            <span className="min-w-0 flex-1 truncate">{check.name}</span>
-            <span className="text-xs text-muted-foreground">{runLabel(check)}</span>
-            {check.url && (
-              <a href={check.url} target="_blank" rel="noreferrer" aria-label={`Open ${check.name}`}>
-                <ExternalLink className="size-3.5 text-muted-foreground hover:text-foreground" />
-              </a>
-            )}
-          </li>
-        ))}
+        {pull.checkRuns.map((check) => {
+          // a check that is a GitHub Actions job opens the page of its run, with logs and test results
+          const runId = runIdOf(check.url);
+          return (
+            <li key={`${check.name} ${check.url}`} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+              <ToneIcon tone={runTone(check)} label={runLabel(check)} />
+              {runId ? (
+                <a href={runHref(pull.slug, runId)} className="min-w-0 flex-1 truncate hover:underline">
+                  {check.name}
+                </a>
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{check.name}</span>
+              )}
+              <span className="text-xs text-muted-foreground">{runLabel(check)}</span>
+              {check.url && (
+                <a href={check.url} target="_blank" rel="noreferrer" aria-label={`Open ${check.name} on GitHub`}>
+                  <ExternalLink className="size-3.5 text-muted-foreground hover:text-foreground" />
+                </a>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </details>
   );
@@ -367,6 +368,8 @@ export function PullPage({
             <p className="text-sm text-muted-foreground">No description.</p>
           )}
         </Section>
+
+        <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} />
 
         <Section title="Conversation">
           <Conversation pull={pull} now={now} />

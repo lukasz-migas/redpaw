@@ -1,0 +1,123 @@
+2026-12-05T15:56:30.9005096Z ##[group]Run make prepublish-no-lint
+2026-12-05T15:58:21.7718714Z yarn jest
+2026-12-05T15:58:24.3821781Z PASS packages/babel-traverse/test/scope.js
+2026-12-05T15:58:24.8741473Z PASS packages/babel-core/test/config-chain.js
+2026-12-05T15:58:24.9838662Z PASS packages/babel-helper-module-imports/test/index.js
+2026-12-05T15:58:25.5248899Z PASS packages/babel-generator/test/index.js
+2026-12-05T15:58:25.6247403Z PASS packages/babel-traverse/test/inference.js
+2026-12-05T15:58:25.7358030Z PASS packages/babel-template/test/index.js
+2026-12-05T15:58:33.2758901Z (node:4152) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+2026-12-05T15:58:33.2760624Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-12-05T15:58:33.2761971Z (node:4152) [DEP0180] DeprecationWarning: fs.Stats constructor is deprecated.
+2026-12-05T15:58:33.2763490Z (node:4152) ExperimentalWarning: Module._stat is an experimental feature and might change at any time
+2026-12-05T15:58:33.2765196Z (node:4152) ExperimentalWarning: Module._readPackage is an experimental feature and might change at any time
+2026-12-05T15:58:33.4519150Z FAIL packages/babel-helper-fixtures/test/index.js
+2026-12-05T15:58:33.4521755Z task files > reads the files that are in the task directory
+2026-12-05T15:58:33.4523379Z     Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoEqual[2m([22m[32mexpected[39m[2m) // deep equality[22m
+2026-12-05T15:58:33.4524419Z     
+2026-12-05T15:58:33.4524971Z     [32m- Expected  - 1[39m
+2026-12-05T15:58:33.4525595Z     [31m+ Received  + 1[39m
+2026-12-05T15:58:33.4526096Z     
+2026-12-05T15:58:33.4526680Z     [2m  Object {[22m
+2026-12-05T15:58:33.4527340Z     [2m    "code": "input;",[22m
+2026-12-05T15:58:33.4529613Z     [2m    "filename": "suite/with-output/input.js",[22m
+2026-12-05T15:58:33.4534484Z     [32m-   "loc": "D:\\a\\babel\\babel\\packages\\babel-helper-fixtures\\test\\fixtures\\task-files/suite/with-output/input.js",[39m
+2026-12-05T15:58:33.4537141Z     [31m+   "loc": "D:\\a\\babel\\babel\\packages\\babel-helper-fixtures\\test\\fixtures\\task-files\\suite\\with-output\\input.js",[39m
+2026-12-05T15:58:33.4538533Z     [2m  }[22m
+2026-12-05T15:58:33.4544452Z         at file:///D:/a/babel/babel/packages/babel-helper-fixtures/test/index.js?1796486313433:54:31
+2026-12-05T15:58:33.4545900Z         at async file:///D:/a/babel/babel/node_modules/tinypool/dist/esm/entry/worker.js:72:20
+2026-12-05T15:58:33.4546695Z 
+2026-12-05T15:58:33.8009434Z You are using the in-browser Babel transformer. Be sure to precompile your scripts for production - https://babeljs.io/docs/setup/
+2026-12-05T15:58:36.5875370Z Usage of builders starting with an uppercase letter such as `ThisTypeAnnotation` has been deprecated, please migrate to `thisTypeAnnotation`
+2026-12-05T15:58:36.5899274Z     at Module.<anonymous> (file:///D:/a/babel/babel/packages/babel-types/lib/index.js:8407:5)
+2026-12-05T15:58:36.5900698Z     at file:///D:/a/babel/babel/packages/babel-types/test/builders/core.js?1796486316580:20:14
+2026-12-05T15:58:36.7802638Z @babel/plugin-transform-modules-commonjs: The 'loose' option has been deprecated, use the `constantReexports` and `enumerableModuleMeta` assumptions instead (https://babeljs.io/assumptions).
+2026-12-05T15:58:37.5303359Z @babel/plugin-transform-modules-commonjs: The 'loose' option has been deprecated, use the `constantReexports` and `enumerableModuleMeta` assumptions instead (https://babeljs.io/assumptions).
+2026-12-05T15:58:37.6503082Z You are using the in-browser Babel transformer. Be sure to precompile your scripts for production - https://babeljs.io/docs/setup/
+2026-12-05T15:58:37.6504953Z You are using the in-browser Babel transformer. Be sure to precompile your scripts for production - https://babeljs.io/docs/setup/
+2026-12-05T15:58:37.6506734Z You are using the in-browser Babel transformer. Be sure to precompile your scripts for production - https://babeljs.io/docs/setup/
+2026-12-05T15:58:37.6508655Z You are using the in-browser Babel transformer. Be sure to precompile your scripts for production - https://babeljs.io/docs/setup/
+2026-12-05T15:58:37.6510385Z (node:4152) ExperimentalWarning: localStorage is not available because --localstorage-file was not provided.
+2026-12-05T15:58:37.6511588Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-12-05T15:58:37.6960086Z `assertModuleDeclaration` has been deprecated, please migrate to `assertImportOrExportDeclaration`
+2026-12-05T15:58:37.6962159Z     at Module.assertModuleDeclaration (file:///D:/a/babel/babel/packages/babel-types/lib/index.js:9641:3)
+2026-12-05T15:58:37.6963716Z     at file:///D:/a/babel/babel/packages/babel-types/test/asserts.js?1796486317666:20:15
+2026-12-05T15:58:37.7559967Z `assertNumberLiteral` has been deprecated, please migrate to `assertNumericLiteral`
+2026-12-05T15:58:37.7561239Z     at Module.assertNumberLiteral (file:///D:/a/babel/babel/packages/babel-types/lib/index.js:9625:3)
+2026-12-05T15:58:37.7562682Z     at file:///D:/a/babel/babel/packages/babel-types/test/asserts.js?1796486317666:20:15
+2026-12-05T15:58:37.7564326Z `assertRegexLiteral` has been deprecated, please migrate to `assertRegExpLiteral`
+2026-12-05T15:58:37.7566314Z     at Module.assertRegexLiteral (file:///D:/a/babel/babel/packages/babel-types/lib/index.js:9629:3)
+2026-12-05T15:58:37.7567637Z     at file:///D:/a/babel/babel/packages/babel-types/test/asserts.js?1796486317666:20:15
+2026-12-05T15:58:37.7569209Z `assertRestProperty` has been deprecated, please migrate to `assertRestElement`
+2026-12-05T15:58:37.7570810Z     at Module.assertRestProperty (file:///D:/a/babel/babel/packages/babel-types/lib/index.js:9633:3)
+2026-12-05T15:58:37.7572112Z     at file:///D:/a/babel/babel/packages/babel-types/test/asserts.js?1796486317666:20:15
+2026-12-05T15:58:37.7573416Z `assertSpreadProperty` has been deprecated, please migrate to `assertSpreadElement`
+2026-12-05T15:58:37.7574831Z     at Module.assertSpreadProperty (file:///D:/a/babel/babel/packages/babel-types/lib/index.js:9637:3)
+2026-12-05T15:58:37.7576133Z     at file:///D:/a/babel/babel/packages/babel-types/test/asserts.js?1796486317666:20:15
+2026-12-05T15:59:11.6758597Z The exported identifier "foo" is not declared in Babel's scope tracker
+2026-12-05T15:59:11.6760801Z as a JavaScript value binding, and "@babel/plugin-transform-typescript"
+2026-12-05T15:59:11.6761977Z never encountered it as a TypeScript type declaration.
+2026-12-05T15:59:11.6762794Z It will be treated as a JavaScript value.
+2026-12-05T15:59:11.6763265Z 
+2026-12-05T15:59:11.6763692Z This problem is likely caused by another plugin injecting
+2026-12-05T15:59:11.6764705Z "foo" without registering it in the scope tracker. If you are the author
+2026-12-05T15:59:11.6766273Z  of that plugin, please use "scope.registerDeclaration(declarationPath)".
+2026-12-05T15:59:11.8910623Z The exported identifier "foo" is not declared in Babel's scope tracker
+2026-12-05T15:59:11.8912189Z as a JavaScript value binding, and "@babel/plugin-transform-typescript"
+2026-12-05T15:59:11.8913376Z never encountered it as a TypeScript type declaration.
+2026-12-05T15:59:11.8914079Z It will be treated as a JavaScript value.
+2026-12-05T15:59:11.8914583Z 
+2026-12-05T15:59:11.8915053Z This problem is likely caused by another plugin injecting
+2026-12-05T15:59:11.8916467Z "foo" without registering it in the scope tracker. If you are the author
+2026-12-05T15:59:11.8917594Z  of that plugin, please use "scope.registerDeclaration(declarationPath)".
+2026-12-05T15:59:16.2988383Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: false' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:16.3516893Z @babel/plugin-transform-for-of: The 'loose' option has been deprecated, use the 'iterableIsArray' and 'skipForOfIteratorClosing' assumptions instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:18.1383311Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: false' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:18.4763221Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: true' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:18.5334601Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: false' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:18.5337032Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: false' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:18.5339293Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: true' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:18.5341460Z @babel/plugin-transform-arrow-functions: The 'spec' option has been deprecated, use the 'noNewArrows: false' assumption instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:20.9896863Z @babel/plugin-transform-private-methods: The 'loose' option has been deprecated, use the `privateFieldsAsProperties`(or `privateFieldsAsSymbols`), and `setPublicClassFields` assumptions instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:21.0558302Z @babel/plugin-transform-private-methods: The 'loose' option has been deprecated, use the `privateFieldsAsProperties`(or `privateFieldsAsSymbols`), and `setPublicClassFields` assumptions instead (https://babeljs.io/assumptions).
+2026-12-05T15:59:23.2946737Z 
+2026-12-05T15:59:23.2948039Z Summary of all failing tests
+2026-12-05T15:59:23.2953266Z FAIL packages/babel-helper-fixtures/test/index.js
+2026-12-05T15:59:23.2958512Z task files > reads the files that are in the task directory
+2026-12-05T15:59:23.2971112Z     Error: [2mexpect([22m[31mreceived[39m[2m).[22mtoEqual[2m([22m[32mexpected[39m[2m) // deep equality[22m
+2026-12-05T15:59:23.2973996Z     
+2026-12-05T15:59:23.2974506Z     [32m- Expected  - 1[39m
+2026-12-05T15:59:23.2975460Z     [31m+ Received  + 1[39m
+2026-12-05T15:59:23.2976200Z     
+2026-12-05T15:59:23.2976585Z     [2m  Object {[22m
+2026-12-05T15:59:23.2977120Z     [2m    "code": "input;",[22m
+2026-12-05T15:59:23.2982380Z     [2m    "filename": "suite/with-output/input.js",[22m
+2026-12-05T15:59:23.2996799Z     [32m-   "loc": "D:\\a\\babel\\babel\\packages\\babel-helper-fixtures\\test\\fixtures\\task-files/suite/with-output/input.js",[39m
+2026-12-05T15:59:23.3000301Z     [31m+   "loc": "D:\\a\\babel\\babel\\packages\\babel-helper-fixtures\\test\\fixtures\\task-files\\suite\\with-output\\input.js",[39m
+2026-12-05T15:59:23.3003158Z     [2m  }[22m
+2026-12-05T15:59:23.3004006Z         at file:///D:/a/babel/babel/packages/babel-helper-fixtures/test/index.js?1796486313433:54:31
+2026-12-05T15:59:23.3006210Z         at async file:///D:/a/babel/babel/node_modules/tinypool/dist/esm/entry/worker.js:72:20
+2026-12-05T15:59:23.3006946Z 
+2026-12-05T15:59:23.3007091Z 
+2026-12-05T15:59:23.3009241Z Test Suites: 1 failed, 275 passed, 276 total
+2026-12-05T15:59:23.3010081Z Tests:       1 failed, 28 skipped, 61626 passed, 61655 total
+2026-12-05T15:59:23.3011248Z Snapshots:   279 passed, 279 total
+2026-12-05T15:59:23.3011855Z Time:        59.691 s
+2026-12-05T15:59:23.3012617Z Ran all test suites.
+2026-12-05T15:59:24.5654600Z Error: 
+2026-12-05T15:59:24.5657039Z command: C:\NPM\PREFIX\YARN.CMD jest
+2026-12-05T15:59:24.5657513Z code: 1
+2026-12-05T15:59:24.5657954Z     at eb (file:///D:/a/babel/babel/Makefile.js:36:195804)
+2026-12-05T15:59:24.5658546Z     at tb (file:///D:/a/babel/babel/Makefile.js:36:195930)
+2026-12-05T15:59:24.5659182Z     at Yy.test-only (file:///D:/a/babel/babel/Makefile.js:36:202388)
+2026-12-05T15:59:24.5659948Z     at ne.target.<computed> (file:///D:/a/babel/babel/Makefile.js:36:92147)
+2026-12-05T15:59:24.5660596Z     at file:///D:/a/babel/babel/Makefile.js:36:198425
+2026-12-05T15:59:24.5661221Z     at rb.IS_PUBLISH (file:///D:/a/babel/babel/Makefile.js:36:196134)
+2026-12-05T15:59:24.5661905Z     at rb (file:///D:/a/babel/babel/Makefile.js:36:196045)
+2026-12-05T15:59:24.5662501Z     at ob (file:///D:/a/babel/babel/Makefile.js:36:196101)
+2026-12-05T15:59:24.5663148Z     at rb.TSCHECK_EMIT_ONLY (file:///D:/a/babel/babel/Makefile.js:36:198403)
+2026-12-05T15:59:24.5663881Z     at rb (file:///D:/a/babel/babel/Makefile.js:36:196045)
+2026-12-05T15:59:24.5728381Z make: *** [Makefile:110: prepublish-no-lint] Error 1
+2026-12-05T15:59:24.6772890Z ##[error]Process completed with exit code 1.
+2026-12-05T15:59:24.7077050Z Post job cleanup.
+2026-12-05T15:59:24.9174832Z [command]"C:\Program Files\Git\bin\git.exe" version

@@ -24,3 +24,25 @@ commit or run id, so nothing is summarised twice.
 - AI features work only when at least one supported CLI or Ollama is installed; the board must be
   fully usable without them.
 - Issue-thread summaries and a daily cross-repo digest are deferred.
+
+## As built (step 3)
+
+- The interface is `AiProvider` in `src/server/ai.ts`: instructions and material in, text out.
+- **Off by default.** A summary sends a diff or a log to the provider, so the user picks one in
+  the settings first. With the provider off the summary panel is not shown at all.
+- **Written on request, not automatically.** A button on the pull request page and on the page of
+  a failed run asks for one; the answer is kept and shown from then on. Summarising every pull
+  request in the background would spend the user's subscription on pages they never open.
+- Cache keys are the head commit of a pull request and the run id plus attempt of a run, so a new
+  push or a rerun starts without a summary. One row per summary; nothing removes old rows yet.
+- A pull request sends its title, description and as much of the diff as fits in 70 000
+  characters, naming the files left out. A run sends, for its first three failed jobs, the failed
+  steps, parsed test failures, annotations and the last 120 log lines.
+- **The material is untrusted.** Diffs and logs can contain text aimed at the model. So the
+  `claude` CLI runs with no tools, no MCP servers, no skills, hooks, plugins or CLAUDE.md, outside
+  any project folder, with the material on stdin and never on the command line; the instructions say
+  to treat it as data; and the answer is rendered with pictures as plain links, so it cannot make
+  the browser send anything anywhere.
+- Claude runs as `claude --print --model sonnet`. `--bare` is not used because it turns off the
+  subscription login. Ollama is asked at `http://127.0.0.1:11434` with the model chosen in the
+  settings from the ones it has installed.

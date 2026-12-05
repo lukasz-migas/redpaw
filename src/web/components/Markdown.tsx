@@ -25,17 +25,29 @@ const COMPONENTS: Components = {
     ) : null,
 };
 
+/** The same, with every picture shown as a link to it, so that nothing is loaded. */
+const WITHOUT_IMAGES: Components = {
+  ...COMPONENTS,
+  img: ({ src, alt }) =>
+    typeof src === "string" ? (
+      <a href={src} target="_blank" rel="noreferrer">
+        {alt || src}
+      </a>
+    ) : null,
+};
+
 /**
  * Render text written by other people, with mentions and issue references linked and pictures
  * shown. Raw HTML in it is dropped, not run or shown, so a template's hidden comments stay hidden;
- * the look comes from the `.markdown` rules in index.css.
+ * the look comes from the `.markdown` rules in index.css. Pass `images={false}` for text a model
+ * wrote: a picture's address could carry what the model read to another server.
  */
-export function Markdown({ text, className }: { text: string; className?: string }) {
+export function Markdown({ text, className, images = true }: { text: string; className?: string; images?: boolean }) {
   const slug = useContext(MarkdownRepo);
   const plugins = useMemo(() => [remarkGfm, () => (tree: MarkdownNode) => githubMarkdown(tree, slug)], [slug]);
   return (
     <div className={cn("markdown", className)}>
-      <ReactMarkdown remarkPlugins={plugins} components={COMPONENTS} skipHtml>
+      <ReactMarkdown remarkPlugins={plugins} components={images ? COMPONENTS : WITHOUT_IMAGES} skipHtml>
         {text}
       </ReactMarkdown>
     </div>

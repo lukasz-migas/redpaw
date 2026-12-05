@@ -44,7 +44,7 @@ async function request(url: string, init: RequestInit = {}): Promise<Response> {
       "User-Agent": APP_NAME,
       ...init.headers,
     },
-    signal: AbortSignal.timeout(30_000),
+    signal: init.signal ?? AbortSignal.timeout(30_000),
   });
   if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
   return response;
@@ -215,6 +215,28 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
   const etag = response.headers.get("etag");
   if (etag) cache?.set(key, { etag, body });
   return body;
+}
+
+/**
+ * Download a file GitHub serves through a redirect to its storage (a job log, an artifact).
+ * Reading stops at `maxBytes`: with `keepTail` the end of the file is kept and the start dropped,
+ * otherwise the download fails.
+ */
+export async function restDownload(pathname: string, maxBytes: number, keepTail = false): Promise<Buffer> {
+  const response = await request(`${API}${pathname}`, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok || !response.body) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    chunks.push(Buffer.from(chunk));
+    size += chunk.byteLength;
+    if (size <= maxBytes) continue;
+    if (!keepTail) throw new Error(`The file is larger than ${Math.round(maxBytes / 1e6)} MB`);
+    while (chunks.length > 1 && size - (chunks[0] as Buffer).byteLength >= maxBytes) {
+      size -= (chunks.shift() as Buffer).byteLength;
+    }
+  }
+  return Buffer.concat(chunks);
 }
 
 /** REST call that changes something. A failure carries GitHub's own explanation. */

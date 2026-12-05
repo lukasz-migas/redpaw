@@ -12,6 +12,10 @@ export const TERMINALS = { terminal: "Terminal", iterm: "iTerm", ghostty: "Ghost
 export type EditorId = keyof typeof EDITORS;
 export type TerminalId = keyof typeof TERMINALS;
 
+/** Where AI summaries come from (ADR 0011). Off by default: a summary sends code to the provider. */
+export const AI_PROVIDERS = { none: "Off", claude: "Claude", ollama: "Ollama" } as const;
+export type AiProviderId = keyof typeof AI_PROVIDERS;
+
 /** State of one git worktree (the main clone is also a worktree). */
 export interface WorktreeState {
   path: string;
@@ -159,6 +163,80 @@ export interface Config {
   editor: EditorId;
   /** App opened by "open in terminal". */
   terminal: TerminalId;
+  /** Provider of AI summaries. */
+  ai: AiProviderId;
+  /** Model Ollama runs, as `ollama list` names it; empty until one is chosen. */
+  ollamaModel: string;
+}
+
+/** One workflow run with all of its jobs, for the run page. */
+export interface RunDetail {
+  slug: string;
+  workflowName: string;
+  branch: string | null;
+  /** 1 for the first try; a rerun makes a new attempt of the same run. */
+  attempt: number;
+  run: RunSummary;
+  jobs: JobSummary[];
+}
+
+/** One line of a job log, marked when it looks like part of the failure. */
+export interface LogLine {
+  text: string;
+  error: boolean;
+}
+
+/** A message a job attached to a file, or to the run as a whole. */
+export interface Annotation {
+  /** failure, warning or notice */
+  level: string;
+  title: string | null;
+  message: string;
+  path: string;
+  line: number | null;
+}
+
+export interface TestFailure {
+  name: string;
+  /** What went wrong, as far as the output says; may be empty. */
+  message: string;
+}
+
+/** Test results read from a job log or from a JUnit XML file (ADR 0009). */
+export interface TestReport {
+  /** The parser or file the numbers come from, for example "pytest" or "junit: results.xml". */
+  source: string;
+  /** Null when the output does not say. */
+  passed: number | null;
+  failed: number;
+  skipped: number | null;
+  failures: TestFailure[];
+}
+
+/** What the run page shows for one job beyond its steps. */
+export interface JobReport {
+  job: JobSummary;
+  /** The end of the log up to the failure; empty while the job runs or when the log cannot be read. */
+  log: LogLine[];
+  /** Why the log could not be read, for example because GitHub has deleted it. */
+  logError: string | null;
+  annotations: Annotation[];
+  tests: TestReport[];
+}
+
+/** An AI summary of a pull request or of a failed run. */
+export interface Summary {
+  text: string;
+  /** Who wrote it, for example "Claude" or "Ollama llama3.2". */
+  provider: string;
+  createdAt: string;
+}
+
+/** Which AI providers are installed on the machine that runs the server. */
+export interface AiStatus {
+  claude: boolean;
+  ollama: boolean;
+  ollamaModels: string[];
 }
 
 /** One changed path in a worktree, as listed in the commit dialog. */

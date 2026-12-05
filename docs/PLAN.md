@@ -62,21 +62,37 @@ Open items from step 2:
 - [ ] Look at rendered markdown in a browser: lists, tables, code blocks, pictures, a long
       description
 
-## Step 3 - Test view and AI summaries
+## Step 3 - Test view and AI summaries (built)
 
 Test view (ADR 0009):
 
-- [ ] Layer 1: failed job, failed step, log tail with error lines highlighted, annotations
-- [ ] Layer 2: parser plugin interface, then pytest, `cargo test`, vitest and jest parsers
-- [ ] Layer 3: JUnit XML artifacts where a repo uploads them
-- [ ] Parser tests driven by saved real CI logs
+- [x] Layer 1: failed job, failed step, log tail with error lines highlighted, annotations
+- [x] Layer 2: parser plugin interface, then pytest, `cargo test` (and cargo-nextest), vitest and
+      jest parsers
+- [x] Layer 3: JUnit XML artifacts where a repo uploads them
+- [x] Parser tests driven by saved real CI logs
+- [x] Run page, linked from pinned workflows and from the checks of a pull request
 
 AI (ADR 0011):
 
-- [ ] Summary interface with a `claude -p` implementation
-- [ ] Ollama implementation
-- [ ] Summaries of PR diffs and of CI failures, cached by head commit or run id
-- [ ] Provider choice in settings; everything works with no provider installed
+- [x] Summary interface with a `claude -p` implementation
+- [x] Ollama implementation
+- [x] Summaries of PR diffs and of CI failures, cached by head commit or run id
+- [x] Provider choice in settings; everything works with no provider installed
+
+Checked for real on 2026-12-05, against public repos: reading a failed run, its job log,
+annotations and pytest results; unpacking and reading JUnit artifacts; one failure summary written
+by the `claude` CLI.
+
+Open items from step 3:
+
+- [ ] Look at the run page, the summary panel and the AI settings in a browser; none has been seen
+- [ ] Try Ollama for real. It is not installed on the development machine, so that provider has
+      only run against a stubbed server
+- [ ] Try a pull request summary for real; only the run summary has been through the `claude` CLI
+- [ ] Try the run page on a run that is still in flight (polling, a job finishing while open)
+- [ ] The cache gains a row per opened job and per summary and nothing removes them
+- [x] Zip and JUnit reading moved to `fflate` and `fast-xml-parser`
 
 ## Step 4 - Remote access
 

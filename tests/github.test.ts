@@ -1,7 +1,8 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
-import { attachmentLocation, createIssue } from "../src/server/github.ts";
+import { attachmentLocation, createIssue, restDownload } from "../src/server/github.ts";
 import { commentOnPull, mapPull, mergePull, reviewPull } from "../src/server/pulls.ts";
 
 // the token normally comes from `gh auth token`
@@ -192,5 +193,102 @@ describe("mapPull", () => {
   it("tolerates a pull request without checks", () => {
     const bare = { ...repository, pullRequest: { ...repository.pullRequest, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } } };
     expect(mapPull("o/r", bare, [])).toMatchObject({ checks: null, checkRuns: [], files: [] });
+  });
+});
+
+describe("GitHub Actions reads", () => {
+  /** Answers by address: the first key that the address ends with. */
+  const serve = (answers: Record<string, unknown>): string[] => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      const key = Object.keys(answers).find((candidate) => url.endsWith(candidate));
+      if (!key) return new Response("{}", { status: 404, statusText: "Not Found" });
+      const body = answers[key];
+      if (Buffer.isBuffer(body)) return new Response(new Uint8Array(body));
+      return new Response(typeof body === "string" ? body : JSON.stringify(body));
+    });
+    return urls;
+  };
+  const ci = githubActions(new Cache(":memory:"));
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("maps a run with the jobs of its latest attempt", async () => {
+    const steps = [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }];
+    serve({
+      "/actions/runs/42": {
+        id: 42, run_number: 9, status: "completed", conclusion: "failure", display_title: "Fix parser", event: "push",
+        head_sha: "abcdef1234567890", html_url: "https://github.com/o/r/actions/runs/42", created_at: "c", updated_at: "u",
+        name: "CI", head_branch: "main", run_attempt: 2,
+      },
+      "/actions/runs/42/jobs?per_page=100": {
+        jobs: [{ id: 7, name: "tests", status: "completed", conclusion: "failure", html_url: "j", steps }],
+      },
+    });
+    expect(await ci.getRun("o/r", 42)).toEqual({
+      slug: "o/r",
+      workflowName: "CI",
+      branch: "main",
+      attempt: 2,
+      run: {
+        id: 42, runNumber: 9, status: "completed", conclusion: "failure", title: "Fix parser", event: "push",
+        sha: "abcdef1", url: "https://github.com/o/r/actions/runs/42", createdAt: "c", updatedAt: "u",
+      },
+      jobs: [{ id: 7, name: "tests", status: "completed", conclusion: "failure", url: "j", steps }],
+    });
+  });
+
+  it("reads a job's log and its annotations", async () => {
+    const urls = serve({
+      "/actions/jobs/7/logs": "2026-01-01T00:00:00.0000000Z hello\n",
+      "/check-runs/7/annotations?per_page=50": [
+        { path: "src/a.py", start_line: 12, annotation_level: "failure", title: "", message: "boom" },
+        { path: ".github", start_line: 1, annotation_level: "warning", title: "Deprecated", message: "old action" },
+      ],
+    });
+    expect(await ci.jobLog("o/r", 7)).toBe("2026-01-01T00:00:00.0000000Z hello\n");
+    expect(await ci.annotations("o/r", 7)).toEqual([
+      { level: "failure", title: null, message: "boom", path: "src/a.py", line: 12 },
+      { level: "warning", title: "Deprecated", message: "old action", path: ".github", line: 1 },
+    ]);
+    expect(urls[0]).toBe("https://api.github.com/repos/o/r/actions/jobs/7/logs");
+  });
+
+  it("keeps the end of a file that is too long, or refuses it", async () => {
+    vi.stubGlobal("fetch", async () => {
+      const chunks = ["aaaa", "bbbb", "cccc", "dd"].map((text) => Buffer.from(text));
+      return new Response(
+        new ReadableStream({
+          pull: (controller) => (chunks.length > 0 ? controller.enqueue(chunks.shift()) : controller.close()),
+        }),
+      );
+    });
+    expect((await restDownload("/x", 100, true)).toString()).toBe("aaaabbbbccccdd");
+    expect((await restDownload("/x", 6, true)).toString()).toBe("ccccdd");
+    // whole chunks are dropped from the start, so a little more than the limit can stay
+    expect((await restDownload("/x", 5, true)).toString()).toBe("ccccdd");
+    await expect(restDownload("/x", 6)).rejects.toThrow("larger than");
+  });
+
+  it("collects XML reports from artifacts whose name suggests test results", async () => {
+    const zip = readFileSync(new URL("./fixtures/junit/artifact.zip", import.meta.url));
+    const urls = serve({
+      "/actions/runs/42/artifacts?per_page=100": {
+        artifacts: [
+          { id: 1, name: "test-results", size_in_bytes: zip.length, expired: false },
+          { id: 2, name: "wheels", size_in_bytes: 10, expired: false },
+          { id: 3, name: "junit-old", size_in_bytes: 10, expired: true },
+          { id: 4, name: "test-videos", size_in_bytes: 900_000_000, expired: false },
+        ],
+      },
+      "/actions/artifacts/1/zip": zip,
+    });
+    const files = await ci.reportFiles("o/r", 42);
+    expect(files.map((file) => file.name)).toEqual(["test-results/reports/pytest.xml", "test-results/coverage.xml"]);
+    expect(files[0]?.text).toContain('<testcase classname="tests.test_sample" name="test_passes"');
+    expect(urls.filter((url) => url.includes("/artifacts/"))).toEqual([
+      "https://api.github.com/repos/o/r/actions/artifacts/1/zip",
+    ]);
   });
 });

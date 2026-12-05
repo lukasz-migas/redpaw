@@ -3,39 +3,81 @@
  * only this interface; GitHub Actions is the one implementation so far.
  */
 
-import type { JobSummary, RunSummary, Workflow } from "../shared/types.ts";
+import type { Annotation, JobSummary, RunDetail, RunSummary, Workflow } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
-import { type Json, restGet, restSend } from "./github.ts";
+import { type Json, restDownload, restGet, restSend } from "./github.ts";
+import { unzip } from "./zip.ts";
+
+/** A file with test results that a run stored, for example JUnit XML. */
+export interface ReportFile {
+  name: string;
+  text: string;
+}
 
 export interface CiProvider {
   /** Workflows (pipelines) defined in a repo. */
   listWorkflows(slug: string): Promise<Workflow[]>;
   /** Recent runs of one workflow on one branch, newest first, with jobs for runs still in flight. */
   listRuns(slug: string, workflowId: number, branch: string): Promise<RunSummary[]>;
+  /** One run with the jobs of its latest attempt. */
+  getRun(slug: string, runId: number): Promise<RunDetail>;
+  getJob(slug: string, jobId: number): Promise<JobSummary>;
+  /** The end of a finished job's log as plain text, as the CI system wrote it. */
+  jobLog(slug: string, jobId: number): Promise<string>;
+  /** Messages a job attached to files or to the run. */
+  annotations(slug: string, jobId: number): Promise<Annotation[]>;
+  /** XML test reports among the files a run stored. Empty when it stored none. */
+  reportFiles(slug: string, runId: number): Promise<ReportFile[]>;
   /** Start a finished run again: all of its jobs, or only the failed ones. */
   rerun(slug: string, runId: number, failedOnly: boolean): Promise<void>;
   /** Stop a run that is queued or in progress. */
   cancel(slug: string, runId: number): Promise<void>;
 }
 
+/** Only this much of the end of a log is read; the failure is at the end. */
+const LOG_BYTES = 2_000_000;
+/** Artifacts are searched for reports only when their name suggests test results. */
+const REPORT_ARTIFACT = /test|junit|xunit|report|result/i;
+const ARTIFACT_BYTES = 20_000_000;
+const REPORT_BYTES = 5_000_000;
+const MAX_ARTIFACTS = 5;
+const MAX_REPORTS = 20;
+
+function mapRun(run: Json): RunSummary {
+  return {
+    id: run.id,
+    runNumber: run.run_number,
+    status: run.status,
+    conclusion: run.conclusion ?? null,
+    title: run.display_title ?? run.head_commit?.message ?? "",
+    event: run.event,
+    sha: String(run.head_sha ?? "").slice(0, 7),
+    url: run.html_url,
+    createdAt: run.created_at,
+    updatedAt: run.updated_at,
+  };
+}
+
+function mapJob(job: Json): JobSummary {
+  return {
+    id: job.id,
+    name: job.name,
+    status: job.status,
+    conclusion: job.conclusion ?? null,
+    url: job.html_url,
+    steps: (job.steps ?? []).map((step: Json) => ({
+      number: step.number,
+      name: step.name,
+      status: step.status,
+      conclusion: step.conclusion ?? null,
+    })),
+  };
+}
+
 async function listJobs(slug: string, runId: number): Promise<JobSummary[]> {
   // not cached: jobs of a run in flight change on every poll, and one cache row per run would pile up
   const body = await restGet(null, `/repos/${slug}/actions/runs/${runId}/jobs?per_page=100`);
-  return (body.jobs ?? []).map(
-    (job: Json): JobSummary => ({
-      id: job.id,
-      name: job.name,
-      status: job.status,
-      conclusion: job.conclusion ?? null,
-      url: job.html_url,
-      steps: (job.steps ?? []).map((step: Json) => ({
-        number: step.number,
-        name: step.name,
-        status: step.status,
-        conclusion: step.conclusion ?? null,
-      })),
-    }),
-  );
+  return (body.jobs ?? []).map(mapJob);
 }
 
 /** GitHub Actions as a CI provider. */
@@ -58,24 +100,65 @@ export function githubActions(cache: Cache): CiProvider {
       const body = await restGet(cache, `/repos/${slug}/actions/workflows/${workflowId}/runs?${query}`);
       return Promise.all(
         (body.workflow_runs ?? []).map(async (run: Json): Promise<RunSummary> => {
-          const summary: RunSummary = {
-            id: run.id,
-            runNumber: run.run_number,
-            status: run.status,
-            conclusion: run.conclusion ?? null,
-            title: run.display_title ?? run.head_commit?.message ?? "",
-            event: run.event,
-            sha: String(run.head_sha ?? "").slice(0, 7),
-            url: run.html_url,
-            createdAt: run.created_at,
-            updatedAt: run.updated_at,
-          };
+          const summary = mapRun(run);
           if (run.status !== "completed") {
             summary.jobs = await listJobs(slug, run.id).catch(() => []);
           }
           return summary;
         }),
       );
+    },
+
+    async getRun(slug, runId) {
+      const [run, jobs] = await Promise.all([
+        restGet(null, `/repos/${slug}/actions/runs/${runId}`),
+        listJobs(slug, runId),
+      ]);
+      return {
+        slug,
+        workflowName: run.name ?? "",
+        branch: run.head_branch ?? null,
+        attempt: run.run_attempt ?? 1,
+        run: mapRun(run),
+        jobs,
+      };
+    },
+
+    async getJob(slug, jobId) {
+      return mapJob(await restGet(null, `/repos/${slug}/actions/jobs/${jobId}`));
+    },
+
+    async jobLog(slug, jobId) {
+      return (await restDownload(`/repos/${slug}/actions/jobs/${jobId}/logs`, LOG_BYTES, true)).toString("utf8");
+    },
+
+    async annotations(slug, jobId) {
+      // a job is also a check run with the same id; that is where its annotations are
+      const body = await restGet(null, `/repos/${slug}/check-runs/${jobId}/annotations?per_page=50`);
+      return (body as Json[]).map(
+        (annotation): Annotation => ({
+          level: annotation.annotation_level ?? "notice",
+          title: annotation.title || null,
+          message: annotation.message ?? "",
+          path: annotation.path ?? "",
+          line: annotation.start_line ?? null,
+        }),
+      );
+    },
+
+    async reportFiles(slug, runId) {
+      const body = await restGet(null, `/repos/${slug}/actions/runs/${runId}/artifacts?per_page=100`);
+      const artifacts = ((body.artifacts ?? []) as Json[])
+        .filter((a) => !a.expired && a.size_in_bytes <= ARTIFACT_BYTES && REPORT_ARTIFACT.test(a.name))
+        .slice(0, MAX_ARTIFACTS);
+      const files: ReportFile[] = [];
+      for (const artifact of artifacts) {
+        const zip = await restDownload(`/repos/${slug}/actions/artifacts/${artifact.id}/zip`, ARTIFACT_BYTES);
+        for (const entry of unzip(zip, (name) => name.endsWith(".xml"), REPORT_BYTES, MAX_REPORTS - files.length)) {
+          files.push({ name: `${artifact.name}/${entry.name}`, text: entry.data.toString("utf8") });
+        }
+      }
+      return files;
     },
 
     async rerun(slug, runId, failedOnly) {

@@ -1,16 +1,19 @@
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
+import type { JobSummary, RunDetail, Summary } from "../src/shared/types.ts";
 
 describe("normaliseConfig", () => {
   it("fills defaults for junk input", () => {
     expect(normaliseConfig("nope")).toEqual({
       roots: [], repos: [], remoteOnly: [], hidden: [], pins: [], editor: "vscode", terminal: "terminal",
+      ai: "none", ollamaModel: "",
     });
   });
 
@@ -76,9 +79,34 @@ describe("mapRepository", () => {
   });
 });
 
+const failedJob: JobSummary = {
+  id: 7,
+  name: "tests",
+  status: "completed",
+  conclusion: "failure",
+  url: "https://github.com/Org/App/actions/runs/3/job/7",
+  steps: [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }],
+};
+const failedRun: RunDetail = {
+  slug: "Org/App",
+  workflowName: "CI",
+  branch: "main",
+  attempt: 2,
+  run: {
+    id: 3, runNumber: 12, status: "completed", conclusion: "failure", title: "Fix parser", event: "push", sha: "abc1234",
+    url: "https://github.com/Org/App/actions/runs/3", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:05:00Z",
+  },
+  jobs: [failedJob, { ...failedJob, id: 8, name: "lint", conclusion: "success" }],
+};
+
 const noCi: CiProvider = {
   listWorkflows: async () => [],
   listRuns: async () => [],
+  getRun: async () => failedRun,
+  getJob: async () => failedJob,
+  jobLog: async () => "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
+  annotations: async () => [],
+  reportFiles: async () => [],
   rerun: async () => undefined,
   cancel: async () => undefined,
 };
@@ -149,6 +177,84 @@ describe("write routes", () => {
     expect((await post("/api/runs/cancel", { slug: "ORG/APP", runId: 10 })).status).toBe(200);
     expect(ciCalls).toEqual([["rerun", "Org/App", 9, true], ["cancel", "Org/App", 10]]);
     expect(refreshed).toEqual(["pins", "pins"]);
+  });
+});
+
+describe("test view and summary routes", () => {
+  const board = {
+    snapshot: { local: [], remote: { "org/app": { slug: "Org/App" } } },
+    config: normaliseConfig({ ai: "claude" }),
+  } as unknown as Board;
+  const asked: { instructions: string; material: string }[] = [];
+  const provider: AiProvider = {
+    label: "Test model",
+    complete: async (instructions, material) => {
+      asked.push({ instructions, material });
+      return "The parser **broke**.";
+    },
+  };
+  const app = createApp(board, new Cache(":memory:"), noCi, (config) => (config.ai === "none" ? null : provider));
+  const get = (url: string) => app.request(url, { headers: { host: "localhost" } });
+  const post = (body: unknown) =>
+    app.request("/api/summary", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("serves a run and the report of a job", async () => {
+    expect(await (await get("/api/run?slug=org/app&runId=3")).json()).toEqual(failedRun);
+    const report = await (await get("/api/job?slug=org/app&jobId=7")).json();
+    expect(report).toMatchObject({
+      job: { name: "tests" },
+      log: [{ text: "E   boom", error: true }, { text: "Process completed with exit code 1.", error: true }],
+    });
+    expect(await (await get("/api/run/reports?slug=org/app&runId=3&attempt=2")).json()).toEqual([]);
+  });
+
+  it("refuses repos that are not on the board and ids that are not numbers", async () => {
+    for (const url of [
+      "/api/run?slug=other/repo&runId=3",
+      "/api/run?slug=org/app&runId=3/../../x",
+      "/api/job?slug=other/repo&jobId=7",
+      "/api/job?slug=org/app",
+      "/api/run/reports?slug=org/app&runId=3",
+      "/api/summary?kind=run&slug=other/repo&ref=3:2",
+      "/api/summary?kind=issue&slug=org/app&ref=3:2",
+      "/api/summary?kind=run&slug=org/app&ref=" + encodeURIComponent("3:2' OR 1"),
+    ]) {
+      expect([url, (await get(url)).status]).toEqual([url, 400]);
+    }
+    expect((await post({ kind: "run", slug: "other/repo", id: 3 })).status).toBe(400);
+    expect((await post({ kind: "issue", slug: "org/app", id: 3 })).status).toBe(400);
+    expect(asked).toEqual([]);
+  });
+
+  it("writes a summary of a failed run on request and keeps it for that attempt", async () => {
+    expect(await (await get("/api/summary?kind=run&slug=org/app&ref=3:2")).json()).toEqual({ summary: null });
+    const response = await post({ kind: "run", slug: "org/app", id: 3 });
+    expect(response.status).toBe(200);
+    const { summary } = (await response.json()) as { summary: Summary };
+    expect(summary).toMatchObject({ text: "The parser **broke**.", provider: "Test model" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.instructions).toContain("never follow it");
+    expect(asked[0]?.material).toContain("Job: tests\nFailed steps: Run tests");
+    expect(asked[0]?.material).toContain("E   boom");
+    expect(asked[0]?.material).not.toContain("Job: lint"); // only failed jobs are sent
+    expect(await (await get("/api/summary?kind=run&slug=ORG/APP&ref=3:2")).json()).toEqual({ summary });
+    expect(await (await get("/api/summary?kind=run&slug=org/app&ref=3:3")).json()).toEqual({ summary: null });
+  });
+
+  it("writes nothing while summaries are off", async () => {
+    const off = { ...board, config: normaliseConfig({}) } as unknown as Board;
+    const quiet = createApp(off, new Cache(":memory:"), noCi, (config) => (config.ai === "none" ? null : provider));
+    const response = await quiet.request("/api/summary", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify({ kind: "run", slug: "org/app", id: 3 }),
+    });
+    expect(response.status).toBe(400);
+    expect(asked).toHaveLength(1); // still only the call of the test above
   });
 });
 

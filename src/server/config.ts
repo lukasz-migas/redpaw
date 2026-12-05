@@ -4,9 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { APP_NAME, type Config, EDITORS, TERMINALS } from "../shared/types.ts";
+import { AI_PROVIDERS, APP_NAME, type Config, EDITORS, TERMINALS } from "../shared/types.ts";
 
 const SLUG_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+/** An Ollama model name such as "llama3.2:3b" or "hf.co/user/model:Q4". */
+const MODEL_PATTERN = /^[\w.:/-]{1,120}$/;
 
 /** Folder holding config.json and cache.db. Override with REDPAW_HOME. */
 export function homeDir(): string {
@@ -49,6 +51,8 @@ export function normaliseConfig(input: unknown): Config {
     }),
     editor: oneOf(EDITORS, raw.editor, "vscode"),
     terminal: oneOf(TERMINALS, raw.terminal, "terminal"),
+    ai: oneOf(AI_PROVIDERS, raw.ai, "none"),
+    ollamaModel: typeof raw.ollamaModel === "string" && MODEL_PATTERN.test(raw.ollamaModel) ? raw.ollamaModel : "",
   };
 }
 

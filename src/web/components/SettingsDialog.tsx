@@ -5,7 +5,16 @@ import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { type Config, EDITORS, type EditorId, TERMINALS, type TerminalId } from "../../shared/types.ts";
+import {
+  AI_PROVIDERS,
+  type AiProviderId,
+  type Config,
+  EDITORS,
+  type EditorId,
+  TERMINALS,
+  type TerminalId,
+} from "../../shared/types.ts";
+import { useAiStatus } from "../api.ts";
 import { Field, SELECT } from "./form.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "hidden";
@@ -68,6 +77,70 @@ function EditableList({
           </Button>
         </form>
       )}
+    </section>
+  );
+}
+
+/** Which provider writes AI summaries. Off until chosen: a summary sends code to the provider. */
+function AiSettings({
+  config,
+  onSave,
+  enabled,
+}: {
+  config: Config;
+  onSave: (config: Config) => void;
+  enabled: boolean;
+}) {
+  const { data: status } = useAiStatus(enabled);
+  // a model that was chosen earlier stays selectable while Ollama is not running
+  const models = [...new Set([...(status?.ollamaModels ?? []), config.ollamaModel].filter(Boolean))];
+  const missing =
+    config.ai === "claude" && status && !status.claude
+      ? "The claude CLI was not found on this machine."
+      : config.ai === "ollama" && status && !status.ollama
+        ? "Ollama is not running on this machine."
+        : config.ai === "ollama" && !config.ollamaModel
+          ? "Choose a model to turn summaries on."
+          : null;
+  return (
+    <section className="space-y-1.5">
+      <h3 className="text-sm font-medium">AI summaries</h3>
+      <p className="text-xs text-muted-foreground">
+        Summaries of pull requests and failed runs, written when you ask for one. Claude uses the claude CLI and
+        its login, and sends the diff or log to Anthropic. Ollama runs a model on this machine.
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Provider">
+          <select
+            className={SELECT}
+            value={config.ai}
+            onChange={(event) => onSave({ ...config, ai: event.target.value as AiProviderId })}
+          >
+            {Object.entries(AI_PROVIDERS).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {config.ai === "ollama" && (
+          <Field label="Model">
+            <select
+              className={SELECT}
+              value={config.ollamaModel}
+              onChange={(event) => onSave({ ...config, ollamaModel: event.target.value })}
+            >
+              <option value="">Choose a model</option>
+              {models.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+      </div>
+      {missing && <p className="text-xs text-amber-600 dark:text-amber-400">{missing}</p>}
     </section>
   );
 }
@@ -164,6 +237,7 @@ export function SettingsDialog({
               </Field>
             </div>
           </section>
+          <AiSettings config={config} onSave={onSave} enabled={open} />
         </div>
       </DialogContent>
     </Dialog>

@@ -4,10 +4,11 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { parsePatchFiles } from "@pierre/diffs";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
-import type { PullDetail } from "../src/shared/types.ts";
+import type { Config, JobReport, JobSummary, PullDetail, RunDetail, Summary, TestReport } from "../src/shared/types.ts";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
-import { parseRoute, pullHref } from "../src/web/route.ts";
+import { RunPage } from "../src/web/components/RunPage.tsx";
+import { parseRoute, pullHref, runHref, runIdOf } from "../src/web/route.ts";
 
 describe("parsePatch", () => {
   it("numbers both sides across hunks and skips the no-newline marker", () => {
@@ -120,10 +121,89 @@ describe("Markdown", () => {
 
 describe("routes", () => {
   it("round-trips a pull request link and ignores everything else", () => {
-    expect(parseRoute(pullHref("Org/my.app", 12))).toEqual({ slug: "Org/my.app", number: 12 });
+    expect(parseRoute(pullHref("Org/my.app", 12))).toEqual({ page: "pull", slug: "Org/my.app", number: 12 });
     expect(parseRoute("")).toBeNull();
     expect(parseRoute("#/pull/Org/app/x")).toBeNull();
     expect(parseRoute("#/pull/Org/app/12/extra")).toBeNull();
+  });
+
+  it("round-trips a run link, and finds the run in a GitHub address", () => {
+    expect(parseRoute(runHref("Org/my.app", 47524004352))).toEqual({ page: "run", slug: "Org/my.app", runId: 47524004352 });
+    expect(parseRoute("#/job/Org/app/1")).toBeNull();
+    expect(runIdOf("https://github.com/Org/app/actions/runs/42/job/7")).toBe(42);
+    expect(runIdOf("https://github.com/Org/app/actions/runs/42")).toBe(42);
+    expect(runIdOf("https://ci.example/Org/app/actions/runs/42")).toBeNull();
+    expect(runIdOf(null)).toBeNull();
+  });
+});
+
+describe("RunPage", () => {
+  const job: JobSummary = {
+    id: 7, name: "unit tests", status: "completed", conclusion: "failure", url: "https://github.com/Org/App/actions/runs/3/job/7",
+    steps: [
+      { number: 1, name: "Set up job", status: "completed", conclusion: "success" },
+      { number: 2, name: "Run pytest", status: "completed", conclusion: "failure" },
+    ],
+  };
+  const run: RunDetail = {
+    slug: "Org/App", workflowName: "CI", branch: "main", attempt: 2,
+    run: {
+      id: 3, runNumber: 12, status: "completed", conclusion: "failure", title: "Fix the parser", event: "push", sha: "abc1234",
+      url: "https://github.com/Org/App/actions/runs/3", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-03T00:00:00Z",
+    },
+    jobs: [job, { ...job, id: 8, name: "lint", conclusion: "success", steps: [{ number: 1, name: "Run ruff", status: "completed", conclusion: "success" }] }],
+  };
+  const report: JobReport = {
+    job,
+    log: [{ text: "collected 3 items", error: false }, { text: "E   AssertionError: boom", error: true }],
+    logError: null,
+    annotations: [{ level: "failure", title: null, message: "Process completed with exit code 1.", path: ".github", line: 9 }],
+    tests: [{ source: "pytest", passed: 2, failed: 1, skipped: 0, failures: [{ name: "tests/test_a.py::test_b", message: "AssertionError: boom" }] }],
+  };
+  const junit: TestReport = { source: "results/junit.xml", passed: 40, failed: 0, skipped: 2, failures: [] };
+
+  const render = (config: Partial<Config>, summary: Summary | null = null): string => {
+    const client = new QueryClient();
+    client.setQueryData(["run", "org/app", 3], run);
+    client.setQueryData(["job", "org/app", 7], report);
+    client.setQueryData(["run-reports", "org/app", 3, 2], [junit]);
+    client.setQueryData(["config"], { ai: "none", ...config });
+    client.setQueryData(["summary", "run", "org/app", "3:2"], { summary });
+    return renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(RunPage, { slug: "Org/App", runId: 3, now: Date.parse("2026-01-04T00:00:00Z") }),
+      ),
+    ).replaceAll("<!-- -->", "");
+  };
+
+  it("shows the failed job open, with its failed step, test results, annotation and log", () => {
+    const html = render({});
+    for (const text of [
+      "Fix the parser", "#12", "CI", "attempt 2", "Rerun failed jobs", "Rerun all jobs", "unit tests", "Run pytest",
+      "pytest", "1 failed, 2 passed", "tests/test_a.py::test_b", "AssertionError: boom", "Process completed with exit code 1.",
+      "collected 3 items", "results/junit.xml", "0 failed, 40 passed, 2 skipped", "lint",
+    ]) {
+      expect([text, html.includes(text)]).toEqual([text, true]);
+    }
+    // the passing job stays closed, so its steps are not drawn
+    expect(html.includes("Run ruff")).toBe(false);
+    expect(html).toMatch(/<div class="[^"]*text-red[^"]*">E {3}AssertionError: boom<\/div>/);
+  });
+
+  it("offers a summary only when a provider is chosen, and never loads a picture from one", () => {
+    expect(render({}).includes("AI summary")).toBe(false);
+    const asking = render({ ai: "claude" });
+    expect(asking.includes("AI summary") && asking.includes("Summarise") && asking.includes("No summary yet.")).toBe(true);
+    const written = render(
+      { ai: "claude" },
+      { text: "The parser **broke**. ![x](https://evil.example/?q=secret)", provider: "Claude", createdAt: "2026-01-03T23:00:00Z" },
+    );
+    expect(written).toContain("<strong>broke</strong>");
+    expect(written).toContain("Written by Claude, 1h ago");
+    expect(written.includes("<img")).toBe(false);
+    expect(written).toContain('<a href="https://evil.example/?q=secret"');
   });
 });
 
