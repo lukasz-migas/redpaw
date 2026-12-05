@@ -10,7 +10,7 @@ provider, send a diff or a log to that provider when you ask for one.
 
 ## Status
 
-Step 3 of 4. On top of the board it can:
+All four planned steps are built. On top of the board it can:
 
 - commit whole files, push, fetch and fast-forward pull in any worktree, and fetch or pull every
   repo at once
@@ -25,6 +25,10 @@ Step 3 of 4. On top of the board it can:
   of the log with error lines marked; results from JUnit XML artifacts when the run stored any
 - write an AI summary of a pull request or of a failed run when you ask for one, with the `claude`
   CLI or a local Ollama model
+- be used from your phone, over the local network or over Tailscale, after pairing the phone once
+  with a QR code
+- tell you when a pinned workflow starts or finishes and when a review is requested, with a count
+  on the bell and, if you like, browser notifications
 
 It never force-pushes, discards changes or deletes branches. The new screens and the GitHub writes
 have automated tests but have not been tried by hand yet; see the open items in the plan.
@@ -57,6 +61,8 @@ http://localhost:5173.
 | --- | --- |
 | Config and cache | `~/.config/redpaw/`, or the folder in `REDPAW_HOME` |
 | Port | `REDPAW_PORT`, default 4317 |
+| Port for remote devices | `REDPAW_REMOTE_PORT`, default the port above plus one; closed until remote access is turned on |
+| Remote access | the phone button in the header, on the computer that runs the server |
 | Editor and terminal for "open in" | settings dialog; a fixed list of apps |
 | AI summaries | settings dialog; off, Claude (needs the `claude` CLI, logged in) or Ollama (needs it running, with a model) |
 
@@ -64,6 +70,23 @@ The GitHub token is read from `gh auth token` when first needed and kept in memo
 
 The server listens on 127.0.0.1 only and refuses requests with a non-local Host or Origin header.
 Writes are accepted only for worktrees and GitHub repos that are already on the board.
+
+## Remote access
+
+Off by default. Under the phone button you can let other devices in, in two ways:
+
+- **Tailscale**, for use from anywhere over HTTPS. Install Tailscale on the computer and on the
+  phone and sign in on both; the button then sets up Tailscale Serve for you.
+- **Local network**, for devices on the same network. This is plain HTTP, so use it on networks you
+  trust.
+
+Either way a device has to be paired once: press "Show pairing code" and scan the QR code with the
+phone. The code works once and for ten minutes. A paired device can do everything the board offers;
+you can revoke it in the same dialog, and remote access itself can only be changed on the computer.
+
+Remote devices connect to a second port, and everything that arrives there needs the token of a
+paired device. Tokens are stored hashed in `remote.json` in the config folder. The page a phone
+loads comes from the build, so run `npm run build` before using remote access.
 
 Pictures in pull request descriptions and comments are loaded from wherever they are hosted, so
 that host sees a request from your browser. Everything else goes to GitHub only, unless you turn AI
@@ -77,7 +100,7 @@ pictures in its answer are shown as links, not loaded.
 ## Layout
 
 - `src/server` - API, git inspection and writes, GitHub client, CI provider, polling, log parsers
-  (`parsers/`), AI providers
+  (`parsers/`), AI providers, remote access (`remote.ts`, `tailscale.ts`)
 - `src/shared` - types and the pure logic that turns a snapshot into board rows and attention lists
 - `src/web` - React app
 - `tests` - Vitest unit tests, including git tests that build temporary repos

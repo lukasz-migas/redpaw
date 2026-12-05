@@ -4,10 +4,21 @@
  */
 
 import { type Context, Hono } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { localKey } from "../shared/board.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
-import type { Config, LocalRepo, MergeMethod, RunAction, Summary, WorktreeState } from "../shared/types.ts";
+import type {
+  Config,
+  Device,
+  LocalRepo,
+  MergeMethod,
+  RemoteStatus,
+  RunAction,
+  Session,
+  Summary,
+  WorktreeState,
+} from "../shared/types.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
@@ -16,6 +27,7 @@ import { isSlug, normaliseConfig } from "./config.ts";
 import { bulk, checkoutPull, commit, fetchRepo, listChanges, openIn, pull, push } from "./gitActions.ts";
 import { attachmentLocation, createIssue, issueOptions, listBranches } from "./github.ts";
 import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
+import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
   MAX_FAILED_JOBS,
   PULL_INSTRUCTIONS,
@@ -25,7 +37,14 @@ import {
   summarise,
   summaryKey,
 } from "./summaries.ts";
+import { tailscaleServe, tailscaleStatus, tailscaleUnserve } from "./tailscale.ts";
 import { jobReport, runReports } from "./testview.ts";
+
+/**
+ * `local` is set by the listener on loopback and by nothing else, so a request is trusted because
+ * of the port it came in on, never because of a header.
+ */
+export type AppEnv = { Bindings: { local?: boolean }; Variables: { device?: Device } };
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
@@ -36,6 +55,15 @@ function isLocal(value: string | undefined, isUrl: boolean): boolean {
     return LOCAL_HOSTS.has(new URL(isUrl ? value : `http://${value}`).hostname);
   } catch {
     return false;
+  }
+}
+
+/** The host and port of an Origin header, or null when it is not an address. */
+function hostOf(origin: string): string | null {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return null;
   }
 }
 
@@ -53,16 +81,19 @@ async function readBody(c: Context): Promise<Record<string, unknown>> {
 }
 
 /**
- * Build the API. The server only listens on loopback; these checks also stop other web pages from
- * calling it. `ai` picks the summary provider for the current settings; tests pass their own.
+ * Build the API. Requests from this machine are served as they are; requests that come in on the
+ * port for remote devices need the token of a paired device. Both kinds are checked so that other
+ * web pages cannot call in. `ai` picks the summary provider for the current settings; tests pass
+ * their own.
  */
 export function createApp(
   board: Board,
   cache: Cache,
   ci: CiProvider,
+  remote: Remote,
   ai: (config: Config) => AiProvider | null = aiProvider,
-): Hono {
-  const app = new Hono();
+): Hono<AppEnv> {
+  const app = new Hono<AppEnv>();
 
   /** The worktree a request names, if the board knows it. Requests never reach any other folder. */
   const findWorktree = (dir: unknown): { repo: LocalRepo; worktree: WorktreeState } | null => {
@@ -90,23 +121,116 @@ export function createApp(
   };
 
   app.use("/api/*", async (c, next) => {
-    // Host must be loopback (blocks DNS rebinding); a cross-site Origin is refused (blocks CSRF).
+    const host = c.req.header("host");
     const origin = c.req.header("origin");
-    if (!isLocal(c.req.header("host"), false) || (origin && !isLocal(origin, true))) {
-      return c.json({ error: "Only local requests are allowed" }, 403);
+    if (c.env?.local === true) {
+      // Host must be loopback (blocks DNS rebinding); a cross-site Origin is refused (blocks CSRF).
+      if (!isLocal(host, false) || (origin && !isLocal(origin, true))) {
+        return c.json({ error: "Only local requests are allowed" }, 403);
+      }
+      return next();
     }
+    // A remote device. Only this app's own pages may call (the cookie is SameSite=Strict as well).
+    if (origin && hostOf(origin) !== host) return c.json({ error: "Cross-site requests are not allowed" }, 403);
+    if (c.req.path === "/api/session" || c.req.path === "/api/pair") return next();
+    const device = remote.verify(getCookie(c, DEVICE_COOKIE));
+    if (!device) return c.json({ error: "This device is not paired" }, 401);
+    if (c.req.path === "/api/remote" || c.req.path.startsWith("/api/remote/")) {
+      return c.json({ error: "Remote access is managed on the computer that runs the server" }, 403);
+    }
+    c.set("device", device);
     await next();
   });
+
+  // ---- remote access ----
+
+  /** Tells the web app whether to show the board or the pairing screen. */
+  app.get("/api/session", (c) => {
+    const local = c.env?.local === true;
+    const session: Session = { local, paired: !local && remote.verify(getCookie(c, DEVICE_COOKIE)) !== null };
+    return c.json(session);
+  });
+
+  /** Trade a one-time pairing code for a device token, kept in a cookie scripts cannot read. */
+  app.post("/api/pair", async (c) => {
+    const { code } = await readBody(c);
+    const token = typeof code === "string" ? remote.pair(code, deviceName(c.req.header("user-agent") ?? "")) : null;
+    if (!token) {
+      return c.json({ error: "This pairing code is not valid any more. Make a new one on your computer." }, 400);
+    }
+    setCookie(c, DEVICE_COOKIE, token, {
+      path: "/",
+      httpOnly: true,
+      sameSite: "Strict",
+      maxAge: 400 * 86_400, // the longest browsers keep a cookie
+      secure: c.req.header("x-forwarded-proto") === "https", // set by Tailscale Serve; the LAN is plain HTTP
+    });
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/remote", async (c) => {
+    const status: RemoteStatus = {
+      lan: remote.lan,
+      lanUrls: lanUrls(remote.port),
+      tailscale: await tailscaleStatus(remote.port),
+      doorError: remote.doorError,
+      devices: remote.devices,
+    };
+    return c.json(status);
+  });
+
+  app.post("/api/remote/lan", async (c) => {
+    remote.setAccess({ lan: (await readBody(c)).on === true });
+    return c.json({ ok: true });
+  });
+
+  /** Turn Tailscale Serve on or off for the port remote devices use. */
+  app.post("/api/remote/tailscale", async (c) => {
+    const on = (await readBody(c)).on === true;
+    return attempt(c, 500, async () => {
+      if (!on) {
+        remote.setAccess({ tailscale: false });
+        await tailscaleUnserve();
+        return;
+      }
+      const status = await tailscaleStatus(remote.port);
+      if (status.busy) throw new Error("Tailscale Serve already uses port 443 on this machine for something else");
+      remote.setAccess({ tailscale: true }); // opens the port Serve forwards to
+      try {
+        await tailscaleServe(remote.port);
+      } catch (error) {
+        remote.setAccess({ tailscale: false });
+        throw error;
+      }
+    });
+  });
+
+  app.post("/api/remote/pairing", (c) => c.json(remote.startPairing()));
+
+  app.post("/api/remote/revoke", async (c) => {
+    const { id } = await readBody(c);
+    if (typeof id === "string") remote.revoke(id);
+    return c.json({ ok: true });
+  });
+
+  // ---- board ----
 
   app.get("/api/snapshot", (c) => c.json(board.snapshot));
 
   app.get("/api/events", (c) =>
     streamSSE(c, async (stream) => {
+      const device = c.get("device");
       await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
       const unsubscribe = board.subscribe((patch) => {
         void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
       });
-      await new Promise<void>((resolve) => stream.onAbort(resolve));
+      let unwatch: (() => void) | undefined;
+      await new Promise<void>((resolve) => {
+        stream.onAbort(resolve);
+        // a revoked device stops getting updates at once, not when it next reconnects
+        if (device) unwatch = remote.onChange(() => !remote.has(device.id) && resolve());
+      });
+      unwatch?.();
       unsubscribe();
     }),
   );

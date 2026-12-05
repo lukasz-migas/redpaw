@@ -7,6 +7,7 @@ import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
+import { Remote } from "../src/server/remote.ts";
 import type { JobSummary, RunDetail, Summary } from "../src/shared/types.ts";
 
 describe("normaliseConfig", () => {
@@ -99,6 +100,10 @@ const failedRun: RunDetail = {
   jobs: [failedJob, { ...failedJob, id: 8, name: "lint", conclusion: "success" }],
 };
 
+/** What the loopback listener adds to a request; without it a request counts as remote. */
+const LOCAL = { local: true };
+const noRemote = (): Remote => new Remote(4318, null);
+
 const noCi: CiProvider = {
   listWorkflows: async () => [],
   listRuns: async () => [],
@@ -127,20 +132,20 @@ describe("write routes", () => {
     rerun: async (...args) => void ciCalls.push(["rerun", ...args]),
     cancel: async (...args) => void ciCalls.push(["cancel", ...args]),
   };
-  const app = createApp(board, new Cache(":memory:"), ci);
+  const app = createApp(board, new Cache(":memory:"), ci, noRemote());
   const post = (url: string, body: unknown) =>
     app.request(url, {
       method: "POST",
       headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }, LOCAL);
 
   it("refuses folders that are not worktrees on the board", async () => {
     for (const url of ["/api/git/commit", "/api/git/push", "/api/git/pull", "/api/git/fetch", "/api/open"]) {
       const response = await post(url, { path: "/etc", files: ["passwd"], message: "x", target: "editor" });
       expect([url, response.status]).toEqual([url, 400]);
     }
-    const changes = await app.request("/api/git/changes?path=/r/elsewhere", { headers: { host: "localhost" } });
+    const changes = await app.request("/api/git/changes?path=/r/elsewhere", { headers: { host: "localhost" } }, LOCAL);
     expect(changes.status).toBe(400);
     expect(refreshed).toEqual([]);
   });
@@ -167,7 +172,7 @@ describe("write routes", () => {
 
   it("fetches pictures only from GitHub's upload addresses", async () => {
     for (const url of ["", "https://example.com/a.png", "https://github.com/Org/App/settings", "file:///etc/passwd"]) {
-      const response = await app.request(`/api/image?url=${encodeURIComponent(url)}`, { headers: { host: "localhost" } });
+      const response = await app.request(`/api/image?url=${encodeURIComponent(url)}`, { headers: { host: "localhost" } }, LOCAL);
       expect([url, response.status]).toEqual([url, 400]);
     }
   });
@@ -193,14 +198,14 @@ describe("test view and summary routes", () => {
       return "The parser **broke**.";
     },
   };
-  const app = createApp(board, new Cache(":memory:"), noCi, (config) => (config.ai === "none" ? null : provider));
-  const get = (url: string) => app.request(url, { headers: { host: "localhost" } });
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), (config) => (config.ai === "none" ? null : provider));
+  const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
   const post = (body: unknown) =>
     app.request("/api/summary", {
       method: "POST",
       headers: { host: "localhost", "content-type": "application/json" },
       body: JSON.stringify(body),
-    });
+    }, LOCAL);
 
   it("serves a run and the report of a job", async () => {
     expect(await (await get("/api/run?slug=org/app&runId=3")).json()).toEqual(failedRun);
@@ -247,12 +252,12 @@ describe("test view and summary routes", () => {
 
   it("writes nothing while summaries are off", async () => {
     const off = { ...board, config: normaliseConfig({}) } as unknown as Board;
-    const quiet = createApp(off, new Cache(":memory:"), noCi, (config) => (config.ai === "none" ? null : provider));
+    const quiet = createApp(off, new Cache(":memory:"), noCi, noRemote(), (config) => (config.ai === "none" ? null : provider));
     const response = await quiet.request("/api/summary", {
       method: "POST",
       headers: { host: "localhost", "content-type": "application/json" },
       body: JSON.stringify({ kind: "run", slug: "org/app", id: 3 }),
-    });
+    }, LOCAL);
     expect(response.status).toBe(400);
     expect(asked).toHaveLength(1); // still only the call of the test above
   });
@@ -260,8 +265,8 @@ describe("test view and summary routes", () => {
 
 describe("request guard", () => {
   const board = { snapshot: { viewer: "me" }, config: {} } as unknown as Board;
-  const app = createApp(board, new Cache(":memory:"), noCi);
-  const get = (headers: Record<string, string>) => app.request("/api/snapshot", { headers });
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const get = (headers: Record<string, string>) => app.request("/api/snapshot", { headers }, LOCAL);
 
   it("serves loopback requests", async () => {
     expect((await get({ host: "127.0.0.1:4317" })).status).toBe(200);

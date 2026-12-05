@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import type { Attention, RepoRow } from "../src/shared/board.ts";
+import type { Pin, PinState, PullSummary, RunSummary } from "../src/shared/types.ts";
+import { diffAlerts } from "../src/web/alerts.ts";
+
+const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
+
+function run(id: number, status: string, conclusion: string | null): RunSummary {
+  return { id, runNumber: id, status, conclusion, title: "t", event: "push", sha: "abc", url: "u", createdAt: "d", updatedAt: "d" };
+}
+
+function pins(...runs: RunSummary[]): PinState[] {
+  return [{ pin, runs }];
+}
+
+function review(number: number): Attention["reviewRequested"][number] {
+  const row = { key: "org/app", name: "App", owner: "Org", local: null, remote: { slug: "Org/App" } } as RepoRow;
+  return { row, pull: { number, title: `Change ${number}` } as PullSummary };
+}
+
+describe("diffAlerts", () => {
+  it("stays quiet until a part of the board has loaded, and when nothing changed", () => {
+    const loaded = { pins: pins(run(1, "completed", "failure")), reviews: [review(4)] };
+    expect(diffAlerts({ pins: null, reviews: null }, loaded)).toEqual([]);
+    expect(diffAlerts(loaded, loaded)).toEqual([]);
+    expect(diffAlerts(loaded, { pins: null, reviews: null })).toEqual([]);
+  });
+
+  it("tells when the latest run of a pinned workflow starts and how it ends", () => {
+    const passed = { pins: pins(run(1, "completed", "success")), reviews: null };
+    const queued = { pins: pins(run(2, "queued", null), run(1, "completed", "success")), reviews: null };
+    const running = { pins: pins(run(2, "in_progress", null)), reviews: null };
+    const failed = { pins: pins(run(2, "completed", "failure")), reviews: null };
+
+    expect(diffAlerts(passed, queued)).toEqual([
+      { id: "run:org/app#7#main:2:running", title: "CI started", body: "Org/App on main", href: "#/run/Org/App/2" },
+    ]);
+    expect(diffAlerts(queued, running)).toEqual([]); // queued and in progress are both "running"
+    expect(diffAlerts(running, failed)).toMatchObject([{ title: "CI failed", href: "#/run/Org/App/2" }]);
+    expect(diffAlerts(failed, { pins: pins(run(2, "completed", "cancelled")), reviews: null })).toMatchObject([
+      { title: "CI cancelled" },
+    ]);
+  });
+
+  it("says nothing about a workflow that was just pinned or has no runs", () => {
+    expect(diffAlerts({ pins: [], reviews: null }, { pins: pins(run(1, "completed", "failure")), reviews: null })).toEqual([]);
+    expect(diffAlerts({ pins: pins(run(1, "completed", "failure")), reviews: null }, { pins: pins(), reviews: null })).toEqual([]);
+    // the first run of a pinned workflow that had none
+    expect(diffAlerts({ pins: pins(), reviews: null }, { pins: pins(run(1, "queued", null)), reviews: null })).toMatchObject([
+      { title: "CI started" },
+    ]);
+  });
+
+  it("tells about a review that was newly requested", () => {
+    const before = { pins: null, reviews: [review(4)] };
+    expect(diffAlerts(before, { pins: null, reviews: [review(4), review(9)] })).toEqual([
+      { id: "review:org/app#9", title: "Review requested", body: "Org/App #9: Change 9", href: "#/pull/Org/App/9" },
+    ]);
+    expect(diffAlerts(before, { pins: null, reviews: [] })).toEqual([]);
+  });
+});

@@ -1,0 +1,138 @@
+/**
+ * Alerts: what changed on the board while the page was open (ADR 0012). They are worked out in the
+ * browser from two looks at the board, so nothing is sent while the page is closed.
+ */
+
+import { useEffect, useRef, useState } from "react";
+import type { Attention } from "../shared/board.ts";
+import { APP_NAME, type PinState, type RunSummary } from "../shared/types.ts";
+import { pullHref, runHref } from "./route.ts";
+
+export interface Alert {
+  /** Also stops the browser from showing the same notification twice. */
+  id: string;
+  title: string;
+  body: string;
+  /** The page of this app that shows what happened. */
+  href: string;
+}
+
+/** The parts of the board that are watched; null while a part has not loaded yet. */
+export interface Watched {
+  pins: PinState[] | null;
+  reviews: Attention["reviewRequested"] | null;
+}
+
+const OUTCOMES: Record<string, string> = { running: "started", success: "passed", failure: "failed" };
+
+function runState(run: RunSummary): string {
+  return run.status === "completed" ? (run.conclusion ?? "completed") : "running";
+}
+
+/**
+ * What is worth telling the user between two looks at the board: the latest run of a pinned
+ * workflow started or finished, or a review was newly requested. A part that had not loaded
+ * before gives no alerts, so opening the page is quiet.
+ */
+export function diffAlerts(before: Watched, after: Watched): Alert[] {
+  const alerts: Alert[] = [];
+  if (before.pins && after.pins) {
+    const known = new Map(before.pins.map((state) => [state.pin.id, state.runs[0]]));
+    for (const { pin, runs } of after.pins) {
+      const run = runs[0];
+      if (!run || !known.has(pin.id)) continue; // a pin that was just added has nothing to compare
+      const was = known.get(pin.id);
+      const state = runState(run);
+      if (was && was.id === run.id && runState(was) === state) continue;
+      alerts.push({
+        id: `run:${pin.id}:${run.id}:${state}`,
+        title: `${pin.workflowName} ${OUTCOMES[state] ?? state}`,
+        body: `${pin.slug} on ${pin.branch}`,
+        href: runHref(pin.slug, run.id),
+      });
+    }
+  }
+  if (before.reviews && after.reviews) {
+    const known = new Set(before.reviews.map(({ row, pull }) => `${row.key}#${pull.number}`));
+    for (const { row, pull } of after.reviews) {
+      if (known.has(`${row.key}#${pull.number}`) || !row.remote) continue;
+      alerts.push({
+        id: `review:${row.key}#${pull.number}`,
+        title: "Review requested",
+        body: `${row.remote.slug} #${pull.number}: ${pull.title}`,
+        href: pullHref(row.remote.slug, pull.number),
+      });
+    }
+  }
+  return alerts;
+}
+
+const NOTIFY_KEY = `${APP_NAME}.notify`;
+
+/** Whether this browser can show notifications from a page at all. Phones mostly cannot. */
+export function canNotify(): boolean {
+  return typeof Notification !== "undefined";
+}
+
+function wantsNotifications(): boolean {
+  try {
+    return canNotify() && Notification.permission === "granted" && localStorage.getItem(NOTIFY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function show(alert: Alert): void {
+  try {
+    const notification = new Notification(alert.title, { body: alert.body, tag: alert.id });
+    notification.onclick = () => {
+      window.focus();
+      window.location.hash = alert.href;
+      notification.close();
+    };
+  } catch {
+    // Chrome on Android has the API but refuses it outside a service worker; the badge still shows
+  }
+}
+
+/**
+ * Collect alerts as the board changes, newest first, and show them as browser notifications when
+ * the user turned those on. The count is also put in the page title.
+ */
+export function useAlerts(watched: Watched): {
+  alerts: Alert[];
+  clear: () => void;
+  notify: boolean;
+  /** Turn notifications on or off; resolves to false when the browser refused permission. */
+  setNotify: (on: boolean) => Promise<boolean>;
+} {
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [notify, setNotifyState] = useState(wantsNotifications);
+  const previous = useRef<Watched>({ pins: null, reviews: null });
+  const { pins, reviews } = watched;
+
+  useEffect(() => {
+    const fresh = diffAlerts(previous.current, { pins, reviews });
+    previous.current = { pins, reviews };
+    if (fresh.length === 0) return;
+    setAlerts((old) => [...fresh, ...old].slice(0, 50));
+    if (notify) fresh.forEach(show);
+  }, [pins, reviews, notify]);
+
+  useEffect(() => {
+    document.title = alerts.length > 0 ? `(${alerts.length}) ${APP_NAME}` : APP_NAME;
+  }, [alerts.length]);
+
+  const setNotify = async (on: boolean): Promise<boolean> => {
+    const granted = on && canNotify() && (await Notification.requestPermission()) === "granted";
+    try {
+      localStorage.setItem(NOTIFY_KEY, granted ? "1" : "0");
+    } catch {
+      // private browsing: the choice lasts until the page is closed
+    }
+    setNotifyState(granted);
+    return granted || !on;
+  };
+
+  return { alerts, clear: () => setAlerts([]), notify, setNotify };
+}

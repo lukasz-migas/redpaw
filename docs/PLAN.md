@@ -94,16 +94,32 @@ Open items from step 3:
 - [ ] The cache gains a row per opened job and per summary and nothing removes them
 - [x] Zip and JUnit reading moved to `fflate` and `fast-xml-parser`
 
-## Step 4 - Remote access
+## Step 4 - Remote access (built)
 
 ADR 0012:
 
-- [ ] Device tokens: one-time QR pairing code, revocable, stored hashed
-- [ ] Local-network switch (off by default)
-- [ ] Tailscale setup page: detect install and sign-in, one button to configure Serve, show the QR
-- [ ] Token required for every non-local client
-- [ ] Alerts: in-app badges and optional browser notifications when a pinned workflow changes state
-      or a review is requested
+- [x] Device tokens: one-time QR pairing code, revocable, stored hashed
+- [x] Local-network switch (off by default)
+- [x] Tailscale setup: detect install and sign-in, one button to configure Serve, show the QR
+- [x] Token required for every non-local client, on a port of its own
+- [x] Alerts: a count on the bell and in the page title, and optional browser notifications, when
+      a pinned workflow starts or finishes or a review is requested
+
+Checked for real on 2026-12-05 with the server running and `curl` as the phone: the second port
+refuses an unpaired device, a forged Host header and the remote access routes; a pairing code works
+once; a revoked device loses its open stream at once; the port closes when the last way in is
+turned off.
+
+Open items from step 4:
+
+- [ ] Try it with a real phone: scan the QR code, use the board at phone width
+- [ ] Try the Tailscale button for real. Tailscale is not installed on the development machine, so
+      that part has only run against a stand-in for its CLI, written from its documentation and
+      source
+- [ ] Try the local network switch for real. The port has only been opened on loopback so far;
+      macOS may ask whether Node may accept incoming connections
+- [ ] Look at the remote access dialog, the pairing screen and the alerts in a browser
+- [ ] Browser notifications on phones need a service worker; today a phone only gets the count
 
 ## Later
 
@@ -118,7 +134,9 @@ ADR 0012:
 
 ## Parked for discussion
 
-- A simple account or relay so the phone can reach the server without Tailscale
+- A simple account or relay so the phone can reach the server without Tailscale. Discussed on
+  2026-12-05: not needed for the time being; redpaw stays self-hosted and uses Tailscale for
+  access away from home (ADR 0012)
 - Push notifications to a closed phone app
 
 Both need a hosted component, which ADR 0002 rules out for now.

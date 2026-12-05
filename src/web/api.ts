@@ -9,7 +9,9 @@ import type {
   IssueOptions,
   JobReport,
   PullDetail,
+  RemoteStatus,
   RunDetail,
+  Session,
   Snapshot,
   Summary,
   TestReport,
@@ -113,6 +115,25 @@ export function useSummary(kind: "pull" | "run", slug: string, ref: string, enab
   });
 }
 
+/** Whether this browser is on the server's machine, a paired device, or neither. */
+export function useSession(): Session | undefined {
+  return useQuery({
+    queryKey: ["session"],
+    queryFn: () => json<Session>("/api/session"),
+    staleTime: Number.POSITIVE_INFINITY,
+  }).data;
+}
+
+/** Remote access settings and paired devices, re-read while the dialog is open so a new device shows up. */
+export function useRemote(enabled: boolean) {
+  return useQuery({
+    queryKey: ["remote"],
+    queryFn: () => json<RemoteStatus>("/api/remote"),
+    enabled,
+    refetchInterval: enabled ? 5_000 : false,
+  });
+}
+
 /** The board snapshot, kept current by the server pushing patches. */
 export function useSnapshot(): { snapshot: Snapshot | undefined; connected: boolean } {
   const client = useQueryClient();
@@ -126,7 +147,10 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
   useEffect(() => {
     const events = new EventSource("/api/events");
     events.onopen = () => setConnected(true);
-    events.onerror = () => setConnected(false); // the browser reconnects on its own
+    events.onerror = () => {
+      setConnected(false); // the browser reconnects on its own
+      void client.invalidateQueries({ queryKey: ["session"] }); // unless this device was revoked
+    };
     events.addEventListener("snapshot", (event) => {
       client.setQueryData(["snapshot"], JSON.parse(event.data));
     });

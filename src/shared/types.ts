@@ -239,6 +239,53 @@ export interface AiStatus {
   ollamaModels: string[];
 }
 
+/** A phone or other browser that was paired and may use the app from off this machine (ADR 0012). */
+export interface Device {
+  id: string;
+  /** Guessed from the browser when it paired, for example "iPhone, Safari". */
+  name: string;
+  createdAt: string;
+  /** Updated at most every few minutes; null until the device comes back after pairing. */
+  lastSeenAt: string | null;
+}
+
+/** Who a browser is to the server: on the machine itself, a paired device, or neither. */
+export interface Session {
+  local: boolean;
+  paired: boolean;
+}
+
+/** A one-time code a new device trades for its own token. */
+export interface Pairing {
+  code: string;
+  expiresAt: string;
+}
+
+/** What the Tailscale CLI on the server's machine reports. */
+export interface TailscaleStatus {
+  installed: boolean;
+  /** Signed in and connected. */
+  running: boolean;
+  /** Tailscale Serve sends this machine's HTTPS address to redpaw. */
+  serving: boolean;
+  /** Port 443 of Tailscale Serve is already used for something else. */
+  busy: boolean;
+  /** The HTTPS address of this machine in the tailnet, or null when it is not connected. */
+  url: string | null;
+}
+
+/** Everything the remote access dialog shows. */
+export interface RemoteStatus {
+  /** Devices on the same network may connect. */
+  lan: boolean;
+  /** Addresses of this machine on the local network. */
+  lanUrls: string[];
+  tailscale: TailscaleStatus;
+  /** Why the port for remote devices could not be opened, if it could not. */
+  doorError: string | null;
+  devices: Device[];
+}
+
 /** One changed path in a worktree, as listed in the commit dialog. */
 export interface FileChange {
   path: string;

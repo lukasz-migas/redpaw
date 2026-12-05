@@ -1,20 +1,35 @@
-import { ArrowDownToLine, CirclePlus, CloudDownload, RefreshCw, Search, Settings, TriangleAlert, WifiOff } from "lucide-react";
+import {
+  ArrowDownToLine,
+  Bell,
+  CirclePlus,
+  CloudDownload,
+  RefreshCw,
+  Search,
+  Settings,
+  Smartphone,
+  TriangleAlert,
+  WifiOff,
+} from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, localKey } from "../shared/board.ts";
 import { APP_NAME } from "../shared/types.ts";
-import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSnapshot } from "./api.ts";
+import { useAlerts } from "./alerts.ts";
+import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
+import { AlertsDialog } from "./components/AlertsDialog.tsx";
 import { AttentionPanel } from "./components/AttentionPanel.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
+import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinStrip } from "./components/PinStrip.tsx";
+import { RemoteDialog } from "./components/RemoteDialog.tsx";
 import { RepoSheet } from "./components/RepoSheet.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
-import { useRoute } from "./route.ts";
+import { pairCode, useRoute } from "./route.ts";
 
 /** Loaded on first use: the diff viewer it brings is far heavier than the rest of the app. */
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
@@ -26,7 +41,20 @@ function shortcutsBlocked(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }
 
+/** The board for this machine and for paired devices; anything else gets the pairing screen. */
 export function App() {
+  const session = useSession();
+  if (!session) return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+  if (!session.local && !session.paired) return <PairPage code={pairCode(window.location.hash)} />;
+  return <Board local={session.local} />;
+}
+
+function Board({
+  local,
+}: {
+  /** The browser runs on the server's machine, where remote access is managed. */
+  local: boolean;
+}) {
   const { snapshot, connected } = useSnapshot();
   const config = useConfig();
   const saveConfig = useSaveConfig();
@@ -39,6 +67,8 @@ export function App() {
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
 
@@ -52,6 +82,11 @@ export function App() {
       (row) => !needle || `${row.owner}/${row.name}`.toLowerCase().includes(needle),
     );
   }, [rows, shown, showHidden, filter]);
+
+  const { alerts, clear, notify, setNotify } = useAlerts({
+    pins: snapshot?.pinsAt ? snapshot.pins : null,
+    reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
+  });
 
   const routeKey = route?.slug.toLowerCase() ?? null;
 
@@ -143,6 +178,26 @@ export function App() {
           <Button variant="ghost" size="icon-sm" aria-label="Refresh now" title="Refresh now" disabled={refreshing} onClick={refresh}>
             <RefreshCw className={cn(refreshing && "animate-spin")} />
           </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="relative"
+            aria-label={alerts.length > 0 ? `Alerts, ${alerts.length} new` : "Alerts"}
+            title="Alerts"
+            onClick={() => setAlertsOpen(true)}
+          >
+            <Bell />
+            {alerts.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-red-500 px-1 text-[10px] leading-4 tabular-nums text-white">
+                {alerts.length}
+              </span>
+            )}
+          </Button>
+          {local && (
+            <Button variant="ghost" size="icon-sm" aria-label="Remote access" title="Remote access" onClick={() => setRemoteOpen(true)}>
+              <Smartphone />
+            </Button>
+          )}
           <Button variant="ghost" size="icon-sm" aria-label="Settings" title="Settings" onClick={() => setSettingsOpen(true)}>
             <Settings />
           </Button>
@@ -255,6 +310,15 @@ export function App() {
         onClose={() => setIssueDialog((state) => ({ ...state, open: false }))}
       />
       <BulkDialog action={bulk} count={bulkCount} onClose={() => setBulk(null)} />
+      <AlertsDialog
+        open={alertsOpen}
+        alerts={alerts}
+        notify={notify}
+        onNotify={setNotify}
+        onClear={clear}
+        onClose={() => setAlertsOpen(false)}
+      />
+      {local && <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />}
     </div>
   );
 }
