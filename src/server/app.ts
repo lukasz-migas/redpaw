@@ -402,6 +402,24 @@ export function createApp(
   /** The release train: every clone that publishes a package, upstream first. */
   app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
 
+  /**
+   * Fetch the clones on the release train, or the one named by `key`, so tags and releases made on
+   * GitHub since the last fetch show up.
+   */
+  app.post("/api/releases/fetch", async (c) => {
+    const { key } = await readBody(c);
+    return attempt(c, 500, async () => {
+      const train = new Set((await releaseTrain(board.snapshot, board.config.hidden)).map((release) => release.key));
+      const clones = buildRows(board.snapshot).filter(
+        (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
+      );
+      const results = await Promise.allSettled(clones.map((row) => fetchRepo(row.local?.path ?? "")));
+      await board.run("local");
+      const failed = clones.filter((_, index) => results[index]?.status === "rejected").map((row) => row.name);
+      if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
+    });
+  });
+
   /** Release notes written by the summary provider from the commit messages since the latest tag. */
   app.post("/api/releases/changelog", async (c) => {
     const body = await readBody(c);

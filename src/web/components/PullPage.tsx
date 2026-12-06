@@ -4,7 +4,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ExternalLink, GitMerge, ImageIcon, MessageSquarePlus } from "lucide-react";
+import { ExternalLink, GitMerge, ImageIcon, MessageSquarePlus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,8 @@ import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull } from "../api.ts";
-import { boardHref, runHref, runIdOf } from "../route.ts";
+import { runHref, runIdOf } from "../route.ts";
+import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
@@ -345,14 +346,7 @@ export function PullPage({
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
-  const back = (
-    <a
-      href={boardHref()}
-      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-    >
-      <ArrowLeft className="size-3.5" /> Board
-    </a>
-  );
+  const back = <Breadcrumbs slug={slug} repoTab="pulls" />;
   if (!pull) {
     return (
       <div className="space-y-3">

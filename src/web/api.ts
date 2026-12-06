@@ -1,6 +1,6 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import type {
   Activity,
@@ -223,11 +223,24 @@ export function useActivity(from: string, to: string) {
 
 /** The release train, read when its tab shows. */
 export function useReleases() {
-  return useQuery({
-    queryKey: ["releases"],
-    queryFn: () => json<ReleaseRepo[]>("/api/releases"),
-    staleTime: 60_000,
+  // read again whenever the board's local or GitHub state changes: a fetch brings new tags, and CI decides the state
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
   });
+  return useQuery({
+    queryKey: ["releases", version],
+    queryFn: () => json<ReleaseRepo[]>("/api/releases"),
+    enabled: version !== undefined,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Fetch the clones on the release train, or the one with `key`; the train reads itself again after. */
+export function useFetchReleases() {
+  return useMutation({ mutationFn: (key?: string) => post("/api/releases/fetch", key ? { key } : {}) });
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */

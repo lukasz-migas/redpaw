@@ -1,25 +1,27 @@
 /**
  * One repo on its own page, in tabs: worktrees with their changes and commit form, the commit history,
- * pull requests, issues and Actions runs.
+ * pull requests, issues, Actions runs and the release draft.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowLeft, CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
+import { CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
-import { boardHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
+import { navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
+import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
+import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
-import { CheckIcon } from "./status.tsx";
+import { CheckIcon, ChecksLink } from "./status.tsx";
 import { WorktreeRow } from "./WorktreeRow.tsx";
 
 const REVIEW_LABEL = {
@@ -28,7 +30,7 @@ const REVIEW_LABEL = {
   REVIEW_REQUIRED: "review required",
 } as const;
 
-type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions";
+type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release";
 
 /** The shortcut that shows each tab. */
 const TAB_SHORTCUT = {
@@ -37,6 +39,7 @@ const TAB_SHORTCUT = {
   pulls: "repoPulls",
   issues: "repoIssues",
   actions: "repoActions",
+  release: "repoRelease",
 } as const satisfies Record<RepoTab, ShortcutAction>;
 
 const TAB_LABEL: Record<RepoTab, string> = {
@@ -45,6 +48,7 @@ const TAB_LABEL: Record<RepoTab, string> = {
   pulls: "Pull requests",
   issues: "Issues",
   actions: "Actions",
+  release: "Release",
 };
 
 function AllOnGitHub({ href, shown, total }: { href: string; shown: number; total: number }) {
@@ -96,15 +100,9 @@ export function RepoPage({
   useShortcut("repoPulls", () => setTab("pulls"));
   useShortcut("repoIssues", () => setTab("issues"));
   useShortcut("repoActions", () => setTab("actions"));
+  useShortcut("repoRelease", () => setTab("release"));
   const fetchRemotes = useMutation({ mutationFn: (path: string) => post("/api/git/fetch", { path }) });
-  const back = (
-    <a
-      href={boardHref()}
-      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-    >
-      <ArrowLeft className="size-3.5" /> Board
-    </a>
-  );
+  const back = <Breadcrumbs />;
   if (!row) {
     return (
       <div className="space-y-3">
@@ -118,6 +116,7 @@ export function RepoPage({
   const tabs: RepoTab[] = [
     ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
+    ...(local ? (["release"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
   const shown = tab && tabs.includes(tab) ? tab : tabs[0];
@@ -138,16 +137,7 @@ export function RepoPage({
             <span className="font-normal text-muted-foreground">{row.owner}/</span>
             {row.name}
           </span>
-          {remote && (
-            <button
-              type="button"
-              title="Show recent Actions runs"
-              className="inline-flex rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => setTab("actions")}
-            >
-              <CheckIcon state={remote.defaultBranchChecks} />
-            </button>
-          )}
+          {remote && <ChecksLink repoKey={repoKey} state={remote.defaultBranchChecks} />}
           {hidden && <Badge variant="outline">hidden</Badge>}
         </h1>
         <p className="truncate font-mono text-xs text-muted-foreground">
@@ -249,6 +239,12 @@ export function RepoPage({
       {shown === "actions" && remote && (
         <div role="tabpanel">
           <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} />
+        </div>
+      )}
+
+      {shown === "release" && local && (
+        <div role="tabpanel">
+          <RepoRelease repoKey={repoKey} now={now} />
         </div>
       )}
 

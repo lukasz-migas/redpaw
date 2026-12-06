@@ -15,6 +15,7 @@ import {
   type LocalRepo,
   type PullDetail,
   type PullPlan,
+  type ReleaseRepo,
   type RemoteRepo,
   type RunDetail,
   type Summary,
@@ -32,10 +33,11 @@ import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.t
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { branchTitle, defaultPullTitle, pullWarnings } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
+import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { commitMessage, suggestedTitle } from "../src/web/components/WorktreeChanges.tsx";
-import { parseRoute, parseTab, pullHref, repoHref, runHref, runIdOf, tabHref } from "../src/web/route.ts";
+import { parseRoute, parseTab, pullHref, repoHref, runHref, runIdOf, TABS, tabHref } from "../src/web/route.ts";
 import { actionFor, comboOf } from "../src/web/shortcuts.ts";
 
 describe("parsePatch", () => {
@@ -204,7 +206,7 @@ describe("routes", () => {
   });
 
   it("round-trips tab links and falls back to the first tab", () => {
-    for (const tab of ["attention", "local", "reviews", "issues", "repos", "pins"] as const) {
+    for (const tab of TABS) {
       expect(parseTab(tabHref(tab))).toBe(tab);
     }
     expect(parseTab("")).toBe("attention");
@@ -852,5 +854,38 @@ describe("new pull requests", () => {
     expect(pullWarnings({ ...quiet, remoteBranch: "fix-123" })).toEqual([
       "feature tracks origin/fix-123, so the pull request is from fix-123.",
     ]);
+  });
+});
+
+describe("filterReleases", () => {
+  const release = (name: string, state: ReleaseRepo["state"], pkg = name): ReleaseRepo => ({
+    key: `org/${name}`,
+    slug: `org/${name}`,
+    name,
+    packages: [{ ecosystem: "python", name: pkg, version: null }],
+    needs: [],
+    neededBy: [],
+    defaultBranch: "main",
+    tag: null,
+    tagDate: null,
+    commits: [],
+    commitCount: 0,
+    checks: null,
+    openPulls: 0,
+    state,
+    cycle: false,
+    nextTag: "v0.1.0",
+  });
+  const train = [release("core", "ready"), release("io", "failing", "core-io"), release("app", "blocked")];
+
+  it("keeps the train order and filters by state", () => {
+    expect(filterReleases(train, "all", "").map((r) => r.name)).toEqual(["core", "io", "app"]);
+    expect(filterReleases(train, "failing", "").map((r) => r.name)).toEqual(["io"]);
+    expect(filterReleases(train, "released", "")).toEqual([]);
+  });
+
+  it("matches repo and package names, ignoring case, together with the state", () => {
+    expect(filterReleases(train, "all", " CORE ").map((r) => r.name)).toEqual(["core", "io"]);
+    expect(filterReleases(train, "ready", "core").map((r) => r.name)).toEqual(["core"]);
   });
 });

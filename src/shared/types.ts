@@ -97,15 +97,16 @@ export const SHORTCUT_ACTIONS = {
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
   goIssues: "Go to Issues",
-  goActivity: "Go to My activity",
-  goReleases: "Go to Release train",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
+  goActivity: "Go to My activity",
+  goReleases: "Go to Release train",
   repoWorktrees: "Show Worktrees and files",
   repoCommits: "Show Commits",
   repoPulls: "Show Pull requests",
   repoIssues: "Show Issues",
   repoActions: "Show Actions",
+  repoRelease: "Show Release",
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
 
@@ -145,15 +146,16 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goLocal: [],
   goReviews: [],
   goIssues: [],
-  goActivity: [],
-  goReleases: [],
   goRepos: [],
   goPins: [],
+  goActivity: [],
+  goReleases: ["t"],
   repoWorktrees: ["w"],
   repoCommits: ["h"],
   repoPulls: ["p"],
   repoIssues: ["i"],
   repoActions: ["a"],
+  repoRelease: ["t"],
 };
 
 /** State of one git worktree (the main clone is also a worktree). */

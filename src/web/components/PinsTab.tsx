@@ -9,16 +9,17 @@ import { repoHref, runHref } from "../route.ts";
 import { RunButtons } from "./RunButtons.tsx";
 import { RunMark, runLabel, runTone, ToneIcon } from "./status.tsx";
 
-// workflow | latest run | recent runs | actions
-const COLUMNS =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2 px-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto]";
+// workflow | latest run | recent runs | actions; one grid for the whole list, so every row lines up
+const COLUMNS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto]";
+/** A row of the list, on the columns of the list. */
+const ROW = "col-span-full grid grid-cols-subgrid px-3";
 
 function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemove: () => void }) {
   const { pin, runs } = state;
   const latest = runs[0];
   const tone = latest ? runTone(latest) : "off";
   return (
-    <li className={cn(COLUMNS, "py-2.5")}>
+    <li className={cn(ROW, "items-start gap-y-2 py-2.5")}>
       <div className="min-w-0">
         <div className="truncate text-sm font-medium" title={pin.workflowName}>
           {pin.workflowName}
@@ -121,14 +122,14 @@ export function PinsTab({
           Pin a workflow to watch its runs here. You can also pin one from the Actions list of a repository.
         </p>
       ) : (
-        <div className="overflow-hidden rounded-lg border bg-card">
-          <div className={cn(COLUMNS, "hidden border-b py-1.5 text-xs text-muted-foreground lg:grid")}>
+        <div className={cn(COLUMNS, "overflow-hidden rounded-lg border bg-card")}>
+          <div className={cn(ROW, "hidden border-b py-1.5 text-xs text-muted-foreground lg:grid")}>
             <span>Workflow</span>
             <span>Latest run</span>
             <span>Recent</span>
             <span className="text-right">Actions</span>
           </div>
-          <ul className="divide-y">
+          <ul className={cn(ROW, "divide-y px-0")}>
             {pins.map((state) => (
               <PinRow key={state.pin.id} state={state} now={now} onRemove={() => onRemove(state.pin.id)} />
             ))}

@@ -9,19 +9,19 @@ import type { Attention, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { ShortcutAction } from "../../shared/types.ts";
 import { ago, useConfig } from "../api.ts";
-import { pullHref, repoHref, type Tab, tabHref } from "../route.ts";
+import { pullHref, repoHref, TABS, type Tab, tabHref } from "../route.ts";
 import { ShortcutKey } from "./ShortcutKey.tsx";
-import { CheckIcon, WorkChips } from "./status.tsx";
+import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
 const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
   local: "Uncommitted or unpushed",
   reviews: "Reviews",
   issues: "Issues",
-  activity: "My activity",
-  releases: "Release train",
   repos: "Repositories",
   pins: "Pinned workflows",
+  activity: "My activity",
+  releases: "Release train",
 };
 
 /** The shortcut that opens each board tab. */
@@ -30,10 +30,10 @@ export const TAB_SHORTCUT = {
   local: "goLocal",
   reviews: "goReviews",
   issues: "goIssues",
-  activity: "goActivity",
-  releases: "goReleases",
   repos: "goRepos",
   pins: "goPins",
+  activity: "goActivity",
+  releases: "goReleases",
 } as const satisfies Record<Tab, ShortcutAction>;
 
 /** Links styled as tabs, each with the number of entries behind it when there is one. */
@@ -42,7 +42,7 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, 
   return (
     <nav aria-label="Board" className="-mx-4 overflow-x-auto px-4">
       <ul className="flex min-w-max gap-1 border-b">
-        {(Object.keys(TAB_LABEL) as Tab[]).map((name) => (
+        {TABS.map((name) => (
           <li key={name}>
             <a
               href={tabHref(name)}
@@ -135,7 +135,7 @@ export function AttentionTab({ attention, now }: { attention: Attention; now: nu
         <List icon={CircleX} title="Failing on default branch">
           {attention.failingCi.map((row) => (
             <Item key={row.key} href={repoHref(row.key)}>
-              <CheckIcon state={row.remote?.defaultBranchChecks ?? null} />
+              <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
               <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
             </Item>
           ))}

@@ -843,3 +843,54 @@ describe("GET /api/events", () => {
     expect(listeners.size).toBe(0);
   });
 });
+
+describe("release train fetch", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-train-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("fetches the clones on the train, so a tag made on GitHub shows", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        {
+          cwd,
+          encoding: "utf8",
+        },
+      ).trim();
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    writeFileSync(path.join(seed, "pyproject.toml"), '[project]\nname = "core"\n');
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "feat: first");
+    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "core");
+    const clone = path.join(root, "core");
+    // "GitHub" tags the commit the clone already has
+    git(seed, "push", "-q", path.join(root, "upstream.git"), "HEAD:refs/tags/v1.0.0");
+
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: { local: [{ path: clone, name: "core", origin: "upstream", slug: null, worktrees: [] }], remote: {} },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
+    const train = async () =>
+      (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as { tag: string | null }[];
+
+    expect((await train()).map((release) => release.tag)).toEqual([null]);
+    const response = await app.request(
+      "/api/releases/fetch",
+      { method: "POST", headers, body: JSON.stringify({ key: clone }) },
+      LOCAL,
+    );
+    expect(response.status).toBe(200);
+    expect(refreshed).toEqual(["local"]);
+    expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
+  });
+});

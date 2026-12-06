@@ -5,7 +5,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Ban, ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
+import { Ban, ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import type {
   TestReport,
 } from "../../shared/types.ts";
 import { ago, post, useJob, useRun, useRunReports } from "../api.ts";
-import { boardHref } from "../route.ts";
+import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -496,14 +496,7 @@ function RunActions({ run }: { run: RunDetail }) {
 
 export function RunPage({ slug, runId, now }: { slug: string; runId: number; now: number }) {
   const { data: run, error, isLoading } = useRun(slug, runId);
-  const back = (
-    <a
-      href={boardHref()}
-      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-    >
-      <ArrowLeft className="size-3.5" /> Board
-    </a>
-  );
+  const back = <Breadcrumbs slug={slug} repoTab="actions" />;
   if (!run) {
     return (
       <div className="space-y-3">
