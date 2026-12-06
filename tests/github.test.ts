@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
-import { attachmentLocation, createIssue, restDownload } from "../src/server/github.ts";
+import { attachmentLocation, commitInfo, createIssue, restDownload } from "../src/server/github.ts";
 import { commentOnPull, mapPull, mergePull, reviewPull } from "../src/server/pulls.ts";
 
 // the token normally comes from `gh auth token`
@@ -38,6 +38,30 @@ describe("GitHub writes", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it("asks about valid shas only and leaves out commits GitHub does not know", async () => {
+    const [known, bare, unknown] = ["a".repeat(40), "c".repeat(40), "b".repeat(40)];
+    const pull = { number: 7, title: "Fix", state: "MERGED", isDraft: false };
+    answer = {
+      status: 200,
+      body: {
+        data: {
+          repository: {
+            c0: { oid: known, statusCheckRollup: { state: "FAILURE" }, associatedPullRequests: { nodes: [pull] } },
+            c1: { oid: bare, statusCheckRollup: null, associatedPullRequests: { nodes: [] } },
+            c2: null,
+          },
+        },
+      },
+    };
+    expect(await commitInfo("org/app", [known, bare, unknown, 'x") { evil }'])).toEqual({
+      [known]: { checks: "FAILURE", pulls: [pull] },
+      [bare]: { checks: null, pulls: [] },
+    });
+    const sent = calls[0]?.body as { query: string; variables: unknown };
+    expect(sent.variables).toEqual({ owner: "org", name: "app" });
+    expect(sent.query).not.toContain("evil");
+  });
 
   it("reruns and cancels workflow runs through the CI provider", async () => {
     const ci = githubActions(new Cache(":memory:"));

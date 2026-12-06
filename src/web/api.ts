@@ -4,9 +4,9 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { useCallback, useEffect, useState } from "react";
 import type {
   AiStatus,
-  CheckState,
   CommitDetail,
   CommitLog,
+  CommitRemote,
   Config,
   FileChange,
   IssueOptions,
@@ -74,26 +74,26 @@ export function useCommits(path: string | null, limit: number, stamp = "") {
 }
 
 /** Commits asked about per request, which keeps the address short. */
-const CHECKS_PER_REQUEST = 50;
+const COMMITS_PER_REQUEST = 50;
 
 /**
- * The check state of pushed commits of a repo on GitHub, by full sha. Asked in groups, each read
- * again every 30 seconds while one of its commits still has checks running.
+ * The check state and pull requests of pushed commits of a repo on GitHub, by full sha. Asked in
+ * groups, each read again every 30 seconds while one of its commits still has checks running.
  */
-export function useCommitChecks(slug: string | null, shas: string[]): Record<string, CheckState> {
+export function useCommitRemote(slug: string | null, shas: string[]): Record<string, CommitRemote> {
   const groups: string[][] = [];
-  for (let i = 0; i < shas.length; i += CHECKS_PER_REQUEST) groups.push(shas.slice(i, i + CHECKS_PER_REQUEST));
+  for (let i = 0; i < shas.length; i += COMMITS_PER_REQUEST) groups.push(shas.slice(i, i + COMMITS_PER_REQUEST));
   return useQueries({
     queries: groups.map((group) => ({
-      queryKey: ["commit-checks", slug?.toLowerCase(), group],
+      queryKey: ["commit-info", slug?.toLowerCase(), group],
       queryFn: () =>
-        json<Record<string, CheckState>>(
-          `/api/commit-checks?slug=${encodeURIComponent(slug ?? "")}&shas=${group.join(",")}`,
+        json<Record<string, CommitRemote>>(
+          `/api/commit-info?slug=${encodeURIComponent(slug ?? "")}&shas=${group.join(",")}`,
         ),
       enabled: slug !== null,
       staleTime: 60_000,
-      refetchInterval: (query: { state: { data?: Record<string, CheckState> } }) =>
-        Object.values(query.state.data ?? {}).some((state) => state === "PENDING" || state === "EXPECTED")
+      refetchInterval: (query: { state: { data?: Record<string, CommitRemote> } }) =>
+        Object.values(query.state.data ?? {}).some(({ checks }) => checks === "PENDING" || checks === "EXPECTED")
           ? 30_000
           : false,
     })),

@@ -4,7 +4,12 @@ redpaw is a free, MIT-licensed, local-first dashboard for managing many git repo
 The reasons behind the design are in [docs/adr](./adr). This file is the build order and the list of
 what is deliberately left out.
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-06.
+
+redpaw is not a replacement for a desktop git client. Local commit handling (branches, discard,
+undo, amend, tags, partial staging, clone) stays in GitHub Desktop or the terminal; redpaw is for
+seeing and acting across many repos at once, and for the GitHub side of the work without opening
+github.com. Decided 2026-12-06.
 
 ## Step 1 - Read-only board (built)
 
@@ -20,10 +25,11 @@ Last updated: 2026-12-05.
 
 Open items from step 1:
 
-- [ ] Look at the UI in a browser at desktop and phone width; nothing has been checked visually yet
+- [x] Look at the UI in a browser at desktop width (checked by hand on 2026-12-06)
+- [ ] Look at the UI at phone width (see the phone items in step 4)
 - [ ] Try `npm run dev` (never run; the build and `npm start` have been)
-- [ ] Add a LICENSE file with the copyright line
-- [ ] `git init` and first commit
+- [x] Add a LICENSE file with the copyright line
+- [x] `git init` and first commit
 
 ## Step 2 - Write actions (built)
 
@@ -50,17 +56,19 @@ Structure:
 
 Open items from step 2:
 
-- [ ] Look at every new screen in a browser: commit dialog, bulk dialog, issue dialog, PR page
+- [x] Look at every new screen in a browser: commit dialog, bulk dialog, issue dialog, PR page
+      (desktop width, 2026-12-06)
 - [ ] Try each GitHub write once for real: rerun, cancel, create issue, comment, approve, request
       changes, merge. The tests only check the request that is sent, against a stub
 - [ ] Try "open in" and "check out locally"; neither has been run
 - [x] Diff viewer library: `@pierre/diffs`, with syntax highlighting and side-by-side (ADR 0010)
-- [ ] Look at the new diff in a browser: colours against the dark theme, comments under lines,
-      side-by-side on a narrow screen, a pull request with many files
+- [x] Look at the new diff in a browser: colours against the dark theme, comments under lines, a
+      pull request with many files (desktop width, 2026-12-06)
+- [ ] Side-by-side diff on a narrow screen
 - [x] Markdown renderer for descriptions and comments: `react-markdown` with `remark-gfm`
 - [x] Mentions and issue references linked; pictures shown, uploads in private repos included
-- [ ] Look at rendered markdown in a browser: lists, tables, code blocks, pictures, a long
-      description
+- [x] Look at rendered markdown in a browser: lists, tables, code blocks, pictures, a long
+      description (2026-12-06)
 
 ## Step 3 - Test view and AI summaries (built)
 
@@ -86,7 +94,7 @@ by the `claude` CLI.
 
 Open items from step 3:
 
-- [ ] Look at the run page, the summary panel and the AI settings in a browser; none has been seen
+- [x] Look at the run page, the summary panel and the AI settings in a browser (2026-12-06)
 - [ ] Try Ollama for real. It is not installed on the development machine, so that provider has
       only run against a stubbed server
 - [ ] Try a pull request summary for real; only the run summary has been through the `claude` CLI
@@ -118,8 +126,187 @@ Open items from step 4:
       source
 - [ ] Try the local network switch for real. The port has only been opened on loopback so far;
       macOS may ask whether Node may accept incoming connections
-- [ ] Look at the remote access dialog, the pairing screen and the alerts in a browser
+- [ ] Look at the remote access dialog, the pairing screen and the alerts in a browser and on a
+      phone
 - [ ] Browser notifications on phones need a service worker; today a phone only gets the count
+
+## Built since step 4
+
+- [x] Codex and Copilot CLIs as AI providers, with a reasoning effort setting per AI feature
+- [x] AI commit messages in the commit form, with the user's own instructions
+- [x] Commits tab on the repo page: newest commits of a worktree's branch, a commit opened in place
+      with its message, files and the diff of each file (unified or side by side)
+- [x] Commits tab: GitHub check state and the pull requests of each pushed commit (in the working
+      tree on `fix/review-findings`, not committed yet)
+- [x] App icons and logos, Biome lint, a CI workflow
+- [x] Repo page tabs with keyboard shortcuts; log search in the CI job view; diff syntax theme and
+      colour-blind change colours in the settings
+
+Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
+and every text diff of this repo's history draws in the browser. Binary files show "No text
+changes to show", which step 5 replaces for images.
+
+## Step 5 - Image diffs and history search
+
+The two gaps found when using the commits tab. Both read only; nothing here writes to a clone.
+
+Image diffs (a must). Today an image shows "No text changes to show" in the commits tab, the
+uncommitted changes and the pull request page.
+
+- [ ] Server: `GET /api/git/blob?path&rev&file` returns one file's bytes at a commit (`git show
+      rev:file`), or from disk for an uncommitted change. Only image types (png, jpg, gif, webp,
+      avif, bmp, ico, svg), a size cap (10 MB), the right content type, and the file must be one the
+      commit or the changes list. SVG is served with a strict content security policy so it cannot
+      run scripts
+- [ ] `ImageDiff` component, picked in `PatchView` when the file is an image:
+  - added or deleted: the one image, with its size in pixels and bytes
+  - changed: four modes, as in GitHub Desktop: side by side, swipe (a slider over the two),
+    onion skin (fade between them) and difference (changed pixels highlighted, drawn on a canvas)
+  - a checkerboard behind transparent images; fit to the pane, click for full size
+  - SVG: a toggle between the picture and the text diff
+- [ ] Commits tab and uncommitted changes: before is the first parent (or HEAD), after is the
+      commit (or the file on disk)
+- [ ] Pull request page: before and after from the base and head commits through the GitHub
+      contents API, served through the server so images in private repos load
+- [ ] The file list marks images with an icon instead of "binary"
+- [ ] Tests: the route refuses non-image files, files outside the commit and oversized files; the
+      component picks the right mode for added, deleted and changed
+
+History search, in the commits tab:
+
+- [ ] A search box over the commit list. Plain text searches the message (`git log --grep -i
+      --fixed-strings`); prefixes narrow it:
+  - `author:name` (`--author`)
+  - `path:src/foo` (commits that touched a file or folder; `-- path`)
+  - `code:text` (commits that added or removed the text, `-S`; slower, so it says so)
+  - `since:2026-11-01`, `until:...` and short forms like `since:2w`
+  - a sha or sha prefix jumps to that commit
+- [ ] A branch picker: the worktree's branch (today's behaviour), another local or remote branch,
+      or all branches (`--all`), read only
+- [ ] Results load in pages like the list today; matches in subjects are highlighted
+- [ ] Every search value goes to git as one argument, never as a pattern for the shell, and only
+      the fixed flags above are built (ADR 0007)
+- [ ] The search is kept in the address (`#/repo/<key>/commits?q=...`), and a commit has its own
+      link (`#/repo/<key>/commit/<sha>`) so the back button and shared links work
+- [ ] Search across every repo on the board from the command palette ("commits: text"), grouped
+      by repo, newest first, capped per repo
+- [ ] Tests: the parsing of the search prefixes, and each prefix against a temporary repo
+
+Smaller diff improvements:
+
+- [ ] Word-level highlights inside changed lines (`lineDiffType` in `@pierre/diffs`), with a
+      setting
+- [ ] "Open in editor at this line" from a diff line, for every editor in the settings (VS Code,
+      Cursor, Zed and PyCharm all take a line)
+
+## Step 6 - Create pull requests in the app
+
+Open a pull request from a pushed or unpushed branch without going to github.com. Needs a new ADR
+(0013) for the write scope: push the branch, then create the pull request.
+
+Entry points:
+
+- [ ] A "Create pull request" button on a worktree row of the repo page when its branch is not the
+      default branch and has no open pull request
+- [ ] The same offer after a commit and push from the commit form
+- [ ] The command palette: "Create pull request" for the current repo page
+
+The dialog:
+
+- [ ] Head: the worktree's branch, read from git and never from the request. Base: the default
+      branch, changeable from the repo's branches (`listBranches`)
+- [ ] Title: the commit subject when there is one commit, otherwise the branch name made readable
+- [ ] Body: markdown with a preview tab; prefilled from the repo's pull request template
+      (`.github/pull_request_template.md` and the other places GitHub looks) when there is one
+- [ ] "Draft with AI": a title and description written from the commit messages and the diff, by
+      the provider chosen for summaries (ADR 0011), with the user's pull request instructions
+- [ ] Draft checkbox; reviewers, assignees and labels from the same lists as the issue dialog
+- [ ] What will be in it: the commits and the changed files between base and head, with the diff
+      viewer of the commits tab (`git log base..head`, `git diff base...head`)
+- [ ] Warnings, not blocks: the branch is behind the base, the branch has uncommitted changes, a
+      pull request for this branch already exists (link to it instead)
+
+On create:
+
+- [ ] Push first when the branch has no upstream or is ahead (the existing `push`, which publishes
+      a new branch; never force)
+- [ ] `POST /repos/{slug}/pulls`, then request the reviewers and set labels and assignees
+- [ ] Open the new pull request on its in-app page, and refresh the board
+- [ ] A clone of a fork: offer the parent repo as the target (`owner:branch` as head) when the
+      board knows the parent
+- [ ] Tests: the requests sent against a stub, the push happening only when needed, the head
+      branch taken from git, a refusal for a worktree or repo not on the board
+
+## Step 7 - Cross-repo views
+
+What a one-repo client cannot do. All read only unless said otherwise.
+
+Release train, for a set of libraries that depend on each other:
+
+- [ ] Dependency graph of the repos on the board, read from each clone's `pyproject.toml`
+      (`[project].dependencies` and optional extras) and `package.json`, matching dependency names
+      to repos on the board
+- [ ] Per repo: latest tag on the default branch, commits since that tag, default-branch CI state,
+      open pull requests into the default branch, and the version the downstream repos ask for
+- [ ] Ordered upstream first, so releases go in the right order; a repo is "ready" when it has
+      commits since its tag and green CI, and "blocked" when an upstream repo it needs is not
+      released yet
+- [ ] A changelog draft from the commits since the tag (grouped by conventional-commit type when
+      the messages use it), with an optional AI rewrite, and a button that opens GitHub's new
+      release page with the draft filled in. redpaw never creates tags or releases itself
+- [ ] Tests: graph building from fixture `pyproject.toml` files, the ordering, the ready and
+      blocked rules
+
+Same change in many repos:
+
+- [ ] Choose several repos with uncommitted changes on the board (for example after a version bump
+      or a CI file update done in the editor), see each repo's changed files with checkboxes, and
+      write one commit message for all, with an optional per-repo override
+- [ ] Commit and push each, then optionally open a pull request in each from step 6 when the
+      branch is not the default branch
+- [ ] One confirmation, then a result per repo as in "pull all"; a failure in one repo does not
+      stop the others
+- [ ] Uses only the existing whole-file commit and push (ADR 0007); redpaw does not edit files
+
+My day and my week:
+
+- [ ] A timeline across every repo: my commits (local history, all branches, by my git email),
+      pull requests I opened, merged or reviewed, issues I opened or closed (GitHub search API)
+- [ ] Today, yesterday, this week, or a date range; grouped by day, then repo
+- [ ] "Write a standup": an AI summary (done, in progress, waiting on others) to copy as markdown;
+      replaces the daily digest that was in "Later"
+
+Forgotten work:
+
+- [ ] A "forgotten work" list on the attention tab, across every repo:
+  - local branches with commits on no remote, including branches that are not checked out
+  - stashes, with their age
+  - worktrees with uncommitted changes that nobody touched for N days (newest changed file)
+  - local branches already merged into the default branch, as information only; deleting them
+    stays in the terminal
+- [ ] N and which kinds to show in the settings
+- [ ] Tests against temporary repos for each kind
+
+Rich diffs, building on the blob route of step 5:
+
+- [ ] Jupyter notebooks: cells instead of JSON, with a source diff per cell, outputs (text and
+      pictures) before and after, and execution counts and metadata hidden by default
+- [ ] Markdown: a "Rendered" toggle showing the old and new text rendered side by side
+- [ ] CSV and TSV: a table with added, removed and changed rows marked, up to a row cap, falling
+      back to the text diff
+
+## Step 8 - AI helpers
+
+All through the providers of ADR 0011, off until a provider is chosen, and sending a diff or a log
+only when asked.
+
+- [ ] Review before commit: a button in the commit form that reads the chosen changes and lists
+      findings with file and line (debug prints, secrets, leftover TODOs, likely bugs), each
+      opening the diff at that line. Never blocks the commit
+- [ ] Explain this commit: a short summary in the opened commit of the commits tab, cached by sha
+- [ ] Pull request descriptions (step 6) use the existing pull request instructions setting;
+      standups and changelog drafts (step 7) get one instructions setting of their own
+- [ ] Tests: each prompt's material against fixtures, the cache, nothing sent while AI is off
 
 ## Review findings (2026-12-05)
 
@@ -178,8 +365,8 @@ Still to review:
 
 - [ ] Publish as one npm package with a single command (needs a server compile step, ADR 0003)
 - [ ] A second CI provider, to prove the interface
-- [ ] Codex and Copilot as AI providers
-- [ ] Issue-thread summaries and a daily cross-repo digest
+- [x] Codex and Copilot as AI providers
+- [ ] Issue-thread summaries (the cross-repo digest moved to step 7)
 - [ ] Manually triggering workflows with inputs
 - [ ] Issue templates in quick-create
 - [ ] Multiple GitHub accounts
@@ -200,6 +387,9 @@ Both need a hosted component, which ADR 0002 rules out for now.
 - Native iOS and Android apps
 - Forges other than GitHub
 - Writing line comments on pull requests
-- Hunk staging, branch management, rebase, conflict resolution
-- Force-push, discarding changes, deleting branches
+- Local commit handling, left to GitHub Desktop or the terminal (decided 2026-12-06): creating,
+  switching or deleting branches, discarding changes, undoing or amending commits, staging part of
+  a file, tags, cloning, rebase, conflict resolution
+- Force-push
+- Creating releases or tags on GitHub; the release train in step 7 links to GitHub's own page
 - Running tests from the dashboard

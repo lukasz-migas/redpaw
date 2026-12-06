@@ -29,7 +29,7 @@ import { commitDetail, commitFileDiff, listCommits } from "./commits.ts";
 import type { Cache } from "./config.ts";
 import { isRecord, isSlug, normaliseConfig } from "./config.ts";
 import { bulk, checkoutPull, commit, fetchRepo, fileDiff, listChanges, openIn, pull, push } from "./gitActions.ts";
-import { attachmentLocation, commitChecks, createIssue, issueOptions, listBranches } from "./github.ts";
+import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
 import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
@@ -411,15 +411,15 @@ export function createApp(
     });
   });
 
-  /** Check state of commits of a repo on the board, by full sha (comma separated). */
-  app.get("/api/commit-checks", async (c) => {
+  /** Check state and pull requests of commits of a repo on the board, by full sha (comma separated). */
+  app.get("/api/commit-info", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
     if (!slug) return unknownRepo(c);
     const shas = (c.req.query("shas") ?? "").split(",").filter(Boolean);
     if (shas.length > MAX_COMMITS || shas.some((sha) => !/^[0-9a-f]{40}$/.test(sha))) {
       return c.json({ error: `shas must be up to ${MAX_COMMITS} full commit shas` }, 400);
     }
-    return attempt(c, 502, () => commitChecks(slug, shas));
+    return attempt(c, 502, () => commitInfo(slug, shas));
   });
 
   /** Recent runs of every workflow of a repo on the board, for its page. */

@@ -1,18 +1,36 @@
 /**
  * The commits tab of the repo page: the newest commits of one worktree's branch, read from the
- * local clone. A commit opens in place with its whole message, author and committer, parents, and
- * the files it changed with the diff of the file in focus.
+ * local clone, each with its size and, once pushed, its GitHub checks and pull requests. A commit
+ * opens in place with its whole message, author and committer, parents, and the files it changed
+ * with the diff of the file in focus.
  */
 
-import { Check, ChevronRight, Copy, ExternalLink } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+} from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { type CommitSummary, type LocalRepo, MAX_COMMITS } from "../../shared/types.ts";
-import { ago, useCommit, useCommitDiff, useCommits } from "../api.ts";
+import {
+  type CommitPull,
+  type CommitRemote,
+  type CommitSummary,
+  type LocalRepo,
+  MAX_COMMITS,
+} from "../../shared/types.ts";
+import { ago, useCommit, useCommitDiff, useCommitRemote, useCommits } from "../api.ts";
+import { pullHref } from "../route.ts";
 import type { DiffStyle } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
+import { CheckIcon } from "./status.tsx";
 import { DIFF_STYLES, KIND, PatchView } from "./WorktreeChanges.tsx";
 
 /** Commits added by each "show more". */
@@ -25,6 +43,29 @@ function lineCounts(additions: number | null, deletions: number | null) {
     <>
       <span className="text-emerald-500">+{additions}</span> <span className="text-red-500">-{deletions}</span>
     </>
+  );
+}
+
+const PULL_STATE = {
+  OPEN: { Icon: GitPullRequest, className: "text-emerald-500", label: "open" },
+  DRAFT: { Icon: GitPullRequestDraft, className: "text-muted-foreground", label: "draft" },
+  MERGED: { Icon: GitMerge, className: "text-violet-500", label: "merged" },
+  CLOSED: { Icon: GitPullRequestClosed, className: "text-red-500", label: "closed" },
+};
+
+/** A link to the in-app page of a pull request, with an icon for its state; `withTitle` adds its title. */
+function PullLink({ slug, pull, withTitle = false }: { slug: string; pull: CommitPull; withTitle?: boolean }) {
+  const { Icon, className, label } = PULL_STATE[pull.state === "OPEN" && pull.isDraft ? "DRAFT" : pull.state];
+  return (
+    <a
+      href={pullHref(slug, pull.number)}
+      title={`#${pull.number} ${pull.title} (${label})`}
+      className="inline-flex min-w-0 items-center gap-1 rounded-md border px-1.5 text-xs leading-5 hover:bg-muted"
+    >
+      <Icon aria-label={label} className={cn("size-3.5 shrink-0", className)} />
+      <span className="shrink-0 tabular-nums">#{pull.number}</span>
+      {withTitle && <span className="truncate text-muted-foreground">{pull.title}</span>}
+    </a>
   );
 }
 
@@ -74,6 +115,8 @@ function CommitView({
   path,
   summary,
   slug,
+  githubSlug,
+  remote,
   now,
 }: {
   /** The worktree whose repo holds the commit. */
@@ -81,6 +124,10 @@ function CommitView({
   summary: CommitSummary;
   /** "owner/name" on GitHub, for a link to a commit that is pushed. */
   slug: string | null;
+  /** "owner/name" when the board tracks the repo, for links to its pull requests. */
+  githubSlug: string | null;
+  /** What GitHub knows about the commit, once it has answered. */
+  remote: CommitRemote | undefined;
   now: number;
 }) {
   const commit = useCommit(path, summary.sha);
@@ -120,6 +167,16 @@ function CommitView({
         <dd className="truncate font-mono">
           {detail.parents.length === 0 ? "none (first commit)" : detail.parents.map((p) => p.slice(0, 7)).join(", ")}
         </dd>
+        {githubSlug && remote && remote.pulls.length > 0 && (
+          <>
+            <dt className="leading-5">{remote.pulls.length === 1 ? "Pull request" : "Pull requests"}</dt>
+            <dd className="flex min-w-0 flex-col items-start gap-1">
+              {remote.pulls.map((pull) => (
+                <PullLink key={pull.number} slug={githubSlug} pull={pull} withTitle />
+              ))}
+            </dd>
+          </>
+        )}
       </dl>
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span>
@@ -198,12 +255,23 @@ function CommitView({
   );
 }
 
-export function RepoCommits({ repo, now }: { repo: LocalRepo; now: number }) {
+export function RepoCommits({
+  repo,
+  githubSlug,
+  now,
+}: {
+  repo: LocalRepo;
+  /** "owner/name" of the repo when the board tracks it on GitHub, for the checks and pull requests of pushed commits. */
+  githubSlug: string | null;
+  now: number;
+}) {
   const [worktreePath, setWorktreePath] = useState(repo.path);
   const [limit, setLimit] = useState(PAGE);
   const [opened, setOpened] = useState<string | null>(null);
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
   const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "");
+  const pushed = (log.data?.commits ?? []).filter((commit) => !commit.unpushed).map((commit) => commit.sha);
+  const remote = useCommitRemote(githubSlug, pushed);
 
   if (!worktree) return <p className="text-sm text-muted-foreground">This repository has no worktree to read.</p>;
   const commits = log.data?.commits ?? [];
@@ -236,39 +304,71 @@ export function RepoCommits({ repo, now }: { repo: LocalRepo; now: number }) {
         <ul className="divide-y rounded-lg border">
           {commits.map((commit) => {
             const isOpen = commit.sha === opened;
+            const info = remote[commit.sha];
             return (
               <li key={commit.sha} className={cn(isOpen && "bg-muted/20")}>
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpened(isOpen ? null : commit.sha)}
-                  className="block w-full space-y-0.5 px-3 py-2 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50"
-                >
-                  <div className="flex items-center gap-2 text-sm">
+                {/* the pull request links sit beside the row's button, since a link cannot be inside one */}
+                <div className="flex items-center hover:bg-muted/50">
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setOpened(isOpen ? null : commit.sha)}
+                    className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left outline-none focus-visible:bg-muted/50"
+                  >
                     <ChevronRight
                       className={cn(
-                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        "mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform",
                         isOpen && "rotate-90",
                       )}
                     />
-                    <span className="truncate">{commit.subject}</span>
-                    {commit.refs.map((ref) => (
-                      <Badge key={ref} variant="outline" className="shrink-0 font-mono">
-                        {ref}
-                      </Badge>
-                    ))}
-                    {commit.unpushed && (
-                      <Badge variant="outline" className="shrink-0 text-amber-600 dark:text-amber-400">
-                        not pushed
-                      </Badge>
+                    {githubSlug && (
+                      <span className="mt-px flex size-4 shrink-0">{info && <CheckIcon state={info.checks} />}</span>
                     )}
-                  </div>
-                  <div className="truncate pl-5.5 text-xs text-muted-foreground">
-                    <span className="font-mono">{commit.shortSha}</span> by {commit.author}, {ago(commit.date, now)} ago
-                    {commit.parents.length > 1 && ", merge"}
-                  </div>
-                </button>
-                {isOpen && <CommitView path={worktree.path} summary={commit} slug={repo.slug} now={now} />}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2 text-sm">
+                        <span className="truncate">{commit.subject}</span>
+                        {commit.refs.map((ref) => (
+                          <Badge key={ref} variant="outline" className="shrink-0 font-mono">
+                            {ref}
+                          </Badge>
+                        ))}
+                        {commit.unpushed && (
+                          <Badge variant="outline" className="shrink-0 text-amber-600 dark:text-amber-400">
+                            not pushed
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate">
+                          <span className="font-mono">{commit.shortSha}</span> by {commit.author},{" "}
+                          {ago(commit.date, now)} ago
+                          {commit.parents.length > 1 && ", merge"}
+                        </span>
+                        <span className="shrink-0 font-mono tabular-nums">
+                          {commit.fileCount} file{commit.fileCount === 1 ? "" : "s"}{" "}
+                          {lineCounts(commit.additions, commit.deletions)}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                  {githubSlug && info && info.pulls.length > 0 && (
+                    <div className="flex shrink-0 gap-1 pr-3">
+                      {info.pulls.map((pull) => (
+                        <PullLink key={pull.number} slug={githubSlug} pull={pull} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {isOpen && (
+                  <CommitView
+                    path={worktree.path}
+                    summary={commit}
+                    slug={repo.slug}
+                    githubSlug={githubSlug}
+                    remote={info}
+                    now={now}
+                  />
+                )}
               </li>
             );
           })}

@@ -524,6 +524,24 @@ export interface CommitDetail extends Omit<CommitSummary, "unpushed" | "fileCoun
   files: CommitFile[];
 }
 
+/** A pull request a pushed commit belongs to. */
+export interface CommitPull {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+}
+
+/** What GitHub knows about a pushed commit. */
+export interface CommitRemote {
+  checks: CheckState;
+  /**
+   * The merged pull request that brought the commit to the default branch; for a commit not on
+   * the default branch, also the open ones that contain it. Newest first.
+   */
+  pulls: CommitPull[];
+}
+
 /** Outcome of one repo or worktree in a "fetch all" or "pull all". */
 export interface BulkResult {
   path: string;

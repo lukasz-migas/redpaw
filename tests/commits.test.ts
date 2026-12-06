@@ -6,10 +6,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { commitDetail, commitFileDiff, listCommits, parseCommitFiles, parseLog } from "../src/server/commits.ts";
 
 describe("parseLog", () => {
-  it("reads fields, parents and refs of each record", () => {
-    const record = (...fields: string[]) => `${fields.join("\x1f")}\x1e\n`;
+  it("reads fields, parents, refs and the stat line of each record", () => {
+    const record = (stat: string, ...fields: string[]) => `\x1e${fields.join("\x1f")}\n${stat}`;
     const output =
       record(
+        "\n 3 files changed, 10 insertions(+), 2 deletions(-)\n",
         "b".repeat(40),
         "bbbbbbb",
         "Ann",
@@ -18,10 +19,28 @@ describe("parseLog", () => {
         "a1 a2",
         "HEAD -> main, tag: v1",
         "Merge",
-      ) + record("a".repeat(40), "aaaaaaa", "Bo", "bo@x", "2026-01-01T00:00:00Z", "", "", "First, with | odd chars");
-    const [merge, root] = parseLog(output);
-    expect(merge).toMatchObject({ shortSha: "bbbbbbb", parents: ["a1", "a2"], refs: ["HEAD -> main", "tag: v1"] });
-    expect(root).toMatchObject({ subject: "First, with | odd chars", parents: [], refs: [], unpushed: false });
+      ) +
+      record("\n 1 file changed, 1 deletion(-)\n", "c".repeat(40), "ccccccc", "Cy", "cy@x", "", "a1", "", "Trim") +
+      record("", "a".repeat(40), "aaaaaaa", "Bo", "bo@x", "2026-01-01T00:00:00Z", "", "", "Empty, with | odd chars");
+    const [merge, trim, empty] = parseLog(output);
+    expect(merge).toMatchObject({
+      shortSha: "bbbbbbb",
+      parents: ["a1", "a2"],
+      refs: ["HEAD -> main", "tag: v1"],
+      fileCount: 3,
+      additions: 10,
+      deletions: 2,
+    });
+    expect(trim).toMatchObject({ subject: "Trim", fileCount: 1, additions: 0, deletions: 1 });
+    expect(empty).toMatchObject({
+      subject: "Empty, with | odd chars",
+      parents: [],
+      refs: [],
+      unpushed: false,
+      fileCount: 0,
+      additions: 0,
+      deletions: 0,
+    });
   });
 });
 
@@ -77,6 +96,11 @@ describe("commit history of a real repo", () => {
     expect(all.commits.map((commit) => [commit.subject, commit.unpushed])).toEqual([
       ["second", true],
       ["first", false],
+    ]);
+    // the rename counts as a changed file without changed lines
+    expect(all.commits.map(({ fileCount, additions, deletions }) => [fileCount, additions, deletions])).toEqual([
+      [2, 1, 1],
+      [2, 4, 0],
     ]);
   });
 

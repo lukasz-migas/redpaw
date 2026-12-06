@@ -323,6 +323,8 @@ describe("write routes", () => {
       "/api/git/commits?path=/etc",
       "/api/git/commit?path=/etc&sha=abcdef1",
       "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
+      `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
+      "/api/commit-info?slug=org/app&shas=HEAD",
     ]) {
       const response = await app.request(url, { headers: { host: "localhost" } }, LOCAL);
       expect([url, response.status]).toEqual([url, 400]);

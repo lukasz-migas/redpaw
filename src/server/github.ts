@@ -2,7 +2,15 @@
 
 import { execFile } from "node:child_process";
 import { isAttachmentUrl } from "../shared/markdown.ts";
-import type { CheckState, IssueOptions, IssueSummary, NewIssue, PullSummary, RemoteRepo } from "../shared/types.ts";
+import type {
+  CheckState,
+  CommitRemote,
+  IssueOptions,
+  IssueSummary,
+  NewIssue,
+  PullSummary,
+  RemoteRepo,
+} from "../shared/types.ts";
 import { APP_NAME } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
 import { isSlug } from "./config.ts";
@@ -193,27 +201,46 @@ export async function fetchRepos(slugs: string[]): Promise<{ viewer: string; rep
 /** Commits asked about in one query. */
 const COMMITS_PER_QUERY = 100;
 
+/** Pull requests listed per commit. */
+const PULLS_PER_COMMIT = 5;
+
+const COMMIT_FIELDS = `
+  oid
+  statusCheckRollup { state }
+  associatedPullRequests(first: ${PULLS_PER_COMMIT}, orderBy: { field: CREATED_AT, direction: DESC }) {
+    nodes { number title state isDraft }
+  }`;
+
 /**
- * The combined check state of each given commit (full 40-character shas) of a repo, keyed by sha.
- * A commit GitHub does not know, such as one never pushed, is left out.
+ * The combined check state and the pull requests of each given commit (full 40-character shas)
+ * of a repo, keyed by sha. A commit GitHub does not know, such as one never pushed, is left out.
  */
-export async function commitChecks(slug: string, shas: string[]): Promise<Record<string, CheckState>> {
+export async function commitInfo(slug: string, shas: string[]): Promise<Record<string, CommitRemote>> {
   const valid = shas.filter((sha) => /^[0-9a-f]{40}$/.test(sha));
   const [owner, name] = slug.split("/");
-  const result: Record<string, CheckState> = {};
+  const result: Record<string, CommitRemote> = {};
   const batches: string[][] = [];
   for (let i = 0; i < valid.length; i += COMMITS_PER_QUERY) batches.push(valid.slice(i, i + COMMITS_PER_QUERY));
   await Promise.all(
     batches.map(async (batch) => {
       const parts = batch.map(
-        (sha, index) => `c${index}: object(oid: "${sha}") { ... on Commit { oid statusCheckRollup { state } } }`,
+        (sha, index) => `c${index}: object(oid: "${sha}") { ... on Commit { ${COMMIT_FIELDS} } }`,
       );
       const payload = await graphql(
         `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
         { owner, name },
       );
       for (const node of Object.values<Json>(payload.data.repository ?? {})) {
-        if (node?.oid) result[node.oid] = (node.statusCheckRollup?.state ?? null) as CheckState;
+        if (!node?.oid) continue;
+        result[node.oid] = {
+          checks: (node.statusCheckRollup?.state ?? null) as CheckState,
+          pulls: (node.associatedPullRequests?.nodes ?? []).map((pull: Json) => ({
+            number: pull.number,
+            title: pull.title,
+            state: pull.state,
+            isDraft: pull.isDraft,
+          })),
+        };
       }
     }),
   );

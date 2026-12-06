@@ -178,27 +178,27 @@ export function RepoPage({
         // the border sits on the inner row, so the tabs' -mb-px overlap stays inside the scroll area
         <div className="-mx-4 overflow-x-auto px-4">
           <div role="tablist" aria-label="Repository" className="flex min-w-max gap-1 border-b">
-          {tabs.map((name) => (
-            <button
-              key={name}
-              type="button"
-              role="tab"
-              aria-selected={name === shown}
-              onClick={() => setTab(name)}
-              className={cn(
-                "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
-                name === shown
-                  ? "border-foreground font-medium text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {TAB_LABEL[name]}
-              {counts[name] !== undefined && (
-                <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">{counts[name]}</span>
-              )}
-              <ShortcutKey combo={shortcuts?.[TAB_SHORTCUT[name]][0]} does="show this tab" />
-            </button>
-          ))}
+            {tabs.map((name) => (
+              <button
+                key={name}
+                type="button"
+                role="tab"
+                aria-selected={name === shown}
+                onClick={() => setTab(name)}
+                className={cn(
+                  "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
+                  name === shown
+                    ? "border-foreground font-medium text-foreground"
+                    : "border-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {TAB_LABEL[name]}
+                {counts[name] !== undefined && (
+                  <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">{counts[name]}</span>
+                )}
+                <ShortcutKey combo={shortcuts?.[TAB_SHORTCUT[name]][0]} does="show this tab" />
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -216,7 +216,7 @@ export function RepoPage({
 
       {shown === "commits" && local && (
         <div role="tabpanel">
-          <RepoCommits key={local.path} repo={local} now={now} />
+          <RepoCommits key={local.path} repo={local} githubSlug={onGitHub?.slug ?? null} now={now} />
         </div>
       )}
 

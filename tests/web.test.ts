@@ -9,6 +9,7 @@ import {
   type CheckState,
   type Config,
   DEFAULT_SHORTCUTS,
+  type FileChange,
   type JobReport,
   type JobSummary,
   type PullDetail,
@@ -22,7 +23,7 @@ import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
-import { commitMessage } from "../src/web/components/WorktreeChanges.tsx";
+import { commitMessage, suggestedTitle } from "../src/web/components/WorktreeChanges.tsx";
 import { parseRoute, parseTab, pullHref, repoHref, runHref, runIdOf, tabHref } from "../src/web/route.ts";
 import { actionFor, comboOf } from "../src/web/shortcuts.ts";
 
@@ -611,6 +612,26 @@ describe("commitMessage", () => {
   it("joins title and body with a blank line, and drops an empty body", () => {
     expect(commitMessage(" Fix it ", "")).toBe("Fix it");
     expect(commitMessage("Fix it", "  why\n")).toBe("Fix it\n\nwhy");
+  });
+});
+
+describe("suggestedTitle", () => {
+  const one = (kind: FileChange["kind"], path: string, from?: string) =>
+    suggestedTitle([{ path, kind, from, staged: false }]);
+
+  it("names the change of a single file", () => {
+    expect(one("modified", "src/app.ts")).toBe("Update app.ts");
+    expect(one("added", "docs/new.md")).toBe("Add new.md");
+    expect(one("untracked", "assets/")).toBe("Add assets");
+    expect(one("deleted", "old.txt")).toBe("Remove old.txt");
+    expect(one("renamed", "src/b.ts", "src/a.ts")).toBe("Rename a.ts to b.ts");
+  });
+
+  it("suggests nothing for several files, none, or a conflict", () => {
+    expect(suggestedTitle([])).toBeNull();
+    expect(one("conflicted", "a.ts")).toBeNull();
+    const file: FileChange = { path: "a.ts", kind: "modified", staged: false };
+    expect(suggestedTitle([file, { ...file, path: "b.ts" }])).toBeNull();
   });
 });
 

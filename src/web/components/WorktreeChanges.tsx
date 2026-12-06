@@ -35,6 +35,34 @@ export function commitMessage(title: string, body: string): string {
   return body.trim() ? `${title.trim()}\n\n${body.trim()}` : title.trim();
 }
 
+/** The last part of a path; an untracked folder keeps its name. */
+function baseName(path: string): string {
+  return path.replace(/\/+$/, "").split("/").pop() ?? path;
+}
+
+/**
+ * The title suggested when exactly one file is committed, like "Update README.md", used when the
+ * title is left empty. Null for several files or a conflicted one.
+ */
+export function suggestedTitle(files: FileChange[]): string | null {
+  const [file] = files;
+  if (files.length !== 1 || !file) return null;
+  const name = baseName(file.path);
+  switch (file.kind) {
+    case "modified":
+      return `Update ${name}`;
+    case "added":
+    case "untracked":
+      return `Add ${name}`;
+    case "deleted":
+      return `Remove ${name}`;
+    case "renamed":
+      return `Rename ${file.from ? baseName(file.from) : name} to ${name}`;
+    case "conflicted":
+      return null;
+  }
+}
+
 /**
  * A patch of one or more files, each drawn on its own; a very long patch waits for a click.
  * `name` labels a one-file patch whose header names no file.
@@ -117,13 +145,15 @@ export function WorktreeChanges({
   const open = files.find((file) => file.path === focused) ?? visible[0] ?? null;
   const conflicted = files.some((file) => file.kind === "conflicted");
   const allVisibleChosen = visible.length > 0 && visible.every((file) => !excluded.has(file.path));
+  const hint = suggestedTitle(chosen);
+  const effectiveTitle = title.trim() || hint || "";
 
   const save = useMutation({
     mutationFn: (push: boolean) =>
       post("/api/git/commit", {
         path: worktree.path,
         files: chosen.map((file) => file.path),
-        message: commitMessage(title, body),
+        message: commitMessage(effectiveTitle, body),
         push,
       }),
     onSuccess: () => {
@@ -146,7 +176,7 @@ export function WorktreeChanges({
       setBody(message.body);
     },
   });
-  const ready = chosen.length > 0 && title.trim() !== "" && !conflicted && !save.isPending;
+  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending;
   const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending;
   // with several worktrees open, the shortcut writes for the one holding the focus, else the first
   useShortcut("writeCommitMessage", () => {
@@ -245,7 +275,7 @@ export function WorktreeChanges({
           <Input
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            placeholder="Commit title"
+            placeholder={hint ?? "Commit title"}
             aria-label="Commit title"
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) save.mutate(false);
