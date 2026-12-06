@@ -26,13 +26,14 @@ import { BulkDialog } from "./components/BulkDialog.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
+import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { RemoteDialog } from "./components/RemoteDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
-import { pairCode, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
+import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
 import { actionFor, comboOf, emitShortcut } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
 
@@ -96,6 +97,9 @@ function Board({
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // the welcome tour opens by itself on the first visit to the board in this browser; a link to a
+  // page leaves it for a later visit, as the user came to do something there
+  const [tourOpen, setTourOpen] = useState(() => !onboardingSeen() && !parseRoute(window.location.hash));
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
 
@@ -424,6 +428,9 @@ function Board({
         <span>
           {APP_NAME} {__APP_VERSION__}
         </span>
+        <button type="button" onClick={() => setTourOpen(true)} className="hover:text-foreground hover:underline">
+          Welcome tour
+        </button>
         <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
           Source on GitHub
         </a>
@@ -451,6 +458,7 @@ function Board({
         rows={showHidden ? rows : shown}
         current={route?.page === "repo" ? routeRow : null}
         onClose={() => setPaletteOpen(false)}
+        onTour={() => setTourOpen(true)}
       />
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
       <PinDialog
@@ -479,6 +487,13 @@ function Board({
         onNotify={setNotify}
         onClear={clear}
         onClose={() => setAlertsOpen(false)}
+      />
+      <OnboardingDialog
+        open={tourOpen}
+        dark={dark}
+        unconfigured={unconfigured}
+        onClose={() => setTourOpen(false)}
+        onAddRepos={() => setSettingsOpen(true)}
       />
       {local && <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />}
     </div>

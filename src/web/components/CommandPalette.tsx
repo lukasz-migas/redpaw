@@ -2,6 +2,7 @@
  * Quick search over repos, open pull requests and issues of the board, opened with a shortcut ("/"
  * or Cmd+K unless changed). A query that starts with "commits:" searches the history of every repo.
  * On a repo page it also offers to create a pull request from each of its branches that can have one.
+ * The welcome tour can be opened from here too.
  */
 
 import {
@@ -12,12 +13,13 @@ import {
   GitPullRequestArrow,
   type LucideIcon,
   Search,
+  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
-import type { RepoCommitMatches } from "../../shared/types.ts";
+import { APP_NAME, type RepoCommitMatches } from "../../shared/types.ts";
 import { ago, useCommitSearch } from "../api.ts";
 import { pullHref, repoHref } from "../route.ts";
 
@@ -26,7 +28,7 @@ const MAX_RESULTS = 50;
 
 export interface PaletteItem {
   id: string;
-  kind: "repo" | "pull" | "issue" | "commit" | "action";
+  kind: "repo" | "pull" | "issue" | "commit" | "action" | "tour";
   title: string;
   /** Muted text after the title: the repo, the number. */
   detail: string;
@@ -39,6 +41,16 @@ const ICON: Record<PaletteItem["kind"], LucideIcon> = {
   issue: CircleDot,
   commit: GitCommitHorizontal,
   action: GitPullRequestArrow,
+  tour: Sparkles,
+};
+
+/** Opens the welcome tour instead of following its href; last, so it is found by typing. */
+export const TOUR_ITEM: PaletteItem = {
+  id: "tour",
+  kind: "tour",
+  title: "Welcome tour",
+  detail: `What ${APP_NAME} can do`,
+  href: "",
 };
 
 /** "Create pull request" for each worktree of a repo whose branch can have one. */
@@ -149,17 +161,20 @@ export function CommandPalette({
   rows,
   current,
   onClose,
+  onTour,
 }: {
   open: boolean;
   rows: RepoRow[];
   /** The repo of the page shown, whose actions come first. */
   current: RepoRow | null;
   onClose: () => void;
+  /** Open the welcome tour. */
+  onTour: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
-  const items = useMemo(() => [...pullActions(current), ...paletteItems(rows)], [current, rows]);
+  const items = useMemo(() => [...pullActions(current), ...paletteItems(rows), TOUR_ITEM], [current, rows]);
   const commitQuery = commitSearchOf(query);
   const [commitSearch, setCommitSearch] = useState("");
   useEffect(() => {
@@ -188,7 +203,8 @@ export function CommandPalette({
   const choose = (item: PaletteItem | undefined) => {
     if (!item) return;
     onClose();
-    go(item);
+    if (item.kind === "tour") onTour();
+    else go(item);
   };
 
   return (
