@@ -16,6 +16,7 @@ import {
   type Config,
   DEFAULT_SHORTCUTS,
   EDITORS,
+  FORGOTTEN_KINDS,
   MAX_INSTRUCTIONS,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
@@ -89,6 +90,13 @@ export function normaliseConfig(input: unknown): Config {
     runInstructions: instructions(raw.runInstructions),
     commitInstructions: instructions(raw.commitInstructions),
     shortcuts: shortcuts(raw.shortcuts),
+    forgottenDays:
+      typeof raw.forgottenDays === "number" && Number.isInteger(raw.forgottenDays)
+        ? Math.min(Math.max(raw.forgottenDays, 1), 365)
+        : 14,
+    forgottenKinds: Array.isArray(raw.forgottenKinds)
+      ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
+      : [...FORGOTTEN_KINDS],
   };
 }
 

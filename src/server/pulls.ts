@@ -1,7 +1,7 @@
 /** One pull request in full, and the pull-request-level actions (ADR 0010). */
 
 import { createHash } from "node:crypto";
-import { imageType, MAX_IMAGE_BYTES } from "../shared/files.ts";
+import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import type { CheckState, MergeMethod, PullCheck, PullComment, PullDetail, PullFile } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
 import { GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
@@ -211,10 +211,10 @@ async function pullSides(slug: string, number: number): Promise<{ before: string
 }
 
 /**
- * A picture a pull request changed, before (at the merge base, under `from` when renamed) or after
+ * A picture or rich text file a pull request changed, before (at the merge base, under `from` when renamed) or after
  * (at its head), read through the contents API so private repos work. Pictures only, size capped.
  */
-export async function pullImage(
+export async function pullBlob(
   slug: string,
   number: number,
   file: string,
@@ -222,13 +222,13 @@ export async function pullImage(
   side: "before" | "after",
 ): Promise<Buffer> {
   const name = side === "before" && from ? from : file;
-  if (!imageType(name)) throw new Error(`Not a picture: ${name}`);
+  if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
   const sides = await pullSides(slug, number);
   const encoded = name.split("/").map(encodeURIComponent).join("/");
   try {
     return await restDownload(
       `/repos/${slug}/contents/${encoded}?ref=${sides[side]}`,
-      MAX_IMAGE_BYTES,
+      MAX_BLOB_BYTES,
       false,
       "application/vnd.github.raw+json",
     );

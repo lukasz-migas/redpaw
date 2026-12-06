@@ -19,12 +19,12 @@ import {
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
-import { ago, post, pullImageUrl, usePull } from "../api.ts";
+import { ago, post, pullBlobUrl, usePull } from "../api.ts";
 import { boardHref, runHref, runIdOf } from "../route.ts";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
-import { PictureOrText } from "./ImageDiff.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
@@ -182,10 +182,10 @@ function FileDiff({
         )}
         {/* a closed file is not drawn at all, so a huge diff or a picture costs nothing until it is opened */}
         {open && (
-          <PictureOrText
+          <RichDiff
             file={file.path}
-            before={file.status === "added" ? null : pullImageUrl(slug, number, file.path, file.from ?? null, "before")}
-            after={file.status === "removed" ? null : pullImageUrl(slug, number, file.path, null, "after")}
+            before={file.status === "added" ? null : pullBlobUrl(slug, number, file.path, file.from ?? null, "before")}
+            after={file.status === "removed" ? null : pullBlobUrl(slug, number, file.path, null, "after")}
             text={() =>
               patch ? (
                 <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />

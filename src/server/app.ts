@@ -7,11 +7,12 @@ import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { commitChoice } from "../shared/ai.ts";
-import { localKey } from "../shared/board.ts";
+import { buildRows, localKey } from "../shared/board.ts";
 import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../shared/commitSearch.ts";
-import { imageType } from "../shared/files.ts";
+import { blobType } from "../shared/files.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
+  Activity,
   AiChoice,
   CommitDraft,
   Device,
@@ -24,12 +25,22 @@ import type {
   WorktreeState,
 } from "../shared/types.ts";
 import { MAX_COMMITS, type RepoCommitMatches } from "../shared/types.ts";
+import { allMyCommits, byDate, myGitHubActivity, standupMaterial, validRange } from "./activity.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
-import { commitDetail, commitFileDiff, commitImage, listCommits, listRefs, MissingFile } from "./commits.ts";
+import {
+  commitBlob,
+  commitDetail,
+  commitFileDiff,
+  listCommits,
+  listRefs,
+  MissingFile,
+  rangeMessages,
+} from "./commits.ts";
 import type { Cache } from "./config.ts";
 import { isRecord, isSlug, normaliseConfig } from "./config.ts";
+import { forgottenWork } from "./forgotten.ts";
 import {
   bulk,
   checkoutPull,
@@ -41,13 +52,15 @@ import {
   openIn,
   pull,
   push,
-  worktreeImage,
+  worktreeBlob,
 } from "./gitActions.ts";
 import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
 import { createPull, planPull, pullDraftMaterial } from "./newPull.ts";
-import { commentOnPull, fetchPull, mergePull, pullImage, reviewPull } from "./pulls.ts";
+import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "./pulls.ts";
+import { releaseTrain } from "./releases.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
+  CHANGELOG_INSTRUCTIONS,
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
   type CommitFile,
@@ -59,6 +72,7 @@ import {
   pullMaterial,
   RUN_INSTRUCTIONS,
   runMaterial,
+  STANDUP_INSTRUCTIONS,
   summarise,
   summaryKey,
   withUserInstructions,
@@ -149,14 +163,14 @@ export function createApp(
   };
 
   /**
-   * Answer with the bytes of a picture, or 404 when the file does not exist on that side. An SVG
-   * opened on its own cannot run scripts or load anything.
+   * Answer with the bytes of a picture or a rich text file, or 404 when the file does not exist on
+   * that side. An SVG opened on its own cannot run scripts or load anything.
    */
-  const image = async (c: Context, file: string, immutable: boolean, read: () => Promise<Buffer>) => {
+  const blob = async (c: Context, file: string, immutable: boolean, read: () => Promise<Buffer>) => {
     try {
       const bytes = await read();
       return c.body(new Uint8Array(bytes), 200, {
-        "Content-Type": imageType(file) ?? "application/octet-stream",
+        "Content-Type": blobType(file) ?? "application/octet-stream",
         "Cache-Control": immutable ? "private, max-age=86400" : "no-store",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
@@ -339,6 +353,82 @@ export function createApp(
     return attempt(c, 500, () => listRefs(found.worktree.path));
   });
 
+  /** The user's commits, pull requests, reviews and issues between two dates, newest first. */
+  const activity = async (from: string, to: string): Promise<Activity> => {
+    const viewer = board.snapshot.viewer;
+    const problems = viewer ? [] : ["GitHub: not signed in, so only local commits are shown"];
+    const [commits, github] = await Promise.all([
+      allMyCommits(board.snapshot.local, from, to),
+      viewer
+        ? myGitHubActivity(cache, viewer, from, to).catch((error: unknown) => {
+            problems.push(`GitHub: ${message(error)}`);
+            return [];
+          })
+        : [],
+    ]);
+    return { items: byDate([...commits, ...github]), problems };
+  };
+  const badRange = (c: Context) =>
+    c.json({ error: "from and to must be dates (YYYY-MM-DD), in order and at most two months apart" }, 400);
+
+  app.get("/api/activity", async (c) => {
+    const { from, to } = c.req.query();
+    if (!validRange(from, to)) return badRange(c);
+    return attempt(c, 502, () => activity(from as string, to as string));
+  });
+
+  /** A standup written by the summary provider from the activity between two dates. */
+  app.post("/api/activity/standup", async (c) => {
+    const body = await readBody(c);
+    if (!validRange(body.from, body.to)) return badRange(c);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const [from, to] = [body.from as string, body.to as string];
+    return attempt(c, 502, async () => {
+      const { items } = await activity(from, to);
+      if (items.length === 0) throw new Error("There is no activity to write about");
+      const summary = await provider.complete(STANDUP_INSTRUCTIONS, standupMaterial(items, from, to));
+      return { summary: summary.trim(), provider: provider.label };
+    });
+  });
+
+  /** The release train: every clone that publishes a package, upstream first. */
+  app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
+
+  /** Release notes written by the summary provider from the commit messages since the latest tag. */
+  app.post("/api/releases/changelog", async (c) => {
+    const body = await readBody(c);
+    const row = buildRows(board.snapshot).find((candidate) => candidate.key === body.key);
+    if (!row?.local) return c.json({ error: "key is not a clone on the board" }, 400);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const cwd = row.local.path;
+    return attempt(c, 502, async () => {
+      const release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
+      if (!release) throw new Error(`${row.name} publishes no package`);
+      if (release.commitCount === 0) throw new Error(`${row.name} has no commits since ${release.tag}`);
+      const ref = release.defaultBranch ? `refs/remotes/origin/${release.defaultBranch}` : "HEAD";
+      const messages = release.tag ? await rangeMessages(cwd, `refs/tags/${release.tag}`, ref).catch(() => null) : null;
+      const material = [
+        `Library: ${release.packages.map((pkg) => pkg.name).join(", ")}`,
+        `Previous tag: ${release.tag ?? "none"}; next: ${release.nextTag}`,
+        `Commit messages, oldest first:\n${(messages ?? release.commits.map((commit) => commit.subject).reverse()).map((text) => `---\n${text}`).join("\n")}`,
+      ].join("\n\n");
+      const summary = await provider.complete(CHANGELOG_INSTRUCTIONS, material);
+      return { summary: summary.trim(), provider: provider.label };
+    });
+  });
+
+  /** Forgotten work in every clone on the board, of the kinds chosen in the settings. */
+  app.get("/api/forgotten", async (c) => {
+    const { forgottenDays, forgottenKinds } = board.config;
+    const kinds = new Set(forgottenKinds);
+    const repos = await Promise.all(
+      board.snapshot.local.map((repo) => forgottenWork(repo, forgottenDays, kinds).catch(() => null)),
+    );
+    return c.json(repos.filter((repo) => repo !== null));
+  });
+
   /** Commits that match a search, in every repo on the board, all branches, newest first per repo. */
   app.get("/api/search/commits", async (c) => {
     const query = parseCommitQuery(c.req.query("q") ?? "");
@@ -355,7 +445,7 @@ export function createApp(
   });
 
   /**
-   * A picture of a worktree for an image diff: with `sha`, before or after that commit changed it
+   * A picture or rich text file of a worktree for a diff: with `sha`, before or after that commit changed it
    * (compared with `base` when given, for a range of commits); without, as in HEAD or on disk now.
    */
   app.get("/api/git/blob", async (c) => {
@@ -364,10 +454,10 @@ export function createApp(
     const { sha, file = "", base } = c.req.query();
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
-    return image(c, file, Boolean(sha), () =>
+    return blob(c, file, Boolean(sha), () =>
       sha
-        ? commitImage(found.worktree.path, sha, file, side, base || undefined)
-        : worktreeImage(found.worktree.path, file, side),
+        ? commitBlob(found.worktree.path, sha, file, side, base || undefined)
+        : worktreeBlob(found.worktree.path, file, side),
     );
   });
 
@@ -742,15 +832,15 @@ export function createApp(
     }
   });
 
-  /** A picture a pull request changed, before or after, for an image diff. */
+  /** A picture or rich text file a pull request changed, before or after, for a diff. */
   app.get("/api/pull/blob", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
     if (!target) return unknownPull(c);
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
     const { file = "", from } = c.req.query();
-    return image(c, side === "before" && from ? from : file, true, () =>
-      pullImage(target.slug, target.number, file, from || null, side),
+    return blob(c, side === "before" && from ? from : file, true, () =>
+      pullBlob(target.slug, target.number, file, from || null, side),
     );
   });
 

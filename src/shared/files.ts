@@ -13,8 +13,8 @@ const IMAGE_TYPES: Record<string, string> = {
   svg: "image/svg+xml",
 };
 
-/** Largest picture served for a diff. */
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** Largest file served for a picture or rich diff. */
+export const MAX_BLOB_BYTES = 10 * 1024 * 1024;
 
 function extension(path: string): string {
   const name = path.split("/").pop() ?? "";
@@ -30,4 +30,28 @@ export function imageType(path: string): string | null {
 /** True for an SVG, which is a picture and text at once. */
 export function isSvg(path: string): boolean {
   return extension(path) === "svg";
+}
+
+/** Text files the diff views can draw in a richer way than lines: notebook cells, rendered markdown, a table. */
+export type RichKind = "notebook" | "markdown" | "table";
+
+const RICH_KINDS: Record<string, RichKind> = {
+  ipynb: "notebook",
+  md: "markdown",
+  markdown: "markdown",
+  csv: "table",
+  tsv: "table",
+};
+
+/** The rich view a file has, or null for none. */
+export function richKind(path: string): RichKind | null {
+  return RICH_KINDS[extension(path)] ?? null;
+}
+
+/**
+ * The content type a file is served as for a diff, or null when the blob routes do not serve it.
+ * Rich text files go out as plain text, so a browser never runs or renders them by itself.
+ */
+export function blobType(path: string): string | null {
+  return imageType(path) ?? (richKind(path) ? "text/plain; charset=utf-8" : null);
 }

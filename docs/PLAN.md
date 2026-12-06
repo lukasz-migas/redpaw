@@ -246,57 +246,68 @@ What a one-repo client cannot do. All read only unless said otherwise.
 
 Release train, for a set of libraries that depend on each other:
 
-- [ ] Dependency graph of the repos on the board, read from each clone's `pyproject.toml`
+- [x] Dependency graph of the repos on the board, read from each clone's `pyproject.toml`
       (`[project].dependencies` and optional extras) and `package.json`, matching dependency names
       to repos on the board
-- [ ] Per repo: latest tag on the default branch, commits since that tag, default-branch CI state,
+- [x] Per repo: latest tag on the default branch, commits since that tag, default-branch CI state,
       open pull requests into the default branch, and the version the downstream repos ask for
-- [ ] Ordered upstream first, so releases go in the right order; a repo is "ready" when it has
+- [x] Ordered upstream first, so releases go in the right order; a repo is "ready" when it has
       commits since its tag and green CI, and "blocked" when an upstream repo it needs is not
       released yet
-- [ ] A changelog draft from the commits since the tag (grouped by conventional-commit type when
+- [x] A changelog draft from the commits since the tag (grouped by conventional-commit type when
       the messages use it), with an optional AI rewrite, and a button that opens GitHub's new
       release page with the draft filled in. redpaw never creates tags or releases itself
-- [ ] Tests: graph building from fixture `pyproject.toml` files, the ordering, the ready and
+- [x] Tests: graph building from fixture `pyproject.toml` files, the ordering, the ready and
       blocked rules
+- Notes: a "Release train" board tab. Manifests are read from `origin/<default branch>` as last
+  fetched; development dependencies (npm `devDependencies`) do not count. Failing CI wins over
+  blocked; "CI running" is its own state. The suggested tag is the manifest version when it is
+  newer than the tag, otherwise a semver bump from the conventional-commit types
 
 Same change in many repos:
 
-- [ ] Choose several repos with uncommitted changes on the board (for example after a version bump
+- [x] Choose several repos with uncommitted changes on the board (for example after a version bump
       or a CI file update done in the editor), see each repo's changed files with checkboxes, and
       write one commit message for all, with an optional per-repo override
-- [ ] Commit and push each, then optionally open a pull request in each from step 6 when the
+- [x] Commit and push each, then optionally open a pull request in each from step 6 when the
       branch is not the default branch
-- [ ] One confirmation, then a result per repo as in "pull all"; a failure in one repo does not
+- [x] One confirmation, then a result per repo as in "pull all"; a failure in one repo does not
       stop the others
-- [ ] Uses only the existing whole-file commit and push (ADR 0007); redpaw does not edit files
+- [x] Uses only the existing whole-file commit and push (ADR 0007); redpaw does not edit files
+- Notes: "Commit in several repos" on the uncommitted tab; worktrees with conflicts are left out.
+  A pull request takes its title and description from the commit message and goes to the
+  default branch
 
 My day and my week:
 
-- [ ] A timeline across every repo: my commits (local history, all branches, by my git email),
+- [x] A timeline across every repo: my commits (local history, all branches, by my git email),
       pull requests I opened, merged or reviewed, issues I opened or closed (GitHub search API)
-- [ ] Today, yesterday, this week, or a date range; grouped by day, then repo
-- [ ] "Write a standup": an AI summary (done, in progress, waiting on others) to copy as markdown;
+- [x] Today, yesterday, this week, or a date range; grouped by day, then repo
+- [x] "Write a standup": an AI summary (done, in progress, waiting on others) to copy as markdown;
       replaces the daily digest that was in "Later"
+- Notes: a "My activity" board tab, also with a plain markdown copy that needs no AI. Reviews are
+  dated by the pull request's last update, since GitHub cannot search by review date
 
 Forgotten work:
 
-- [ ] A "forgotten work" list on the attention tab, across every repo:
+- [x] A "forgotten work" list on the attention tab, across every repo:
   - local branches with commits on no remote, including branches that are not checked out
   - stashes, with their age
   - worktrees with uncommitted changes that nobody touched for N days (newest changed file)
   - local branches already merged into the default branch, as information only; deleting them
     stays in the terminal
-- [ ] N and which kinds to show in the settings
-- [ ] Tests against temporary repos for each kind
+- [x] N and which kinds to show in the settings
+- [x] Tests against temporary repos for each kind
 
 Rich diffs, building on the blob route of step 5:
 
-- [ ] Jupyter notebooks: cells instead of JSON, with a source diff per cell, outputs (text and
+- [x] Jupyter notebooks: cells instead of JSON, with a source diff per cell, outputs (text and
       pictures) before and after, and execution counts and metadata hidden by default
-- [ ] Markdown: a "Rendered" toggle showing the old and new text rendered side by side
-- [ ] CSV and TSV: a table with added, removed and changed rows marked, up to a row cap, falling
+- [x] Markdown: a "Rendered" toggle showing the old and new text rendered side by side
+- [x] CSV and TSV: a table with added, removed and changed rows marked, up to a row cap, falling
       back to the text diff
+- Notes: the blob routes now serve `.ipynb`, `.md`, `.csv` and `.tsv` as plain text; one shared
+  sequence diff (src/shared/richDiff.ts) matches notebook cells and table rows
 
 ## Step 8 - AI helpers
 

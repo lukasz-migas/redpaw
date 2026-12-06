@@ -50,6 +50,8 @@ describe("normaliseConfig", () => {
       runInstructions: "",
       commitInstructions: "",
       shortcuts: DEFAULT_SHORTCUTS,
+      forgottenDays: 14,
+      forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
     });
   });
 
@@ -365,9 +367,16 @@ describe("write routes", () => {
       ["/api/pull/create", { path: "/r/app", base: "main", title: "  " }],
       ["/api/pull/create", { path: "/r/app", title: "t" }],
       ["/api/pull/draft", { path: "/etc" }],
+      ["/api/activity/standup", { from: "2026-03-04", to: "2026-03-01" }],
     ] as const) {
       expect([url, (await post(url, body)).status]).toEqual([url, 400]);
     }
+    const range = await app.request(
+      "/api/activity?from=2026-03-01&to=yesterday",
+      { headers: { host: "localhost" } },
+      LOCAL,
+    );
+    expect(range.status).toBe(400);
     expect((await post("/api/open-file", { path: "/r/app", file: "a.ts", line: 0 })).status).toBe(400);
     expect((await post("/api/open-file", { path: "/r/app", file: "", line: 3 })).status).toBe(400);
   });
@@ -562,9 +571,11 @@ describe("picture and commit search routes", () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
     git("init", "-q", "-b", "main");
     writeFileSync(path.join(dir, "logo.png"), "png bytes");
+    writeFileSync(path.join(dir, "README.md"), "# Old\n");
     git("add", ".");
     git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "Add logo");
     writeFileSync(path.join(dir, "logo.png"), "new bytes");
+    writeFileSync(path.join(dir, "README.md"), "# New <script>\n");
     const board = {
       snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
       config: {},
@@ -572,6 +583,18 @@ describe("picture and commit search routes", () => {
     app = createApp(board, new Cache(":memory:"), noCi, noRemote());
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("serves markdown, notebooks and tables as plain text for the rich diffs, and nothing else", async () => {
+    const path_ = encodeURIComponent(dir);
+    const before = await get(`/api/git/blob?path=${path_}&file=README.md&side=before`);
+    expect([before.status, await before.text()]).toEqual([200, "# Old\n"]);
+    const after = await get(`/api/git/blob?path=${path_}&file=README.md&side=after`);
+    expect(await after.text()).toBe("# New <script>\n");
+    expect(after.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(after.headers.get("content-security-policy")).toContain("sandbox");
+    writeFileSync(path.join(dir, "notes.txt"), "plain");
+    expect((await get(`/api/git/blob?path=${path_}&file=notes.txt&side=after`)).status).toBe(500);
+  });
 
   it("serves a picture as an image that cannot run scripts", async () => {
     const path_ = encodeURIComponent(dir);

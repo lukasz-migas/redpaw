@@ -7,7 +7,7 @@
 import { execFile, spawn } from "node:child_process";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
-import { imageType, MAX_IMAGE_BYTES } from "../shared/files.ts";
+import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import {
   type BulkResult,
   EDITORS,
@@ -16,7 +16,7 @@ import {
   type LocalRepo,
   type TerminalId,
 } from "../shared/types.ts";
-import { MissingFile, readImage } from "./commits.ts";
+import { MissingFile, readBlob } from "./commits.ts";
 import { git, parseStatus } from "./git.ts";
 
 /** Hooks, signing and network round trips can be slow. */
@@ -120,20 +120,20 @@ export async function fileDiff(cwd: string, file: string): Promise<string> {
  * A changed picture of a worktree, as it is in HEAD (under its old name if renamed) or as it is
  * on disk now. The path must be one `listChanges` reports; a link on disk is never followed.
  */
-export async function worktreeImage(cwd: string, file: string, side: "before" | "after"): Promise<Buffer> {
-  if (!imageType(file)) throw new Error(`Not a picture: ${file}`);
+export async function worktreeBlob(cwd: string, file: string, side: "before" | "after"): Promise<Buffer> {
+  if (!blobType(file)) throw new Error(`Not a file the diff can show: ${file}`);
   const change = (await listChanges(cwd)).find((entry) => entry.path === file);
   if (!change) throw new Error(`Not a changed file: ${file}`);
   if (side === "before") {
     if (change.kind === "untracked") throw new MissingFile(`${file} is new`);
-    return readImage(cwd, "HEAD", change.from ?? file);
+    return readBlob(cwd, "HEAD", change.from ?? file);
   }
   if (change.kind === "deleted") throw new MissingFile(`${file} was deleted`);
   const full = path.resolve(cwd, file);
   if (path.relative(cwd, full).startsWith("..")) throw new Error(`Not inside the worktree: ${file}`);
   const stat = await lstat(full).catch(() => null);
   if (!stat?.isFile()) throw new MissingFile(`${file} is not a file on disk`);
-  if (stat.size > MAX_IMAGE_BYTES) throw new Error(`${file} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+  if (stat.size > MAX_BLOB_BYTES) throw new Error(`${file} is larger than ${MAX_BLOB_BYTES / 1024 / 1024} MB`);
   return readFile(full);
 }
 

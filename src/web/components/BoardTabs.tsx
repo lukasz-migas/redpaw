@@ -1,8 +1,9 @@
 /** The tab bar of the board and the list behind each "needs you" tab. */
 
-import { CircleX, GitPullRequest, type LucideIcon } from "lucide-react";
+import { CircleX, GitCommit, GitPullRequest, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { Attention, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork } from "../../shared/board.ts";
@@ -17,22 +18,26 @@ const TAB_LABEL: Record<Tab, string> = {
   local: "Uncommitted or unpushed",
   reviews: "Reviews",
   issues: "Issues",
+  activity: "My activity",
+  releases: "Release train",
   repos: "Repositories",
   pins: "Pinned workflows",
 };
 
-/** Links styled as tabs, each with the number of entries behind it. */
 /** The shortcut that opens each board tab. */
 export const TAB_SHORTCUT = {
   attention: "goAttention",
   local: "goLocal",
   reviews: "goReviews",
   issues: "goIssues",
+  activity: "goActivity",
+  releases: "goReleases",
   repos: "goRepos",
   pins: "goPins",
 } as const satisfies Record<Tab, ShortcutAction>;
 
-export function TabBar({ tab, counts }: { tab: Tab; counts: Record<Tab, number> }) {
+/** Links styled as tabs, each with the number of entries behind it when there is one. */
+export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, number>> }) {
   const shortcuts = useConfig()?.shortcuts;
   return (
     <nav aria-label="Board" className="-mx-4 overflow-x-auto px-4">
@@ -50,16 +55,18 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Record<Tab, number> 
               )}
             >
               {TAB_LABEL[name]}
-              <span
-                className={cn(
-                  "rounded-full px-1.5 text-xs tabular-nums",
-                  counts[name] > 0 && name !== "repos" && name !== "pins"
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground/60",
-                )}
-              >
-                {counts[name]}
-              </span>
+              {counts[name] !== undefined && (
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 text-xs tabular-nums",
+                    (counts[name] ?? 0) > 0 && name !== "repos" && name !== "pins"
+                      ? "bg-muted text-foreground"
+                      : "text-muted-foreground/60",
+                  )}
+                >
+                  {counts[name]}
+                </span>
+              )}
               <ShortcutKey combo={shortcuts?.[TAB_SHORTCUT[name]][0]} does="open this tab" />
             </a>
           </li>
@@ -153,33 +160,45 @@ export function AttentionTab({ attention, now }: { attention: Attention; now: nu
 }
 
 /** Repos with work that exists only on this machine, one line per busy worktree. */
-export function LocalTab({ rows }: { rows: RepoRow[] }) {
+export function LocalTab({ rows, onCommitMany }: { rows: RepoRow[]; onCommitMany?: () => void }) {
   if (rows.length === 0) return <Empty>Everything is committed and pushed.</Empty>;
+  const dirty = rows.filter((row) =>
+    row.local?.worktrees.some((worktree) => worktree.changed + worktree.untracked > 0),
+  );
   return (
-    <List>
-      {rows.map((row) => (
-        <li key={row.key}>
-          <a href={repoHref(row.key)} className="block px-3 py-2 hover:bg-muted/50">
-            <span className="text-sm">
-              <span className="text-muted-foreground">{row.owner}/</span>
-              {row.name}
-            </span>
-            <ul className="mt-1 space-y-0.5">
-              {row.local?.worktrees.filter(hasLocalWork).map((worktree) => (
-                <li key={worktree.path} className="flex items-center gap-2">
-                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                    {worktree.branch ?? `detached ${worktree.head ?? ""}`}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1">
-                    <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </a>
-        </li>
-      ))}
-    </List>
+    <div className="space-y-2">
+      {onCommitMany && dirty.length > 1 && (
+        <div className="flex justify-end">
+          <Button variant="outline" size="xs" onClick={onCommitMany}>
+            <GitCommit /> Commit in several repos
+          </Button>
+        </div>
+      )}
+      <List>
+        {rows.map((row) => (
+          <li key={row.key}>
+            <a href={repoHref(row.key)} className="block px-3 py-2 hover:bg-muted/50">
+              <span className="text-sm">
+                <span className="text-muted-foreground">{row.owner}/</span>
+                {row.name}
+              </span>
+              <ul className="mt-1 space-y-0.5">
+                {row.local?.worktrees.filter(hasLocalWork).map((worktree) => (
+                  <li key={worktree.path} className="flex items-center gap-2">
+                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                      {worktree.branch ?? `detached ${worktree.head ?? ""}`}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </a>
+          </li>
+        ))}
+      </List>
+    </div>
   );
 }
 

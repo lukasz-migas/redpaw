@@ -3,7 +3,13 @@
  * existing review threads shown under the lines they belong to.
  */
 
-import { type DiffLineAnnotation, type FileDiffOptions, PatchDiff, type ThemesType } from "@pierre/diffs/react";
+import {
+  type DiffLineAnnotation,
+  type FileDiffOptions,
+  MultiFileDiff,
+  PatchDiff,
+  type ThemesType,
+} from "@pierre/diffs/react";
 import { type CSSProperties, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
@@ -61,6 +67,38 @@ export function Thread({ thread, now }: { thread: PullThread; now: number }) {
   );
 }
 
+/** The diff look chosen in the settings: syntax theme, light or dark, word highlights and colours. */
+function useDiffLook() {
+  const dark = useDark();
+  const syntax = useSetting(DIFF_SYNTAX);
+  const changes = useSetting(DIFF_CHANGES);
+  const words = useSetting(DIFF_WORDS);
+  return { dark, syntax, words, style: CHANGE_STYLES[changes] };
+}
+
+/** The diff of two texts, such as one notebook cell before and after; `name` picks the highlighting. */
+export function TextsDiff({ name, before, after }: { name: string; before: string; after: string }) {
+  const { dark, syntax, words, style } = useDiffLook();
+  const options = useMemo(
+    (): FileDiffOptions<undefined, undefined> => ({
+      diffStyle: "unified",
+      theme: SYNTAX_THEMES[syntax],
+      themeType: dark ? "dark" : "light",
+      lineDiffType: words,
+      disableFileHeader: true,
+    }),
+    [dark, syntax, words],
+  );
+  return (
+    <MultiFileDiff
+      oldFile={{ name, contents: before }}
+      newFile={{ name, contents: after }}
+      options={options}
+      style={style}
+    />
+  );
+}
+
 export function Diff({
   patch,
   threads,
@@ -77,10 +115,7 @@ export function Diff({
   /** Called with a line number of the new side when its number is clicked, to open it in an editor. */
   onOpenLine?: (line: number) => void;
 }) {
-  const dark = useDark();
-  const syntax = useSetting(DIFF_SYNTAX);
-  const changes = useSetting(DIFF_CHANGES);
-  const words = useSetting(DIFF_WORDS);
+  const { dark, syntax, words, style } = useDiffLook();
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -113,7 +148,7 @@ export function Diff({
     <PatchDiff
       patch={patch}
       options={options}
-      style={CHANGE_STYLES[changes]}
+      style={style}
       lineAnnotations={annotations}
       renderAnnotation={(annotation) => (
         <div className="space-y-2 whitespace-normal px-3 py-2">

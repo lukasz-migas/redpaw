@@ -3,16 +3,19 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import type {
+  Activity,
   AiStatus,
   CommitDetail,
   CommitLog,
   CommitRemote,
   Config,
   FileChange,
+  ForgottenRepo,
   IssueOptions,
   JobReport,
   PullDetail,
   PullPlan,
+  ReleaseRepo,
   RemoteStatus,
   RepoCommitMatches,
   RepoRefs,
@@ -102,10 +105,10 @@ export function useCommitSearch(q: string) {
 }
 
 /**
- * Address of a picture of a worktree: before or after a commit changed it (compared with `base`
+ * Address of a picture or rich text file of a worktree: before or after a commit changed it (compared with `base`
  * when given), or (without `sha`) in HEAD or on disk.
  */
-export function worktreeImageUrl(
+export function worktreeBlobUrl(
   path: string,
   file: string,
   side: "before" | "after",
@@ -117,8 +120,8 @@ export function worktreeImageUrl(
   return `/api/git/blob?${query}`;
 }
 
-/** Address of a picture a pull request changed, before or after. */
-export function pullImageUrl(
+/** Address of a picture or rich text file a pull request changed, before or after. */
+export function pullBlobUrl(
   slug: string,
   number: number,
   file: string,
@@ -191,6 +194,35 @@ export function usePullPlan(path: string, target: string, base: string) {
     queryKey: ["pull-plan", path, target, base],
     queryFn: () => json<PullPlan>(`/api/pull/plan?${query}`),
     placeholderData: (previous) => previous,
+  });
+}
+
+/** Forgotten work across every clone; read again every few minutes, as it changes slowly. */
+export function useForgotten(enabled: boolean) {
+  return useQuery({
+    queryKey: ["forgotten"],
+    queryFn: () => json<ForgottenRepo[]>("/api/forgotten"),
+    enabled,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+  });
+}
+
+/** The user's activity between two dates (YYYY-MM-DD), read when the activity tab shows it. */
+export function useActivity(from: string, to: string) {
+  return useQuery({
+    queryKey: ["activity", from, to],
+    queryFn: () => json<Activity>(`/api/activity?from=${from}&to=${to}`),
+    staleTime: 60_000,
+  });
+}
+
+/** The release train, read when its tab shows. */
+export function useReleases() {
+  return useQuery({
+    queryKey: ["releases"],
+    queryFn: () => json<ReleaseRepo[]>("/api/releases"),
+    staleTime: 60_000,
   });
 }
 

@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  commitBlob,
   commitDetail,
   commitFileDiff,
-  commitImage,
   listCommits,
   listRefs,
   MissingFile,
@@ -230,17 +230,19 @@ describe("searching and pictures in a real repo", () => {
   });
 
   it("reads a picture before and after the commits that added, changed, renamed and deleted it", async () => {
-    expect(await commitImage(dir, sha("Add logo"), "logo.png", "after")).toEqual(PNG_A);
-    await expect(commitImage(dir, sha("Add logo"), "logo.png", "before")).rejects.toThrow(MissingFile);
-    expect(await commitImage(dir, sha("Fix the Parser"), "logo.png", "before")).toEqual(PNG_A);
-    expect(await commitImage(dir, sha("Fix the Parser"), "logo.png", "after")).toEqual(PNG_B);
+    expect(await commitBlob(dir, sha("Add logo"), "logo.png", "after")).toEqual(PNG_A);
+    await expect(commitBlob(dir, sha("Add logo"), "logo.png", "before")).rejects.toThrow(MissingFile);
+    expect(await commitBlob(dir, sha("Fix the Parser"), "logo.png", "before")).toEqual(PNG_A);
+    expect(await commitBlob(dir, sha("Fix the Parser"), "logo.png", "after")).toEqual(PNG_B);
     // a rename reads the old name before
-    expect(await commitImage(dir, sha("Rename logo"), "icon.png", "before")).toEqual(PNG_B);
-    await expect(commitImage(dir, sha("Drop icon"), "icon.png", "after")).rejects.toThrow(MissingFile);
+    expect(await commitBlob(dir, sha("Rename logo"), "icon.png", "before")).toEqual(PNG_B);
+    await expect(commitBlob(dir, sha("Drop icon"), "icon.png", "after")).rejects.toThrow(MissingFile);
   });
 
   it("refuses files that are not pictures or not part of the commit", async () => {
-    await expect(commitImage(dir, sha("Fix the Parser"), "notes.txt", "after")).rejects.toThrow("Not a picture");
-    await expect(commitImage(dir, sha("Side work"), "logo.png", "after")).rejects.toThrow("Not a file of this commit");
+    await expect(commitBlob(dir, sha("Fix the Parser"), "notes.txt", "after")).rejects.toThrow(
+      "Not a file the diff can show",
+    );
+    await expect(commitBlob(dir, sha("Side work"), "logo.png", "after")).rejects.toThrow("Not a file of this commit");
   });
 });

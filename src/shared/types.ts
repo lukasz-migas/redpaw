@@ -97,6 +97,8 @@ export const SHORTCUT_ACTIONS = {
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
   goIssues: "Go to Issues",
+  goActivity: "Go to My activity",
+  goReleases: "Go to Release train",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
   repoWorktrees: "Show Worktrees and files",
@@ -143,6 +145,8 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goLocal: [],
   goReviews: [],
   goIssues: [],
+  goActivity: [],
+  goReleases: [],
   goRepos: [],
   goPins: [],
   repoWorktrees: ["w"],
@@ -201,6 +205,8 @@ export interface PullSummary {
   updatedAt: string;
   author: string | null;
   headRef: string;
+  /** The branch it would merge into. */
+  baseRef: string;
   reviewDecision: ReviewDecision;
   checks: CheckState;
   /** Logins of users whose review is requested (team requests are not expanded). */
@@ -328,6 +334,102 @@ export interface Config {
   commitInstructions: string;
   /** Keyboard shortcuts of the board. */
   shortcuts: Shortcuts;
+  /** Days without a change after which uncommitted work counts as forgotten. */
+  forgottenDays: number;
+  /** Kinds of forgotten work listed on the attention tab. */
+  forgottenKinds: ForgottenKind[];
+}
+
+export type ActivityKind = "commit" | "pull-opened" | "pull-merged" | "review" | "issue-opened" | "issue-closed";
+
+/** One thing the user did, for the activity timeline. */
+export interface ActivityItem {
+  kind: ActivityKind;
+  /** "owner/name", or the folder name of a clone without GitHub. */
+  repo: string;
+  title: string;
+  /** When it happened, ISO 8601. */
+  date: string;
+  /** On GitHub, for pull requests and issues. */
+  url: string | null;
+  number: number | null;
+  /** A commit: its full sha and the board row key of its clone. */
+  sha: string | null;
+  key: string | null;
+}
+
+export interface Activity {
+  items: ActivityItem[];
+  /** Parts that could not be read, such as GitHub while signed out. */
+  problems: string[];
+}
+
+/**
+ * Where a repo stands in the release train: nothing since its tag, ready to tag, waiting for CI,
+ * CI failing, or waiting for an upstream repo it needs to be released first.
+ */
+export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked";
+
+/** A package a repo publishes, from its pyproject.toml or package.json. */
+export interface ReleasePackage {
+  ecosystem: "python" | "npm";
+  name: string;
+  version: string | null;
+}
+
+/** A dependency between two repos on the board: the repo, its package and the version asked for. */
+export interface ReleaseLink {
+  key: string;
+  name: string;
+  /** The version constraint, such as ">=0.3"; empty when any version will do. */
+  spec: string;
+}
+
+/** One repo of the release train, in the order the train lists them: upstream first. */
+export interface ReleaseRepo {
+  /** Board row key. */
+  key: string;
+  slug: string | null;
+  name: string;
+  packages: ReleasePackage[];
+  /** Repos on the board this one depends on. */
+  needs: ReleaseLink[];
+  /** Repos on the board that depend on this one, with the version each asks for. */
+  neededBy: ReleaseLink[];
+  defaultBranch: string | null;
+  /** The newest tag reachable from the default branch. */
+  tag: string | null;
+  tagDate: string | null;
+  /** Commits on the default branch since the tag, newest first (capped). */
+  commits: { sha: string; subject: string }[];
+  commitCount: number;
+  checks: CheckState;
+  /** Open pull requests into the default branch, among those the board shows. */
+  openPulls: number;
+  state: ReleaseState;
+  /** Part of a dependency cycle, so its place in the order is only a guess. */
+  cycle: boolean;
+  /** Suggested next tag. */
+  nextTag: string;
+  error?: string;
+}
+
+export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;
+export type ForgottenKind = (typeof FORGOTTEN_KINDS)[number];
+
+/** Work in one clone that is easy to forget. */
+export interface ForgottenRepo {
+  /** Path of the main worktree. */
+  path: string;
+  name: string;
+  slug: string | null;
+  /** Local branches with commits on no remote. */
+  unpushed: { branch: string; ahead: number; date: string; subject: string; checkedOut: boolean }[];
+  stashes: { name: string; message: string; date: string }[];
+  /** Worktrees whose uncommitted changes nobody touched for a while; `changedAt` is the newest change. */
+  stale: { path: string; branch: string | null; changedAt: string; files: number }[];
+  /** Local branches already merged into the default branch, not checked out anywhere. */
+  merged: string[];
 }
 
 /** One workflow run with all of its jobs, for the run page. */

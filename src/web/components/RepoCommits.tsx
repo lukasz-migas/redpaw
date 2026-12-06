@@ -40,12 +40,12 @@ import {
   useCommitRemote,
   useCommits,
   useRefs,
-  worktreeImageUrl,
+  worktreeBlobUrl,
 } from "../api.ts";
 import { pullHref, type RepoParams } from "../route.ts";
 import type { DiffStyle } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
-import { PictureOrText } from "./ImageDiff.tsx";
+import { RichDiff } from "./RichDiff.tsx";
 import { CheckIcon } from "./status.tsx";
 import { DIFF_STYLES, KIND, PatchView } from "./WorktreeChanges.tsx";
 
@@ -155,10 +155,10 @@ export function CommitFileDiff({
   diffStyle: DiffStyle;
 }) {
   return (
-    <PictureOrText
+    <RichDiff
       file={file.path}
-      before={file.kind === "added" ? null : worktreeImageUrl(path, file.path, "before", sha, "", base)}
-      after={file.kind === "deleted" ? null : worktreeImageUrl(path, file.path, "after", sha, "", base)}
+      before={file.kind === "added" ? null : worktreeBlobUrl(path, file.path, "before", sha, "", base)}
+      after={file.kind === "deleted" ? null : worktreeBlobUrl(path, file.path, "after", sha, "", base)}
       text={() => <CommitTextDiff path={path} sha={sha} base={base} file={file.path} diffStyle={diffStyle} />}
     />
   );

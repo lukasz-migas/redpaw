@@ -44,6 +44,20 @@ export const PULL_DRAFT_INSTRUCTIONS =
   "material says so. Leave a part out when there is nothing to say. " +
   UNTRUSTED;
 
+export const STANDUP_INSTRUCTIONS =
+  "You write a short standup update from a developer's own activity: commits, pull requests opened, " +
+  "merged and reviewed, and issues opened and closed. Answer in GitHub markdown with three short lists: " +
+  "Done, In progress, and Waiting on others (pull requests opened but not merged usually wait on review). " +
+  "Group related commits into one point, name the repository, and leave a list out when it would be empty. " +
+  UNTRUSTED;
+
+export const CHANGELOG_INSTRUCTIONS =
+  "You write release notes for a new version of a library from the commit messages since its last tag. " +
+  "Answer in GitHub markdown: a one-sentence overview, then short sections such as Breaking changes, " +
+  "Features, Fixes and Maintenance, leaving out empty ones. Merge commits that belong together, " +
+  "write for the people who use the library, and keep each point to one line. " +
+  UNTRUSTED;
+
 /** The built-in instructions, followed by the user's own from the settings when there are any. */
 export function withUserInstructions(instructions: string, extra: string): string {
   return extra.trim() ? `${instructions}\n\nThe maintainer also asks:\n${extra.trim()}` : instructions;

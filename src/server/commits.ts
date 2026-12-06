@@ -4,7 +4,7 @@
  */
 
 import { ALL_BRANCHES, type CommitQuery, isEmptyQuery } from "../shared/commitSearch.ts";
-import { imageType, MAX_IMAGE_BYTES } from "../shared/files.ts";
+import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import type { CommitDetail, CommitFile, CommitLog, CommitSummary, RepoRefs } from "../shared/types.ts";
 import { git, gitBytes } from "./git.ts";
 
@@ -278,20 +278,20 @@ export async function commitFileDiff(cwd: string, sha: string, file: string, aga
 export class MissingFile extends Error {}
 
 /** The bytes of a picture at a commit (`rev:path`), refusing anything that is not a picture or is too large. */
-export async function readImage(cwd: string, rev: string, file: string): Promise<Buffer> {
-  if (!imageType(file)) throw new Error(`Not a picture: ${file}`);
+export async function readBlob(cwd: string, rev: string, file: string): Promise<Buffer> {
+  if (!blobType(file)) throw new Error(`Not a file the diff can show: ${file}`);
   const object = `${rev}:${file}`;
   const size = await git(cwd, ["cat-file", "-s", object]).catch(() => null);
   if (size === null) throw new MissingFile(`${file} does not exist at ${rev.slice(0, 7)}`);
-  if (Number(size) > MAX_IMAGE_BYTES) throw new Error(`${file} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
-  return gitBytes(cwd, ["cat-file", "blob", object], MAX_IMAGE_BYTES + 1);
+  if (Number(size) > MAX_BLOB_BYTES) throw new Error(`${file} is larger than ${MAX_BLOB_BYTES / 1024 / 1024} MB`);
+  return gitBytes(cwd, ["cat-file", "blob", object], MAX_BLOB_BYTES + 1);
 }
 
 /**
- * A picture a commit changed, as it was before the commit (at its first parent or at `against`,
+ * A picture or rich text file a commit changed, as it was before the commit (at its first parent or at `against`,
  * under its old name if renamed) or after it. The file must be one the comparison lists.
  */
-export async function commitImage(
+export async function commitBlob(
   cwd: string,
   sha: string,
   file: string,
@@ -301,7 +301,7 @@ export async function commitImage(
   const { base, full, change } = await commitChange(cwd, sha, file, against);
   if (side === "before" && change.kind === "added") throw new MissingFile(`${file} was added by this commit`);
   if (side === "after" && change.kind === "deleted") throw new MissingFile(`${file} was deleted by this commit`);
-  return side === "before" ? readImage(cwd, base, change.from ?? file) : readImage(cwd, full, file);
+  return side === "before" ? readBlob(cwd, base, change.from ?? file) : readBlob(cwd, full, file);
 }
 
 /** Commits listed at most for a range, as in a pull request. */

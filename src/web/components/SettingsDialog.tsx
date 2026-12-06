@@ -28,6 +28,8 @@ import {
   DEFAULT_SHORTCUTS,
   EDITORS,
   type EditorId,
+  FORGOTTEN_KINDS,
+  type ForgottenKind,
   MAX_INSTRUCTIONS,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
@@ -213,6 +215,21 @@ function Segmented<K extends string>({
   );
 }
 
+const FORGOTTEN_DAYS: Record<string, string> = {
+  "3": "3 days",
+  "7": "a week",
+  "14": "2 weeks",
+  "30": "a month",
+  "90": "3 months",
+};
+
+const FORGOTTEN_LABEL: Record<ForgottenKind, string> = {
+  unpushed: "Unpushed branches",
+  stashes: "Stashes",
+  stale: "Untouched changes",
+  merged: "Merged branches",
+};
+
 function GeneralSettings({ config, onSave }: CategoryProps) {
   const add = (key: ListKey) => (value: string) => onSave({ ...config, [key]: [...new Set([...config[key], value])] });
   const remove = (key: ListKey) => (value: string) =>
@@ -270,6 +287,41 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
             choices={TERMINALS}
             onChange={(terminal) => onSave({ ...config, terminal })}
           />
+        </div>
+      </Group>
+      <Group
+        title="Forgotten work"
+        help="Listed on the Needs attention tab, across every clone. Merged branches are only listed; deleting them stays in the terminal."
+      >
+        <Choice<string>
+          label="Uncommitted changes count as forgotten after"
+          value={String(config.forgottenDays)}
+          // a number set in the config file by hand is offered too
+          choices={{
+            ...FORGOTTEN_DAYS,
+            [String(config.forgottenDays)]: `${config.forgottenDays} days`,
+            ...FORGOTTEN_DAYS,
+          }}
+          onChange={(days) => onSave({ ...config, forgottenDays: Number(days) })}
+        />
+        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+          {FORGOTTEN_KINDS.map((kind) => (
+            <label key={kind} className="flex items-center gap-1.5 text-sm">
+              <input
+                type="checkbox"
+                checked={config.forgottenKinds.includes(kind)}
+                onChange={(event) =>
+                  onSave({
+                    ...config,
+                    forgottenKinds: event.target.checked
+                      ? [...config.forgottenKinds, kind]
+                      : config.forgottenKinds.filter((other) => other !== kind),
+                  })
+                }
+              />
+              {FORGOTTEN_LABEL[kind]}
+            </label>
+          ))}
         </div>
       </Group>
     </>

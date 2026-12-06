@@ -24,6 +24,7 @@ import { AlertsDialog } from "./components/AlertsDialog.tsx";
 import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TAB_SHORTCUT, TabBar } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
+import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
@@ -39,6 +40,16 @@ import { setDark, useApplyTheme, useDark } from "./theme.ts";
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
 const RunPage = lazy(() => import("./components/RunPage.tsx").then((module) => ({ default: module.RunPage })));
 const RepoPage = lazy(() => import("./components/RepoPage.tsx").then((module) => ({ default: module.RepoPage })));
+// tabs and dialogs most visits never open, kept out of the board's own chunk
+const ActivityTab = lazy(() =>
+  import("./components/ActivityTab.tsx").then((module) => ({ default: module.ActivityTab })),
+);
+const ReleasesTab = lazy(() =>
+  import("./components/ReleasesTab.tsx").then((module) => ({ default: module.ReleasesTab })),
+);
+const MultiCommitDialog = lazy(() =>
+  import("./components/MultiCommitDialog.tsx").then((module) => ({ default: module.MultiCommitDialog })),
+);
 
 /** The board tab each "go to" shortcut opens. */
 const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = Object.fromEntries(
@@ -81,6 +92,7 @@ function Board({
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
+  const [commitMany, setCommitMany] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -158,7 +170,7 @@ function Board({
   const pins = snapshot.pins.filter((state) => pinIds.has(state.pin.id));
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const signedIn = Boolean(snapshot.viewer);
-  const counts: Record<Tab, number> = {
+  const counts: Partial<Record<Tab, number>> = {
     attention: attention.failingCi.length + attention.myPulls.length,
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
@@ -355,10 +367,20 @@ function Board({
           <>
             <TabBar tab={tab} counts={counts} />
 
-            {tab === "attention" && <AttentionTab attention={attention} now={now} />}
-            {tab === "local" && <LocalTab rows={attention.localWork} />}
+            {tab === "attention" && (
+              <div className="space-y-4">
+                <AttentionTab attention={attention} now={now} />
+                <ForgottenWork now={now} />
+              </div>
+            )}
+            {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
             {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
             {tab === "issues" && <IssuesTab issues={attention.assignedIssues} now={now} signedIn={signedIn} />}
+            {(tab === "activity" || tab === "releases") && (
+              <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+                {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
+              </Suspense>
+            )}
             {tab === "repos" && (
               <section aria-label="Repositories" className="space-y-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -445,6 +467,11 @@ function Board({
         onClose={() => setIssueDialog((state) => ({ ...state, open: false }))}
       />
       <BulkDialog action={bulk} count={bulkCount} onClose={() => setBulk(null)} />
+      {commitMany && (
+        <Suspense fallback={null}>
+          <MultiCommitDialog open rows={rows} onClose={() => setCommitMany(false)} />
+        </Suspense>
+      )}
       <AlertsDialog
         open={alertsOpen}
         alerts={alerts}

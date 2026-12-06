@@ -15,7 +15,7 @@ import {
   parseChanges,
   pull,
   push,
-  worktreeImage,
+  worktreeBlob,
 } from "../src/server/gitActions.ts";
 
 describe("parseChanges", () => {
@@ -78,7 +78,7 @@ describe("fileDiff", () => {
   });
 });
 
-describe("worktreeImage", () => {
+describe("worktreeBlob", () => {
   let dir: string;
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
   const write = (file: string, bytes: string) => writeFileSync(path.join(dir, file), bytes);
@@ -99,21 +99,21 @@ describe("worktreeImage", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   it("reads HEAD before and the disk after", async () => {
-    expect((await worktreeImage(dir, "logo.png", "before")).toString()).toBe("old");
-    expect((await worktreeImage(dir, "logo.png", "after")).toString()).toBe("new");
-    expect((await worktreeImage(dir, "fresh.png", "after")).toString()).toBe("fresh");
-    expect((await worktreeImage(dir, "gone.png", "before")).toString()).toBe("gone");
+    expect((await worktreeBlob(dir, "logo.png", "before")).toString()).toBe("old");
+    expect((await worktreeBlob(dir, "logo.png", "after")).toString()).toBe("new");
+    expect((await worktreeBlob(dir, "fresh.png", "after")).toString()).toBe("fresh");
+    expect((await worktreeBlob(dir, "gone.png", "before")).toString()).toBe("gone");
   });
 
   it("has no before for a new file and no after for a deleted one", async () => {
-    await expect(worktreeImage(dir, "fresh.png", "before")).rejects.toThrow(MissingFile);
-    await expect(worktreeImage(dir, "gone.png", "after")).rejects.toThrow(MissingFile);
+    await expect(worktreeBlob(dir, "fresh.png", "before")).rejects.toThrow(MissingFile);
+    await expect(worktreeBlob(dir, "gone.png", "after")).rejects.toThrow(MissingFile);
   });
 
   it("never follows a link, and refuses unchanged files and other kinds of file", async () => {
-    await expect(worktreeImage(dir, "link.png", "after")).rejects.toThrow("not a file on disk");
-    await expect(worktreeImage(dir, "../x.png", "after")).rejects.toThrow("Not a changed file");
-    await expect(worktreeImage(dir, "notes.txt", "after")).rejects.toThrow("Not a picture");
+    await expect(worktreeBlob(dir, "link.png", "after")).rejects.toThrow("not a file on disk");
+    await expect(worktreeBlob(dir, "../x.png", "after")).rejects.toThrow("Not a changed file");
+    await expect(worktreeBlob(dir, "notes.txt", "after")).rejects.toThrow("Not a file the diff can show");
   });
 });
 

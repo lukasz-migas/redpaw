@@ -24,7 +24,7 @@ export interface RepoParams {
 const REPO_PARAMS = ["tab", "q", "commit", "ref", "newPull"] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */
-export const TABS = ["attention", "local", "reviews", "issues", "repos", "pins"] as const;
+export const TABS = ["attention", "local", "reviews", "issues", "activity", "releases", "repos", "pins"] as const;
 export type Tab = (typeof TABS)[number];
 
 /** Link to a tab of the board; the first tab is the bare board. */

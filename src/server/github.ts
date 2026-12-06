@@ -70,7 +70,7 @@ const REPO_FIELDS = `
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
     nodes {
-      number title url isDraft updatedAt headRefName reviewDecision
+      number title url isDraft updatedAt headRefName baseRefName reviewDecision
       author { login }
       reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -113,6 +113,7 @@ export function mapRepository(node: Json): RemoteRepo {
       updatedAt: pull.updatedAt,
       author: pull.author?.login ?? null,
       headRef: pull.headRefName,
+      baseRef: pull.baseRefName ?? "",
       reviewDecision: pull.reviewDecision ?? null,
       checks: (pull.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null) as CheckState,
       reviewRequested: (pull.reviewRequests?.nodes ?? [])

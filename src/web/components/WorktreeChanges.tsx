@@ -11,11 +11,11 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
 import type { CommitDraft, FileChange, PullThread, WorktreeState } from "../../shared/types.ts";
-import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeImageUrl } from "../api.ts";
+import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
-import { PictureOrText } from "./ImageDiff.tsx";
+import { RichDiff } from "./RichDiff.tsx";
 
 export const KIND: Record<FileChange["kind"], { letter: string; className: string }> = {
   modified: { letter: "M", className: "text-amber-500" },
@@ -149,10 +149,10 @@ function FileDiffView({
 }) {
   const isNew = file.kind === "untracked" || file.kind === "added";
   return (
-    <PictureOrText
+    <RichDiff
       file={file.path}
-      before={isNew ? null : worktreeImageUrl(path, file.path, "before", undefined, stamp)}
-      after={file.kind === "deleted" ? null : worktreeImageUrl(path, file.path, "after", undefined, stamp)}
+      before={isNew ? null : worktreeBlobUrl(path, file.path, "before", undefined, stamp)}
+      after={file.kind === "deleted" ? null : worktreeBlobUrl(path, file.path, "after", undefined, stamp)}
       text={() => <TextDiffView path={path} file={file} stamp={stamp} diffStyle={diffStyle} />}
     />
   );
