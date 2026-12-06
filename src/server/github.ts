@@ -1,8 +1,10 @@
 /** GitHub access: token from the gh CLI, GraphQL and REST helpers, repo overviews and issues. */
 
 import { execFile } from "node:child_process";
+import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
   CheckState,
+  CommitRemote,
   IssueOptions,
   IssueSummary,
   NewIssue,
@@ -11,7 +13,6 @@ import type {
 } from "../shared/types.ts";
 import { APP_NAME } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
-import { isAttachmentUrl } from "../shared/markdown.ts";
 import { isSlug } from "./config.ts";
 
 const API = "https://api.github.com";
@@ -69,7 +70,7 @@ const REPO_FIELDS = `
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
     nodes {
-      number title url isDraft updatedAt headRefName reviewDecision
+      number title url isDraft updatedAt headRefName baseRefName reviewDecision
       author { login }
       reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -86,6 +87,7 @@ const REPO_FIELDS = `
   }`;
 
 // GitHub responses are loosely typed on purpose; each is read by exactly one mapping function.
+// biome-ignore lint/suspicious/noExplicitAny: see the comment above
 export type Json = any;
 
 /** Run a GraphQL query. Returns the whole payload, because `errors` can accompany partial `data`. */
@@ -111,6 +113,7 @@ export function mapRepository(node: Json): RemoteRepo {
       updatedAt: pull.updatedAt,
       author: pull.author?.login ?? null,
       headRef: pull.headRefName,
+      baseRef: pull.baseRefName ?? "",
       reviewDecision: pull.reviewDecision ?? null,
       checks: (pull.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null) as CheckState,
       reviewRequested: (pull.reviewRequests?.nodes ?? [])
@@ -138,8 +141,7 @@ export function mapRepository(node: Json): RemoteRepo {
     isPrivate: node.isPrivate,
     isArchived: node.isArchived,
     defaultBranch: node.defaultBranchRef?.name ?? null,
-    defaultBranchChecks: (node.defaultBranchRef?.target?.statusCheckRollup?.state ??
-      null) as CheckState,
+    defaultBranchChecks: (node.defaultBranchRef?.target?.statusCheckRollup?.state ?? null) as CheckState,
     pulls,
     pullCount: node.pullRequests?.totalCount ?? pulls.length,
     issues,
@@ -168,9 +170,7 @@ function failedRepo(slug: string, error: string): RemoteRepo {
  * Returns the viewer login and the repos keyed by lower-cased slug. Repos that cannot be
  * read (renamed, deleted, no access) come back with `error` set instead of failing the batch.
  */
-export async function fetchRepos(
-  slugs: string[],
-): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
+export async function fetchRepos(slugs: string[]): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
   const valid = slugs.filter(isSlug);
   const batches: string[][] = [];
   for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) {
@@ -199,6 +199,55 @@ export async function fetchRepos(
   return { viewer, repos };
 }
 
+/** Commits asked about in one query. */
+const COMMITS_PER_QUERY = 100;
+
+/** Pull requests listed per commit. */
+const PULLS_PER_COMMIT = 5;
+
+const COMMIT_FIELDS = `
+  oid
+  statusCheckRollup { state }
+  associatedPullRequests(first: ${PULLS_PER_COMMIT}, orderBy: { field: CREATED_AT, direction: DESC }) {
+    nodes { number title state isDraft }
+  }`;
+
+/**
+ * The combined check state and the pull requests of each given commit (full 40-character shas)
+ * of a repo, keyed by sha. A commit GitHub does not know, such as one never pushed, is left out.
+ */
+export async function commitInfo(slug: string, shas: string[]): Promise<Record<string, CommitRemote>> {
+  const valid = shas.filter((sha) => /^[0-9a-f]{40}$/.test(sha));
+  const [owner, name] = slug.split("/");
+  const result: Record<string, CommitRemote> = {};
+  const batches: string[][] = [];
+  for (let i = 0; i < valid.length; i += COMMITS_PER_QUERY) batches.push(valid.slice(i, i + COMMITS_PER_QUERY));
+  await Promise.all(
+    batches.map(async (batch) => {
+      const parts = batch.map(
+        (sha, index) => `c${index}: object(oid: "${sha}") { ... on Commit { ${COMMIT_FIELDS} } }`,
+      );
+      const payload = await graphql(
+        `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
+        { owner, name },
+      );
+      for (const node of Object.values<Json>(payload.data.repository ?? {})) {
+        if (!node?.oid) continue;
+        result[node.oid] = {
+          checks: (node.statusCheckRollup?.state ?? null) as CheckState,
+          pulls: (node.associatedPullRequests?.nodes ?? []).map((pull: Json) => ({
+            number: pull.number,
+            title: pull.title,
+            state: pull.state,
+            isDraft: pull.isDraft,
+          })),
+        };
+      }
+    }),
+  );
+  return result;
+}
+
 /**
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
  * Pass null instead of a cache for responses that are not worth keeping.
@@ -217,14 +266,33 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
   return body;
 }
 
+/** A GitHub answer that was not a success, with its status. */
+export class GitHubError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /**
  * Download a file GitHub serves through a redirect to its storage (a job log, an artifact).
  * Reading stops at `maxBytes`: with `keepTail` the end of the file is kept and the start dropped,
- * otherwise the download fails.
+ * otherwise the download fails. `accept` asks for another media type, such as a file's raw bytes.
  */
-export async function restDownload(pathname: string, maxBytes: number, keepTail = false): Promise<Buffer> {
-  const response = await request(`${API}${pathname}`, { signal: AbortSignal.timeout(120_000) });
-  if (!response.ok || !response.body) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+export async function restDownload(
+  pathname: string,
+  maxBytes: number,
+  keepTail = false,
+  accept?: string,
+): Promise<Buffer> {
+  const response = await request(`${API}${pathname}`, {
+    signal: AbortSignal.timeout(120_000),
+    headers: accept ? { Accept: accept } : {},
+  });
+  if (!response.ok || !response.body) {
+    throw new GitHubError(response.status, `GitHub responded ${response.status} ${response.statusText}`);
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response.body) {
@@ -252,10 +320,18 @@ export async function restSend(method: "POST" | "PUT", pathname: string, body?: 
   return payload;
 }
 
-/** Branch names of a repo (first 100), for the pin picker. */
+/** Pages of 100 branches read at most: a thousand branches. */
+const MAX_BRANCH_PAGES = 10;
+
+/** Branch names of a repo (up to a thousand), for the pin picker and the base of a pull request. */
 export async function listBranches(cache: Cache, slug: string): Promise<string[]> {
-  const body = await restGet(cache, `/repos/${slug}/branches?per_page=100`);
-  return (body as Json[]).map((branch) => branch.name);
+  const names: string[] = [];
+  for (let page = 1; page <= MAX_BRANCH_PAGES; page += 1) {
+    const body = (await restGet(cache, `/repos/${slug}/branches?per_page=100&page=${page}`)) as Json[];
+    names.push(...body.map((branch) => branch.name));
+    if (body.length < 100) break;
+  }
+  return names;
 }
 
 /** Labels and assignable people of a repo (first 100 of each), for the new-issue dialog. */

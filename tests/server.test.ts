@@ -1,26 +1,91 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
-import { Cache, normaliseConfig } from "../src/server/config.ts";
+import { Cache, loadConfig, normaliseConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
 import { Remote } from "../src/server/remote.ts";
-import type { JobSummary, RunDetail, Summary } from "../src/shared/types.ts";
+import {
+  type Config,
+  DEFAULT_SHORTCUTS,
+  type JobSummary,
+  type RunDetail,
+  type Snapshot,
+  type Summary,
+} from "../src/shared/types.ts";
 
 describe("normaliseConfig", () => {
   it("fills defaults for junk input", () => {
     expect(normaliseConfig("nope")).toEqual({
-      roots: [], repos: [], remoteOnly: [], hidden: [], pins: [], editor: "vscode", terminal: "terminal",
-      ai: "none", ollamaModel: "",
+      roots: [],
+      repos: [],
+      remoteOnly: [],
+      hidden: [],
+      pins: [],
+      editor: "vscode",
+      terminal: "terminal",
+      summaryAi: {
+        provider: "none",
+        claudeModel: "sonnet",
+        codexModel: "gpt-6.2-sol",
+        copilotModel: "claude-sonnet-5.5",
+        ollamaModel: "",
+        effort: "default",
+      },
+      commitAi: {
+        provider: "none",
+        claudeModel: "sonnet",
+        codexModel: "gpt-6.2-sol",
+        copilotModel: "claude-sonnet-5.5",
+        ollamaModel: "",
+        effort: "default",
+      },
+      commitUsesSummaryAi: false,
+      pullInstructions: "",
+      runInstructions: "",
+      commitInstructions: "",
+      writingInstructions: "",
+      shortcuts: DEFAULT_SHORTCUTS,
+      forgottenDays: 14,
+      forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
     });
   });
 
+  it("keeps valid shortcuts, each combo for one action only", () => {
+    const { shortcuts } = normaliseConfig({
+      shortcuts: { search: ["mod+p", "bad combo", 3], newIssue: ["mod+p", "n"], refresh: "r" },
+    });
+    expect(shortcuts.search).toEqual(["mod+p"]);
+    expect(shortcuts.newIssue).toEqual(["n"]);
+    expect(shortcuts.refresh).toEqual([]);
+    expect(shortcuts.goPins).toEqual(DEFAULT_SHORTCUTS.goPins); // not mentioned, so the default
+    expect(normaliseConfig({ shortcuts: { search: [] } }).shortcuts.search).toEqual([]);
+  });
+
+  it("lets a board and a repo shortcut share a key, but not with one that works everywhere", () => {
+    const { shortcuts } = normaliseConfig({
+      shortcuts: { refresh: ["r"], goPins: ["p", "r"], repoPulls: ["p"], repoActions: ["r"] },
+    });
+    expect(shortcuts.goPins).toEqual(["p"]);
+    expect(shortcuts.repoPulls).toEqual(["p"]);
+    expect(shortcuts.repoActions).toEqual([]);
+    expect(normaliseConfig({}).shortcuts.repoIssues).toEqual(["i"]);
+  });
+
   it("accepts only known editors and terminals", () => {
-    expect(normaliseConfig({ editor: "pycharm", terminal: "ghostty" })).toMatchObject({ editor: "pycharm", terminal: "ghostty" });
-    expect(normaliseConfig({ editor: "rm -rf ~", terminal: 7 })).toMatchObject({ editor: "vscode", terminal: "terminal" });
+    expect(normaliseConfig({ editor: "pycharm", terminal: "ghostty" })).toMatchObject({
+      editor: "pycharm",
+      terminal: "ghostty",
+    });
+    expect(normaliseConfig({ editor: "rm -rf ~", terminal: 7 })).toMatchObject({
+      editor: "vscode",
+      terminal: "terminal",
+    });
   });
 
   it("resolves paths, drops invalid slugs and pins, derives pin ids", () => {
@@ -38,6 +103,45 @@ describe("normaliseConfig", () => {
       { id: "owner/repo#7#main", slug: "Owner/Repo", workflowId: 7, workflowName: "CI", branch: "main" },
     ]);
   });
+
+  it("keeps one pin per workflow and branch", () => {
+    const pin = { slug: "Owner/Repo", workflowId: 7, workflowName: "CI", branch: "main" };
+    const config = normaliseConfig({ pins: [pin, { ...pin, slug: "owner/repo" }, { ...pin, branch: "dev" }] });
+    expect(config.pins.map((p) => p.id)).toEqual(["owner/repo#7#main", "owner/repo#7#dev"]);
+  });
+});
+
+describe("loadConfig", () => {
+  const previous = process.env.REDPAW_HOME;
+  let home = "";
+  const useHome = (contents?: string) => {
+    home = mkdtempSync(path.join(os.tmpdir(), "redpaw-config-"));
+    process.env.REDPAW_HOME = home;
+    if (contents !== undefined) writeFileSync(path.join(home, "config.json"), contents);
+  };
+  afterEach(() => {
+    if (previous === undefined) delete process.env.REDPAW_HOME;
+    else process.env.REDPAW_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("uses defaults only when there is no file", () => {
+    useHome();
+    expect(loadConfig()).toEqual(normaliseConfig({}));
+  });
+
+  it("reads a valid file", () => {
+    useHome(JSON.stringify({ remoteOnly: ["o/r"], editor: "zed" }));
+    expect(loadConfig()).toMatchObject({ remoteOnly: ["o/r"], editor: "zed" });
+  });
+
+  it("refuses a file that is not a JSON object, naming the file", () => {
+    for (const contents of ['{"roots": ["~/code"],}', "", "[]"]) {
+      useHome(contents);
+      expect(() => loadConfig()).toThrow(path.join(home, "config.json"));
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Cache", () => {
@@ -53,29 +157,75 @@ describe("Cache", () => {
 describe("mapRepository", () => {
   it("maps a GraphQL repository node", () => {
     const repo = mapRepository({
-      nameWithOwner: "Org/App", url: "https://github.com/Org/App", isPrivate: true, isArchived: false,
+      nameWithOwner: "Org/App",
+      url: "https://github.com/Org/App",
+      isPrivate: true,
+      isArchived: false,
       defaultBranchRef: { name: "main", target: { statusCheckRollup: { state: "FAILURE" } } },
       pullRequests: {
         totalCount: 31,
-        nodes: [{
-          number: 4, title: "Fix", url: "u", isDraft: false, updatedAt: "d", headRefName: "fix", reviewDecision: "APPROVED",
-          author: { login: "me" },
-          reviewRequests: { nodes: [{ requestedReviewer: { login: "rev" } }, { requestedReviewer: {} }, { requestedReviewer: null }] },
-          commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
-        }],
+        nodes: [
+          {
+            number: 4,
+            title: "Fix",
+            url: "u",
+            isDraft: false,
+            updatedAt: "d",
+            headRefName: "fix",
+            reviewDecision: "APPROVED",
+            author: { login: "me" },
+            reviewRequests: {
+              nodes: [{ requestedReviewer: { login: "rev" } }, { requestedReviewer: {} }, { requestedReviewer: null }],
+            },
+            commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+          },
+        ],
       },
       issues: {
         totalCount: 1,
-        nodes: [{ number: 2, title: "Bug", url: "u", updatedAt: "d", author: null, assignees: { nodes: [{ login: "me" }] }, labels: { nodes: [{ name: "bug", color: "d73a4a" }] } }],
+        nodes: [
+          {
+            number: 2,
+            title: "Bug",
+            url: "u",
+            updatedAt: "d",
+            author: null,
+            assignees: { nodes: [{ login: "me" }] },
+            labels: { nodes: [{ name: "bug", color: "d73a4a" }] },
+          },
+        ],
       },
     });
-    expect(repo).toMatchObject({ slug: "Org/App", defaultBranch: "main", defaultBranchChecks: "FAILURE", pullCount: 31, issueCount: 1 });
-    expect(repo.pulls[0]).toMatchObject({ number: 4, author: "me", checks: null, reviewRequested: ["rev"], reviewDecision: "APPROVED" });
-    expect(repo.issues[0]).toMatchObject({ number: 2, author: null, assignees: ["me"], labels: [{ name: "bug", color: "d73a4a" }] });
+    expect(repo).toMatchObject({
+      slug: "Org/App",
+      defaultBranch: "main",
+      defaultBranchChecks: "FAILURE",
+      pullCount: 31,
+      issueCount: 1,
+    });
+    expect(repo.pulls[0]).toMatchObject({
+      number: 4,
+      author: "me",
+      checks: null,
+      reviewRequested: ["rev"],
+      reviewDecision: "APPROVED",
+    });
+    expect(repo.issues[0]).toMatchObject({
+      number: 2,
+      author: null,
+      assignees: ["me"],
+      labels: [{ name: "bug", color: "d73a4a" }],
+    });
   });
 
   it("tolerates an empty repository", () => {
-    const repo = mapRepository({ nameWithOwner: "o/e", url: "u", isPrivate: false, isArchived: false, defaultBranchRef: null });
+    const repo = mapRepository({
+      nameWithOwner: "o/e",
+      url: "u",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranchRef: null,
+    });
     expect(repo).toMatchObject({ defaultBranch: null, defaultBranchChecks: null, pulls: [], issues: [] });
   });
 });
@@ -86,7 +236,9 @@ const failedJob: JobSummary = {
   status: "completed",
   conclusion: "failure",
   url: "https://github.com/Org/App/actions/runs/3/job/7",
-  steps: [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }],
+  steps: [
+    { number: 1, name: "Run tests", status: "completed", conclusion: "failure", startedAt: null, completedAt: null },
+  ],
 };
 const failedRun: RunDetail = {
   slug: "Org/App",
@@ -94,8 +246,16 @@ const failedRun: RunDetail = {
   branch: "main",
   attempt: 2,
   run: {
-    id: 3, runNumber: 12, status: "completed", conclusion: "failure", title: "Fix parser", event: "push", sha: "abc1234",
-    url: "https://github.com/Org/App/actions/runs/3", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:05:00Z",
+    id: 3,
+    runNumber: 12,
+    status: "completed",
+    conclusion: "failure",
+    title: "Fix parser",
+    event: "push",
+    sha: "abc1234",
+    url: "https://github.com/Org/App/actions/runs/3",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:05:00Z",
   },
   jobs: [failedJob, { ...failedJob, id: 8, name: "lint", conclusion: "success" }],
 };
@@ -107,9 +267,11 @@ const noRemote = (): Remote => new Remote(4318, null);
 const noCi: CiProvider = {
   listWorkflows: async () => [],
   listRuns: async () => [],
+  listRepoRuns: async () => [],
   getRun: async () => failedRun,
   getJob: async () => failedJob,
-  jobLog: async () => "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
+  jobLog: async () =>
+    "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
   annotations: async () => [],
   reportFiles: async () => [],
   rerun: async () => undefined,
@@ -134,19 +296,51 @@ describe("write routes", () => {
   };
   const app = createApp(board, new Cache(":memory:"), ci, noRemote());
   const post = (url: string, body: unknown) =>
-    app.request(url, {
-      method: "POST",
-      headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }, LOCAL);
+    app.request(
+      url,
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
 
   it("refuses folders that are not worktrees on the board", async () => {
-    for (const url of ["/api/git/commit", "/api/git/push", "/api/git/pull", "/api/git/fetch", "/api/open"]) {
+    for (const url of [
+      "/api/git/commit",
+      "/api/git/commit-message",
+      "/api/git/push",
+      "/api/git/pull",
+      "/api/git/fetch",
+      "/api/open",
+    ]) {
       const response = await post(url, { path: "/etc", files: ["passwd"], message: "x", target: "editor" });
       expect([url, response.status]).toEqual([url, 400]);
     }
     const changes = await app.request("/api/git/changes?path=/r/elsewhere", { headers: { host: "localhost" } }, LOCAL);
     expect(changes.status).toBe(400);
+    const diff = await app.request("/api/git/diff?path=/etc&file=passwd", { headers: { host: "localhost" } }, LOCAL);
+    expect(diff.status).toBe(400);
+    for (const url of [
+      "/api/git/commits?path=/etc",
+      "/api/git/commit?path=/etc&sha=abcdef1",
+      "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
+      "/api/git/refs?path=/etc",
+      "/api/git/blob?path=/etc&file=a.png&side=after",
+      "/api/git/blob?path=/r/app&file=a.png&side=middle",
+      "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",
+      "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
+      "/api/search/commits?q=",
+      "/api/pull/plan?path=/etc",
+      `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
+      "/api/commit-info?slug=org/app&shas=HEAD",
+    ]) {
+      const response = await app.request(url, { headers: { host: "localhost" } }, LOCAL);
+      expect([url, response.status]).toEqual([url, 400]);
+    }
+    const runs = await app.request("/api/runs?slug=other/repo", { headers: { host: "localhost" } }, LOCAL);
+    expect(runs.status).toBe(400);
     expect(refreshed).toEqual([]);
   });
 
@@ -168,11 +362,33 @@ describe("write routes", () => {
     expect((await post("/api/runs/cancel", { slug: "org/app", runId: "1" })).status).toBe(400);
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);
     expect((await post("/api/runs/force-delete", { slug: "org/app", runId: 1 })).status).toBe(404);
+    expect((await post("/api/open-file", { path: "/etc", file: "passwd", line: 1 })).status).toBe(400);
+    for (const [url, body] of [
+      ["/api/pull/create", { path: "/etc", base: "main", title: "t" }],
+      ["/api/pull/create", { path: "/r/app", base: "main", title: "  " }],
+      ["/api/pull/create", { path: "/r/app", title: "t" }],
+      ["/api/pull/draft", { path: "/etc" }],
+      ["/api/activity/standup", { from: "2026-03-04", to: "2026-03-01" }],
+    ] as const) {
+      expect([url, (await post(url, body)).status]).toEqual([url, 400]);
+    }
+    const range = await app.request(
+      "/api/activity?from=2026-03-01&to=yesterday",
+      { headers: { host: "localhost" } },
+      LOCAL,
+    );
+    expect(range.status).toBe(400);
+    expect((await post("/api/open-file", { path: "/r/app", file: "a.ts", line: 0 })).status).toBe(400);
+    expect((await post("/api/open-file", { path: "/r/app", file: "", line: 3 })).status).toBe(400);
   });
 
   it("fetches pictures only from GitHub's upload addresses", async () => {
     for (const url of ["", "https://example.com/a.png", "https://github.com/Org/App/settings", "file:///etc/passwd"]) {
-      const response = await app.request(`/api/image?url=${encodeURIComponent(url)}`, { headers: { host: "localhost" } }, LOCAL);
+      const response = await app.request(
+        `/api/image?url=${encodeURIComponent(url)}`,
+        { headers: { host: "localhost" } },
+        LOCAL,
+      );
       expect([url, response.status]).toEqual([url, 400]);
     }
   });
@@ -180,7 +396,10 @@ describe("write routes", () => {
   it("passes run actions to the CI provider with the repo name as GitHub spells it", async () => {
     expect((await post("/api/runs/rerun-failed", { slug: "org/app", runId: 9 })).status).toBe(200);
     expect((await post("/api/runs/cancel", { slug: "ORG/APP", runId: 10 })).status).toBe(200);
-    expect(ciCalls).toEqual([["rerun", "Org/App", 9, true], ["cancel", "Org/App", 10]]);
+    expect(ciCalls).toEqual([
+      ["rerun", "Org/App", 9, true],
+      ["cancel", "Org/App", 10],
+    ]);
     expect(refreshed).toEqual(["pins", "pins"]);
   });
 });
@@ -198,21 +417,30 @@ describe("test view and summary routes", () => {
       return "The parser **broke**.";
     },
   };
-  const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), (config) => (config.ai === "none" ? null : provider));
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), (choice) =>
+    choice.provider === "none" ? null : provider,
+  );
   const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
   const post = (body: unknown) =>
-    app.request("/api/summary", {
-      method: "POST",
-      headers: { host: "localhost", "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }, LOCAL);
+    app.request(
+      "/api/summary",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
 
   it("serves a run and the report of a job", async () => {
     expect(await (await get("/api/run?slug=org/app&runId=3")).json()).toEqual(failedRun);
     const report = await (await get("/api/job?slug=org/app&jobId=7")).json();
     expect(report).toMatchObject({
       job: { name: "tests" },
-      log: [{ text: "E   boom", error: true }, { text: "Process completed with exit code 1.", error: true }],
+      log: [
+        { text: "E   boom", error: true },
+        { text: "Process completed with exit code 1.", error: true },
+      ],
     });
     expect(await (await get("/api/run/reports?slug=org/app&runId=3&attempt=2")).json()).toEqual([]);
   });
@@ -226,7 +454,7 @@ describe("test view and summary routes", () => {
       "/api/run/reports?slug=org/app&runId=3",
       "/api/summary?kind=run&slug=other/repo&ref=3:2",
       "/api/summary?kind=issue&slug=org/app&ref=3:2",
-      "/api/summary?kind=run&slug=org/app&ref=" + encodeURIComponent("3:2' OR 1"),
+      `/api/summary?kind=run&slug=org/app&ref=${encodeURIComponent("3:2' OR 1")}`,
     ]) {
       expect([url, (await get(url)).status]).toEqual([url, 400]);
     }
@@ -252,14 +480,266 @@ describe("test view and summary routes", () => {
 
   it("writes nothing while summaries are off", async () => {
     const off = { ...board, config: normaliseConfig({}) } as unknown as Board;
-    const quiet = createApp(off, new Cache(":memory:"), noCi, noRemote(), (config) => (config.ai === "none" ? null : provider));
-    const response = await quiet.request("/api/summary", {
-      method: "POST",
-      headers: { host: "localhost", "content-type": "application/json" },
-      body: JSON.stringify({ kind: "run", slug: "org/app", id: 3 }),
-    }, LOCAL);
+    const quiet = createApp(off, new Cache(":memory:"), noCi, noRemote(), (choice) =>
+      choice.provider === "none" ? null : provider,
+    );
+    const response = await quiet.request(
+      "/api/summary",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify({ kind: "run", slug: "org/app", id: 3 }),
+      },
+      LOCAL,
+    );
     expect(response.status).toBe(400);
     expect(asked).toHaveLength(1); // still only the call of the test above
+  });
+});
+
+describe("commit message route", () => {
+  let dir = "";
+  const asked: { instructions: string; material: string }[] = [];
+  const provider: AiProvider = {
+    label: "Test model",
+    complete: async (instructions, material) => {
+      asked.push({ instructions, material });
+      return "```\nAdd a greeting\n\nSays hello to new users.\n```";
+    },
+  };
+  const appFor = (config: Config) => {
+    const board = {
+      snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
+      config,
+    } as unknown as Board;
+    return createApp(board, new Cache(":memory:"), noCi, noRemote(), (choice) =>
+      choice.provider === "none" ? null : provider,
+    );
+  };
+  const ask = (config: Config, files: string[]) =>
+    appFor(config).request(
+      "/api/git/commit-message",
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify({ path: dir, files }),
+      },
+      LOCAL,
+    );
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-message-")));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    writeFileSync(path.join(dir, "hello.txt"), "hello\n");
+    writeFileSync(path.join(dir, "other.txt"), "not chosen\n");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("sends only the chosen files, with the user's instructions, and splits the answer", async () => {
+    const config = normaliseConfig({
+      commitAi: { provider: "claude" },
+      commitInstructions: "Use Conventional Commits.",
+    });
+    const response = await ask(config, ["hello.txt"]);
+    expect(await response.json()).toEqual({
+      title: "Add a greeting",
+      body: "Says hello to new users.",
+      provider: "Test model",
+    });
+    expect(asked.at(-1)?.material).toContain("+hello");
+    expect(asked.at(-1)?.material).not.toContain("not chosen");
+    expect(asked.at(-1)?.instructions).toContain("Use Conventional Commits.");
+  });
+
+  it("can use the summary provider instead", async () => {
+    const config = normaliseConfig({ summaryAi: { provider: "claude" }, commitUsesSummaryAi: true });
+    expect((await ask(config, ["hello.txt"])).status).toBe(200);
+  });
+
+  it("asks nobody while commit messages are off", async () => {
+    const before = asked.length;
+    const response = await ask(normaliseConfig({ summaryAi: { provider: "claude" } }), ["hello.txt"]);
+    expect(response.status).toBe(400);
+    expect(asked.length).toBe(before);
+  });
+});
+
+describe("forgotten work route", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-forgotten-route-")));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "First");
+    writeFileSync(path.join(dir, "a.txt"), "half done\n");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "stash", "-q");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("leaves out the repos hidden from the board", async () => {
+    const forgotten = async (hidden: string[]) => {
+      const board = {
+        snapshot: {
+          local: [{ path: dir, name: "app", slug: null, origin: null, worktrees: [], lastCommit: null }],
+          remote: {},
+        },
+        config: normaliseConfig({ forgottenKinds: ["stashes"], hidden }),
+      } as unknown as Board;
+      const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+      return (await app.request("/api/forgotten", { headers: { host: "127.0.0.1:4317" } }, LOCAL)).json();
+    };
+    expect(await forgotten([])).toHaveLength(1);
+    expect(await forgotten([dir])).toEqual([]);
+  });
+});
+
+describe("review and explain routes", () => {
+  let dir = "";
+  let sha = "";
+  let answer = "";
+  const asked: { instructions: string; material: string }[] = [];
+  const provider: AiProvider = {
+    label: "Test model",
+    complete: async (instructions, material) => {
+      asked.push({ instructions, material });
+      return answer;
+    },
+  };
+  const appFor = (config: Config, cache = new Cache(":memory:")) => {
+    const board = {
+      snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
+      config,
+    } as unknown as Board;
+    return createApp(board, cache, noCi, noRemote(), (choice) => (choice.provider === "none" ? null : provider));
+  };
+  const send = (app: ReturnType<typeof createApp>, url: string, body: unknown) =>
+    app.request(
+      url,
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
+  const get = (app: ReturnType<typeof createApp>, url: string) =>
+    app.request(url, { headers: { host: "127.0.0.1:4317" } }, LOCAL);
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-review-")));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+    git("init", "-q");
+    writeFileSync(path.join(dir, "hello.txt"), "hello\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "Add a greeting");
+    sha = git("rev-parse", "HEAD");
+    writeFileSync(path.join(dir, "hello.txt"), "hello\nconsole.log(1)\n");
+    writeFileSync(path.join(dir, "other.txt"), "not chosen\n");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("reviews only the chosen files and returns the findings", async () => {
+    answer = '[{"file": "hello.txt", "line": 2, "kind": "debug", "message": "Debug output"}]';
+    const app = appFor(normaliseConfig({ commitAi: { provider: "claude" } }));
+    const response = await send(app, "/api/git/review", { path: dir, files: ["hello.txt"] });
+    expect(await response.json()).toEqual({
+      findings: [{ file: "hello.txt", line: 2, kind: "debug", message: "Debug output" }],
+      provider: "Test model",
+    });
+    expect(asked.at(-1)?.material).toContain("+console.log(1)");
+    expect(asked.at(-1)?.material).not.toContain("not chosen");
+  });
+
+  it("reviews nothing while commit messages are off, and says when the answer makes no sense", async () => {
+    const before = asked.length;
+    const off = appFor(normaliseConfig({ summaryAi: { provider: "claude" } }));
+    expect((await send(off, "/api/git/review", { path: dir, files: ["hello.txt"] })).status).toBe(400);
+    expect(asked.length).toBe(before);
+    answer = "All good!";
+    const on = appFor(normaliseConfig({ commitAi: { provider: "claude" } }));
+    expect((await send(on, "/api/git/review", { path: dir, files: ["hello.txt"] })).status).toBe(502);
+  });
+
+  it("explains a commit once and keeps the explanation by sha", async () => {
+    answer = "Adds a greeting.";
+    const app = appFor(normaliseConfig({ summaryAi: { provider: "claude" } }));
+    expect(await (await get(app, `/api/git/explain?sha=${sha}`)).json()).toEqual({ summary: null });
+    const response = await send(app, "/api/git/explain", { path: dir, sha });
+    expect((await response.json()).summary).toMatchObject({ text: "Adds a greeting.", provider: "Test model" });
+    expect(asked.at(-1)?.material).toContain("Commit message:\nAdd a greeting");
+    expect(asked.at(-1)?.material).toContain("+hello");
+    expect((await (await get(app, `/api/git/explain?sha=${sha}`)).json()).summary.text).toBe("Adds a greeting.");
+  });
+
+  it("explains nothing for a short sha or while summaries are off", async () => {
+    const before = asked.length;
+    const on = appFor(normaliseConfig({ summaryAi: { provider: "claude" } }));
+    expect((await send(on, "/api/git/explain", { path: dir, sha: sha.slice(0, 7) })).status).toBe(400);
+    expect((await get(on, `/api/git/explain?sha=${sha.slice(0, 7)}`)).status).toBe(400);
+    const off = appFor(normaliseConfig({ commitAi: { provider: "claude" } }));
+    expect((await send(off, "/api/git/explain", { path: dir, sha })).status).toBe(400);
+    expect(asked.length).toBe(before);
+  });
+});
+
+describe("picture and commit search routes", () => {
+  let dir = "";
+  let app: ReturnType<typeof createApp>;
+  const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-blob-")));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "logo.png"), "png bytes");
+    writeFileSync(path.join(dir, "README.md"), "# Old\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "Add logo");
+    writeFileSync(path.join(dir, "logo.png"), "new bytes");
+    writeFileSync(path.join(dir, "README.md"), "# New <script>\n");
+    const board = {
+      snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
+      config: {},
+    } as unknown as Board;
+    app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("serves markdown, notebooks and tables as plain text for the rich diffs, and nothing else", async () => {
+    const path_ = encodeURIComponent(dir);
+    const before = await get(`/api/git/blob?path=${path_}&file=README.md&side=before`);
+    expect([before.status, await before.text()]).toEqual([200, "# Old\n"]);
+    const after = await get(`/api/git/blob?path=${path_}&file=README.md&side=after`);
+    expect(await after.text()).toBe("# New <script>\n");
+    expect(after.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(after.headers.get("content-security-policy")).toContain("sandbox");
+    writeFileSync(path.join(dir, "notes.txt"), "plain");
+    expect((await get(`/api/git/blob?path=${path_}&file=notes.txt&side=after`)).status).toBe(500);
+  });
+
+  it("serves a picture as an image that cannot run scripts", async () => {
+    const path_ = encodeURIComponent(dir);
+    const now = await get(`/api/git/blob?path=${path_}&file=logo.png&side=after`);
+    expect(now.status).toBe(200);
+    expect(await now.text()).toBe("new bytes");
+    expect(now.headers.get("content-type")).toBe("image/png");
+    expect(now.headers.get("cache-control")).toBe("no-store");
+    expect(now.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(now.headers.get("content-security-policy")).toContain("sandbox");
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+    const added = await get(`/api/git/blob?path=${path_}&file=logo.png&side=after&sha=${sha}`);
+    expect(await added.text()).toBe("png bytes");
+    expect(added.headers.get("cache-control")).toContain("max-age");
+    // the commit added it, so there is nothing before
+    expect((await get(`/api/git/blob?path=${path_}&file=logo.png&side=before&sha=${sha}`)).status).toBe(404);
+  });
+
+  it("finds commits across repos and refuses an empty search", async () => {
+    const found = await get("/api/search/commits?q=logo");
+    expect(await found.json()).toMatchObject([{ path: dir, commits: [{ subject: "Add logo" }] }]);
+    expect(await (await get("/api/search/commits?q=nothing-like-this")).json()).toEqual([]);
+    expect((await get("/api/search/commits?q=author:")).status).toBe(400);
+    const refs = await get(`/api/git/refs?path=${encodeURIComponent(dir)}`);
+    expect(await refs.json()).toEqual({ current: "main", local: ["main"], remote: [] });
   });
 });
 
@@ -277,5 +757,140 @@ describe("request guard", () => {
     expect((await get({ host: "evil.example:4317" })).status).toBe(403);
     expect((await get({ host: "127.0.0.1:4317", origin: "https://evil.example" })).status).toBe(403);
     expect((await get({})).status).toBe(403);
+  });
+});
+
+describe("PUT /api/config", () => {
+  const saved: Config[] = [];
+  const board = {
+    snapshot: {},
+    config: {},
+    setConfig: (config: Config) => void saved.push(config),
+  } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const put = (body: string) =>
+    app.request(
+      "/api/config",
+      {
+        method: "PUT",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body,
+      },
+      LOCAL,
+    );
+
+  it("refuses a body that is not a JSON object, so the settings are never wiped", async () => {
+    for (const body of ["", "not json", "null", "[]", '"x"']) {
+      expect([body, (await put(body)).status]).toEqual([body, 400]);
+    }
+    expect(saved).toEqual([]);
+  });
+
+  it("saves the normalised config", async () => {
+    const response = await put(JSON.stringify({ remoteOnly: ["o/r"] }));
+    expect(response.status).toBe(200);
+    expect(saved).toEqual([normaliseConfig({ remoteOnly: ["o/r"] })]);
+  });
+});
+
+describe("GET /api/events", () => {
+  const listeners = new Set<(patch: Partial<Snapshot>) => void>();
+  const board = {
+    snapshot: { viewer: "old" },
+    config: {},
+    subscribe: (listener: (patch: Partial<Snapshot>) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const open = () => app.request("/api/events", { headers: { host: "localhost" } }, LOCAL);
+
+  /** Read the stream until `until` shows up or nothing more arrives for a while. */
+  async function read(response: Response, until: string): Promise<string> {
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes(until)) {
+      const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 200));
+      const chunk = await Promise.race([reader.read(), timeout]);
+      if (!chunk || chunk.done) break;
+      text += decoder.decode(chunk.value);
+    }
+    await reader.cancel();
+    return text;
+  }
+
+  afterEach(() => {
+    board.snapshot = { viewer: "old" } as Snapshot;
+  });
+
+  it("stops listening when the browser leaves before reading the snapshot", async () => {
+    const response = await open();
+    await response.body!.cancel();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(listeners.size).toBe(0);
+  });
+
+  it("sends an update that lands before the snapshot has been read", async () => {
+    const response = await open();
+    board.snapshot = { viewer: "new" } as Snapshot;
+    for (const listener of listeners) listener({ viewer: "new" });
+    const text = await read(response, "event: patch");
+    expect(text).toContain('event: snapshot\ndata: {"viewer":"old"}');
+    expect(text).toContain('event: patch\ndata: {"viewer":"new"}');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(listeners.size).toBe(0);
+  });
+});
+
+describe("release train fetch", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-train-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("fetches the clones on the train, so a tag made on GitHub shows", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        {
+          cwd,
+          encoding: "utf8",
+        },
+      ).trim();
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    writeFileSync(path.join(seed, "pyproject.toml"), '[project]\nname = "core"\n');
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "feat: first");
+    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "core");
+    const clone = path.join(root, "core");
+    // "GitHub" tags the commit the clone already has
+    git(seed, "push", "-q", path.join(root, "upstream.git"), "HEAD:refs/tags/v1.0.0");
+
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: { local: [{ path: clone, name: "core", origin: "upstream", slug: null, worktrees: [] }], remote: {} },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
+    const train = async () =>
+      (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as { tag: string | null }[];
+
+    expect((await train()).map((release) => release.tag)).toEqual([null]);
+    const response = await app.request(
+      "/api/releases/fetch",
+      { method: "POST", headers, body: JSON.stringify({ key: clone }) },
+      LOCAL,
+    );
+    expect(response.status).toBe(200);
+    expect(refreshed).toEqual(["local"]);
+    expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
   });
 });

@@ -15,33 +15,61 @@ const waiting: (() => void)[] = [];
 /**
  * Run git in a directory and return stdout. At most MAX_GIT_PROCESSES run at once.
  * `timeout` (milliseconds) and `env` (added to the server's environment) are for the slower
- * commands that talk to a remote.
+ * commands that talk to a remote. `okCodes` lists exit codes that still count as success, such
+ * as 1 from `git diff --no-index` when the files differ.
  */
 export async function git(
   cwd: string,
   args: string[],
-  options: { timeout?: number; env?: Record<string, string> } = {},
+  options: { timeout?: number; env?: Record<string, string>; okCodes?: number[] } = {},
 ): Promise<string> {
+  return limited(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        execFile(
+          "git",
+          // --no-optional-locks keeps background polling from blocking the user's own git commands
+          ["--no-optional-locks", ...args],
+          {
+            cwd,
+            timeout: options.timeout ?? GIT_TIMEOUT_MS,
+            maxBuffer: 16 * 1024 * 1024,
+            env: options.env ? { ...process.env, ...options.env } : process.env,
+          },
+          (error, stdout, stderr) => {
+            const ok = !error || (typeof error.code === "number" && options.okCodes?.includes(error.code));
+            if (!ok) reject(new Error(stderr.trim() || error.message));
+            else resolve(stdout);
+          },
+        );
+      }),
+  );
+}
+
+/** Run git and return stdout as bytes, for file contents that may not be text. Fails above `maxBytes`. */
+export async function gitBytes(cwd: string, args: string[], maxBytes: number): Promise<Buffer> {
+  return limited(
+    () =>
+      new Promise<Buffer>((resolve, reject) => {
+        execFile(
+          "git",
+          ["--no-optional-locks", ...args],
+          { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: maxBytes, encoding: "buffer" },
+          (error, stdout, stderr) => {
+            if (error) reject(new Error(stderr.toString().trim() || error.message));
+            else resolve(stdout);
+          },
+        );
+      }),
+  );
+}
+
+/** Run a git process once fewer than MAX_GIT_PROCESSES are running. */
+async function limited<T>(run: () => Promise<T>): Promise<T> {
   if (running >= MAX_GIT_PROCESSES) await new Promise<void>((resolve) => waiting.push(resolve));
   running += 1;
   try {
-    return await new Promise<string>((resolve, reject) => {
-      execFile(
-        "git",
-        // --no-optional-locks keeps background polling from blocking the user's own git commands
-        ["--no-optional-locks", ...args],
-        {
-          cwd,
-          timeout: options.timeout ?? GIT_TIMEOUT_MS,
-          maxBuffer: 16 * 1024 * 1024,
-          env: options.env ? { ...process.env, ...options.env } : process.env,
-        },
-        (error, stdout, stderr) => {
-          if (error) reject(new Error(stderr.trim() || error.message));
-          else resolve(stdout);
-        },
-      );
-    });
+    return await run();
   } finally {
     running -= 1;
     waiting.shift()?.();
@@ -120,11 +148,7 @@ export function parseStatus(output: string): ParsedStatus {
   return status;
 }
 
-async function readWorktree(
-  worktreePath: string,
-  isMain: boolean,
-  hasRemote: boolean,
-): Promise<WorktreeState> {
+async function readWorktree(worktreePath: string, isMain: boolean, hasRemote: boolean): Promise<WorktreeState> {
   try {
     const status = parseStatus(await git(worktreePath, ["status", "--porcelain=v2", "--branch"]));
     if (!status.upstream && status.head && hasRemote) {

@@ -1,10 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MissingFile } from "../src/server/commits.ts";
 import { readLocalRepos } from "../src/server/git.ts";
-import { bulk, commit, fetchRepo, listChanges, parseChanges, pull, push } from "../src/server/gitActions.ts";
+import {
+  bulk,
+  commit,
+  editorUrl,
+  fetchRepo,
+  fileDiff,
+  listChanges,
+  parseChanges,
+  pull,
+  push,
+  worktreeBlob,
+} from "../src/server/gitActions.ts";
 
 describe("parseChanges", () => {
   it("reads every record type, including paths with spaces and renames", () => {
@@ -29,11 +41,95 @@ describe("parseChanges", () => {
   });
 });
 
+describe("fileDiff", () => {
+  let dir: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+  const write = (file: string, text: string) => writeFileSync(path.join(dir, file), text);
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-diff-")));
+    git("init", "-q", "-b", "main");
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("diffs against the empty tree before the first commit", async () => {
+    write("a.txt", "one\n");
+    git("add", "a.txt");
+    expect(await fileDiff(dir, "a.txt")).toContain("+one");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
+  });
+
+  it("shows staged and unstaged changes together, and untracked files and folders as added", async () => {
+    write("a.txt", "two\n");
+    write("new.txt", "fresh\n");
+    mkdirSync(path.join(dir, "notes"));
+    write("notes/x.md", "x\n");
+
+    const modified = await fileDiff(dir, "a.txt");
+    expect(modified).toContain("-one");
+    expect(modified).toContain("+two");
+    expect(await fileDiff(dir, "new.txt")).toContain("+fresh");
+    expect(await fileDiff(dir, "notes/")).toMatch(/notes\/x\.md[\s\S]*\+x/);
+  });
+
+  it("refuses a path that is not a change", async () => {
+    await expect(fileDiff(dir, "../etc/passwd")).rejects.toThrow("Not a changed file");
+  });
+});
+
+describe("worktreeBlob", () => {
+  let dir: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+  const write = (file: string, bytes: string) => writeFileSync(path.join(dir, file), bytes);
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-image-")));
+    git("init", "-q", "-b", "main");
+    write("logo.png", "old");
+    write("gone.png", "gone");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
+    write("logo.png", "new");
+    write("fresh.png", "fresh");
+    rmSync(path.join(dir, "gone.png"));
+    symlinkSync("/etc/hosts", path.join(dir, "link.png"));
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("reads HEAD before and the disk after", async () => {
+    expect((await worktreeBlob(dir, "logo.png", "before")).toString()).toBe("old");
+    expect((await worktreeBlob(dir, "logo.png", "after")).toString()).toBe("new");
+    expect((await worktreeBlob(dir, "fresh.png", "after")).toString()).toBe("fresh");
+    expect((await worktreeBlob(dir, "gone.png", "before")).toString()).toBe("gone");
+  });
+
+  it("has no before for a new file and no after for a deleted one", async () => {
+    await expect(worktreeBlob(dir, "fresh.png", "before")).rejects.toThrow(MissingFile);
+    await expect(worktreeBlob(dir, "gone.png", "after")).rejects.toThrow(MissingFile);
+  });
+
+  it("never follows a link, and refuses unchanged files and other kinds of file", async () => {
+    await expect(worktreeBlob(dir, "link.png", "after")).rejects.toThrow("not a file on disk");
+    await expect(worktreeBlob(dir, "../x.png", "after")).rejects.toThrow("Not a changed file");
+    await expect(worktreeBlob(dir, "notes.txt", "after")).rejects.toThrow("Not a file the diff can show");
+  });
+});
+
+describe("editorUrl", () => {
+  it("builds the address each editor opens at a line", () => {
+    expect(editorUrl("vscode", "/r/my app/a#b.ts", 12)).toBe("vscode://file/r/my%20app/a%23b.ts:12");
+    expect(editorUrl("cursor", "/r/a.ts", 3)).toBe("cursor://file/r/a.ts:3");
+    expect(editorUrl("zed", "/r/a.ts", 3)).toBe("zed://file/r/a.ts:3");
+    expect(editorUrl("pycharm", "/r/my app/a&b.py", 7)).toBe("pycharm://open?file=%2Fr%2Fmy%20app%2Fa%26b.py&line=7");
+  });
+});
+
 describe("write actions on real repos", () => {
   let root: string;
   let app: string;
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
   /** A clone of upstream.git that can commit without any global git config. */
   const clone = (name: string): string => {
     git(root, "clone", "upstream.git", name);

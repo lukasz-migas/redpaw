@@ -1,0 +1,387 @@
+/**
+ * Open a pull request from a worktree's branch without going to GitHub (ADR 0013): pick the base,
+ * write the title and description (from the template, or drafted by AI), see the commits and files
+ * it will contain, and create it. The branch is pushed first when it needs to be.
+ */
+
+import { useMutation } from "@tanstack/react-query";
+import { GitPullRequestArrow, Sparkles, TriangleAlert } from "lucide-react";
+import { type FormEvent, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
+import type { CreatedPull, PullPlan } from "../../shared/types.ts";
+import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
+import { navigate, pullHref } from "../route.ts";
+import { ErrorText, Field, SELECT, TEXTAREA, Toggles, toggled } from "./form.tsx";
+import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { CommitFileDiff, lineCounts } from "./RepoCommits.tsx";
+import { KIND } from "./WorktreeChanges.tsx";
+
+/** A branch name as a title: the last part, words split at dashes and underscores, capitalised. */
+export function branchTitle(branch: string): string {
+  const name = branch
+    .slice(branch.lastIndexOf("/") + 1)
+    .replace(/[-_]+/g, " ")
+    .trim();
+  return name ? `${name.charAt(0).toUpperCase()}${name.slice(1)}` : branch;
+}
+
+/** The title a new pull request starts with: the subject of its one commit, else the branch made readable. */
+export function defaultPullTitle(plan: PullPlan): string {
+  const only = plan.commits.length === 1 ? plan.commits[0] : undefined;
+  return only ? only.subject : branchTitle(plan.head);
+}
+
+/** What the user should know before creating it; none of these stops it, except an existing pull request. */
+export function pullWarnings(plan: PullPlan): string[] {
+  const warnings: string[] = [];
+  if (plan.target === plan.slug && plan.remoteBranch === plan.base) {
+    warnings.push(
+      plan.remoteBranch === plan.head
+        ? "The branch is the base branch."
+        : `${plan.head} tracks origin/${plan.base}, the base branch; push it to a branch of its own first.`,
+    );
+  } else if (plan.remoteBranch !== plan.head) {
+    warnings.push(`${plan.head} tracks origin/${plan.remoteBranch}, so the pull request is from ${plan.remoteBranch}.`);
+  }
+  if (!plan.mergeBase) {
+    warnings.push(`This clone has no copy of ${plan.base} from ${plan.target}; fetch to see what will be in it.`);
+  } else if (plan.commits.length === 0) warnings.push(`${plan.head} has no commits that ${plan.base} lacks.`);
+  if (plan.behind > 0) {
+    warnings.push(`${plan.head} is ${plan.behind} commit${plan.behind === 1 ? "" : "s"} behind ${plan.base}.`);
+  }
+  if (plan.uncommitted > 0) {
+    warnings.push(
+      `${plan.uncommitted} file${plan.uncommitted === 1 ? " has" : "s have"} changes that are not committed and will not be part of it.`,
+    );
+  }
+  return warnings;
+}
+
+/** The dialog that opens a pull request from the branch of the worktree at `path`. */
+export function NewPullDialog({ path, onClose }: { path: string; onClose: () => void }) {
+  // empty target and base ask the server for its defaults
+  const [target, setTarget] = useState("");
+  const [base, setBase] = useState("");
+  const plan = usePullPlan(path, target, base);
+  const data = plan.data;
+  // null until typed or drafted: until then they follow the plan
+  const [title, setTitle] = useState<string | null>(null);
+  const [body, setBody] = useState<string | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [draft, setDraft] = useState(false);
+  const [reviewers, setReviewers] = useState<Set<string>>(new Set());
+  const [labels, setLabels] = useState<Set<string>>(new Set());
+  const [assignees, setAssignees] = useState<Set<string>>(new Set());
+  const [openFile, setOpenFile] = useState<string | null>(null);
+
+  const options = useIssueOptions(data?.target ?? null);
+  const config = useConfig();
+  const aiOn = config !== undefined && config.summaryAi.provider !== "none";
+  const shownTitle = title ?? (data ? defaultPullTitle(data) : "");
+  const shownBody = body ?? data?.template ?? "";
+
+  const write = useMutation({
+    mutationFn: () =>
+      post<{ title: string; body: string; provider: string }>("/api/pull/draft", {
+        path,
+        target: data?.target,
+        base: data?.base,
+      }),
+    onSuccess: (answer) => {
+      setTitle(answer.title);
+      setBody(answer.body);
+    },
+  });
+  const create = useMutation({
+    mutationFn: () =>
+      post<CreatedPull>("/api/pull/create", {
+        path,
+        target: data?.target,
+        base: data?.base,
+        title: shownTitle,
+        body: shownBody,
+        draft,
+        reviewers: [...reviewers],
+        labels: [...labels],
+        assignees: [...assignees],
+      }),
+    onSuccess: (created) => {
+      if (created.warnings.length === 0) navigate(pullHref(created.slug, created.number));
+    },
+  });
+
+  const chooseTarget = (next: string) => {
+    setTarget(next);
+    setBase("");
+    // labels and people belong to one repo
+    setReviewers(new Set());
+    setLabels(new Set());
+    setAssignees(new Set());
+  };
+
+  const sameBranch = data !== undefined && data.target === data.slug && data.remoteBranch === data.base;
+  const ready = data !== undefined && !data.existing && !sameBranch && shownTitle.trim() !== "" && !create.isPending;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (ready) create.mutate();
+  };
+  const people = (options.data?.assignees ?? []).map((name) => ({ name }));
+  const opened = data?.files.find((file) => file.path === openFile) ?? null;
+
+  return (
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>New pull request</DialogTitle>
+          <DialogDescription>
+            {data ? (
+              <>
+                From <span className="font-mono">{data.head}</span> into{" "}
+                <span className="font-mono">
+                  {data.target === data.slug ? "" : `${data.target}:`}
+                  {data.base}
+                </span>
+                {data.needsPush && ", pushing the branch first"}.
+              </>
+            ) : (
+              "Created on GitHub straight away."
+            )}
+          </DialogDescription>
+        </DialogHeader>
+
+        {create.data ? (
+          <div className="space-y-3">
+            <p className="text-sm">
+              Created {create.data.slug}#{create.data.number}, but not everything went through:
+            </p>
+            <ul className="list-disc space-y-1 pl-5 text-sm text-amber-600 dark:text-amber-400">
+              {create.data.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+            <DialogFooter>
+              <Button onClick={() => create.data && navigate(pullHref(create.data.slug, create.data.number))}>
+                Open the pull request
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : !data ? (
+          plan.error ? (
+            <ErrorText error={plan.error} />
+          ) : (
+            <p className="text-sm text-muted-foreground">Reading the branch</p>
+          )
+        ) : (
+          <form
+            onSubmit={submit}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              if (event.metaKey || event.ctrlKey) submit(event);
+              // Enter in the title must not create it before the rest is filled in
+              else if (event.target instanceof HTMLInputElement) event.preventDefault();
+            }}
+            className="min-w-0 space-y-3"
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              {data.targets.length > 1 && (
+                <Field label="Repository">
+                  <select className={SELECT} value={data.target} onChange={(event) => chooseTarget(event.target.value)}>
+                    {data.targets.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                        {name === data.slug ? " (this fork)" : " (parent)"}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
+              <Field label="Into branch">
+                <select className={SELECT} value={data.base} onChange={(event) => setBase(event.target.value)}>
+                  {data.baseBranches.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+
+            {data.existing && (
+              <p className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-sm">
+                <GitPullRequestArrow className="size-4 shrink-0" />
+                {data.head} already has an open pull request:{" "}
+                <a className="font-medium underline" href={pullHref(data.target, data.existing.number)}>
+                  #{data.existing.number}
+                </a>
+              </p>
+            )}
+            {pullWarnings(data).map((warning) => (
+              <p key={warning} className="flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+                <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> {warning}
+              </p>
+            ))}
+
+            <Field label="Title">
+              <div className="flex gap-1">
+                <Input value={shownTitle} onChange={(event) => setTitle(event.target.value)} autoFocus />
+                {aiOn && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    aria-label="Write the title and description with AI"
+                    title="Write the title and description with AI from the commits and the diff"
+                    disabled={write.isPending || data.commits.length === 0}
+                    onClick={() => write.mutate()}
+                  >
+                    <Sparkles className={cn(write.isPending && "animate-pulse")} />
+                  </Button>
+                )}
+              </div>
+            </Field>
+            <div className="space-y-1">
+              <div className="flex items-center gap-1">
+                <span className="mr-auto text-xs font-medium text-muted-foreground">
+                  Description (markdown{data.template !== null && body === null ? ", from the template" : ""})
+                </span>
+                {(["Write", "Preview"] as const).map((name) => (
+                  <Button
+                    key={name}
+                    type="button"
+                    size="xs"
+                    variant={(name === "Preview") === preview ? "secondary" : "ghost"}
+                    aria-pressed={(name === "Preview") === preview}
+                    onClick={() => setPreview(name === "Preview")}
+                  >
+                    {name}
+                  </Button>
+                ))}
+              </div>
+              {preview ? (
+                <MarkdownRepo value={data.target}>
+                  <div className="min-h-24 rounded-lg border px-3 py-2">
+                    {shownBody.trim() ? (
+                      <Markdown text={shownBody} />
+                    ) : (
+                      <p className="text-sm text-muted-foreground">Nothing to preview.</p>
+                    )}
+                  </div>
+                </MarkdownRepo>
+              ) : (
+                <textarea
+                  aria-label="Description"
+                  className={cn(TEXTAREA, "min-h-40 font-mono text-xs")}
+                  value={shownBody}
+                  onChange={(event) => setBody(event.target.value)}
+                />
+              )}
+            </div>
+            <label className="flex items-center gap-1.5 text-sm">
+              <input type="checkbox" checked={draft} onChange={(event) => setDraft(event.target.checked)} />
+              Draft (not ready for review yet)
+            </label>
+            <Toggles
+              label="Reviewers"
+              options={people}
+              chosen={reviewers}
+              onToggle={(name) => setReviewers((old) => toggled(old, name))}
+            />
+            <Toggles
+              label="Labels"
+              options={(options.data?.labels ?? []).map((label) => ({
+                name: label.name,
+                mark: <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />,
+              }))}
+              chosen={labels}
+              onToggle={(name) => setLabels((old) => toggled(old, name))}
+            />
+            <Toggles
+              label="Assignees"
+              options={people}
+              chosen={assignees}
+              onToggle={(name) => setAssignees((old) => toggled(old, name))}
+            />
+
+            {data.commits.length > 0 && (
+              <details className="rounded-lg border">
+                <summary className="cursor-pointer px-3 py-2 text-sm">
+                  {data.commits.length}
+                  {data.moreCommits ? "+" : ""} commit{data.commits.length === 1 ? "" : "s"}, {data.files.length}{" "}
+                  changed file{data.files.length === 1 ? "" : "s"}
+                </summary>
+                <ul className="max-h-40 divide-y overflow-y-auto border-t text-xs">
+                  {data.commits.map((commit) => (
+                    <li key={commit.sha} className="flex gap-2 px-3 py-1">
+                      <span className="font-mono text-muted-foreground">{commit.shortSha}</span>
+                      <span className="truncate">{commit.subject}</span>
+                      <span className="ml-auto shrink-0 text-muted-foreground">{commit.author}</span>
+                    </li>
+                  ))}
+                </ul>
+                <ul className="max-h-48 divide-y overflow-y-auto border-t text-xs">
+                  {data.files.map((file) => (
+                    <li key={file.path}>
+                      <button
+                        type="button"
+                        aria-pressed={file.path === openFile}
+                        onClick={() => setOpenFile(file.path === openFile ? null : file.path)}
+                        className={cn(
+                          "flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-muted/50",
+                          file.path === openFile && "bg-muted",
+                        )}
+                      >
+                        <span className={cn("w-3 font-mono", KIND[file.kind].className)}>{KIND[file.kind].letter}</span>
+                        <span className="truncate font-mono">{file.path}</span>
+                        <span className="ml-auto shrink-0">
+                          {lineCounts(file.additions, file.deletions, file.path)}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {opened && data.mergeBase && (
+                  <div className="max-h-[28rem] overflow-auto border-t">
+                    <CommitFileDiff
+                      key={opened.path}
+                      path={path}
+                      sha={data.headSha}
+                      base={data.mergeBase}
+                      file={opened}
+                      diffStyle="unified"
+                    />
+                  </div>
+                )}
+              </details>
+            )}
+
+            <ErrorText error={plan.error ?? options.error ?? write.error ?? create.error} />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={!ready} title="Ctrl or Cmd + Enter">
+                {create.isPending
+                  ? data.needsPush
+                    ? "Pushing and creating"
+                    : "Creating"
+                  : draft
+                    ? "Create draft pull request"
+                    : "Create pull request"}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

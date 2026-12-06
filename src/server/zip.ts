@@ -24,5 +24,8 @@ export function unzip(zip: Buffer, want: (name: string) => boolean, maxBytes: nu
       return true;
     },
   });
-  return Object.entries(files).map(([name, data]) => ({ name, data: Buffer.from(data.buffer, data.byteOffset, data.length) }));
+  return Object.entries(files).map(([name, data]) => ({
+    name,
+    data: Buffer.from(data.buffer, data.byteOffset, data.length),
+  }));
 }

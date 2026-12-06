@@ -64,9 +64,19 @@ describe("Remote", () => {
   });
 
   it("names a device after its browser", () => {
-    expect(deviceName("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1")).toBe("iPhone, Safari");
-    expect(deviceName("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")).toBe("Android, Chrome");
-    expect(deviceName("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")).toBe("Windows, Edge");
+    expect(
+      deviceName(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+      ),
+    ).toBe("iPhone, Safari");
+    expect(
+      deviceName("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"),
+    ).toBe("Android, Chrome");
+    expect(
+      deviceName(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+      ),
+    ).toBe("Windows, Edge");
     expect(deviceName("curl/8.7.1")).toBe("Unknown device");
   });
 });
@@ -201,17 +211,29 @@ esac
 
   it("reports a machine without Tailscale, and one that is not signed in", async () => {
     expect(await tailscaleStatus(4318, ["/nonexistent/tailscale"])).toEqual({
-      installed: false, running: false, serving: false, busy: false, url: null,
+      installed: false,
+      running: false,
+      serving: false,
+      busy: false,
+      url: null,
     });
     expect(await tailscaleStatus(4318, fakeTailscale('{"BackendState":"NeedsLogin","Self":{"DNSName":""}}'))).toEqual({
-      installed: true, running: false, serving: false, busy: false, url: null,
+      installed: true,
+      running: false,
+      serving: false,
+      busy: false,
+      url: null,
     });
   });
 
   it("turns Serve on for the port and off again", async () => {
     const cli = fakeTailscale(RUNNING);
     expect(await tailscaleStatus(4318, cli)).toEqual({
-      installed: true, running: true, serving: false, busy: false, url: `https://${NAME}`,
+      installed: true,
+      running: true,
+      serving: false,
+      busy: false,
+      url: `https://${NAME}`,
     });
     await tailscaleServe(4318, cli);
     expect(await tailscaleStatus(4318, cli)).toMatchObject({ serving: true, busy: false });

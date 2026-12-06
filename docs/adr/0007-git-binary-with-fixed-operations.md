@@ -19,6 +19,8 @@ Never: force-push, discard or reset local changes, delete branches.
 
 Merges and every bulk action ask for confirmation.
 
+Creating a pull request pushes the branch with the same push when needed (ADR 0013).
+
 ## Considered Options
 
 - **isomorphic-git or libgit2 bindings.** Would bypass credential helpers, signing and hooks, or

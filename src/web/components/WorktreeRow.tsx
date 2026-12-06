@@ -1,7 +1,10 @@
-/** One worktree in the repo drill-down, with its local actions: commit, push, pull, open in. */
+/**
+ * One worktree on the repo page, with its local actions (push, pull, create a pull request, open
+ * in) and its uncommitted changes.
+ */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Code, GitCommitHorizontal, Terminal } from "lucide-react";
+import { ArrowDown, ArrowUp, Code, GitPullRequestArrow, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { hasLocalWork } from "../../shared/board.ts";
@@ -9,15 +12,17 @@ import type { LocalRepo, WorktreeState } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { ErrorText } from "./form.tsx";
 import { WorkChips } from "./status.tsx";
+import { WorktreeChanges } from "./WorktreeChanges.tsx";
 
 export function WorktreeRow({
   repo,
   worktree,
-  onCommit,
+  onCreatePull,
 }: {
   repo: LocalRepo;
   worktree: WorktreeState;
-  onCommit: () => void;
+  /** Open the new pull request dialog; missing when the branch cannot have one. */
+  onCreatePull?: () => void;
 }) {
   // one action at a time per worktree; the board refreshes itself when the server is done
   const action = useMutation({
@@ -28,10 +33,16 @@ export function WorktreeRow({
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
 
   return (
-    <li className="space-y-1.5 px-3 py-2">
+    <li className="space-y-2 px-3 py-3">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-sm">{worktree.branch ?? `detached ${worktree.head ?? ""}`}</span>
-        {worktree.isMain && <Badge variant="outline">main clone</Badge>}
+        {worktree.clone ? (
+          <Badge variant="outline" title={`Part of the clone in ${worktree.clone}`}>
+            other clone
+          </Badge>
+        ) : (
+          worktree.isMain && <Badge variant="outline">main clone</Badge>
+        )}
         <span className="ml-auto flex items-center gap-1">
           <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
           {!hasLocalWork(worktree) && worktree.behind === 0 && (
@@ -49,11 +60,6 @@ export function WorktreeRow({
       </div>
       {!worktree.error && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {dirty && (
-            <Button variant="outline" size="xs" onClick={onCommit}>
-              <GitCommitHorizontal /> Commit
-            </Button>
-          )}
           {worktree.ahead > 0 && worktree.branch && repo.origin && (
             <Button
               variant="outline"
@@ -62,6 +68,11 @@ export function WorktreeRow({
               onClick={() => action.mutate({ url: "/api/git/push" })}
             >
               <ArrowUp /> {running("/api/git/push") ? "Pushing" : worktree.upstream ? "Push" : "Publish branch"}
+            </Button>
+          )}
+          {onCreatePull && (
+            <Button variant="outline" size="xs" disabled={action.isPending} onClick={onCreatePull}>
+              <GitPullRequestArrow /> Create pull request
             </Button>
           )}
           {worktree.behind > 0 && (
@@ -99,6 +110,7 @@ export function WorktreeRow({
         </div>
       )}
       <ErrorText error={action.error} />
+      {dirty && !worktree.error && <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} />}
     </li>
   );
 }

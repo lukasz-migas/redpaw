@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
-import { cleanLog, logTail } from "../src/server/logs.ts";
+import { cleanLog, logTail, stepLogs } from "../src/server/logs.ts";
 import { parseTests } from "../src/server/parsers/index.ts";
 import { parseJunit } from "../src/server/parsers/junit.ts";
 import { jobReport, runReports } from "../src/server/testview.ts";
 import { unzip } from "../src/server/zip.ts";
-import type { JobSummary } from "../src/shared/types.ts";
+import type { JobSummary, StepSummary } from "../src/shared/types.ts";
 
 // real job logs, see tests/fixtures/logs/README.md
 const fixture = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -15,7 +15,9 @@ const log = (name: string): string[] => cleanLog(fixture(`logs/${name}.log`));
 
 describe("cleanLog and logTail", () => {
   it("strips timestamps and colour codes", () => {
-    const lines = cleanLog("﻿2026-12-05T13:15:25.1857393Z \x1b[31;1mFAILED\x1b[0m tests/a.py\r\n2026-12-05T13:15:26.0000000Z ");
+    const lines = cleanLog(
+      "﻿2026-12-05T13:15:25.1857393Z \x1b[31;1mFAILED\x1b[0m tests/a.py\r\n2026-12-05T13:15:26.0000000Z ",
+    );
     expect(lines).toEqual(["FAILED tests/a.py", ""]);
     expect(log("vitest").some((line) => /\x1b|^\d{4}-\d\d-\d\dT/.test(line))).toBe(false);
   });
@@ -41,6 +43,86 @@ describe("cleanLog and logTail", () => {
       { text: "error: linking failed", error: true },
     ]);
     expect(logTail([])).toEqual([]);
+  });
+});
+
+describe("stepLogs", () => {
+  const step = (number: number, startedAt: string | null): StepSummary => ({
+    number,
+    name: `step ${number}`,
+    status: "completed",
+    conclusion: "success",
+    startedAt,
+    completedAt: null,
+  });
+  const texts = (logs: ReturnType<typeof stepLogs>) =>
+    Object.fromEntries(logs.map((log) => [log.number, log.lines.map((line) => line.text)]));
+
+  it("gives each line to the step that had started when it was written", () => {
+    const raw = [
+      "\uFEFF2026-12-05T13:15:20.1000000Z Current runner version",
+      "2026-12-05T13:15:24.9000000Z ##[group]Run actions/checkout@v6",
+      "2026-12-05T13:15:24.9500000Z ##[endgroup]",
+      "2026-12-05T13:15:30.0000000Z ##[group]Run pytest",
+      "\u001b[31mcontinued without a time\u001b[0m",
+      "2026-12-05T13:15:31.5000000Z ##[error]Process completed with exit code 1.",
+      "",
+    ].join("\n");
+    const logs = stepLogs(raw, [
+      step(1, "2026-12-05T13:15:20Z"),
+      step(2, "2026-12-05T13:15:24Z"),
+      step(3, "2026-12-05T13:15:30Z"),
+      step(4, null),
+    ]);
+    expect(texts(logs)).toEqual({
+      1: ["Current runner version"],
+      2: ["Run actions/checkout@v6"],
+      3: ["Run pytest", "continued without a time", "Process completed with exit code 1."],
+    });
+    expect(logs.find((log) => log.number === 3)?.lines.at(-1)?.error).toBe(true);
+  });
+
+  it("cuts at the line that starts a step, not at the whole second it started in", () => {
+    const raw = [
+      "2026-12-05T13:15:20.1000000Z ##[group]Run make build",
+      "2026-12-05T13:15:30.2000000Z build finished",
+      "2026-12-05T13:15:30.6000000Z ##[group]Run ./composite",
+      "2026-12-05T13:15:30.7000000Z ##[group]Run inner script",
+      "2026-12-05T13:15:31.0000000Z inner output",
+      "2026-12-05T13:15:39.9000000Z Post job cleanup.",
+      "2026-12-05T13:15:40.1000000Z cleaned",
+    ].join("\n");
+    const logs = stepLogs(raw, [
+      step(1, "2026-12-05T13:15:20Z"),
+      step(2, "2026-12-05T13:15:30Z"),
+      // a start time rounded up past its first line
+      step(3, "2026-12-05T13:15:40Z"),
+    ]);
+    expect(texts(logs)).toEqual({
+      1: ["Run make build", "build finished"],
+      2: ["Run ./composite", "Run inner script", "inner output"],
+      3: ["Post job cleanup.", "cleaned"],
+    });
+  });
+
+  it("gives no lines to a skipped step", () => {
+    const raw = ["2026-12-05T13:15:20.1000000Z ##[group]Run one", "2026-12-05T13:15:21.5000000Z ##[group]Run two"].join(
+      "\n",
+    );
+    const skipped = { ...step(2, "2026-12-05T13:15:21Z"), conclusion: "skipped" as const };
+    const logs = stepLogs(raw, [step(1, "2026-12-05T13:15:20Z"), skipped, step(3, "2026-12-05T13:15:21Z")]);
+    expect(texts(logs)).toEqual({ 1: ["Run one"], 3: ["Run two"] });
+  });
+
+  it("keeps the end of a long step and counts what it left out", () => {
+    const raw = Array.from({ length: 1200 }, (_, i) => `2026-12-05T13:15:20.0000000Z line ${i}`).join("\n");
+    const [log] = stepLogs(raw, [step(1, "2026-12-05T13:15:20Z")]);
+    expect(log?.omitted).toBe(200);
+    expect(log?.lines[0]?.text).toBe("line 200");
+  });
+
+  it("splits nothing when no step has a start time", () => {
+    expect(stepLogs("2026-12-05T13:15:20.0000000Z x", [step(1, null)])).toEqual([]);
   });
 });
 
@@ -110,7 +192,8 @@ describe("log parsers on saved CI logs", () => {
         failures: [
           {
             name: "main test/config/deps-optimizer.test.ts:59 > optimizer preserves export * from deps with CJS main and ESM module field",
-            message: "Error: Snapshot `optimizer preserves export * from deps with CJS main and ESM module field 1` mismatched",
+            message:
+              "Error: Snapshot `optimizer preserves export * from deps with CJS main and ESM module field 1` mismatched",
           },
         ],
       },
@@ -145,7 +228,9 @@ describe("log parsers on saved CI logs", () => {
   });
 
   it("finds nothing in a log without tests", () => {
-    expect(parseTests(["Run npm run build", "error TS2322: Type 'string' is not assignable", "Tests are fine"])).toEqual([]);
+    expect(
+      parseTests(["Run npm run build", "error TS2322: Type 'string' is not assignable", "Tests are fine"]),
+    ).toEqual([]);
   });
 });
 
@@ -224,7 +309,9 @@ describe("job and run reports", () => {
     status: "completed",
     conclusion: "failure",
     url: "https://github.com/o/r/actions/runs/1/job/7",
-    steps: [{ number: 1, name: "Run tests", status: "completed", conclusion: "failure" }],
+    steps: [
+      { number: 1, name: "Run tests", status: "completed", conclusion: "failure", startedAt: null, completedAt: null },
+    ],
   };
   const stub = (overrides: Partial<CiProvider>): { ci: CiProvider; calls: string[] } => {
     const calls: string[] = [];
@@ -234,6 +321,7 @@ describe("job and run reports", () => {
     const ci: CiProvider = {
       listWorkflows: never,
       listRuns: never,
+      listRepoRuns: never,
       getRun: never,
       rerun: never,
       cancel: never,
@@ -266,11 +354,35 @@ describe("job and run reports", () => {
     expect(calls).toEqual(["getJob", "jobLog", "annotations"]);
   });
 
-  it("does not read the log of a job in flight, and says why a log is missing", async () => {
+  it("reads the log of a job in flight every time without keeping it, and says why a log is missing", async () => {
     const cache = new Cache(":memory:");
-    const running = stub({ getJob: async () => ({ ...job, status: "in_progress", conclusion: null }) });
-    expect(await jobReport(running.ci, cache, "o/r", 7)).toMatchObject({ log: [], tests: [], logError: null });
-    expect(running.calls).toEqual(["getJob"]);
+    const inFlight = { ...job, status: "in_progress", conclusion: null };
+    const running = stub({
+      getJob: async () => ({
+        ...inFlight,
+        steps: [
+          { ...inFlight.steps[0], status: "in_progress", startedAt: "2026-12-05T13:15:20Z" },
+        ] as JobSummary["steps"],
+      }),
+      jobLog: async () => "2026-12-05T13:15:21.0000000Z collecting tests",
+    });
+    const live = await jobReport(running.ci, cache, "o/r", 7);
+    expect(live).toMatchObject({ tests: [], annotations: [], logError: null });
+    expect(live.steps).toEqual([{ number: 1, lines: [{ text: "collecting tests", error: false }], omitted: 0 }]);
+    await jobReport(running.ci, cache, "o/r", 7);
+    expect(running.calls).toEqual(["getJob", "jobLog", "getJob", "jobLog"]);
+
+    const queued = stub({ getJob: async () => ({ ...inFlight, status: "queued" }) });
+    expect(await jobReport(queued.ci, cache, "o/r", 7)).toMatchObject({ log: [], steps: [], logError: null });
+    expect(queued.calls).toEqual(["getJob"]);
+
+    const refused = stub({
+      getJob: async () => inFlight,
+      jobLog: async () => {
+        throw new Error("GitHub responded 404 Not Found");
+      },
+    });
+    expect(await jobReport(refused.ci, cache, "o/r", 7)).toMatchObject({ logError: "GitHub responded 404 Not Found" });
 
     const gone = stub({
       jobLog: async () => {

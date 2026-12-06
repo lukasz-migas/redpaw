@@ -13,11 +13,11 @@ import {
   GitBranch,
   LoaderCircle,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals } from "../../shared/board.ts";
 import type { CheckState, LocalRepo, RunSummary, WorktreeState } from "../../shared/types.ts";
-import { runHref } from "../route.ts";
+import { navigate, repoHref, runHref } from "../route.ts";
 
 export type Tone = "ok" | "bad" | "busy" | "off";
 
@@ -66,6 +66,33 @@ export function CheckIcon({ state, className }: { state: CheckState; className?:
   return <ToneIcon tone={checkTone(state)} label={label} className={className} />;
 }
 
+/**
+ * The CI of a repo's default branch, which opens the Actions tab of the repo's page. A span rather
+ * than a link, so it also works inside a row that is a link itself.
+ */
+export function ChecksLink({ repoKey, state }: { repoKey: string; state: CheckState }) {
+  const open = (event: MouseEvent | KeyboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    navigate(repoHref(repoKey, { tab: "actions" }));
+  };
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: an <a> cannot sit inside the row links this is used in
+    <span
+      role="link"
+      tabIndex={0}
+      title="Show recent Actions runs"
+      className="inline-flex cursor-pointer rounded-sm outline-none hover:opacity-70 focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") open(event);
+      }}
+    >
+      <CheckIcon state={state} />
+    </span>
+  );
+}
+
 /** One finished or running workflow run as a small coloured mark that opens the run's page. */
 export function RunMark({ slug, run }: { slug: string; run: RunSummary }) {
   const tone = runTone(run);
@@ -78,12 +105,7 @@ export function RunMark({ slug, run }: { slug: string; run: RunSummary }) {
     >
       <Icon
         aria-label={`Run ${run.runNumber} ${runLabel(run)}`}
-        className={cn(
-          "size-3.5",
-          TONE_CLASS[tone],
-          tone === "ok" && "fill-current",
-          tone === "busy" && "animate-spin",
-        )}
+        className={cn("size-3.5", TONE_CLASS[tone], tone === "ok" && "fill-current", tone === "busy" && "animate-spin")}
       />
     </a>
   );
@@ -152,9 +174,7 @@ export function LocalSummary({ local }: { local: LocalRepo }) {
     <span className="flex flex-wrap items-center gap-1">
       <WorkChips {...totals} />
       {extraWorktrees > 0 && (
-        <Chip
-          title={`${local.worktrees.length} worktrees, ${totals.busyWorktrees} with uncommitted or unpushed work`}
-        >
+        <Chip title={`${local.worktrees.length} worktrees, ${totals.busyWorktrees} with uncommitted or unpushed work`}>
           <GitBranch className="size-3" />
           {local.worktrees.length}
         </Chip>

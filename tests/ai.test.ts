@@ -4,38 +4,171 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AiProvider, aiProvider, aiStatus } from "../src/server/ai.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import { pullMaterial, runMaterial, summarise, summaryKey } from "../src/server/summaries.ts";
-import type { JobReport, PullDetail, RunDetail } from "../src/shared/types.ts";
+import {
+  COMMIT_DIFF_BUDGET,
+  commitMaterial,
+  explainMaterial,
+  parseCommitMessage,
+  parseFindings,
+  pullMaterial,
+  runMaterial,
+  summarise,
+  summaryKey,
+  withUserInstructions,
+} from "../src/server/summaries.ts";
+import { commitChoice, effectiveEffort } from "../src/shared/ai.ts";
+import type { CommitDetail, JobReport, PullDetail, RunDetail } from "../src/shared/types.ts";
+import { MAX_INSTRUCTIONS } from "../src/shared/types.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
-/** Put a stand-in for the claude CLI first on the PATH. */
-function fakeClaude(script: string): void {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-claude-"));
-  writeFileSync(path.join(dir, "claude"), `#!/bin/sh\n${script}\n`);
-  chmodSync(path.join(dir, "claude"), 0o755);
+/** Put a stand-in for an AI CLI first on the PATH. */
+function fakeCli(command: string, script: string): void {
+  const dir = mkdtempSync(path.join(os.tmpdir(), `redpaw-${command}-`));
+  writeFileSync(path.join(dir, command), `#!/bin/sh\n${script}\n`);
+  chmodSync(path.join(dir, command), 0o755);
   vi.stubEnv("PATH", `${dir}${path.delimiter}${process.env.PATH}`);
 }
 
+const fakeClaude = (script: string) => fakeCli("claude", script);
+
 describe("settings", () => {
-  it("keeps summaries off unless a known provider is chosen", () => {
-    expect(normaliseConfig({})).toMatchObject({ ai: "none", ollamaModel: "" });
-    expect(normaliseConfig({ ai: "gpt", ollamaModel: "llama3.2; rm -rf ~" })).toMatchObject({ ai: "none", ollamaModel: "" });
-    expect(normaliseConfig({ ai: "ollama", ollamaModel: "hf.co/user/model:Q4" })).toMatchObject({
-      ai: "ollama",
+  const choice = (input: unknown) => normaliseConfig({ commitAi: input }).commitAi;
+
+  it("keeps each AI feature off unless a known provider is chosen", () => {
+    expect(normaliseConfig({})).toMatchObject({
+      summaryAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+      commitAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+    });
+    expect(
+      choice({
+        provider: "gpt",
+        ollamaModel: "llama3.2; rm -rf ~",
+        claudeModel: "gpt-5",
+        codexModel: "--yolo",
+        copilotModel: "o1",
+        effort: "huge",
+      }),
+    ).toEqual({
+      provider: "none",
+      claudeModel: "sonnet",
+      codexModel: "gpt-6.2-sol",
+      copilotModel: "claude-sonnet-5.5",
+      ollamaModel: "",
+      effort: "default",
+    });
+    expect(choice({ provider: "ollama", ollamaModel: "hf.co/user/model:Q4" })).toMatchObject({
+      provider: "ollama",
       ollamaModel: "hf.co/user/model:Q4",
     });
-    expect(aiProvider(normaliseConfig({}))).toBeNull();
-    expect(aiProvider(normaliseConfig({ ai: "ollama" }))).toBeNull(); // no model chosen yet
-    expect(aiProvider(normaliseConfig({ ai: "claude" }))?.label).toBe("Claude");
+    expect(aiProvider(choice({}))).toBeNull();
+    expect(aiProvider(choice({ provider: "ollama" }))).toBeNull(); // no model chosen yet
+    expect(aiProvider(choice({ provider: "claude" }))?.label).toBe("Claude Sonnet");
+    expect(aiProvider(choice({ provider: "claude", claudeModel: "haiku" }))?.label).toBe("Claude Haiku");
+  });
+
+  it("reads the summary provider of settings saved before each feature had its own", () => {
+    const old = normaliseConfig({ ai: "ollama", ollamaModel: "llama3.2" });
+    expect(old.summaryAi).toEqual({
+      provider: "ollama",
+      claudeModel: "sonnet",
+      codexModel: "gpt-6.2-sol",
+      copilotModel: "claude-sonnet-5.5",
+      ollamaModel: "llama3.2",
+      effort: "default",
+    });
+    expect(old.commitAi.provider).toBe("none");
+  });
+
+  it("asks only for efforts the provider knows", () => {
+    expect(effectiveEffort(choice({ provider: "claude", effort: "xhigh" }))).toBe("xhigh");
+    expect(effectiveEffort(choice({ provider: "claude", effort: "on" }))).toBe("default");
+    expect(effectiveEffort(choice({ provider: "ollama", effort: "max" }))).toBe("default");
+    expect(aiProvider(choice({ provider: "claude", claudeModel: "opus", effort: "high" }))?.label).toBe(
+      "Claude Opus, high effort",
+    );
+  });
+
+  it("writes commit messages with the summary provider when asked to", () => {
+    const config = normaliseConfig({ summaryAi: { provider: "claude" }, commitAi: { provider: "ollama" } });
+    expect(commitChoice(config).provider).toBe("ollama");
+    expect(commitChoice({ ...config, commitUsesSummaryAi: true }).provider).toBe("claude");
+  });
+
+  it("keeps instructions short", () => {
+    const long = normaliseConfig({ pullInstructions: `  ${"x".repeat(5000)}  `, runInstructions: 4 });
+    expect(long.pullInstructions).toHaveLength(MAX_INSTRUCTIONS);
+    expect(long.runInstructions).toBe("");
+  });
+
+  it("reads review findings from an answer, keeping only usable ones", () => {
+    const answer = `Here you go:
+\`\`\`json
+[
+  {"file": "a.ts", "line": 3, "kind": "debug", "message": " console.log left in "},
+  {"file": "a.ts", "line": 2.5, "kind": "nonsense", "message": "Odd line"},
+  {"file": "a.ts", "line": -1, "kind": "bug", "message": "Negative line"},
+  {"file": "elsewhere.ts", "line": 1, "kind": "bug", "message": "Not sent"},
+  {"file": "a.ts", "line": 1, "kind": "bug", "message": "   "},
+  "not an object"
+]
+\`\`\``;
+    expect(parseFindings(answer, new Set(["a.ts"]))).toEqual([
+      { file: "a.ts", line: 3, kind: "debug", message: "console.log left in" },
+      { file: "a.ts", line: null, kind: "other", message: "Odd line" },
+      { file: "a.ts", line: null, kind: "bug", message: "Negative line" },
+    ]);
+    expect(parseFindings("[]", new Set(["a.ts"]))).toEqual([]);
+    expect(() => parseFindings("Looks fine to me.", new Set())).toThrow("not a list of findings");
+    expect(() => parseFindings("[not json]", new Set())).toThrow("not a list of findings");
+  });
+
+  it("explains a commit from its message and diff", () => {
+    const commit = { subject: "Fix the parser", body: "It broke on tabs." } as CommitDetail;
+    const material = explainMaterial(commit, [
+      { path: "a.ts", kind: "modified", patch: "diff --git a/a.ts b/a.ts\n+x" },
+      { path: "logo.png", kind: "added", patch: null },
+    ]);
+    expect(material).toContain("Commit message:\nFix the parser\n\nIt broke on tabs.");
+    expect(material).toContain("+x");
+    expect(material).toContain("logo.png (added)");
+    expect(explainMaterial({ subject: "Bump", body: "" } as CommitDetail, [])).toContain("Commit message:\nBump\n");
+  });
+
+  it("splits a commit message into title and body", () => {
+    expect(parseCommitMessage("```text\nTitle: Fix the parser\n\nIt broke on tabs.\n```")).toEqual({
+      title: "Fix the parser",
+      body: "It broke on tabs.",
+    });
+    expect(parseCommitMessage("  Bump version  ")).toEqual({ title: "Bump version", body: "" });
+  });
+
+  it("sends commit diffs that fit and names the rest", () => {
+    const material = commitMaterial([
+      { path: "a.ts", kind: "modified", patch: "diff --git a/a.ts b/a.ts\n+x" },
+      { path: "big.json", kind: "added", patch: "x".repeat(COMMIT_DIFF_BUDGET + 1) },
+      { path: "logo.png", kind: "added", patch: "" },
+    ]);
+    expect(material).toContain("+x");
+    expect(material).toContain("big.json (added)\nlogo.png (added)");
+    expect(material.length).toBeLessThan(1000);
+  });
+
+  it("adds the user's instructions after the built-in ones", () => {
+    expect(withUserInstructions("Built in.", "  ")).toBe("Built in.");
+    expect(withUserInstructions("Built in.", "Answer in German.")).toBe(
+      "Built in.\n\nThe maintainer also asks:\nAnswer in German.",
+    );
   });
 });
 
+const choiceOf = (input: unknown) => normaliseConfig({ commitAi: input }).commitAi;
+
 describe("claude provider", () => {
-  const claude = aiProvider(normaliseConfig({ ai: "claude" })) as AiProvider;
+  const claude = aiProvider(normaliseConfig({ commitAi: { provider: "claude" } }).commitAi) as AiProvider;
 
   it("passes the material on stdin and switches every tool off", async () => {
     // answers with its arguments, one per line, and then what it was sent
@@ -47,6 +180,20 @@ describe("claude provider", () => {
     expect(args).toEqual(expect.arrayContaining(["--strict-mcp-config", "--safe-mode", "--disable-slash-commands"]));
     expect(args[args.indexOf("--system-prompt") + 1]).toBe("Summarise this.");
     expect(args).not.toContain("the --model opus diff");
+    expect(args[args.indexOf("--model") + 1]).toBe("sonnet");
+  });
+
+  it("runs the model chosen in the settings", async () => {
+    fakeClaude('for arg in "$@"; do echo "$arg"; done; cat > /dev/null');
+    const haiku = aiProvider(
+      normaliseConfig({ commitAi: { provider: "claude", claudeModel: "haiku" } }).commitAi,
+    ) as AiProvider;
+    const args = (await haiku.complete("i", "m")).split("\n");
+    expect(args[args.indexOf("--model") + 1]).toBe("haiku");
+    expect(args).not.toContain("--effort");
+    const deep = aiProvider(choiceOf({ provider: "claude", effort: "max" })) as AiProvider;
+    const deepArgs = (await deep.complete("i", "m")).split("\n");
+    expect(deepArgs[deepArgs.indexOf("--effort") + 1]).toBe("max");
   });
 
   it("reports what the CLI said when it fails", async () => {
@@ -60,12 +207,74 @@ describe("claude provider", () => {
     vi.stubGlobal("fetch", async () => {
       throw new Error("connection refused");
     });
-    expect(await aiStatus()).toEqual({ claude: false, ollama: false, ollamaModels: [] });
+    expect(await aiStatus()).toEqual({ claude: false, codex: false, copilot: false, ollama: false, ollamaModels: [] });
+  });
+});
+
+describe("codex provider", () => {
+  it("passes the material on stdin and switches tools, config and saving off", async () => {
+    fakeCli("codex", 'for arg in "$@"; do echo "arg:$arg"; done; echo "stdin:$(cat)"');
+    const codex = aiProvider(choiceOf({ provider: "codex", codexModel: "gpt-6-luna", effort: "high" })) as AiProvider;
+    expect(codex.label).toBe("Codex GPT-6 Luna, high effort");
+    const lines = (await codex.complete("Summarise this.", "the --model x diff")).split("\n");
+    expect(lines.at(-1)).toBe("stdin:the --model x diff");
+    const args = lines.slice(0, -1).map((line) => line.slice(4));
+    expect(args[0]).toBe("exec");
+    expect(args.at(-1)).toBe("Summarise this.");
+    expect(args).toEqual(expect.arrayContaining(["--ephemeral", "--ignore-user-config", "--ignore-rules"]));
+    expect(args[args.indexOf("--sandbox") + 1]).toBe("read-only");
+    expect(args[args.indexOf("--disable") + 1]).toBe("shell_tool");
+    expect(args).toContain('web_search="disabled"');
+    expect(args).toContain('model_reasoning_effort="high"');
+    expect(args[args.indexOf("--model") + 1]).toBe("gpt-6-luna");
+    expect(args).not.toContain("the --model x diff");
+  });
+
+  it("leaves the effort to codex by default", async () => {
+    fakeCli("codex", 'for arg in "$@"; do echo "$arg"; done; cat > /dev/null');
+    const args = (await (aiProvider(choiceOf({ provider: "codex" })) as AiProvider).complete("i", "m")).split("\n");
+    expect(args.some((arg) => arg.startsWith("model_reasoning_effort"))).toBe(false);
+  });
+});
+
+describe("copilot provider", () => {
+  it("hides every tool and sends instructions and material on stdin", async () => {
+    fakeCli("copilot", 'for arg in "$@"; do echo "arg:$arg"; done; echo "stdin:$(cat)"');
+    const copilot = aiProvider(choiceOf({ provider: "copilot", effort: "low" })) as AiProvider;
+    expect(copilot.label).toBe("Copilot Claude Sonnet 5.5, low effort");
+    const output = await copilot.complete("Summarise this.", "the --yolo diff");
+    expect(output).toContain("stdin:Summarise this.\n\n<material>\nthe --yolo diff\n</material>");
+    const args = output
+      .split("\n")
+      .filter((line) => line.startsWith("arg:"))
+      .map((line) => line.slice(4));
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--silent",
+        "--available-tools=none",
+        "--deny-tool=shell",
+        "--deny-tool=read",
+        "--no-custom-instructions",
+        "--disable-builtin-mcps",
+      ]),
+    );
+    expect(args).not.toContain("-p");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5.5");
+    expect(args[args.indexOf("--reasoning-effort") + 1]).toBe("low");
+  });
+
+  it("reports what the CLI said when it fails", async () => {
+    fakeCli("copilot", 'cat > /dev/null; echo "No authentication information found" >&2; exit 1');
+    await expect((aiProvider(choiceOf({ provider: "copilot" })) as AiProvider).complete("i", "m")).rejects.toThrow(
+      "No authentication",
+    );
   });
 });
 
 describe("ollama provider", () => {
-  const ollama = aiProvider(normaliseConfig({ ai: "ollama", ollamaModel: "llama3.2" })) as AiProvider;
+  const ollama = aiProvider(
+    normaliseConfig({ commitAi: { provider: "ollama", ollamaModel: "llama3.2" } }).commitAi,
+  ) as AiProvider;
 
   it("asks the local server and returns the answer", async () => {
     const calls: { url: string; body: unknown }[] = [];
@@ -83,6 +292,21 @@ describe("ollama provider", () => {
     ]);
   });
 
+  it("asks a thinking model to think as much as chosen", async () => {
+    const bodies: { think?: unknown }[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({ response: "ok" });
+    });
+    for (const effort of ["off", "on", "high"]) {
+      await (aiProvider(choiceOf({ provider: "ollama", ollamaModel: "gpt-oss", effort })) as AiProvider).complete(
+        "i",
+        "m",
+      );
+    }
+    expect(bodies.map((body) => body.think)).toEqual([false, true, "high"]);
+  });
+
   it("explains a server that is down or a model that is missing", async () => {
     vi.stubGlobal("fetch", async () => {
       throw new Error("connection refused");
@@ -95,7 +319,11 @@ describe("ollama provider", () => {
   it("lists the installed models for the settings dialog", async () => {
     fakeClaude("echo 2.1.0");
     vi.stubGlobal("fetch", async () => Response.json({ models: [{ name: "llama3.2:latest" }, { name: "qwen3:8b" }] }));
-    expect(await aiStatus()).toEqual({ claude: true, ollama: true, ollamaModels: ["llama3.2:latest", "qwen3:8b"] });
+    expect(await aiStatus()).toMatchObject({
+      claude: true,
+      ollama: true,
+      ollamaModels: ["llama3.2:latest", "qwen3:8b"],
+    });
   });
 });
 
@@ -114,7 +342,12 @@ describe("summary material", () => {
     baseRef: "main",
     body: "Because.",
     changedFiles: 5,
-    files: [file("a.ts", "@@ -1 +1 @@\n-old\n+new"), file("huge.json", "x".repeat(80_000)), file("logo.png", null), file("b.ts", "@@ small")],
+    files: [
+      file("a.ts", "@@ -1 +1 @@\n-old\n+new"),
+      file("huge.json", "x".repeat(80_000)),
+      file("logo.png", null),
+      file("b.ts", "@@ small"),
+    ],
   } as unknown as PullDetail;
 
   it("sends the diff within a budget and names what was left out", () => {
@@ -137,14 +370,36 @@ describe("summary material", () => {
       jobs: [failed, { ...failed, id: 2 }, { ...failed, id: 3, conclusion: "success" }],
     } as unknown as RunDetail;
     const report: JobReport = {
-      job: { ...failed, steps: [{ number: 3, name: "Run tests", status: "completed", conclusion: "failure" }] },
+      job: {
+        ...failed,
+        steps: [
+          {
+            number: 3,
+            name: "Run tests",
+            status: "completed",
+            conclusion: "failure",
+            startedAt: null,
+            completedAt: null,
+          },
+        ],
+      },
       log: [{ text: "E   boom", error: true }],
+      steps: [],
       logError: null,
       annotations: [{ level: "failure", title: null, message: "exit code 1", path: ".github", line: 7 }],
       tests: [{ source: "pytest", passed: 3, failed: 1, skipped: 0, failures: [{ name: "test_a", message: "boom" }] }],
     };
     const material = runMaterial(run, [report]);
-    for (const text of ["Workflow: CI", "Job: tests", "Failed steps: Run tests", "pytest: 1 failed, 3 passed", "  test_a: boom", "exit code 1", "End of the log:\nE   boom", "1 more failed jobs are not shown."]) {
+    for (const text of [
+      "Workflow: CI",
+      "Job: tests",
+      "Failed steps: Run tests",
+      "pytest: 1 failed, 3 passed",
+      "  test_a: boom",
+      "exit code 1",
+      "End of the log:\nE   boom",
+      "1 more failed jobs are not shown.",
+    ]) {
       expect(material).toContain(text);
     }
   });

@@ -4,17 +4,43 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { AI_PROVIDERS, APP_NAME, type Config, EDITORS, TERMINALS } from "../shared/types.ts";
+import { pinId } from "../shared/board.ts";
+import {
+  AI_EFFORTS,
+  AI_PROVIDERS,
+  type AiChoice,
+  APP_NAME,
+  CLAUDE_MODELS,
+  CODEX_MODELS,
+  COPILOT_MODELS,
+  type Config,
+  DEFAULT_SHORTCUTS,
+  EDITORS,
+  FORGOTTEN_KINDS,
+  MAX_INSTRUCTIONS,
+  SHORTCUT_ACTIONS,
+  type ShortcutAction,
+  type Shortcuts,
+  shortcutsClash,
+  TERMINALS,
+} from "../shared/types.ts";
 
 const SLUG_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 /** An Ollama model name such as "llama3.2:3b" or "hf.co/user/model:Q4". */
 const MODEL_PATTERN = /^[\w.:/-]{1,120}$/;
+/** A key combo: optional modifiers, then one character or a key name such as "ArrowUp". */
+const COMBO_PATTERN = /^(?:mod\+)?(?:alt\+)?(?:shift\+)?(?:[^\s+]|[A-Za-z][A-Za-z0-9]{1,19})$/;
 
 /** Folder holding config.json and cache.db. Override with REDPAW_HOME. */
 export function homeDir(): string {
   const dir = process.env.REDPAW_HOME ?? path.join(os.homedir(), ".config", APP_NAME);
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/** True for a plain JSON object, the only shape a config can have. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function isSlug(value: unknown): value is string {
@@ -29,6 +55,7 @@ function strings(value: unknown): string[] {
 export function normaliseConfig(input: unknown): Config {
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const pins = Array.isArray(raw.pins) ? raw.pins : [];
+  const pinIds = new Set<string>();
   return {
     roots: [...new Set(strings(raw.roots).map((dir) => path.resolve(expandHome(dir))))],
     repos: [...new Set(strings(raw.repos).map((dir) => path.resolve(expandHome(dir))))],
@@ -39,9 +66,13 @@ export function normaliseConfig(input: unknown): Config {
       if (!isSlug(p.slug) || typeof p.workflowId !== "number" || typeof p.branch !== "string") {
         return [];
       }
+      // the same workflow and branch pinned twice would share an id, so unpinning one removed both
+      const id = pinId(p.slug, p.workflowId, p.branch);
+      if (pinIds.has(id)) return [];
+      pinIds.add(id);
       return [
         {
-          id: `${p.slug.toLowerCase()}#${p.workflowId}#${p.branch}`,
+          id,
           slug: p.slug,
           workflowId: p.workflowId,
           workflowName: typeof p.workflowName === "string" ? p.workflowName : String(p.workflowId),
@@ -51,9 +82,59 @@ export function normaliseConfig(input: unknown): Config {
     }),
     editor: oneOf(EDITORS, raw.editor, "vscode"),
     terminal: oneOf(TERMINALS, raw.terminal, "terminal"),
-    ai: oneOf(AI_PROVIDERS, raw.ai, "none"),
-    ollamaModel: typeof raw.ollamaModel === "string" && MODEL_PATTERN.test(raw.ollamaModel) ? raw.ollamaModel : "",
+    // settings saved before commit messages had their own provider kept the summary one at the top level
+    summaryAi: aiChoice(isRecord(raw.summaryAi) ? raw.summaryAi : { ...raw, provider: raw.ai }),
+    commitAi: aiChoice(raw.commitAi),
+    commitUsesSummaryAi: raw.commitUsesSummaryAi === true,
+    pullInstructions: instructions(raw.pullInstructions),
+    runInstructions: instructions(raw.runInstructions),
+    commitInstructions: instructions(raw.commitInstructions),
+    writingInstructions: instructions(raw.writingInstructions),
+    shortcuts: shortcuts(raw.shortcuts),
+    forgottenDays:
+      typeof raw.forgottenDays === "number" && Number.isInteger(raw.forgottenDays)
+        ? Math.min(Math.max(raw.forgottenDays, 1), 365)
+        : 14,
+    forgottenKinds: Array.isArray(raw.forgottenKinds)
+      ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
+      : [...FORGOTTEN_KINDS],
   };
+}
+
+function aiChoice(value: unknown): AiChoice {
+  const raw = isRecord(value) ? value : {};
+  return {
+    provider: oneOf(AI_PROVIDERS, raw.provider, "none"),
+    claudeModel: oneOf(CLAUDE_MODELS, raw.claudeModel, "sonnet"),
+    codexModel: oneOf(CODEX_MODELS, raw.codexModel, "gpt-6.2-sol"),
+    copilotModel: oneOf(COPILOT_MODELS, raw.copilotModel, "claude-sonnet-5.5"),
+    ollamaModel: typeof raw.ollamaModel === "string" && MODEL_PATTERN.test(raw.ollamaModel) ? raw.ollamaModel : "",
+    effort: oneOf(AI_EFFORTS, raw.effort, "default"),
+  };
+}
+
+function instructions(value: unknown): string {
+  return typeof value === "string" ? value.trim().slice(0, MAX_INSTRUCTIONS) : "";
+}
+
+/**
+ * Valid combos per action, defaults for an action the input does not mention. A combo bound to two
+ * actions that work on the same page stays with the first, so one key press never does two things.
+ */
+function shortcuts(value: unknown): Shortcuts {
+  const raw = isRecord(value) ? value : {};
+  const taken = new Map<string, ShortcutAction[]>();
+  const result = { ...DEFAULT_SHORTCUTS };
+  for (const action of Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]) {
+    const combos = Array.isArray(raw[action]) ? strings(raw[action]) : DEFAULT_SHORTCUTS[action];
+    result[action] = combos.filter((combo) => {
+      const owners = taken.get(combo) ?? [];
+      if (!COMBO_PATTERN.test(combo) || owners.some((owner) => shortcutsClash(owner, action))) return false;
+      taken.set(combo, [...owners, action]);
+      return true;
+    });
+  }
+  return result;
 }
 
 function oneOf<K extends string>(choices: Record<K, string>, value: unknown, fallback: K): K {
@@ -64,12 +145,27 @@ function expandHome(dir: string): string {
   return dir === "~" || dir.startsWith("~/") ? path.join(os.homedir(), dir.slice(1)) : dir;
 }
 
+/**
+ * Read config.json. Only a missing file means defaults: a file that cannot be read or parsed
+ * throws, naming the file, because the next change in the UI would overwrite it.
+ */
 export function loadConfig(): Config {
+  const file = path.join(homeDir(), "config.json");
+  let text: string;
   try {
-    return normaliseConfig(JSON.parse(readFileSync(path.join(homeDir(), "config.json"), "utf8")));
-  } catch {
-    return normaliseConfig({});
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return normaliseConfig({});
+    throw new Error(`Could not read ${file}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isRecord(parsed)) throw new Error(`${file} does not hold a JSON object`);
+  return normaliseConfig(parsed);
 }
 
 export function saveConfig(config: Config): void {

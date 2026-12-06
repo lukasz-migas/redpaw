@@ -38,8 +38,8 @@ export function PairPage({
         <>
           <p className="text-sm">This device is not paired.</p>
           <p className="text-sm text-muted-foreground">
-            On the computer that runs {APP_NAME}, open Remote access, choose Pair a device, and scan the code with
-            this device.
+            On the computer that runs {APP_NAME}, open Remote access, choose Pair a device, and scan the code with this
+            device.
           </p>
         </>
       )}

@@ -3,17 +3,44 @@
  * existing review threads shown under the lines they belong to.
  */
 
-import { type DiffLineAnnotation, type FileDiffOptions, PatchDiff } from "@pierre/diffs/react";
-import { type CSSProperties, useMemo } from "react";
+import {
+  type DiffLineAnnotation,
+  type FileDiffOptions,
+  MultiFileDiff,
+  PatchDiff,
+  type ThemesType,
+} from "@pierre/diffs/react";
+import { type CSSProperties, useEffect, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
+import { DIFF_CHANGES, DIFF_SYNTAX, DIFF_WORDS, useDark, useSetting } from "../theme.ts";
 import { Markdown } from "./Markdown.tsx";
 
 export type DiffStyle = "unified" | "split";
 
-/** Sizes that match the rest of the page; colours come from the library's dark theme. */
+/** Sizes that match the rest of the page. */
 const STYLE = { "--diffs-font-size": "12px", "--diffs-line-height": "20px" } as CSSProperties;
+
+/** The light and dark syntax theme of each choice in the settings (shiki theme names). */
+const SYNTAX_THEMES: Record<typeof DIFF_SYNTAX.fallback, ThemesType> = {
+  pierre: { light: "pierre-light", dark: "pierre-dark" },
+  github: { light: "github-light-default", dark: "github-dark-default" },
+  one: { light: "one-light", dark: "one-dark-pro" },
+  solarized: { light: "solarized-light", dark: "solarized-dark" },
+  catppuccin: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
+  vitesse: { light: "vitesse-light", dark: "vitesse-dark" },
+};
+
+/** Colours of added and removed lines; the classic green and red are the library's own. */
+const CHANGE_STYLES: Record<typeof DIFF_CHANGES.fallback, CSSProperties> = {
+  classic: STYLE,
+  colorblind: {
+    ...STYLE,
+    "--diffs-addition-color-override": "#3b82f6",
+    "--diffs-deletion-color-override": "#f59e0b",
+  } as CSSProperties,
+};
 
 /** One review conversation, read-only. */
 export function Thread({ thread, now }: { thread: PullThread; now: number }) {
@@ -40,11 +67,66 @@ export function Thread({ thread, now }: { thread: PullThread; now: number }) {
   );
 }
 
+/** The diff look chosen in the settings: syntax theme, light or dark, word highlights and colours. */
+function useDiffLook() {
+  const dark = useDark();
+  const syntax = useSetting(DIFF_SYNTAX);
+  const changes = useSetting(DIFF_CHANGES);
+  const words = useSetting(DIFF_WORDS);
+  return { dark, syntax, words, style: CHANGE_STYLES[changes] };
+}
+
+/** The diff of two texts, such as one notebook cell before and after; `name` picks the highlighting. */
+export function TextsDiff({ name, before, after }: { name: string; before: string; after: string }) {
+  const { dark, syntax, words, style } = useDiffLook();
+  const options = useMemo(
+    (): FileDiffOptions<undefined, undefined> => ({
+      diffStyle: "unified",
+      theme: SYNTAX_THEMES[syntax],
+      themeType: dark ? "dark" : "light",
+      lineDiffType: words,
+      disableFileHeader: true,
+    }),
+    [dark, syntax, words],
+  );
+  return (
+    <MultiFileDiff
+      oldFile={{ name, contents: before }}
+      newFile={{ name, contents: after }}
+      options={options}
+      style={style}
+    />
+  );
+}
+
+/**
+ * Scroll the line of the new side into view once the viewer has drawn it. The viewer draws into an
+ * open shadow root, a moment after it mounts.
+ */
+function useScrollToLine(box: React.RefObject<HTMLDivElement | null>, line: number | undefined, patch: string) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new patch is drawn anew, so the line is looked up again
+  useEffect(() => {
+    if (!line) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const hosts = [...(box.current?.querySelectorAll("*") ?? [])].filter((element) => element.shadowRoot);
+      const row = hosts
+        .flatMap((host) => [...(host.shadowRoot?.querySelectorAll(`[data-line="${line}"]`) ?? [])])
+        .find((element) => element.getAttribute("data-line-type") !== "change-deletion");
+      if (row || ++tries > 40) window.clearInterval(timer);
+      row?.scrollIntoView({ block: "center" });
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [box, line, patch]);
+}
+
 export function Diff({
   patch,
   threads,
   diffStyle,
   now,
+  onOpenLine,
+  line,
 }: {
   /** A whole one-file patch, header included (see `filePatch`). */
   patch: string;
@@ -52,7 +134,14 @@ export function Diff({
   threads: PullThread[];
   diffStyle: DiffStyle;
   now: number;
+  /** Called with a line number of the new side when its number is clicked, to open it in an editor. */
+  onOpenLine?: (line: number) => void;
+  /** A line of the new side to mark and scroll to. */
+  line?: number;
 }) {
+  const { dark, syntax, words, style } = useDiffLook();
+  const box = useRef<HTMLDivElement>(null);
+  useScrollToLine(box, line, patch);
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -68,25 +157,35 @@ export function Diff({
   const options = useMemo(
     (): FileDiffOptions<PullThread[], undefined> => ({
       diffStyle,
-      themeType: "dark",
+      theme: SYNTAX_THEMES[syntax],
+      themeType: dark ? "dark" : "light",
+      lineDiffType: words,
       // the page draws its own file header, with the link to comment on GitHub
       disableFileHeader: true,
+      ...(onOpenLine && {
+        onLineNumberClick: ({ annotationSide, lineNumber }) => {
+          if (annotationSide === "additions") onOpenLine(lineNumber);
+        },
+      }),
     }),
-    [diffStyle],
+    [diffStyle, dark, syntax, words, onOpenLine],
   );
   return (
-    <PatchDiff
-      patch={patch}
-      options={options}
-      style={STYLE}
-      lineAnnotations={annotations}
-      renderAnnotation={(annotation) => (
-        <div className="space-y-2 whitespace-normal px-3 py-2">
-          {annotation.metadata.map((thread) => (
-            <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
-          ))}
-        </div>
-      )}
-    />
+    <div ref={box}>
+      <PatchDiff
+        patch={patch}
+        options={options}
+        selectedLines={line ? { start: line, end: line, side: "additions" } : null}
+        style={style}
+        lineAnnotations={annotations}
+        renderAnnotation={(annotation) => (
+          <div className="space-y-2 whitespace-normal px-3 py-2">
+            {annotation.metadata.map((thread) => (
+              <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
+            ))}
+          </div>
+        )}
+      />
+    </div>
   );
 }

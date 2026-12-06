@@ -105,7 +105,24 @@ pictures in its answer are shown as links, not loaded.
 - `src/web` - React app
 - `tests` - Vitest unit tests, including git tests that build temporary repos
 
-```sh
-npm test
-npm run typecheck
-```
+## Development
+
+Common tasks are in the [justfile](justfile) (needs [just](https://github.com/casey/just)). The npm
+scripts still work without it.
+
+| Command | What it does |
+|---|---|
+| `just install` | install dependencies from the lockfile |
+| `just dev` | API with reload plus the Vite dev server on http://localhost:5173 |
+| `just build` | build the web app into `dist/` |
+| `just start` | build, then serve on http://127.0.0.1:4317 |
+| `just test [args]` | run the tests; extra args go to Vitest, e.g. `just test git` |
+| `just test-watch` | run the tests in watch mode |
+| `just typecheck` | type-check with `tsc` |
+| `just lint` | lint and check formatting with Biome, without changing files |
+| `just fmt` | format, sort imports and apply safe lint fixes |
+| `just fix` | also apply Biome's unsafe fixes; review the diff afterwards |
+| `just check` | lint, type-check, test and build, as CI would |
+| `just clean` | remove `dist/` |
+
+Run `just check` before pushing.

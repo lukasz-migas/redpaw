@@ -1,20 +1,32 @@
 /**
- * One workflow run on one page: its jobs and steps, and for a finished job the test results read
- * from its log, its annotations and the end of the log with error lines marked (ADR 0009).
+ * One workflow run on one page: its jobs and steps, the log of any step (the failed or running one
+ * open first, read again every few seconds while the job runs), and for a finished job the test
+ * results read from its log and its annotations (ADR 0009).
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Ban, ExternalLink, RotateCw } from "lucide-react";
-import { useState } from "react";
+import { Ban, ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { JobSummary, LogLine, RunAction, RunDetail, TestReport } from "../../shared/types.ts";
+import type {
+  JobReport,
+  JobSummary,
+  LogLine,
+  RunAction,
+  RunDetail,
+  StepLog,
+  StepSummary,
+  TestReport,
+} from "../../shared/types.ts";
 import { ago, post, useJob, useRun, useRunReports } from "../api.ts";
+import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { Section } from "./Section.tsx";
-import { runLabel, runTone, ToneIcon } from "./status.tsx";
 import { SummaryPanel } from "./Summary.tsx";
+import { runLabel, runTone, ToneIcon } from "./status.tsx";
 
 /** The failures of a report beyond this many are counted, not listed. */
 const MAX_FAILURES = 50;
@@ -36,7 +48,7 @@ export function TestResults({ report }: { report: TestReport }) {
       {report.failures.length > 0 && (
         <ul className="divide-y rounded-lg border">
           {report.failures.slice(0, MAX_FAILURES).map((failure, index) => (
-            // a test can fail twice in one report (retries), so the name alone is not a key
+            // biome-ignore lint/suspicious/noArrayIndexKey: a test can fail twice in one report (retries), so the name alone is not a key
             <li key={`${failure.name} ${index}`} className="space-y-0.5 px-3 py-1.5">
               <p className="break-words font-mono text-xs">{failure.name}</p>
               {failure.message && <p className="break-words text-xs text-muted-foreground">{failure.message}</p>}
@@ -49,35 +61,171 @@ export function TestResults({ report }: { report: TestReport }) {
   );
 }
 
-/** The end of a job log. It opens scrolled to the bottom, where the failure is. */
-export function LogTail({ lines }: { lines: LogLine[] }) {
+/** Indices of the lines that contain the query, ignoring case; none for an empty query. */
+export function matchingLines(lines: LogLine[], query: string): number[] {
+  const needle = query.toLowerCase();
+  if (!needle) return [];
+  const found: number[] = [];
+  lines.forEach((line, index) => {
+    if (line.text.toLowerCase().includes(needle)) found.push(index);
+  });
+  return found;
+}
+
+/** The text of a line with each match of the query marked. */
+function Highlighted({ text, query }: { text: string; query: string }) {
+  if (!query) return <>{text || " "}</>;
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // split with a capture group: the matches are the odd parts
+  const parts = text.split(new RegExp(`(${escaped})`, "i"));
+  return (
+    <>
+      {parts.map((part, index) =>
+        index % 2 === 1 ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: parts repeat, and the list is never reordered
+          <mark key={index} className="rounded-sm bg-amber-300/70 text-inherit dark:bg-amber-400/40">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+      {!text && " "}
+    </>
+  );
+}
+
+/**
+ * The end of a job log. It opens scrolled to the bottom, where the failure is, and stays there as
+ * lines arrive unless the reader has scrolled up. With a query, its matches are marked and the
+ * active line is scrolled into view.
+ */
+export function LogTail({
+  lines,
+  query = "",
+  activeLine = null,
+}: {
+  lines: LogLine[];
+  query?: string;
+  /** Index of the line of the current match. */
+  activeLine?: number | null;
+}) {
+  const box = useRef<HTMLPreElement>(null);
+  const atEnd = useRef(true);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new lines are the reason to scroll
+  useLayoutEffect(() => {
+    if (box.current && atEnd.current && activeLine === null) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new query moves the match even on the same line
+  useLayoutEffect(() => {
+    const node = box.current;
+    const line = node?.querySelector<HTMLElement>(`[data-line="${activeLine}"]`);
+    if (node && line) node.scrollTop = line.offsetTop - node.clientHeight / 2;
+  }, [activeLine, query]);
   return (
     <pre
-      ref={(node) => {
-        if (node) node.scrollTop = node.scrollHeight;
+      ref={box}
+      onScroll={(event) => {
+        const node = event.currentTarget;
+        atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
       }}
-      className="max-h-[32rem] overflow-auto rounded-lg border bg-muted/30 py-2 font-mono text-xs leading-5"
+      className="relative max-h-[32rem] overflow-auto rounded-lg border bg-muted/30 py-2 font-mono text-xs leading-5"
     >
       {lines.map((line, index) => (
-        // keyed by position: lines repeat, and the list is never reordered
-        <div key={index} className={cn("px-3", line.error && "bg-red-500/10 text-red-600 dark:text-red-400")}>
-          {line.text || " "}
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat, and the list is never reordered
+          key={index}
+          data-line={index}
+          className={cn(
+            "px-3",
+            line.error && "bg-red-500/10 text-red-600 dark:text-red-400",
+            index === activeLine && "bg-amber-500/15 ring-1 ring-amber-500/40 ring-inset",
+          )}
+        >
+          <Highlighted text={line.text} query={query} />
         </div>
       ))}
     </pre>
   );
 }
 
-function JobDetails({ slug, job }: { slug: string; job: JobSummary }) {
-  const { data: report, error, isLoading } = useJob(slug, job.id, true);
-  if (!report) {
-    return (
-      <>
-        {isLoading && <p className="text-xs text-muted-foreground">Reading the log</p>}
-        <ErrorText error={error} />
-      </>
-    );
-  }
+/** A search box over the log on show: the match count, and buttons to step through the matches. */
+function LogSearch({
+  query,
+  onQuery,
+  current,
+  total,
+  onMove,
+}: {
+  query: string;
+  onQuery: (query: string) => void;
+  /** Index of the current match; -1 without one. */
+  current: number;
+  total: number;
+  onMove: (step: 1 | -1) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1">
+      <div className="relative min-w-0 flex-1">
+        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") onMove(event.shiftKey ? -1 : 1);
+            else if (event.key === "Escape" && query) onQuery("");
+            else return;
+            event.preventDefault();
+          }}
+          placeholder="Search the log"
+          aria-label="Search the log"
+          className="h-7 pl-8"
+        />
+      </div>
+      {query && (
+        <span className="shrink-0 px-1 text-xs text-muted-foreground tabular-nums" aria-live="polite">
+          {total === 0 ? "No matches" : `${current + 1} of ${total}`}
+        </span>
+      )}
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Previous match"
+        title="Previous match (Shift+Enter)"
+        disabled={total === 0}
+        onClick={() => onMove(-1)}
+      >
+        <ChevronUp />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label="Next match"
+        title="Next match (Enter)"
+        disabled={total === 0}
+        onClick={() => onMove(1)}
+      >
+        <ChevronDown />
+      </Button>
+    </div>
+  );
+}
+
+function JobDetails({
+  job,
+  step,
+  report,
+  query,
+  activeLine,
+}: {
+  job: JobSummary;
+  /** Number of the step whose log to show; null for the end of the whole log. */
+  step: number | null;
+  report: JobReport;
+  query: string;
+  activeLine: number | null;
+}) {
+  const live = job.status !== "completed";
   return (
     <>
       {report.tests.map((tests) => (
@@ -86,7 +234,7 @@ function JobDetails({ slug, job }: { slug: string; job: JobSummary }) {
       {report.annotations.length > 0 && (
         <ul className="space-y-1">
           {report.annotations.map((annotation, index) => (
-            // keyed by position: annotations have no id and can repeat
+            // biome-ignore lint/suspicious/noArrayIndexKey: annotations have no id and can repeat
             <li key={index} className="text-xs">
               <Badge variant={annotation.level === "failure" ? "destructive" : "outline"}>{annotation.level}</Badge>{" "}
               {annotation.path && annotation.path !== ".github" && (
@@ -103,21 +251,107 @@ function JobDetails({ slug, job }: { slug: string; job: JobSummary }) {
           ))}
         </ul>
       )}
-      {report.log.length > 0 ? (
-        <LogTail lines={report.log} />
+      {step !== null && report.steps.length > 0 ? (
+        <StepLogView
+          // a fresh log box per step, opening at its end or its first match
+          key={step}
+          step={job.steps.find((entry) => entry.number === step)}
+          log={report.steps.find((entry) => entry.number === step)}
+          query={query}
+          activeLine={activeLine}
+        />
+      ) : report.log.length > 0 ? (
+        <>
+          <p className="text-xs text-muted-foreground">End of the log</p>
+          <LogTail lines={report.log} query={query} activeLine={activeLine} />
+        </>
       ) : (
         <p className="text-xs text-muted-foreground">
-          {report.logError ? `The log could not be read: ${report.logError}` : "No log yet."}
+          {report.logError && live ? (
+            <>
+              GitHub has no log for this job yet ({report.logError}); it may offer it only once the job finishes.{" "}
+              <a href={job.url} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                Watch it live on GitHub
+              </a>
+            </>
+          ) : report.logError ? (
+            `The log could not be read: ${report.logError}`
+          ) : (
+            "No log yet."
+          )}
         </p>
       )}
     </>
   );
 }
 
+/** The log of one step, or a note when the step wrote nothing. */
+function StepLogView({
+  step,
+  log,
+  query,
+  activeLine,
+}: {
+  step: StepSummary | undefined;
+  log: StepLog | undefined;
+  query: string;
+  activeLine: number | null;
+}) {
+  if (!log || log.lines.length === 0) {
+    const started = step?.status === "in_progress" || step?.status === "completed";
+    return (
+      <p className="text-xs text-muted-foreground">
+        {step?.name ?? "This step"} {started ? "wrote nothing to the log yet." : "has not started yet."}
+      </p>
+    );
+  }
+  return (
+    <>
+      <p className="text-xs text-muted-foreground">
+        Log of <span className="font-medium text-foreground">{step?.name ?? `step ${log.number}`}</span>
+        {log.omitted > 0 && `, last ${log.lines.length} lines (${log.omitted} earlier lines left out)`}
+      </p>
+      <LogTail lines={log.lines} query={query} activeLine={activeLine} />
+    </>
+  );
+}
+
+const NO_LINES: LogLine[] = [];
+
 function Job({ slug, job }: { slug: string; job: JobSummary }) {
   const tone = runTone(job);
-  const [open, setOpen] = useState(tone === "bad");
-  const finished = job.status === "completed";
+  // failed jobs and jobs in progress are the ones worth watching
+  const [open, setOpen] = useState(tone === "bad" || job.status === "in_progress");
+  // a queued or skipped job has written no log
+  const readable = job.status === "in_progress" || (job.status === "completed" && job.conclusion !== "skipped");
+  const live = job.status !== "completed";
+  const { data: report, error, isLoading } = useJob(slug, job.id, open && readable, live);
+  // until the reader picks a step: the failed one, or the one running now (following it as it moves)
+  const [picked, setPicked] = useState<number | null | undefined>(undefined);
+  const step =
+    picked !== undefined
+      ? picked
+      : (job.steps.find((entry) => runTone(entry) === "bad")?.number ??
+        job.steps.find((entry) => entry.status === "in_progress")?.number ??
+        null);
+  // the query stays while the reader moves between steps; the current match starts over
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const needle = query.trim();
+  const byStep = step !== null && (report?.steps.length ?? 0) > 0;
+  const shown = !report
+    ? NO_LINES
+    : byStep
+      ? (report.steps.find((entry) => entry.number === step)?.lines ?? NO_LINES)
+      : report.log;
+  const matches = useMemo(() => matchingLines(shown, needle), [shown, needle]);
+  // live logs grow and shrink to their last lines, so keep the current match in range
+  const current = matches.length === 0 ? -1 : Math.min(active, matches.length - 1);
+  const perStep = useMemo(
+    () => new Map((report?.steps ?? []).map((entry) => [entry.number, matchingLines(entry.lines, needle).length])),
+    [report, needle],
+  );
+  const searchable = report !== undefined && (report.log.length > 0 || report.steps.length > 0);
   return (
     <details
       open={open}
@@ -134,21 +368,83 @@ function Job({ slug, job }: { slug: string; job: JobSummary }) {
       </summary>
       {open && (
         <div className="space-y-3 border-t px-3 py-2">
-          <ol className="space-y-0.5">
-            {job.steps.map((step) => (
-              <li
-                key={step.number}
-                className={cn(
-                  "flex items-center gap-1.5 text-xs",
-                  runTone(step) === "bad" ? "font-medium text-foreground" : "text-muted-foreground",
-                )}
-              >
-                <ToneIcon tone={runTone(step)} label={runLabel(step)} className="size-3" />
-                {step.name}
-              </li>
-            ))}
+          <ol className="space-y-px">
+            {job.steps.map((entry) => {
+              const selected = readable && entry.number === step;
+              const hits = needle ? (perStep.get(entry.number) ?? 0) : 0;
+              const content = (
+                <>
+                  <ToneIcon tone={runTone(entry)} label={runLabel(entry)} className="size-3" />
+                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                  {hits > 0 && (
+                    <span
+                      className="shrink-0 rounded-full bg-amber-500/20 px-1.5 text-[10px] text-foreground tabular-nums"
+                      title={`${hits} matching line${hits === 1 ? "" : "s"}`}
+                    >
+                      {hits}
+                    </span>
+                  )}
+                  {entry.startedAt && entry.completedAt && (
+                    <span className="shrink-0 text-muted-foreground/70">
+                      {ago(entry.startedAt, Date.parse(entry.completedAt))}
+                    </span>
+                  )}
+                </>
+              );
+              const className = cn(
+                "flex w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-xs",
+                runTone(entry) === "bad" ? "font-medium text-foreground" : "text-muted-foreground",
+                selected && "bg-muted text-foreground",
+              );
+              return (
+                <li key={entry.number}>
+                  {readable ? (
+                    <button
+                      type="button"
+                      aria-pressed={selected}
+                      title={selected ? "Show the end of the whole log" : "Show the log of this step"}
+                      className={cn(className, "hover:bg-muted/60")}
+                      onClick={() => {
+                        setPicked(selected ? null : entry.number);
+                        setActive(0);
+                      }}
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <div className={className}>{content}</div>
+                  )}
+                </li>
+              );
+            })}
           </ol>
-          {finished && job.conclusion !== "skipped" && <JobDetails slug={slug} job={job} />}
+          {readable && searchable && (
+            <LogSearch
+              query={query}
+              onQuery={(next) => {
+                setQuery(next);
+                setActive(0);
+              }}
+              current={current}
+              total={matches.length}
+              onMove={(move) => setActive((current + move + matches.length) % matches.length)}
+            />
+          )}
+          {readable && report && (
+            <JobDetails
+              job={job}
+              step={step}
+              report={report}
+              query={needle}
+              activeLine={current >= 0 ? (matches[current] ?? null) : null}
+            />
+          )}
+          {readable && !report && (
+            <>
+              {isLoading && <p className="text-xs text-muted-foreground">Reading the log</p>}
+              <ErrorText error={error} />
+            </>
+          )}
         </div>
       )}
     </details>
@@ -200,11 +496,7 @@ function RunActions({ run }: { run: RunDetail }) {
 
 export function RunPage({ slug, runId, now }: { slug: string; runId: number; now: number }) {
   const { data: run, error, isLoading } = useRun(slug, runId);
-  const back = (
-    <a href="#/" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-      <ArrowLeft className="size-3.5" /> Board
-    </a>
-  );
+  const back = <Breadcrumbs slug={slug} repoTab="actions" />;
   if (!run) {
     return (
       <div className="space-y-3">
@@ -240,7 +532,12 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
             at <span className="font-mono">{run.run.sha}</span>, {run.run.event}
             {run.attempt > 1 && `, attempt ${run.attempt}`}, updated {ago(run.run.updatedAt, now)} ago
           </span>
-          <a href={run.run.url} target="_blank" rel="noreferrer" className="ml-auto flex items-center gap-1 hover:text-foreground">
+          <a
+            href={run.run.url}
+            target="_blank"
+            rel="noreferrer"
+            className="ml-auto flex items-center gap-1 hover:text-foreground"
+          >
             <ExternalLink className="size-3.5" /> GitHub
           </a>
         </div>

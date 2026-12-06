@@ -1,10 +1,65 @@
-/** One row per repo, grouped by owner. Collapses to two lines per repo at phone width. */
+/**
+ * One row per repo, sortable by any column. Sorted by name it is grouped by owner; sorted by
+ * anything else it is one list. Collapses to two lines per repo at phone width.
+ */
 
-import { CircleDot, EyeOff, GitPullRequest, Lock } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleDot, EyeOff, GitPullRequest, Lock } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
-import type { RepoRow } from "../../shared/board.ts";
+import { localTotals, type RepoRow } from "../../shared/board.ts";
+import type { CheckState } from "../../shared/types.ts";
 import { ago } from "../api.ts";
-import { CheckIcon, LocalSummary } from "./status.tsx";
+import { repoHref } from "../route.ts";
+import { ChecksLink, LocalSummary } from "./status.tsx";
+
+export type SortKey = "name" | "local" | "ci" | "pulls" | "issues" | "commit";
+export interface Sort {
+  key: SortKey;
+  /** Largest, worst or newest first. */
+  descending: boolean;
+}
+
+/** Failing first when sorted descending; repos without checks count as least interesting. */
+const CHECK_RANK: Record<NonNullable<CheckState>, number> = {
+  ERROR: 4,
+  FAILURE: 4,
+  PENDING: 3,
+  EXPECTED: 3,
+  SUCCESS: 1,
+};
+
+/** The value a row is sorted by for a column; null sorts last whichever the direction. */
+function sortValue(row: RepoRow, key: SortKey): number | string | null {
+  switch (key) {
+    case "name":
+      return `${row.owner}/${row.name}`.toLowerCase();
+    case "local": {
+      if (!row.local) return null;
+      const totals = localTotals(row.local);
+      return totals.changed + totals.untracked + totals.ahead;
+    }
+    case "ci":
+      return row.remote?.defaultBranchChecks ? CHECK_RANK[row.remote.defaultBranchChecks] : null;
+    case "pulls":
+      return row.remote ? row.remote.pullCount : null;
+    case "issues":
+      return row.remote ? row.remote.issueCount : null;
+    case "commit":
+      return row.local?.lastCommit ? Date.parse(row.local.lastCommit.date) : null;
+  }
+}
+
+/** Rows in the order of a sort, ties broken by name. Does not change the input. */
+export function sortRows(rows: RepoRow[], sort: Sort): RepoRow[] {
+  const byName = (a: RepoRow, b: RepoRow) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name);
+  return rows.toSorted((a, b) => {
+    const left = sortValue(a, sort.key);
+    const right = sortValue(b, sort.key);
+    if (left === null || right === null) return left === right ? byName(a, b) : left === null ? 1 : -1;
+    const order = typeof left === "string" ? left.localeCompare(right as string) : left - (right as number);
+    return (sort.descending ? -order : order) || byName(a, b);
+  });
+}
 
 // name | local state | CI + counts | last commit
 const COLUMNS =
@@ -25,13 +80,12 @@ function Count({ icon: Icon, value, label }: { icon: typeof CircleDot; value: nu
   );
 }
 
-function Row({ row, hidden, now, onOpen }: { row: RepoRow; hidden: boolean; now: number; onOpen: () => void }) {
+function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; now: number; withOwner: boolean }) {
   const main = row.local?.worktrees.find((worktree) => worktree.isMain) ?? row.local?.worktrees[0];
   return (
     <li>
-      <button
-        type="button"
-        onClick={onOpen}
+      <a
+        href={repoHref(row.key)}
         className={cn(
           COLUMNS,
           "w-full py-2 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50",
@@ -39,8 +93,13 @@ function Row({ row, hidden, now, onOpen }: { row: RepoRow; hidden: boolean; now:
         )}
       >
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-sm font-medium">{row.name}</span>
-          {row.remote?.isPrivate && <Lock className="size-3 shrink-0 self-center text-muted-foreground/60" aria-label="Private" />}
+          <span className="truncate text-sm font-medium">
+            {withOwner && <span className="font-normal text-muted-foreground">{row.owner}/</span>}
+            {row.name}
+          </span>
+          {row.remote?.isPrivate && (
+            <Lock className="size-3 shrink-0 self-center text-muted-foreground/60" aria-label="Private" />
+          )}
           {hidden && <EyeOff className="size-3 shrink-0 self-center text-muted-foreground/60" aria-label="Hidden" />}
           {main && (
             <span className="truncate font-mono text-xs text-muted-foreground">
@@ -58,7 +117,7 @@ function Row({ row, hidden, now, onOpen }: { row: RepoRow; hidden: boolean; now:
         <span className="flex items-center justify-end gap-2">
           {row.remote ? (
             <>
-              <CheckIcon state={row.remote.defaultBranchChecks} />
+              <ChecksLink repoKey={row.key} state={row.remote.defaultBranchChecks} />
               <Count icon={GitPullRequest} value={row.remote.pullCount} label="open pull requests" />
               <Count icon={CircleDot} value={row.remote.issueCount} label="open issues" />
             </>
@@ -72,45 +131,85 @@ function Row({ row, hidden, now, onOpen }: { row: RepoRow; hidden: boolean; now:
         >
           {row.local?.lastCommit ? ago(row.local.lastCommit.date, now) : ""}
         </span>
-      </button>
+      </a>
     </li>
   );
 }
 
-export function RepoTable({
-  rows,
-  hidden,
-  now,
-  onOpenRepo,
+/** A column heading that sorts by its column, and flips the direction when clicked again. */
+function SortButton({
+  sort,
+  column,
+  label,
+  onSort,
+  className,
+  children,
 }: {
-  rows: RepoRow[];
-  hidden: Set<string>;
-  now: number;
-  onOpenRepo: (key: string) => void;
+  sort: Sort;
+  column: SortKey;
+  label: string;
+  onSort: (sort: Sort) => void;
+  className?: string;
+  children: ReactNode;
 }) {
-  const groups = Map.groupBy(rows, (row) => row.owner);
+  const active = sort.key === column;
+  const Arrow = sort.descending ? ArrowDown : ArrowUp;
+  return (
+    <button
+      type="button"
+      title={`Sort by ${label}`}
+      aria-label={`Sort by ${label}`}
+      aria-pressed={active}
+      // names read best A to Z, everything else biggest or newest first
+      onClick={() => onSort({ key: column, descending: active ? !sort.descending : column !== "name" })}
+      className={cn("inline-flex items-center gap-0.5 hover:text-foreground", active && "text-foreground", className)}
+    >
+      {children}
+      {active && <Arrow className="size-3" />}
+    </button>
+  );
+}
+
+export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<string>; now: number }) {
+  const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
+  const sorted = sortRows(rows, sort);
+  const grouped = sort.key === "name";
+  const groups = grouped ? [...Map.groupBy(sorted, (row) => row.owner)] : [["", sorted] as const];
+  const heading = { sort, onSort: setSort };
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
       <div className={cn(COLUMNS, "hidden border-b py-1.5 text-xs text-muted-foreground md:grid")}>
-        <span>Repository</span>
-        <span>Local</span>
-        <span className="text-right">CI, PRs, issues</span>
-        <span className="text-right">Commit</span>
+        <SortButton {...heading} column="name" label="name">
+          Repository
+        </SortButton>
+        <SortButton {...heading} column="local" label="uncommitted and unpushed work">
+          Local
+        </SortButton>
+        <span className="flex items-center justify-end gap-2">
+          <SortButton {...heading} column="ci" label="checks" className="justify-center">
+            CI
+          </SortButton>
+          <SortButton {...heading} column="pulls" label="open pull requests" className="w-9">
+            <GitPullRequest className="size-3.5" />
+          </SortButton>
+          <SortButton {...heading} column="issues" label="open issues" className="w-9">
+            <CircleDot className="size-3.5" />
+          </SortButton>
+        </span>
+        <SortButton {...heading} column="commit" label="last commit" className="justify-end">
+          Commit
+        </SortButton>
       </div>
-      {[...groups].map(([owner, group]) => (
+      {groups.map(([owner, group]) => (
         <section key={owner}>
-          <h3 className="border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
-            {owner} <span className="text-muted-foreground/60">{group.length}</span>
-          </h3>
+          {grouped && (
+            <h3 className="border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
+              {owner} <span className="text-muted-foreground/60">{group.length}</span>
+            </h3>
+          )}
           <ul className="divide-y border-b last:border-b-0">
             {group.map((row) => (
-              <Row
-                key={row.key}
-                row={row}
-                hidden={hidden.has(row.key)}
-                now={now}
-                onOpen={() => onOpenRepo(row.key)}
-              />
+              <Row key={row.key} row={row} hidden={hidden.has(row.key)} now={now} withOwner={!grouped} />
             ))}
           </ul>
         </section>

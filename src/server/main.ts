@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { APP_NAME } from "../shared/types.ts";
+import { APP_NAME, type Config } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Board } from "./board.ts";
 import { githubActions } from "./ci.ts";
@@ -16,9 +16,18 @@ const port = Number(process.env.REDPAW_PORT ?? 4317);
 const remotePort = Number(process.env.REDPAW_REMOTE_PORT ?? port + 1);
 const dist = fileURLToPath(new URL("../../dist", import.meta.url));
 
+let config: Config;
+try {
+  config = loadConfig();
+} catch (error) {
+  // refuse to start rather than overwrite settings that could not be read
+  console.error(`${error instanceof Error ? error.message : String(error)}\nFix or move the file, then start again.`);
+  process.exit(1);
+}
+
 const cache = new Cache();
 const ci = githubActions(cache);
-const board = new Board(loadConfig(), cache, ci);
+const board = new Board(config, cache, ci);
 const remote = new Remote(remotePort);
 const app = createApp(board, cache, ci, remote);
 

@@ -5,6 +5,7 @@ import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AI_PROVIDERS, type Summary } from "../../shared/types.ts";
 import { ago, post, summaryQueryKey, useConfig, useSummary } from "../api.ts";
+import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Section } from "./Section.tsx";
@@ -35,16 +36,19 @@ export function SummaryPanel({
 }) {
   const client = useQueryClient();
   const config = useConfig();
-  const enabled = config !== undefined && config.ai !== "none";
+  const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
     mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id }),
     onSuccess: (data) => client.setQueryData(summaryQueryKey(kind, slug, subject), data),
   });
+  useShortcut("explainFailure", () => {
+    if (kind === "run" && enabled && !write.isPending) write.mutate();
+  });
   if (!config || !enabled) return null;
 
   const summary = saved.data?.summary ?? null;
-  const provider = AI_PROVIDERS[config.ai];
+  const provider = AI_PROVIDERS[config.summaryAi.provider];
   return (
     <Section
       title="AI summary"
@@ -53,7 +57,7 @@ export function SummaryPanel({
           variant="ghost"
           size="xs"
           disabled={write.isPending}
-          title={`Sends ${SENT[kind]} to ${provider}`}
+          title={`Sends ${SENT[kind]} to ${provider}${kind === "run" ? shortcutHint(config.shortcuts.explainFailure) : ""}`}
           onClick={() => write.mutate()}
         >
           <Sparkles /> {write.isPending ? "Writing" : summary ? "Write again" : "Summarise"}

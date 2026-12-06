@@ -1,15 +1,10 @@
 /** One pull request in full, and the pull-request-level actions (ADR 0010). */
 
 import { createHash } from "node:crypto";
-import type {
-  CheckState,
-  MergeMethod,
-  PullCheck,
-  PullComment,
-  PullDetail,
-  PullFile,
-} from "../shared/types.ts";
-import { graphql, type Json, restGet, restSend } from "./github.ts";
+import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
+import type { CheckState, MergeMethod, PullCheck, PullComment, PullDetail, PullFile } from "../shared/types.ts";
+import { MissingFile } from "./commits.ts";
+import { GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
 
 /** Files fetched per pull request: three pages of 100. */
 const MAX_FILE_PAGES = 3;
@@ -148,10 +143,7 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
     const files: Json[] = [];
     for (let page = 1; page <= MAX_FILE_PAGES; page += 1) {
       // not cached: the list changes with every push, and a row per pull request would pile up
-      const batch = (await restGet(
-        null,
-        `/repos/${slug}/pulls/${number}/files?per_page=100&page=${page}`,
-      )) as Json[];
+      const batch = (await restGet(null, `/repos/${slug}/pulls/${number}/files?per_page=100&page=${page}`)) as Json[];
       files.push(...batch);
       if (batch.length < 100) break;
     }
@@ -184,11 +176,74 @@ export async function reviewPull(
  * Merge a pull request. `headSha` is the head commit the user was looking at; GitHub refuses the
  * merge if the branch has moved since, so nothing unseen is merged.
  */
-export async function mergePull(
+export async function mergePull(slug: string, number: number, method: MergeMethod, headSha: string): Promise<void> {
+  await restSend("PUT", `/repos/${slug}/pulls/${number}/merge`, { merge_method: method, sha: headSha });
+}
+
+/** Merge bases already asked for, by "slug base...head"; they never change for the same two commits. */
+const mergeBases = new Map<string, string>();
+const MAX_MERGE_BASES = 200;
+
+/** Heads of pull requests read in the last minute, so the pictures of one page share one request. */
+const recentPulls = new Map<string, { at: number; pull: Json }>();
+const RECENT_PULL_MS = 60_000;
+
+/**
+ * The commits a pull request's diff is between: where its branch left the base branch, and its
+ * head. `head` is the head the caller saw; a remembered pull request with another head is read again.
+ */
+async function pullSides(
   slug: string,
   number: number,
-  method: MergeMethod,
-  headSha: string,
-): Promise<void> {
-  await restSend("PUT", `/repos/${slug}/pulls/${number}/merge`, { merge_method: method, sha: headSha });
+  head: string | null,
+): Promise<{ before: string; after: string }> {
+  const id = `${slug}#${number}`;
+  const recent = recentPulls.get(id);
+  let pull: Json;
+  if (recent && Date.now() - recent.at < RECENT_PULL_MS && (!head || recent.pull.head.sha === head)) pull = recent.pull;
+  else {
+    pull = await restGet(null, `/repos/${slug}/pulls/${number}`);
+    if (recentPulls.size >= MAX_MERGE_BASES) recentPulls.clear();
+    recentPulls.set(id, { at: Date.now(), pull: { base: { sha: pull.base.sha }, head: { sha: pull.head.sha } } });
+  }
+  const key = `${slug} ${pull.base.sha}...${pull.head.sha}`;
+  let base = mergeBases.get(key);
+  if (!base) {
+    const compare = await restGet(null, `/repos/${slug}/compare/${pull.base.sha}...${pull.head.sha}?per_page=1`);
+    base = String(compare.merge_base_commit.sha);
+    if (mergeBases.size >= MAX_MERGE_BASES) mergeBases.clear();
+    mergeBases.set(key, base);
+  }
+  return { before: base, after: pull.head.sha };
+}
+
+/**
+ * A picture or rich text file a pull request changed, before (at the merge base, under `from` when renamed) or after
+ * (at its head), read through the contents API so private repos work. Pictures only, size capped.
+ */
+export async function pullBlob(
+  slug: string,
+  number: number,
+  file: string,
+  from: string | null,
+  side: "before" | "after",
+  head: string | null = null,
+): Promise<Buffer> {
+  const name = side === "before" && from ? from : file;
+  if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
+  const sides = await pullSides(slug, number, head);
+  const encoded = name.split("/").map(encodeURIComponent).join("/");
+  try {
+    return await restDownload(
+      `/repos/${slug}/contents/${encoded}?ref=${sides[side]}`,
+      MAX_BLOB_BYTES,
+      false,
+      "application/vnd.github.raw+json",
+    );
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) {
+      throw new MissingFile(`${name} does not exist ${side} this pull request`);
+    }
+    throw error;
+  }
 }

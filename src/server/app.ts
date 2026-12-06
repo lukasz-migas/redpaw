@@ -6,10 +6,16 @@
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
-import { localKey } from "../shared/board.ts";
+import { commitChoice } from "../shared/ai.ts";
+import { buildRows, localKey } from "../shared/board.ts";
+import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../shared/commitSearch.ts";
+import { blobType } from "../shared/files.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
-  Config,
+  Activity,
+  AiChoice,
+  CommitDraft,
+  CommitReview,
   Device,
   LocalRepo,
   MergeMethod,
@@ -19,23 +25,63 @@ import type {
   Summary,
   WorktreeState,
 } from "../shared/types.ts";
+import { MAX_COMMITS, type RepoCommitMatches } from "../shared/types.ts";
+import { allMyCommits, byDate, myGitHubActivity, standupMaterial, validRange } from "./activity.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
+import {
+  commitBlob,
+  commitDetail,
+  commitFileDiff,
+  listCommits,
+  listRefs,
+  MissingFile,
+  rangeMessages,
+} from "./commits.ts";
 import type { Cache } from "./config.ts";
-import { isSlug, normaliseConfig } from "./config.ts";
-import { bulk, checkoutPull, commit, fetchRepo, listChanges, openIn, pull, push } from "./gitActions.ts";
-import { attachmentLocation, createIssue, issueOptions, listBranches } from "./github.ts";
-import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
+import { isRecord, isSlug, normaliseConfig } from "./config.ts";
+import { forgottenWork } from "./forgotten.ts";
+import {
+  bulk,
+  checkoutPull,
+  commit,
+  fetchRepo,
+  fileDiff,
+  listChanges,
+  openAtLine,
+  openIn,
+  pull,
+  push,
+  worktreeBlob,
+} from "./gitActions.ts";
+import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
+import { createPull, planPull, pullDraftMaterial } from "./newPull.ts";
+import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "./pulls.ts";
+import { releaseTrain } from "./releases.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
+  CHANGELOG_INSTRUCTIONS,
+  COMMIT_DIFF_BUDGET,
+  COMMIT_INSTRUCTIONS,
+  type CommitFile,
+  commitExplainKey,
+  commitMaterial,
+  EXPLAIN_COMMIT_INSTRUCTIONS,
+  explainMaterial,
   MAX_FAILED_JOBS,
+  PULL_DRAFT_INSTRUCTIONS,
   PULL_INSTRUCTIONS,
+  parseCommitMessage,
+  parseFindings,
   pullMaterial,
+  REVIEW_INSTRUCTIONS,
   RUN_INSTRUCTIONS,
   runMaterial,
+  STANDUP_INSTRUCTIONS,
   summarise,
   summaryKey,
+  withUserInstructions,
 } from "./summaries.ts";
 import { tailscaleServe, tailscaleStatus, tailscaleUnserve } from "./tailscale.ts";
 import { jobReport, runReports } from "./testview.ts";
@@ -47,6 +93,8 @@ import { jobReport, runReports } from "./testview.ts";
 export type AppEnv = { Bindings: { local?: boolean }; Variables: { device?: Device } };
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Commits per repo in a search across every repo. */
+const SEARCH_PER_REPO = 5;
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 
 function isLocal(value: string | undefined, isUrl: boolean): boolean {
@@ -91,7 +139,7 @@ export function createApp(
   cache: Cache,
   ci: CiProvider,
   remote: Remote,
-  ai: (config: Config) => AiProvider | null = aiProvider,
+  ai: (choice: AiChoice) => AiProvider | null = aiProvider,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -119,6 +167,26 @@ export function createApp(
       return c.json({ error: message(error) }, status);
     }
   };
+
+  /**
+   * Answer with the bytes of a picture or a rich text file, or 404 when the file does not exist on
+   * that side. An SVG opened on its own cannot run scripts or load anything.
+   */
+  const blob = async (c: Context, file: string, immutable: boolean, read: () => Promise<Buffer>) => {
+    try {
+      const bytes = await read();
+      return c.body(new Uint8Array(bytes), 200, {
+        "Content-Type": blobType(file) ?? "application/octet-stream",
+        "Cache-Control": immutable ? "private, max-age=86400" : "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      });
+    } catch (error) {
+      return c.json({ error: message(error) }, error instanceof MissingFile ? 404 : 500);
+    }
+  };
+  const sideOf = (value: unknown): "before" | "after" | null =>
+    value === "before" || value === "after" ? value : null;
 
   app.use("/api/*", async (c, next) => {
     const host = c.req.header("host");
@@ -220,25 +288,34 @@ export function createApp(
   app.get("/api/events", (c) =>
     streamSSE(c, async (stream) => {
       const device = c.get("device");
-      await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
-      const unsubscribe = board.subscribe((patch) => {
-        void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
-      });
       let unwatch: (() => void) | undefined;
-      await new Promise<void>((resolve) => {
+      // watched before the first write: a browser that leaves during it would otherwise never be noticed
+      const closed = new Promise<void>((resolve) => {
         stream.onAbort(resolve);
         // a revoked device stops getting updates at once, not when it next reconnects
         if (device) unwatch = remote.onChange(() => !remote.has(device.id) && resolve());
       });
-      unwatch?.();
-      unsubscribe();
+      // subscribed before the snapshot is sent, so no update falls between the two
+      const unsubscribe = board.subscribe((patch) => {
+        void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
+      });
+      try {
+        await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
+        await closed;
+      } finally {
+        unwatch?.();
+        unsubscribe();
+      }
     }),
   );
 
   app.get("/api/config", (c) => c.json(board.config));
 
   app.put("/api/config", async (c) => {
-    const config = normaliseConfig(await c.req.json().catch(() => null));
+    const body: unknown = await c.req.json().catch(() => null);
+    // an empty or broken body would otherwise be saved as an empty config, wiping the settings
+    if (!isRecord(body)) return c.json({ error: "The body must be a JSON object" }, 400);
+    const config = normaliseConfig(body);
     board.setConfig(config);
     return c.json(config);
   });
@@ -257,6 +334,188 @@ export function createApp(
     return attempt(c, 500, () => listChanges(found.worktree.path));
   });
 
+  /** The diff of one changed file of a worktree, against HEAD. */
+  app.get("/api/git/diff", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const file = c.req.query("file") ?? "";
+    return attempt(c, 500, async () => ({ patch: await fileDiff(found.worktree.path, file) }));
+  });
+
+  /** The newest commits of a worktree's branch. */
+  app.get("/api/git/commits", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const limit = Math.min(MAX_COMMITS, Math.max(1, Math.floor(Number(c.req.query("limit"))) || 50));
+    const query = parseCommitQuery(c.req.query("q") ?? "");
+    const ref = c.req.query("ref") || undefined;
+    return attempt(c, 500, () => listCommits(found.worktree.path, limit, found.repo.origin !== null, { query, ref }));
+  });
+
+  /** Branch names of a worktree's repo, for the branch picker of the commits tab. */
+  app.get("/api/git/refs", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    return attempt(c, 500, () => listRefs(found.worktree.path));
+  });
+
+  /** The user's commits, pull requests, reviews and issues between two dates, newest first. */
+  const activity = async (from: string, to: string): Promise<Activity> => {
+    const viewer = board.snapshot.viewer;
+    const problems = viewer ? [] : ["GitHub: not signed in, so only local commits are shown"];
+    const [commits, github] = await Promise.all([
+      allMyCommits(board.snapshot.local, from, to),
+      viewer
+        ? myGitHubActivity(cache, viewer, from, to).catch((error: unknown) => {
+            problems.push(`GitHub: ${message(error)}`);
+            return [];
+          })
+        : [],
+    ]);
+    return { items: byDate([...commits, ...github]), problems };
+  };
+  const badRange = (c: Context) =>
+    c.json({ error: "from and to must be dates (YYYY-MM-DD), in order and at most two months apart" }, 400);
+
+  app.get("/api/activity", async (c) => {
+    const { from, to } = c.req.query();
+    if (!validRange(from, to)) return badRange(c);
+    return attempt(c, 502, () => activity(from as string, to as string));
+  });
+
+  /** A standup written by the summary provider from the activity between two dates. */
+  app.post("/api/activity/standup", async (c) => {
+    const body = await readBody(c);
+    if (!validRange(body.from, body.to)) return badRange(c);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const [from, to] = [body.from as string, body.to as string];
+    return attempt(c, 502, async () => {
+      const { items } = await activity(from, to);
+      if (items.length === 0) throw new Error("There is no activity to write about");
+      const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
+      const summary = await provider.complete(instructions, standupMaterial(items, from, to));
+      return { summary: summary.trim(), provider: provider.label };
+    });
+  });
+
+  /** The release train: every clone that publishes a package, upstream first. */
+  app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
+
+  /**
+   * Fetch the clones on the release train, or the one named by `key`, so tags and releases made on
+   * GitHub since the last fetch show up.
+   */
+  app.post("/api/releases/fetch", async (c) => {
+    const { key } = await readBody(c);
+    return attempt(c, 500, async () => {
+      const train = new Set((await releaseTrain(board.snapshot, board.config.hidden)).map((release) => release.key));
+      const clones = buildRows(board.snapshot).filter(
+        (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
+      );
+      const results = await Promise.allSettled(clones.map((row) => fetchRepo(row.local?.path ?? "")));
+      await board.run("local");
+      const failed = clones.filter((_, index) => results[index]?.status === "rejected").map((row) => row.name);
+      if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
+    });
+  });
+
+  /** Release notes written by the summary provider from the commit messages since the latest tag. */
+  app.post("/api/releases/changelog", async (c) => {
+    const body = await readBody(c);
+    const row = buildRows(board.snapshot).find((candidate) => candidate.key === body.key);
+    if (!row?.local) return c.json({ error: "key is not a clone on the board" }, 400);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const cwd = row.local.path;
+    return attempt(c, 502, async () => {
+      const release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
+      if (!release) throw new Error(`${row.name} publishes no package`);
+      if (release.commitCount === 0) throw new Error(`${row.name} has no commits since ${release.tag}`);
+      const ref = release.defaultBranch ? `refs/remotes/origin/${release.defaultBranch}` : "HEAD";
+      const messages = release.tag ? await rangeMessages(cwd, `refs/tags/${release.tag}`, ref).catch(() => null) : null;
+      const material = [
+        `Library: ${release.packages.map((pkg) => pkg.name).join(", ")}`,
+        `Previous tag: ${release.tag ?? "none"}; next: ${release.nextTag}`,
+        `Commit messages, oldest first:\n${(messages ?? release.commits.map((commit) => commit.subject).reverse()).map((text) => `---\n${text}`).join("\n")}`,
+      ].join("\n\n");
+      const instructions = withUserInstructions(CHANGELOG_INSTRUCTIONS, board.config.writingInstructions);
+      const summary = await provider.complete(instructions, material);
+      return { summary: summary.trim(), provider: provider.label };
+    });
+  });
+
+  /** Forgotten work in every clone on the board that is not hidden, of the kinds chosen in the settings. */
+  app.get("/api/forgotten", async (c) => {
+    const { forgottenDays, forgottenKinds } = board.config;
+    const kinds = new Set(forgottenKinds);
+    const hidden = new Set(board.config.hidden);
+    const shown = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
+    const repos = await Promise.all(shown.map((repo) => forgottenWork(repo, forgottenDays, kinds).catch(() => null)));
+    return c.json(repos.filter((repo) => repo !== null));
+  });
+
+  /** Commits that match a search, in every repo on the board, all branches, newest first per repo. */
+  app.get("/api/search/commits", async (c) => {
+    const query = parseCommitQuery(c.req.query("q") ?? "");
+    if (isEmptyQuery(query)) return c.json({ error: "The search is empty" }, 400);
+    const results = await Promise.all(
+      board.snapshot.local.map(async (repo): Promise<RepoCommitMatches | null> => {
+        const log = await listCommits(repo.path, SEARCH_PER_REPO, false, { query, ref: ALL_BRANCHES }).catch(
+          () => null,
+        );
+        return log && log.commits.length > 0 ? { path: repo.path, commits: log.commits } : null;
+      }),
+    );
+    return c.json(results.filter((result) => result !== null));
+  });
+
+  /**
+   * A picture or rich text file of a worktree for a diff: with `sha`, before or after that commit changed it
+   * (compared with `base` when given, for a range of commits); without, as in HEAD or on disk now.
+   */
+  app.get("/api/git/blob", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const { sha, file = "", base } = c.req.query();
+    const side = sideOf(c.req.query("side"));
+    if (!side) return c.json({ error: "side must be before or after" }, 400);
+    return blob(c, file, Boolean(sha), () =>
+      sha
+        ? commitBlob(found.worktree.path, sha, file, side, base || undefined)
+        : worktreeBlob(found.worktree.path, file, side),
+    );
+  });
+
+  /** Open a file of a worktree in the editor chosen in the settings, at a line. */
+  app.post("/api/open-file", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const line = Number(body.line);
+    if (typeof body.file !== "string" || !body.file || !Number.isSafeInteger(line) || line < 1) {
+      return c.json({ error: "file and a line number are needed" }, 400);
+    }
+    return attempt(c, 500, () => openAtLine(found.worktree.path, body.file as string, line, board.config.editor));
+  });
+
+  /** One commit of a worktree's repo in full, with the files it changed. */
+  app.get("/api/git/commit", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    return attempt(c, 500, () => commitDetail(found.worktree.path, c.req.query("sha") ?? ""));
+  });
+
+  /** The diff of one file a commit changed, or a range of commits changed when `base` is given. */
+  app.get("/api/git/commit-diff", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const { sha = "", file = "", base } = c.req.query();
+    return attempt(c, 500, async () => ({
+      patch: await commitFileDiff(found.worktree.path, sha, file, base || undefined),
+    }));
+  });
+
   /** Commit the chosen files, whole, and optionally push. */
   app.post("/api/git/commit", async (c) => {
     const body = await readBody(c);
@@ -270,6 +529,92 @@ export function createApp(
       } finally {
         await board.run("local"); // also after a failure: the commit may have landed before the push failed
       }
+    });
+  });
+
+  /** The chosen changed files of a worktree with as many of their diffs as can be sent. */
+  const chosenDiffs = async (path: string, names: string[]): Promise<CommitFile[]> => {
+    const chosen = new Set(names);
+    const changes = (await listChanges(path)).filter((change) => chosen.has(change.path));
+    if (changes.length === 0) throw new Error("No files selected");
+    // read diffs one by one until there is no room left to send them
+    const files: CommitFile[] = [];
+    let room = COMMIT_DIFF_BUDGET;
+    for (const change of changes) {
+      const patch = room > 0 ? await fileDiff(path, change.path) : null;
+      if (patch && patch.length <= room) room -= patch.length; // one that does not fit is left out, the rest may fit
+      files.push({ path: change.path, kind: change.kind, patch });
+    }
+    return files;
+  };
+
+  /**
+   * An AI review of the chosen files before they are committed, by the provider chosen for commit
+   * messages: findings with file and line. Advice only; the commit does not wait for it.
+   */
+  app.post("/api/git/review", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const provider = ai(commitChoice(board.config));
+    if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
+    const { path } = found.worktree;
+    return attempt(c, 502, async (): Promise<CommitReview> => {
+      const files = await chosenDiffs(path, strings(body.files));
+      const answer = await provider.complete(REVIEW_INSTRUCTIONS, commitMaterial(files));
+      return { findings: parseFindings(answer, new Set(files.map((file) => file.path))), provider: provider.label };
+    });
+  });
+
+  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+
+  /** The explanation of a commit written earlier, or null. */
+  app.get("/api/git/explain", (c) => {
+    const sha = c.req.query("sha");
+    if (!fullSha(sha)) return c.json({ error: "sha must be a full commit sha" }, 400);
+    return c.json({ summary: cache.get<Summary>(commitExplainKey(sha)) });
+  });
+
+  /** Explain a commit with the summary provider, from its message and diff; kept by sha. */
+  app.post("/api/git/explain", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    if (!fullSha(body.sha)) return c.json({ error: "sha must be a full commit sha" }, 400);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const { path } = found.worktree;
+    const sha = body.sha;
+    return attempt(c, 502, async () => {
+      const detail = await commitDetail(path, sha);
+      const files: CommitFile[] = [];
+      let room = COMMIT_DIFF_BUDGET;
+      for (const file of detail.files) {
+        const patch = room > 0 ? await commitFileDiff(path, sha, file.path) : null;
+        if (patch && patch.length <= room) room -= patch.length;
+        files.push({ path: file.path, kind: file.kind, patch });
+      }
+      const material = explainMaterial(detail, files);
+      return {
+        summary: await summarise(cache, commitExplainKey(sha), provider, EXPLAIN_COMMIT_INSTRUCTIONS, material),
+      };
+    });
+  });
+
+  /** A commit message for the chosen files, written by the provider chosen for commit messages. */
+  app.post("/api/git/commit-message", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const provider = ai(commitChoice(board.config));
+    if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
+    const { path } = found.worktree;
+    return attempt(c, 502, async (): Promise<CommitDraft> => {
+      const files = await chosenDiffs(path, strings(body.files));
+      const instructions = withUserInstructions(COMMIT_INSTRUCTIONS, board.config.commitInstructions);
+      const message = parseCommitMessage(await provider.complete(instructions, commitMaterial(files)));
+      if (!message.title) throw new Error(`${provider.label} did not answer with a commit message`);
+      return { ...message, provider: provider.label };
     });
   });
 
@@ -332,6 +677,24 @@ export function createApp(
       const [workflows, branches] = await Promise.all([ci.listWorkflows(slug), listBranches(cache, slug)]);
       return { workflows, branches };
     });
+  });
+
+  /** Check state and pull requests of commits of a repo on the board, by full sha (comma separated). */
+  app.get("/api/commit-info", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    const shas = (c.req.query("shas") ?? "").split(",").filter(Boolean);
+    if (shas.length > MAX_COMMITS || shas.some((sha) => !/^[0-9a-f]{40}$/.test(sha))) {
+      return c.json({ error: `shas must be up to ${MAX_COMMITS} full commit shas` }, 400);
+    }
+    return attempt(c, 502, () => commitInfo(slug, shas));
+  });
+
+  /** Recent runs of every workflow of a repo on the board, for its page. */
+  app.get("/api/runs", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    return attempt(c, 502, () => ci.listRepoRuns(slug));
   });
 
   const runActions: Record<RunAction, (slug: string, runId: number) => Promise<void>> = {
@@ -409,21 +772,23 @@ export function createApp(
     const body = await readBody(c);
     const target = numbered(body.slug, body.id);
     if (!target || (body.kind !== "pull" && body.kind !== "run")) return unknownNumbered(c);
-    const provider = ai(board.config);
+    const provider = ai(board.config.summaryAi);
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
     const { slug, id } = target;
+    const pullInstructions = withUserInstructions(PULL_INSTRUCTIONS, board.config.pullInstructions);
+    const runInstructions = withUserInstructions(RUN_INSTRUCTIONS, board.config.runInstructions);
     return attempt(c, 502, async () => {
       if (body.kind === "pull") {
         const pull = await fetchPull(slug, id);
         const key = summaryKey("pull", slug, pull.headSha);
-        return { summary: await summarise(cache, key, provider, PULL_INSTRUCTIONS, pullMaterial(pull)) };
+        return { summary: await summarise(cache, key, provider, pullInstructions, pullMaterial(pull)) };
       }
       const run = await ci.getRun(slug, id);
       const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
       if (failed.length === 0) throw new Error("This run has no failed jobs to explain");
       const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
       const key = summaryKey("run", slug, `${id}:${run.attempt}`);
-      return { summary: await summarise(cache, key, provider, RUN_INSTRUCTIONS, runMaterial(run, reports)) };
+      return { summary: await summarise(cache, key, provider, runInstructions, runMaterial(run, reports)) };
     });
   });
 
@@ -450,6 +815,73 @@ export function createApp(
         labels: strings(body.labels),
         assignees: strings(body.assignees),
       });
+      void board.run("remote").catch(() => undefined);
+      return created;
+    });
+  });
+
+  // ---- new pull requests (ADR 0013) ----
+
+  /** A worktree on the board whose repo is on GitHub and on the board, for opening a pull request. */
+  const pullSource = (dir: unknown): { path: string; slug: string } | null => {
+    const found = findWorktree(dir);
+    const slug = trackedSlug(found?.repo.slug);
+    return found && slug ? { path: found.worktree.path, slug } : null;
+  };
+  const unknownSource = (c: Context) =>
+    c.json({ error: "path must be a worktree on the board of a repository on GitHub" }, 400);
+  const wanted = (target: unknown, base: unknown) => ({
+    target: typeof target === "string" && target ? target : undefined,
+    base: typeof base === "string" && base ? base : undefined,
+  });
+
+  /** What a pull request from a worktree's branch would contain, with its warnings. */
+  app.get("/api/pull/plan", async (c) => {
+    const source = pullSource(c.req.query("path"));
+    if (!source) return unknownSource(c);
+    const { target, base } = c.req.query();
+    return attempt(c, 502, () => planPull(cache, source.path, source.slug, wanted(target, base)));
+  });
+
+  /** A title and description for a new pull request, written by the summary provider. */
+  app.post("/api/pull/draft", async (c) => {
+    const body = await readBody(c);
+    const source = pullSource(body.path);
+    if (!source) return unknownSource(c);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    return attempt(c, 502, async () => {
+      const plan = await planPull(cache, source.path, source.slug, wanted(body.target, body.base));
+      const material = await pullDraftMaterial(source.path, plan);
+      const instructions = withUserInstructions(PULL_DRAFT_INSTRUCTIONS, board.config.pullInstructions);
+      const draft = parseCommitMessage(await provider.complete(instructions, material));
+      if (!draft.title) throw new Error(`${provider.label} did not answer with a title`);
+      return { ...draft, provider: provider.label };
+    });
+  });
+
+  /** Push the worktree's branch if needed and open a pull request from it. */
+  app.post("/api/pull/create", async (c) => {
+    const body = await readBody(c);
+    const source = pullSource(body.path);
+    if (!source) return unknownSource(c);
+    const { target, base } = wanted(body.target, body.base);
+    if (!base || typeof body.title !== "string" || !body.title.trim()) {
+      return c.json({ error: "A base branch and a title are needed" }, 400);
+    }
+    return attempt(c, 502, async () => {
+      const created = await createPull(cache, source.path, source.slug, {
+        path: source.path,
+        target: target ?? source.slug,
+        base,
+        title: body.title as string,
+        body: typeof body.body === "string" ? body.body : "",
+        draft: body.draft === true,
+        reviewers: strings(body.reviewers),
+        labels: strings(body.labels),
+        assignees: strings(body.assignees),
+      });
+      void board.run("local").catch(() => undefined);
       void board.run("remote").catch(() => undefined);
       return created;
     });
@@ -483,6 +915,20 @@ export function createApp(
     } catch (error) {
       return c.json({ error: message(error) }, 502);
     }
+  });
+
+  /** A picture or rich text file a pull request changed, before or after, for a diff. */
+  app.get("/api/pull/blob", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownPull(c);
+    const side = sideOf(c.req.query("side"));
+    if (!side) return c.json({ error: "side must be before or after" }, 400);
+    const { file = "", from, head } = c.req.query();
+    // kept by the browser only when the address names the head it was read at
+    const known = head !== undefined && /^[0-9a-f]{40}$/.test(head) ? head : null;
+    return blob(c, side === "before" && from ? from : file, known !== null, () =>
+      pullBlob(target.slug, target.number, file, from || null, side, known),
+    );
   });
 
   type PullBody = Record<string, unknown>;

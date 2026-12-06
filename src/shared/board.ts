@@ -18,13 +18,39 @@ export function localKey(local: LocalRepo): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 
-/** Join local clones and GitHub repos into rows, sorted by owner then name. */
+/** Id of a pinned workflow: one workflow on one branch of one repo, whatever the slug's case. */
+export function pinId(slug: string, workflowId: number, branch: string): string {
+  return `${slug.toLowerCase()}#${workflowId}#${branch}`;
+}
+
+const GITHUB_ADDRESS =
+  /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/?#].*)?$/i;
+
+/**
+ * The "owner/name" a user typed or pasted: the slug itself, or any github.com address of the repo
+ * (web page, clone URL, SSH remote). Null for anything else.
+ */
+export function slugFromInput(value: string): string | null {
+  const text = value.trim();
+  if (/^[\w.-]+\/[\w.-]+$/.test(text)) return text;
+  const match = GITHUB_ADDRESS.exec(text);
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
+/**
+ * Join local clones and GitHub repos into rows, sorted by owner then name. A second clone of the
+ * same GitHub repo joins the row of the first, its worktrees marked with the clone they belong to.
+ */
 export function buildRows(snapshot: Snapshot): RepoRow[] {
   const rows = new Map<string, RepoRow>();
   for (const local of snapshot.local) {
     const key = localKey(local);
     const existing = rows.get(key);
-    if (existing) continue; // a second clone of the same repo; the first one wins
+    if (existing?.local) {
+      const others = local.worktrees.map((worktree) => ({ ...worktree, clone: local.path }));
+      existing.local = { ...existing.local, worktrees: [...existing.local.worktrees, ...others] };
+      continue;
+    }
     rows.set(key, {
       key,
       name: local.slug?.split("/")[1] ?? local.name,
@@ -38,16 +64,23 @@ export function buildRows(snapshot: Snapshot): RepoRow[] {
     const [owner = "", name = ""] = remote.slug.split("/");
     rows.set(key, { key, name, owner, local: null, remote });
   }
-  return [...rows.values()].sort(
-    (a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name),
-  );
+  return [...rows.values()].sort((a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name));
 }
 
 /** True when a worktree holds work that exists nowhere else. */
 export function hasLocalWork(worktree: WorktreeState): boolean {
-  return (
-    worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0
-  );
+  return worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0;
+}
+
+/**
+ * True when a pull request could be opened from a worktree: it is on a branch with commits that is
+ * not the default branch, the repo has a remote and is on GitHub, and no open pull request (of
+ * those the board knows) comes from that branch.
+ */
+export function canOpenPull(local: LocalRepo, worktree: WorktreeState, remote: RemoteRepo | null): boolean {
+  const { branch } = worktree;
+  if (!branch || !worktree.head || worktree.error || !local.origin || !remote || remote.error) return false;
+  return branch !== remote.defaultBranch && !remote.pulls.some((pull) => pull.headRef === branch);
 }
 
 /** Totals across every worktree of a repo. */
@@ -108,8 +141,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
         if (isFailing(pull.checks)) attention.myPulls.push({ row, pull, reason: "failing" });
         else if (pull.reviewDecision === "CHANGES_REQUESTED")
           attention.myPulls.push({ row, pull, reason: "changes requested" });
-        else if (pull.reviewDecision === "APPROVED")
-          attention.myPulls.push({ row, pull, reason: "approved" });
+        else if (pull.reviewDecision === "APPROVED") attention.myPulls.push({ row, pull, reason: "approved" });
       } else if (pull.reviewRequested.some((login) => login.toLowerCase() === me)) {
         attention.reviewRequested.push({ row, pull });
       }

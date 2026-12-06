@@ -20,6 +20,11 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Log a refresh that failed in the background; an unhandled rejection would stop the server. */
+function logFailure(what: string): (error: unknown) => void {
+  return (error) => console.error(`Refreshing ${what} failed: ${message(error)}`);
+}
+
 export class Board {
   snapshot: Snapshot;
   config: Config;
@@ -34,6 +39,8 @@ export class Board {
     pins: Promise.resolve(),
   };
   private timer: NodeJS.Timeout | null = null;
+  /** A remote run is waiting for the local scan in progress to supply the repo list. */
+  private remoteQueued = false;
 
   constructor(config: Config, cache: Cache, ci: CiProvider) {
     this.config = config;
@@ -73,25 +80,38 @@ export class Board {
   setConfig(config: Config): void {
     this.config = config;
     saveConfig(config);
-    void this.refresh();
+    this.refresh().catch(logFailure("the board"));
   }
 
-  /** Refresh every slice now, local state first because the GitHub repo list depends on it. */
+  /**
+   * Refresh every slice now, local state first because the GitHub repo list depends on it. Every
+   * slice runs even when an earlier one fails; the first failure is thrown at the end.
+   */
   async refresh(): Promise<void> {
-    await this.run("local");
-    await Promise.all([this.run("remote"), this.run("pins")]);
+    const local = await Promise.allSettled([this.run("local")]);
+    const rest = await Promise.allSettled([this.run("remote"), this.run("pins")]);
+    const failed = [...local, ...rest].find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   private tick(): void {
     const now = Date.now();
-    const due = (slice: Slice, every: number) =>
-      !this.busy.has(slice) && now - this.lastRun[slice] >= every;
+    const due = (slice: Slice, every: number) => !this.busy.has(slice) && now - this.lastRun[slice] >= every;
+    // remote reads its repo list from the local scan, so it waits while a scan is running or a
+    // remote run is already queued behind one
+    const remoteDue = due("remote", REMOTE_EVERY_MS) && !this.busy.has("local") && !this.remoteQueued;
     if (due("local", LOCAL_EVERY_MS)) {
-      // the first remote fetch waits for the first local scan, which supplies the repo list
-      const remoteDue = due("remote", REMOTE_EVERY_MS);
-      void this.run("local").then(() => (remoteDue ? this.run("remote") : undefined));
-    } else if (due("remote", REMOTE_EVERY_MS)) void this.run("remote");
-    if (due("pins", PINS_EVERY_MS)) void this.run("pins");
+      if (remoteDue) this.remoteQueued = true;
+      this.run("local")
+        .catch(logFailure("local repos"))
+        .then(() => {
+          if (!remoteDue) return;
+          this.remoteQueued = false;
+          return this.run("remote");
+        })
+        .catch(logFailure("GitHub data"));
+    } else if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
+    if (due("pins", PINS_EVERY_MS)) this.run("pins").catch(logFailure("pinned workflows"));
   }
 
   /**

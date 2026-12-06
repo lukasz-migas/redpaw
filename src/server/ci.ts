@@ -3,7 +3,7 @@
  * only this interface; GitHub Actions is the one implementation so far.
  */
 
-import type { Annotation, JobSummary, RunDetail, RunSummary, Workflow } from "../shared/types.ts";
+import type { Annotation, JobSummary, RepoRun, RunDetail, RunSummary, Workflow } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
 import { type Json, restDownload, restGet, restSend } from "./github.ts";
 import { unzip } from "./zip.ts";
@@ -19,6 +19,8 @@ export interface CiProvider {
   listWorkflows(slug: string): Promise<Workflow[]>;
   /** Recent runs of one workflow on one branch, newest first, with jobs for runs still in flight. */
   listRuns(slug: string, workflowId: number, branch: string): Promise<RunSummary[]>;
+  /** Recent runs of every workflow of a repo, newest first, without jobs. */
+  listRepoRuns(slug: string): Promise<RepoRun[]>;
   /** One run with the jobs of its latest attempt. */
   getRun(slug: string, runId: number): Promise<RunDetail>;
   getJob(slug: string, jobId: number): Promise<JobSummary>;
@@ -42,6 +44,8 @@ const ARTIFACT_BYTES = 20_000_000;
 const REPORT_BYTES = 5_000_000;
 const MAX_ARTIFACTS = 5;
 const MAX_REPORTS = 20;
+/** Runs listed on a repo page. */
+const REPO_RUNS = 20;
 
 function mapRun(run: Json): RunSummary {
   return {
@@ -70,6 +74,8 @@ function mapJob(job: Json): JobSummary {
       name: step.name,
       status: step.status,
       conclusion: step.conclusion ?? null,
+      startedAt: step.started_at ?? null,
+      completedAt: step.completed_at ?? null,
     })),
   };
 }
@@ -105,6 +111,18 @@ export function githubActions(cache: Cache): CiProvider {
             summary.jobs = await listJobs(slug, run.id).catch(() => []);
           }
           return summary;
+        }),
+      );
+    },
+
+    async listRepoRuns(slug) {
+      const body = await restGet(cache, `/repos/${slug}/actions/runs?per_page=${REPO_RUNS}`);
+      return (body.workflow_runs ?? []).map(
+        (run: Json): RepoRun => ({
+          ...mapRun(run),
+          workflowId: run.workflow_id,
+          workflowName: run.name ?? "",
+          branch: run.head_branch ?? null,
         }),
       );
     },

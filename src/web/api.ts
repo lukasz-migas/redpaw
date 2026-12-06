@@ -1,15 +1,25 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
 import type {
+  Activity,
   AiStatus,
+  CommitDetail,
+  CommitLog,
+  CommitRemote,
   Config,
   FileChange,
+  ForgottenRepo,
   IssueOptions,
   JobReport,
   PullDetail,
+  PullPlan,
+  ReleaseRepo,
   RemoteStatus,
+  RepoCommitMatches,
+  RepoRefs,
+  RepoRun,
   RunDetail,
   Session,
   Snapshot,
@@ -34,14 +44,203 @@ export function post<T = unknown>(url: string, body: unknown): Promise<T> {
   });
 }
 
-/** Changed and untracked files of a worktree, for the commit dialog. Always read fresh. */
-export function useChanges(path: string | null) {
+/**
+ * Changed and untracked files of a worktree. `stamp` is anything that changes when the board sees
+ * the worktree change (counts, HEAD), so the list is read again then.
+ */
+export function useChanges(path: string | null, stamp = "") {
   return useQuery({
-    queryKey: ["changes", path],
+    queryKey: ["changes", path, stamp],
     queryFn: () => json<FileChange[]>(`/api/git/changes?path=${encodeURIComponent(path ?? "")}`),
     enabled: path !== null,
+    placeholderData: (previous) => previous,
     gcTime: 0,
   });
+}
+
+/** The diff of one changed file of a worktree, against HEAD. */
+export function useFileDiff(path: string, file: string | null, stamp = "") {
+  return useQuery({
+    queryKey: ["file-diff", path, file, stamp],
+    queryFn: () =>
+      json<{ patch: string }>(`/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file ?? "")}`),
+    enabled: file !== null,
+    gcTime: 0,
+  });
+}
+
+/**
+ * The newest `limit` commits of a worktree's branch, or of `ref`, that match the search `q`; read
+ * again when `stamp` (its HEAD) changes.
+ */
+export function useCommits(path: string | null, limit: number, stamp = "", q = "", ref = "") {
+  const query = new URLSearchParams({ path: path ?? "", limit: String(limit), q, ref });
+  return useQuery({
+    queryKey: ["commits", path, limit, stamp, q, ref],
+    queryFn: () => json<CommitLog>(`/api/git/commits?${query}`),
+    enabled: path !== null,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/** Branch names of a worktree's repo, for the branch picker of the commits tab. */
+export function useRefs(path: string | null, stamp = "") {
+  return useQuery({
+    queryKey: ["refs", path, stamp],
+    queryFn: () => json<RepoRefs>(`/api/git/refs?path=${encodeURIComponent(path ?? "")}`),
+    enabled: path !== null,
+    staleTime: 60_000,
+  });
+}
+
+/** Commits that match a search in every repo on the board; nothing while `q` is empty. */
+export function useCommitSearch(q: string) {
+  return useQuery({
+    queryKey: ["commit-search", q],
+    queryFn: () => json<RepoCommitMatches[]>(`/api/search/commits?q=${encodeURIComponent(q)}`),
+    enabled: q.trim() !== "",
+    staleTime: 30_000,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/**
+ * Address of a picture or rich text file of a worktree: before or after a commit changed it (compared with `base`
+ * when given), or (without `sha`) in HEAD or on disk.
+ */
+export function worktreeBlobUrl(
+  path: string,
+  file: string,
+  side: "before" | "after",
+  sha?: string,
+  stamp = "",
+  base?: string,
+): string {
+  const query = new URLSearchParams({ path, file, side, ...(sha ? { sha } : { v: stamp }), ...(base ? { base } : {}) });
+  return `/api/git/blob?${query}`;
+}
+
+/**
+ * Address of a picture or rich text file a pull request changed, before or after. `head` is the
+ * pull request's head commit, so a push gives a new address instead of an old cached file.
+ */
+export function pullBlobUrl(
+  slug: string,
+  number: number,
+  head: string,
+  file: string,
+  from: string | null,
+  side: "before" | "after",
+): string {
+  const query = new URLSearchParams({ slug, number: String(number), head, file, side, ...(from ? { from } : {}) });
+  return `/api/pull/blob?${query}`;
+}
+
+/** Open a file of a worktree at a line, in the editor chosen in the settings. */
+export function openAtLine(path: string, file: string, line: number): Promise<unknown> {
+  return post("/api/open-file", { path, file, line });
+}
+
+/** Commits asked about per request, which keeps the address short. */
+const COMMITS_PER_REQUEST = 50;
+
+/**
+ * The check state and pull requests of pushed commits of a repo on GitHub, by full sha. Asked in
+ * groups, each read again every 30 seconds while one of its commits still has checks running.
+ */
+export function useCommitRemote(slug: string | null, shas: string[]): Record<string, CommitRemote> {
+  const groups: string[][] = [];
+  for (let i = 0; i < shas.length; i += COMMITS_PER_REQUEST) groups.push(shas.slice(i, i + COMMITS_PER_REQUEST));
+  return useQueries({
+    queries: groups.map((group) => ({
+      queryKey: ["commit-info", slug?.toLowerCase(), group],
+      queryFn: () =>
+        json<Record<string, CommitRemote>>(
+          `/api/commit-info?slug=${encodeURIComponent(slug ?? "")}&shas=${group.join(",")}`,
+        ),
+      enabled: slug !== null,
+      staleTime: 60_000,
+      refetchInterval: (query: { state: { data?: Record<string, CommitRemote> } }) =>
+        Object.values(query.state.data ?? {}).some(({ checks }) => checks === "PENDING" || checks === "EXPECTED")
+          ? 30_000
+          : false,
+    })),
+    combine: (results) => Object.assign({}, ...results.map((result) => result.data ?? {})),
+  });
+}
+
+/** One commit in full. A commit never changes, so it is read once. */
+export function useCommit(path: string, sha: string) {
+  return useQuery({
+    queryKey: ["commit", path, sha],
+    queryFn: () => json<CommitDetail>(`/api/git/commit?path=${encodeURIComponent(path)}&sha=${sha}`),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/** The diff of one file a commit changed, or that the commits after `base` up to `sha` changed. */
+export function useCommitDiff(path: string, sha: string, file: string, base?: string) {
+  const query = `path=${encodeURIComponent(path)}&sha=${sha}&file=${encodeURIComponent(file)}${base ? `&base=${base}` : ""}`;
+  return useQuery({
+    queryKey: ["commit-diff", path, sha, file, base ?? ""],
+    queryFn: () => json<{ patch: string }>(`/api/git/commit-diff?${query}`),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/**
+ * What a pull request from a worktree's branch would be; empty `target` and `base` ask for the
+ * server's defaults (the clone's repo and its default branch).
+ */
+export function usePullPlan(path: string, target: string, base: string) {
+  const query = new URLSearchParams({ path, target, base });
+  return useQuery({
+    queryKey: ["pull-plan", path, target, base],
+    queryFn: () => json<PullPlan>(`/api/pull/plan?${query}`),
+    placeholderData: (previous) => previous,
+  });
+}
+
+/** Forgotten work across every clone; read again every few minutes, as it changes slowly. */
+export function useForgotten(enabled: boolean) {
+  return useQuery({
+    queryKey: ["forgotten"],
+    queryFn: () => json<ForgottenRepo[]>("/api/forgotten"),
+    enabled,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+  });
+}
+
+/** The user's activity between two dates (YYYY-MM-DD), read when the activity tab shows it. */
+export function useActivity(from: string, to: string) {
+  return useQuery({
+    queryKey: ["activity", from, to],
+    queryFn: () => json<Activity>(`/api/activity?from=${from}&to=${to}`),
+    staleTime: 60_000,
+  });
+}
+
+/** The release train, read when its tab shows. */
+export function useReleases() {
+  // read again whenever the board's local or GitHub state changes: a fetch brings new tags, and CI decides the state
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+  });
+  return useQuery({
+    queryKey: ["releases", version],
+    queryFn: () => json<ReleaseRepo[]>("/api/releases"),
+    enabled: version !== undefined,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Fetch the clones on the release train, or the one with `key`; the train reads itself again after. */
+export function useFetchReleases() {
+  return useMutation({ mutationFn: (key?: string) => post("/api/releases/fetch", key ? { key } : {}) });
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
@@ -73,13 +272,38 @@ export function useRun(slug: string, runId: number) {
   });
 }
 
-/** Log tail, annotations and parsed test results of a job, fetched once the job is opened. */
-export function useJob(slug: string, jobId: number, enabled: boolean) {
+/** Key of a repo's recent runs in the query cache. */
+export function repoRunsKey(slug: string): string[] {
+  return ["repo-runs", slug.toLowerCase()];
+}
+
+/** Recent runs of every workflow of a repo, read again more often while one is in flight. */
+export function useRepoRuns(slug: string | null) {
   return useQuery({
-    queryKey: ["job", slug.toLowerCase(), jobId],
+    queryKey: repoRunsKey(slug ?? ""),
+    queryFn: () => json<RepoRun[]>(`/api/runs?slug=${encodeURIComponent(slug ?? "")}`),
+    enabled: slug !== null,
+    staleTime: 10_000,
+    refetchInterval: (query) => (query.state.data?.some((run) => run.status !== "completed") ? 10_000 : 60_000),
+  });
+}
+
+/** How often the log of a job in progress is read again. */
+const LIVE_LOG_MS = 5_000;
+
+/**
+ * Log tail, annotations and parsed test results of a job, fetched once the job is opened. With
+ * `live` (the job is still running) the log so far is read again every few seconds, under a key
+ * of its own so the finished job's full report replaces it.
+ */
+export function useJob(slug: string, jobId: number, enabled: boolean, live = false) {
+  return useQuery({
+    queryKey: ["job", slug.toLowerCase(), jobId, ...(live ? ["live"] : [])],
     queryFn: () => json<JobReport>(`/api/job?slug=${encodeURIComponent(slug)}&jobId=${jobId}`),
     enabled,
-    staleTime: Number.POSITIVE_INFINITY, // a finished job does not change; a rerun makes a new one
+    // a finished job does not change; a rerun makes a new one
+    staleTime: live ? 0 : Number.POSITIVE_INFINITY,
+    refetchInterval: live ? LIVE_LOG_MS : false,
   });
 }
 
@@ -134,6 +358,9 @@ export function useRemote(enabled: boolean) {
   });
 }
 
+/** Wait before opening a new event stream after the server answered with an error. */
+const RECONNECT_MS = 5_000;
+
 /** The board snapshot, kept current by the server pushing patches. */
 export function useSnapshot(): { snapshot: Snapshot | undefined; connected: boolean } {
   const client = useQueryClient();
@@ -145,20 +372,30 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
   });
 
   useEffect(() => {
-    const events = new EventSource("/api/events");
-    events.onopen = () => setConnected(true);
-    events.onerror = () => {
-      setConnected(false); // the browser reconnects on its own
-      void client.invalidateQueries({ queryKey: ["session"] }); // unless this device was revoked
+    let events: EventSource;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      events = new EventSource("/api/events");
+      events.onopen = () => setConnected(true);
+      events.onerror = () => {
+        setConnected(false);
+        void client.invalidateQueries({ queryKey: ["session"] }); // in case this device was revoked
+        // the browser retries a dropped connection itself, but gives up for good after an error response
+        if (events.readyState === EventSource.CLOSED) retry = setTimeout(connect, RECONNECT_MS);
+      };
+      events.addEventListener("snapshot", (event) => {
+        client.setQueryData(["snapshot"], JSON.parse(event.data));
+      });
+      events.addEventListener("patch", (event) => {
+        const patch = JSON.parse(event.data) as Partial<Snapshot>;
+        client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, ...patch } : old));
+      });
     };
-    events.addEventListener("snapshot", (event) => {
-      client.setQueryData(["snapshot"], JSON.parse(event.data));
-    });
-    events.addEventListener("patch", (event) => {
-      const patch = JSON.parse(event.data) as Partial<Snapshot>;
-      client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, ...patch } : old));
-    });
-    return () => events.close();
+    connect();
+    return () => {
+      clearTimeout(retry);
+      events.close();
+    };
   }, [client]);
 
   return { snapshot: data, connected };
@@ -185,8 +422,10 @@ export function useSaveConfig(): (config: Config) => void {
 }
 
 export function useRefresh(): { refresh: () => void; refreshing: boolean } {
-  const mutation = useMutation({ mutationFn: () => json("/api/refresh", { method: "POST" }) });
-  return { refresh: () => mutation.mutate(), refreshing: mutation.isPending };
+  const { mutate, isPending } = useMutation({ mutationFn: () => json("/api/refresh", { method: "POST" }) });
+  // stable, so a keyboard shortcut can hold on to it
+  const refresh = useCallback(() => mutate(), [mutate]);
+  return { refresh, refreshing: isPending };
 }
 
 /** Workflows and branches of a repo, fetched when the pin picker selects it. */
@@ -194,9 +433,7 @@ export function useWorkflows(slug: string | null) {
   return useQuery({
     queryKey: ["workflows", slug],
     queryFn: () =>
-      json<{ workflows: Workflow[]; branches: string[] }>(
-        `/api/workflows?slug=${encodeURIComponent(slug ?? "")}`,
-      ),
+      json<{ workflows: Workflow[]; branches: string[] }>(`/api/workflows?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
     staleTime: 60_000,
   });

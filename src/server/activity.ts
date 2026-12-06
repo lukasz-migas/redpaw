@@ -1,0 +1,148 @@
+/**
+ * What the user did in a date range, across every repo: their commits from the local clones (all
+ * branches, by the git email each clone uses) and their pull requests, reviews and issues from the
+ * GitHub search API. Read only.
+ */
+
+import { localKey } from "../shared/board.ts";
+import type { ActivityItem, LocalRepo } from "../shared/types.ts";
+import type { Cache } from "./config.ts";
+import { git } from "./git.ts";
+import { restGet } from "./github.ts";
+
+/** Commits read per clone, at most. */
+const MAX_COMMITS = 500;
+/** The widest range asked for at once. */
+export const MAX_ACTIVITY_DAYS = 62;
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** True when `from` and `to` are dates (YYYY-MM-DD), in order, at most MAX_ACTIVITY_DAYS apart. */
+export function validRange(from: unknown, to: unknown): boolean {
+  if (typeof from !== "string" || typeof to !== "string" || !DATE.test(from) || !DATE.test(to)) return false;
+  const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+  return Number.isFinite(days) && days >= 0 && days < MAX_ACTIVITY_DAYS;
+}
+
+/** The user's commits in one clone, from the first moment of `from` to the last of `to`, local time. */
+export async function myCommits(repo: LocalRepo, from: string, to: string): Promise<ActivityItem[]> {
+  const email = (await git(repo.path, ["config", "user.email"]).catch(() => "")).trim();
+  if (!email) return [];
+  const out = await git(repo.path, [
+    "log",
+    // not "--all", which also walks the stash, whose commits are on no branch
+    "--branches",
+    "--remotes",
+    "--no-merges",
+    "--fixed-strings",
+    "--regexp-ignore-case",
+    `--author=<${email}>`,
+    `--since=${from} 00:00:00`,
+    `--until=${to} 23:59:59`,
+    `--max-count=${MAX_COMMITS}`,
+    "--format=%H%x1f%aI%x1f%s",
+  ]).catch(() => "");
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha = "", date = "", subject = ""] = line.split("\x1f");
+      return {
+        kind: "commit",
+        repo: repo.slug ?? repo.name,
+        title: subject,
+        date,
+        url: null,
+        number: null,
+        sha,
+        key: localKey(repo),
+      };
+    });
+}
+
+/** Commits of every clone, each commit once even when two clones have it. */
+export async function allMyCommits(repos: LocalRepo[], from: string, to: string): Promise<ActivityItem[]> {
+  const seen = new Set<string>();
+  const commits = (await Promise.all(repos.map((repo) => myCommits(repo, from, to)))).flat();
+  return commits.filter((commit) => !seen.has(commit.sha ?? "") && seen.add(commit.sha ?? ""));
+}
+
+type SearchItem = {
+  title: string;
+  number: number;
+  html_url: string;
+  repository_url: string;
+  created_at: string;
+  updated_at: string;
+  closed_at: string | null;
+  pull_request?: { merged_at: string | null };
+};
+
+/** The GitHub searches behind each kind, and which date of a result counts. */
+function searches(viewer: string, range: string) {
+  return [
+    { kind: "pull-opened", q: `is:pr author:${viewer} created:${range}`, date: (item: SearchItem) => item.created_at },
+    {
+      kind: "pull-merged",
+      q: `is:pr author:${viewer} merged:${range}`,
+      date: (item: SearchItem) => item.pull_request?.merged_at ?? item.updated_at,
+    },
+    // GitHub cannot search by review date; a review shows when the pull request was last updated
+    {
+      kind: "review",
+      q: `is:pr reviewed-by:${viewer} -author:${viewer} updated:${range}`,
+      date: (item: SearchItem) => item.updated_at,
+    },
+    {
+      kind: "issue-opened",
+      q: `is:issue author:${viewer} created:${range}`,
+      date: (item: SearchItem) => item.created_at,
+    },
+    {
+      kind: "issue-closed",
+      q: `is:issue involves:${viewer} closed:${range}`,
+      date: (item: SearchItem) => item.closed_at ?? item.updated_at,
+    },
+  ] as const;
+}
+
+/** The user's pull requests, reviews and issues in the range, from the GitHub search API. */
+export async function myGitHubActivity(
+  cache: Cache,
+  viewer: string,
+  from: string,
+  to: string,
+): Promise<ActivityItem[]> {
+  const results = await Promise.all(
+    searches(viewer, `${from}..${to}`).map(async (search) => {
+      const body = await restGet(cache, `/search/issues?per_page=100&q=${encodeURIComponent(search.q)}`);
+      return ((body?.items ?? []) as SearchItem[]).map(
+        (item): ActivityItem => ({
+          kind: search.kind,
+          repo: item.repository_url.replace(/^https:\/\/api\.github\.com\/repos\//, ""),
+          title: item.title,
+          date: search.date(item),
+          url: item.html_url,
+          number: item.number,
+          sha: null,
+          key: null,
+        }),
+      );
+    }),
+  );
+  return results.flat();
+}
+
+/** Newest first. */
+export function byDate(items: ActivityItem[]): ActivityItem[] {
+  return [...items].sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** The timeline as plain lines, oldest first, for an AI standup. */
+export function standupMaterial(items: ActivityItem[], from: string, to: string): string {
+  const lines = [...items].reverse().map((item) => {
+    const ref = item.number ? `#${item.number}` : (item.sha?.slice(0, 7) ?? "");
+    return `${item.date.slice(0, 10)} ${item.kind} ${item.repo} ${ref}: ${item.title}`;
+  });
+  return [`Activity from ${from} to ${to}:`, ...lines].join("\n");
+}

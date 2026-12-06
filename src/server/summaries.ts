@@ -1,6 +1,14 @@
 /** AI summaries of pull requests and failed runs: what is sent, what is asked, and the cache. */
 
-import type { JobReport, PullDetail, RunDetail, Summary } from "../shared/types.ts";
+import {
+  type CommitDetail,
+  type JobReport,
+  type PullDetail,
+  REVIEW_KINDS,
+  type ReviewFinding,
+  type RunDetail,
+  type Summary,
+} from "../shared/types.ts";
 import type { AiProvider } from "./ai.ts";
 import type { Cache } from "./config.ts";
 
@@ -29,12 +37,102 @@ export const RUN_INSTRUCTIONS =
   "If the log does not show the cause, say so instead of guessing. " +
   UNTRUSTED;
 
+export const COMMIT_INSTRUCTIONS =
+  "You write the git commit message for a set of changes. Answer with the message only, as plain text " +
+  "without markdown, code fences or quotes: first a title in the imperative mood, at most 72 characters " +
+  "and without a trailing period; then a blank line and a short body that says what changed and why, " +
+  "wrapped at 72 characters. Leave the body out when the title says it all. " +
+  UNTRUSTED;
+
+export const PULL_DRAFT_INSTRUCTIONS =
+  "You write the title and description of a new pull request from its commit messages and diff. " +
+  "Answer with the title alone on the first line, in plain text, at most 72 characters and without a " +
+  "trailing period; then a blank line and the description in short GitHub markdown: what the change does " +
+  "and why in one or two sentences, then a list of the notable changes, then how it was tested if the " +
+  "material says so. Leave a part out when there is nothing to say. " +
+  UNTRUSTED;
+
+export const STANDUP_INSTRUCTIONS =
+  "You write a short standup update from a developer's own activity: commits, pull requests opened, " +
+  "merged and reviewed, and issues opened and closed. Answer in GitHub markdown with three short lists: " +
+  "Done, In progress, and Waiting on others (pull requests opened but not merged usually wait on review). " +
+  "Group related commits into one point, name the repository, and leave a list out when it would be empty. " +
+  UNTRUSTED;
+
+export const CHANGELOG_INSTRUCTIONS =
+  "You write release notes for a new version of a library from the commit messages since its last tag. " +
+  "Answer in GitHub markdown: a one-sentence overview, then short sections such as Breaking changes, " +
+  "Features, Fixes and Maintenance, leaving out empty ones. Merge commits that belong together, " +
+  "write for the people who use the library, and keep each point to one line. " +
+  UNTRUSTED;
+
+export const REVIEW_INSTRUCTIONS =
+  "You review changes a developer is about to commit, before they commit them. Point out only real " +
+  "problems: likely bugs, secrets or credentials, debug output left in (print, console.log, debugger), " +
+  "and leftover TODO or FIXME notes added by this change. Do not comment on style or naming. " +
+  'Answer with JSON only, no prose and no code fences: an array of objects {"file": path, "line": number ' +
+  'in the new file or null, "kind": one of "bug", "secret", "debug", "todo", "other", "message": one short ' +
+  "sentence}. Answer [] when there is nothing to point out. " +
+  UNTRUSTED;
+
+export const EXPLAIN_COMMIT_INSTRUCTIONS =
+  "You explain one git commit to a developer reading the history. Answer in short GitHub markdown: " +
+  "one or two sentences on what the commit does and why (from its message and diff), then, only when " +
+  "useful, a short list of the notable changes. Do not repeat the diff, and say so when it was cut short. " +
+  UNTRUSTED;
+
+/** The built-in instructions, followed by the user's own from the settings when there are any. */
+export function withUserInstructions(instructions: string, extra: string): string {
+  return extra.trim() ? `${instructions}\n\nThe maintainer also asks:\n${extra.trim()}` : instructions;
+}
+
 /**
  * The cache key of a summary. `ref` is what the summary was made from and changes when that
  * changes: the head commit of a pull request, or "runId:attempt" of a run.
  */
 export function summaryKey(kind: "pull" | "run", slug: string, ref: string): string {
   return `summary:${kind}:${slug.toLowerCase()}:${ref}`;
+}
+
+/** The cache key of the explanation of a commit; a full sha names the same commit in every clone. */
+export function commitExplainKey(sha: string): string {
+  return `summary:commit:${sha}`;
+}
+
+/** A commit's message and as much of its diff as fits, for an explanation. */
+export function explainMaterial(commit: CommitDetail, files: CommitFile[]): string {
+  const message = commit.body ? `${commit.subject}\n\n${commit.body}` : commit.subject;
+  return [`Commit message:\n${message}`, `Diff:\n${commitMaterial(files)}`].join("\n\n");
+}
+
+/**
+ * The findings of a review answer: the first JSON array in it, keeping only entries about the
+ * files that were sent, with a message, and a positive line number or none.
+ */
+export function parseFindings(text: string, files: Set<string>): ReviewFinding[] {
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start < 0 || end < start) throw new Error("The answer was not a list of findings");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    throw new Error("The answer was not a list of findings");
+  }
+  if (!Array.isArray(parsed)) throw new Error("The answer was not a list of findings");
+  return parsed.flatMap((entry): ReviewFinding[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const { file, line, kind, message } = entry as Record<string, unknown>;
+    if (typeof file !== "string" || !files.has(file) || typeof message !== "string" || !message.trim()) return [];
+    return [
+      {
+        file,
+        line: typeof line === "number" && Number.isInteger(line) && line > 0 ? line : null,
+        kind: REVIEW_KINDS.find((candidate) => candidate === kind) ?? "other",
+        message: message.trim(),
+      },
+    ];
+  });
 }
 
 /** Title, description and as much of the diff as fits the budget. */
@@ -77,6 +175,45 @@ export function runMaterial(run: RunDetail, reports: JobReport[]): string {
   const failed = run.jobs.filter((job) => job.conclusion === "failure").length;
   if (failed > reports.length) parts.push(`${failed - reports.length} more failed jobs are not shown.`);
   return parts.join("\n\n");
+}
+
+/** One file to commit and its diff; `patch` is null when it was not read because the budget ran out. */
+export interface CommitFile {
+  path: string;
+  kind: string;
+  patch: string | null;
+}
+
+/** The diffs of the files to commit, as much as fits the budget, naming the files left out. */
+export function commitMaterial(files: CommitFile[]): string {
+  const parts: string[] = [];
+  const leftOut: string[] = [];
+  let room = DIFF_BUDGET;
+  for (const file of files) {
+    if (file.patch?.trim() && file.patch.length <= room) {
+      room -= file.patch.length;
+      parts.push(file.patch);
+    } else leftOut.push(`${file.path} (${file.kind})`);
+  }
+  if (leftOut.length > 0) parts.push(`Also changed, diff not shown (too large, or binary):\n${leftOut.join("\n")}`);
+  return parts.join("\n");
+}
+
+/** Room left for diffs in commit material, for reading only as many diffs as can be sent. */
+export const COMMIT_DIFF_BUDGET = DIFF_BUDGET;
+
+/** Split an answer into title and body, dropping code fences and a "Title:" label a model may add. */
+export function parseCommitMessage(text: string): { title: string; body: string } {
+  const lines = text
+    .replace(/^```\w*\n?|\n?```\s*$/g, "")
+    .trim()
+    .split("\n");
+  const title = (lines.shift() ?? "").replace(/^(?:#+\s*|title:\s*)/i, "").trim();
+  const body = lines
+    .join("\n")
+    .replace(/^\s*body:\s*/i, "")
+    .trim();
+  return { title, body };
 }
 
 const running = new Map<string, Promise<Summary>>();

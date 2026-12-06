@@ -4,21 +4,31 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ExternalLink, GitMerge, MessageSquarePlus } from "lucide-react";
+import { ExternalLink, GitMerge, ImageIcon, MessageSquarePlus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { filePatch, patchSides } from "../../shared/diff.ts";
+import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
-import { ago, post, usePull } from "../api.ts";
+import { ago, post, pullBlobUrl, usePull } from "../api.ts";
 import { runHref, runIdOf } from "../route.ts";
+import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
-import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 import { SummaryPanel } from "./Summary.tsx";
+import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 
 type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
 
@@ -113,11 +123,17 @@ function Conversation({ pull, now }: { pull: PullDetail; now: number }) {
 }
 
 function FileDiff({
+  slug,
+  number,
+  head,
   file,
   threads,
   diffStyle,
   now,
 }: {
+  slug: string;
+  number: number;
+  head: string;
   file: PullFile;
   threads: PullThread[];
   diffStyle: DiffStyle;
@@ -143,6 +159,7 @@ function FileDiff({
           {file.path}
         </span>
         {file.status !== "modified" && <Badge variant="outline">{file.status}</Badge>}
+        {imageType(file.path) && <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="picture" />}
         <span className="ml-auto shrink-0 font-mono text-xs">
           <span className="text-emerald-500">+{file.additions}</span>{" "}
           <span className="text-red-500">-{file.deletions}</span>
@@ -166,15 +183,26 @@ function FileDiff({
             ))}
           </div>
         )}
-        {patch ? (
-          // a closed file is not drawn at all, so a huge diff costs nothing until it is opened
-          open && <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
-        ) : (
-          <p className="px-3 py-2 text-xs text-muted-foreground">
-            {file.additions + file.deletions === 0
-              ? "No text changes to show (binary file, or renamed without edits)."
-              : "This diff is too large for GitHub to send. Open it on GitHub."}
-          </p>
+        {/* a closed file is not drawn at all, so a huge diff or a picture costs nothing until it is opened */}
+        {open && (
+          <RichDiff
+            file={file.path}
+            before={
+              file.status === "added" ? null : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before")
+            }
+            after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after")}
+            text={() =>
+              patch ? (
+                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
+              ) : (
+                <p className="px-3 py-2 text-xs text-muted-foreground">
+                  {file.additions + file.deletions === 0
+                    ? "No text changes to show (binary file, or renamed without edits)."
+                    : "This diff is too large for GitHub to send. Open it on GitHub."}
+                </p>
+              )
+            }
+          />
         )}
       </div>
     </details>
@@ -284,8 +312,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
           <DialogHeader>
             <DialogTitle>Merge pull request #{pull.number}?</DialogTitle>
             <DialogDescription>
-              {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be
-              undone from here.
+              {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be undone
+              from here.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -318,11 +346,7 @@ export function PullPage({
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
-  const back = (
-    <a href="#/" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-      <ArrowLeft className="size-3.5" /> Board
-    </a>
-  );
+  const back = <Breadcrumbs slug={slug} repoTab="pulls" />;
   if (!pull) {
     return (
       <div className="space-y-3">
@@ -351,7 +375,12 @@ export function PullPage({
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
             {pull.mergeable === "CONFLICTING" && <Badge variant="destructive">conflicts</Badge>}
-            <a href={pull.url} target="_blank" rel="noreferrer" className="ml-auto flex items-center gap-1 hover:text-foreground">
+            <a
+              href={pull.url}
+              target="_blank"
+              rel="noreferrer"
+              className="ml-auto flex items-center gap-1 hover:text-foreground"
+            >
               <ExternalLink className="size-3.5" /> GitHub
             </a>
           </div>
@@ -406,6 +435,9 @@ export function PullPage({
           {pull.files.map((file) => (
             <FileDiff
               key={file.path}
+              slug={pull.slug}
+              number={pull.number}
+              head={pull.headSha}
               file={file}
               threads={threadsByFile.get(file.path) ?? NO_THREADS}
               diffStyle={diffStyle}

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 10 570 200" role="img" aria-label="redpaw logo, classic cartoon mascot">
+  <title>redpaw - classic mascot</title>
+  <defs>
+    <!-- left half features, mirrored for the right side -->
+    <g id="m1-half">
+      <path d="M46 92 C 30 64 32 38 42 26 C 58 28 78 44 88 62 Z" fill="#FFF4E6"/>
+      <path d="M52 80 C 44 62 44 46 48 38 C 60 42 70 52 76 62 Z" fill="#4A1E10"/>
+    </g>
+    <g id="m1-face">
+      <path d="M46 92 C 30 64 32 38 42 26 C 58 28 78 44 88 62 Z" fill="none" stroke="#3B1A10" stroke-width="5" stroke-linejoin="round"/>
+      <use href="#m1-half"/>
+      <g transform="translate(200 0) scale(-1 1)">
+        <path d="M46 92 C 30 64 32 38 42 26 C 58 28 78 44 88 62 Z" fill="none" stroke="#3B1A10" stroke-width="5" stroke-linejoin="round"/>
+        <use href="#m1-half"/>
+      </g>
+      <!-- head with cheek tufts -->
+      <path d="M100 52 C 140 52 164 74 168 100 L 182 116 L 166 120 C 160 146 132 162 100 162 C 68 162 40 146 34 120 L 18 116 L 32 100 C 36 74 60 52 100 52 Z"
+            fill="#D9531E" stroke="#3B1A10" stroke-width="5" stroke-linejoin="round"/>
+      <!-- cheeks -->
+      <path d="M34 120 L 18 116 L 32 104 C 40 124 54 140 72 150 C 52 146 40 136 34 120 Z" fill="#FFF4E6"/>
+      <path d="M166 120 L 182 116 L 168 104 C 160 124 146 140 128 150 C 148 146 160 136 166 120 Z" fill="#FFF4E6"/>
+      <!-- muzzle -->
+      <path d="M62 122 C 62 104 82 100 100 106 C 118 100 138 104 138 122 C 138 144 120 156 100 156 C 80 156 62 144 62 122 Z" fill="#FFF4E6"/>
+      <!-- brows -->
+      <ellipse cx="74" cy="80" rx="11" ry="7" fill="#FFF4E6" transform="rotate(-12 74 80)"/>
+      <ellipse cx="126" cy="80" rx="11" ry="7" fill="#FFF4E6" transform="rotate(12 126 80)"/>
+      <!-- tear marks -->
+      <path d="M76 106 Q 68 126 84 144" fill="none" stroke="#7A2C12" stroke-width="8" stroke-linecap="round"/>
+      <path d="M124 106 Q 132 126 116 144" fill="none" stroke="#7A2C12" stroke-width="8" stroke-linecap="round"/>
+      <!-- eyes -->
+      <circle cx="78" cy="98" r="10" fill="#22100A"/>
+      <circle cx="122" cy="98" r="10" fill="#22100A"/>
+      <circle cx="81.5" cy="94.5" r="3.5" fill="#fff"/>
+      <circle cx="125.5" cy="94.5" r="3.5" fill="#fff"/>
+      <!-- nose and mouth -->
+      <path d="M90 118 Q 100 112 110 118 Q 106 128 100 129 Q 94 128 90 118 Z" fill="#22100A"/>
+      <path d="M100 129 L 100 134 M 91 135 Q 96 141 100 134 Q 104 141 109 135" fill="none" stroke="#22100A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- blush -->
+      <ellipse cx="56" cy="122" rx="7" ry="4" fill="#F28C6B" opacity=".8"/>
+      <ellipse cx="144" cy="122" rx="7" ry="4" fill="#F28C6B" opacity=".8"/>
+    </g>
+  </defs>
+
+  <use href="#m1-face" transform="translate(10 10)"/>
+  <text x="222" y="138" font-family="'Baloo 2', 'Nunito', 'Arial Rounded MT Bold', 'Helvetica Rounded', sans-serif" font-size="84" font-weight="800" letter-spacing="-1">
+    <tspan fill="#D9531E" stroke="#3B1A10" stroke-width="4" paint-order="stroke">red</tspan><tspan fill="#3B1A10">paw</tspan>
+  </text>
+</svg>

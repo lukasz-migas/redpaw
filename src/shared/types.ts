@@ -2,6 +2,8 @@
 
 /** Product name; also set in package.json and index.html. */
 export const APP_NAME = "redpaw";
+/** Where the source, issues and license live. */
+export const REPO_URL = "https://github.com/lukasz-migas/redpaw";
 
 /**
  * Apps the "open in" buttons can launch. A fixed list on purpose: the API never runs a command
@@ -13,8 +15,148 @@ export type EditorId = keyof typeof EDITORS;
 export type TerminalId = keyof typeof TERMINALS;
 
 /** Where AI summaries come from (ADR 0011). Off by default: a summary sends code to the provider. */
-export const AI_PROVIDERS = { none: "Off", claude: "Claude", ollama: "Ollama" } as const;
+export const AI_PROVIDERS = {
+  none: "Off",
+  claude: "Claude",
+  codex: "Codex",
+  copilot: "Copilot",
+  ollama: "Ollama",
+} as const;
 export type AiProviderId = keyof typeof AI_PROVIDERS;
+/** Models the claude CLI accepts by alias; each follows the newest model of its family. */
+export const CLAUDE_MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" } as const;
+export type ClaudeModelId = keyof typeof CLAUDE_MODELS;
+/** Common models the codex CLI runs, by the names `codex --model` takes. */
+export const CODEX_MODELS = {
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6.2-astra": "GPT-6.2 Astra",
+  "gpt-6.1-terra": "GPT-6.1 Terra",
+  "gpt-6-luna": "GPT-6 Luna",
+} as const;
+export type CodexModelId = keyof typeof CODEX_MODELS;
+/** Common models the copilot CLI runs, by the names `copilot --model` takes. */
+export const COPILOT_MODELS = {
+  "claude-sonnet-5.5": "Claude Sonnet 5.5",
+  "claude-opus-5.5": "Claude Opus 5.5",
+  "claude-haiku-5.5": "Claude Haiku 5.5",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6-luna": "GPT-6 Luna",
+} as const;
+export type CopilotModelId = keyof typeof COPILOT_MODELS;
+/** A provider and the model it runs, chosen separately for each AI feature. */
+export interface AiChoice {
+  provider: AiProviderId;
+  /** Model the claude CLI runs. */
+  claudeModel: ClaudeModelId;
+  /** Model the codex CLI runs. */
+  codexModel: CodexModelId;
+  /** Model the copilot CLI runs. */
+  copilotModel: CopilotModelId;
+  /** Model Ollama runs, as `ollama list` names it; empty until one is chosen. */
+  ollamaModel: string;
+  /** Reasoning effort; "default" leaves it to the provider. */
+  effort: AiEffort;
+}
+
+/** A commit message written by AI, for the commit form to fill in. */
+export interface CommitDraft {
+  title: string;
+  /** Empty for a change the title says all about. */
+  body: string;
+  /** Who wrote it, for example "Claude Haiku". */
+  provider: string;
+}
+
+/** How hard a model thinks before answering. Which levels apply depends on the provider (src/shared/ai.ts). */
+export const AI_EFFORTS = {
+  default: "Default",
+  off: "Off",
+  on: "On",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+} as const;
+export type AiEffort = keyof typeof AI_EFFORTS;
+
+/** Longest extra instruction text kept for one kind of summary. */
+export const MAX_INSTRUCTIONS = 2000;
+
+/** Actions the user can bind keys to, with what the settings call them. */
+export const SHORTCUT_ACTIONS = {
+  search: "Search the board",
+  back: "Back to the previous page",
+  newIssue: "New issue",
+  explainFailure: "Explain a failed run with AI",
+  writeCommitMessage: "Write the commit message with AI",
+  refresh: "Refresh",
+  settings: "Open settings",
+  toggleTheme: "Switch light and dark",
+  goAttention: "Go to Needs attention",
+  goLocal: "Go to Uncommitted or unpushed",
+  goReviews: "Go to Reviews",
+  goIssues: "Go to Issues",
+  goRepos: "Go to Repositories",
+  goPins: "Go to Pinned workflows",
+  goActivity: "Go to My activity",
+  goReleases: "Go to Release train",
+  repoWorktrees: "Show Worktrees and files",
+  repoCommits: "Show Commits",
+  repoPulls: "Show Pull requests",
+  repoIssues: "Show Issues",
+  repoActions: "Show Actions",
+  repoRelease: "Show Release",
+} as const;
+export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
+
+/**
+ * Where a shortcut works: "any" everywhere, "repo" only on a repository page and "board" everywhere
+ * else. A board and a repo shortcut can share a key, since only one of them is ever in use.
+ */
+export type ShortcutScope = "any" | "board" | "repo";
+
+/** Where the shortcut of `action` works. */
+export function shortcutScope(action: ShortcutAction): ShortcutScope {
+  if (action.startsWith("repo")) return "repo";
+  if (action.startsWith("go")) return "board";
+  return "any";
+}
+
+/** Whether two actions would both answer the same key on some page, so they cannot share one. */
+export function shortcutsClash(a: ShortcutAction, b: ShortcutAction): boolean {
+  const [scopeA, scopeB] = [shortcutScope(a), shortcutScope(b)];
+  return scopeA === "any" || scopeB === "any" || scopeA === scopeB;
+}
+/**
+ * Keys bound to each action, as combos such as "mod+k" or "c" (see src/web/shortcuts.ts). An
+ * action can have several, or none.
+ */
+export type Shortcuts = Record<ShortcutAction, string[]>;
+export const DEFAULT_SHORTCUTS: Shortcuts = {
+  search: ["mod+k", "/"],
+  back: ["Backspace"],
+  newIssue: ["c"],
+  explainFailure: ["alt+e"],
+  writeCommitMessage: ["alt+c"],
+  refresh: [],
+  settings: [],
+  toggleTheme: [],
+  goAttention: [],
+  goLocal: [],
+  goReviews: [],
+  goIssues: [],
+  goRepos: [],
+  goPins: [],
+  goActivity: [],
+  goReleases: ["t"],
+  repoWorktrees: ["w"],
+  repoCommits: ["h"],
+  repoPulls: ["p"],
+  repoIssues: ["i"],
+  repoActions: ["a"],
+  repoRelease: ["t"],
+};
 
 /** State of one git worktree (the main clone is also a worktree). */
 export interface WorktreeState {
@@ -33,6 +175,11 @@ export interface WorktreeState {
   untracked: number;
   conflicted: number;
   isMain: boolean;
+  /**
+   * Main path of the separate clone this worktree belongs to, when the board shows it under the
+   * row of another clone of the same repo. Set by `buildRows` only.
+   */
+  clone?: string;
   error?: string;
 }
 
@@ -60,6 +207,8 @@ export interface PullSummary {
   updatedAt: string;
   author: string | null;
   headRef: string;
+  /** The branch it would merge into. */
+  baseRef: string;
   reviewDecision: ReviewDecision;
   checks: CheckState;
   /** Logins of users whose review is requested (team requests are not expanded). */
@@ -107,6 +256,9 @@ export interface StepSummary {
   name: string;
   status: string;
   conclusion: string | null;
+  /** When the step started and finished (to the second), or null when it has not. */
+  startedAt: string | null;
+  completedAt: string | null;
 }
 
 export interface JobSummary {
@@ -133,6 +285,13 @@ export interface RunSummary {
   updatedAt: string;
   /** Present only for runs that are still active. */
   jobs?: JobSummary[];
+}
+
+/** A recent run of any workflow of a repo, for the repo page. */
+export interface RepoRun extends RunSummary {
+  workflowId: number;
+  workflowName: string;
+  branch: string | null;
 }
 
 export interface PinState {
@@ -163,10 +322,134 @@ export interface Config {
   editor: EditorId;
   /** App opened by "open in terminal". */
   terminal: TerminalId;
-  /** Provider of AI summaries. */
-  ai: AiProviderId;
-  /** Model Ollama runs, as `ollama list` names it; empty until one is chosen. */
-  ollamaModel: string;
+  /** Who writes summaries of pull requests and failed runs. */
+  summaryAi: AiChoice;
+  /** Who writes commit messages, unless `commitUsesSummaryAi` is set. */
+  commitAi: AiChoice;
+  /** Commit messages come from the same provider, model and effort as summaries. */
+  commitUsesSummaryAi: boolean;
+  /** The user's own instructions, added to those for pull request summaries; may be empty. */
+  pullInstructions: string;
+  /** The user's own instructions, added to those for failed run summaries; may be empty. */
+  runInstructions: string;
+  /** The user's own instructions, added to those for commit messages; may be empty. */
+  commitInstructions: string;
+  /** Added to the built-in instructions for standups and release notes. */
+  writingInstructions: string;
+  /** Keyboard shortcuts of the board. */
+  shortcuts: Shortcuts;
+  /** Days without a change after which uncommitted work counts as forgotten. */
+  forgottenDays: number;
+  /** Kinds of forgotten work listed on the attention tab. */
+  forgottenKinds: ForgottenKind[];
+}
+
+export type ActivityKind = "commit" | "pull-opened" | "pull-merged" | "review" | "issue-opened" | "issue-closed";
+
+/** One thing the user did, for the activity timeline. */
+export interface ActivityItem {
+  kind: ActivityKind;
+  /** "owner/name", or the folder name of a clone without GitHub. */
+  repo: string;
+  title: string;
+  /** When it happened, ISO 8601. */
+  date: string;
+  /** On GitHub, for pull requests and issues. */
+  url: string | null;
+  number: number | null;
+  /** A commit: its full sha and the board row key of its clone. */
+  sha: string | null;
+  key: string | null;
+}
+
+export interface Activity {
+  items: ActivityItem[];
+  /** Parts that could not be read, such as GitHub while signed out. */
+  problems: string[];
+}
+
+/**
+ * Where a repo stands in the release train: nothing since its tag, ready to tag, waiting for CI,
+ * CI failing, or waiting for an upstream repo it needs to be released first.
+ */
+export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked";
+
+/** A package a repo publishes, from its pyproject.toml or package.json. */
+export interface ReleasePackage {
+  ecosystem: "python" | "npm";
+  name: string;
+  version: string | null;
+}
+
+/** A dependency between two repos on the board: the repo, its package and the version asked for. */
+export interface ReleaseLink {
+  key: string;
+  name: string;
+  /** The version constraint, such as ">=0.3"; empty when any version will do. */
+  spec: string;
+}
+
+/** One repo of the release train, in the order the train lists them: upstream first. */
+export interface ReleaseRepo {
+  /** Board row key. */
+  key: string;
+  slug: string | null;
+  name: string;
+  packages: ReleasePackage[];
+  /** Repos on the board this one depends on. */
+  needs: ReleaseLink[];
+  /** Repos on the board that depend on this one, with the version each asks for. */
+  neededBy: ReleaseLink[];
+  defaultBranch: string | null;
+  /** The newest tag reachable from the default branch. */
+  tag: string | null;
+  tagDate: string | null;
+  /** Commits on the default branch since the tag, newest first (capped). */
+  commits: { sha: string; subject: string }[];
+  commitCount: number;
+  checks: CheckState;
+  /** Open pull requests into the default branch, among those the board shows. */
+  openPulls: number;
+  state: ReleaseState;
+  /** Part of a dependency cycle, so its place in the order is only a guess. */
+  cycle: boolean;
+  /** Suggested next tag. */
+  nextTag: string;
+  error?: string;
+}
+
+export const REVIEW_KINDS = ["bug", "secret", "debug", "todo", "other"] as const;
+
+/** Something an AI review of the changes to commit points out. Advice only; it never blocks a commit. */
+export interface ReviewFinding {
+  file: string;
+  /** Line in the file as it is now, or null for the whole file. */
+  line: number | null;
+  kind: (typeof REVIEW_KINDS)[number];
+  message: string;
+}
+
+export interface CommitReview {
+  findings: ReviewFinding[];
+  provider: string;
+}
+
+export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;
+export type ForgottenKind = (typeof FORGOTTEN_KINDS)[number];
+
+/** Work in one clone that is easy to forget. */
+export interface ForgottenRepo {
+  /** Path of the main worktree. */
+  path: string;
+  name: string;
+  slug: string | null;
+  /** Local branches with commits on no remote. */
+  unpushed: { branch: string; ahead: number; date: string; subject: string; checkedOut: boolean }[];
+  stashes: { name: string; message: string; date: string }[];
+  /** Worktrees whose uncommitted changes nobody touched for a while; `changedAt` is the newest change. */
+  stale: { path: string; branch: string | null; changedAt: string; files: number }[];
+  /** Local branches already merged into the default branch, not checked out anywhere. */
+  merged: string[];
 }
 
 /** One workflow run with all of its jobs, for the run page. */
@@ -214,10 +497,21 @@ export interface TestReport {
 }
 
 /** What the run page shows for one job beyond its steps. */
+/** The log lines one step of a job wrote. */
+export interface StepLog {
+  /** The step's number in its job. */
+  number: number;
+  lines: LogLine[];
+  /** Earlier lines of the step left out, so a chatty step does not weigh down the page. */
+  omitted: number;
+}
+
 export interface JobReport {
   job: JobSummary;
   /** The end of the log up to the failure; empty while the job runs or when the log cannot be read. */
   log: LogLine[];
+  /** The log cut into steps; only steps that wrote something are present. */
+  steps: StepLog[];
   /** Why the log could not be read, for example because GitHub has deleted it. */
   logError: string | null;
   annotations: Annotation[];
@@ -235,6 +529,8 @@ export interface Summary {
 /** Which AI providers are installed on the machine that runs the server. */
 export interface AiStatus {
   claude: boolean;
+  codex: boolean;
+  copilot: boolean;
   ollama: boolean;
   ollamaModels: string[];
 }
@@ -296,6 +592,94 @@ export interface FileChange {
   staged: boolean;
 }
 
+/** Most commits of a branch the commits tab lists. */
+export const MAX_COMMITS = 500;
+
+/** One commit in the history of a worktree's branch. */
+export interface CommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author: string;
+  authorEmail: string;
+  /** Author date, ISO 8601. */
+  date: string;
+  /** Full shas of the parents; two or more for a merge, none for a root commit. */
+  parents: string[];
+  /** Branches and tags pointing at the commit, as `git log --decorate` names them. */
+  refs: string[];
+  /** On no remote yet. Always false in a repo without remotes. */
+  unpushed: boolean;
+  /** Files changed, compared with the first parent. */
+  fileCount: number;
+  /** Lines added and removed, compared with the first parent; binary files count none. */
+  additions: number;
+  deletions: number;
+}
+
+/** The newest commits of a branch, and whether older ones were left out. */
+export interface CommitLog {
+  commits: CommitSummary[];
+  more: boolean;
+}
+
+/** Branch names of a repo, for the branch picker of the commits tab. */
+export interface RepoRefs {
+  /** The branch the worktree has checked out; null when HEAD is detached. */
+  current: string | null;
+  local: string[];
+  /** Remote branches as "origin/name". */
+  remote: string[];
+}
+
+/** Commits of one repo that matched a search across every repo. */
+export interface RepoCommitMatches {
+  /** The main worktree of the repo. */
+  path: string;
+  commits: CommitSummary[];
+}
+
+/** One file a commit changed, compared with its first parent. */
+export interface CommitFile {
+  path: string;
+  /** Previous path of a rename. */
+  from?: string;
+  kind: "modified" | "added" | "deleted" | "renamed";
+  /** Lines added; null for a binary file. */
+  additions: number | null;
+  /** Lines removed; null for a binary file. */
+  deletions: number | null;
+}
+
+/** One commit in full: the whole message, author and committer, and the files it changed. */
+export interface CommitDetail extends Omit<CommitSummary, "unpushed" | "fileCount" | "additions" | "deletions"> {
+  /** The message after the subject line, trimmed. */
+  body: string;
+  committer: string;
+  committerEmail: string;
+  /** Commit date, ISO 8601. */
+  committedAt: string;
+  files: CommitFile[];
+}
+
+/** A pull request a pushed commit belongs to. */
+export interface CommitPull {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+}
+
+/** What GitHub knows about a pushed commit. */
+export interface CommitRemote {
+  checks: CheckState;
+  /**
+   * The merged pull request that brought the commit to the default branch; for a commit not on
+   * the default branch, also the open ones that contain it. Newest first.
+   */
+  pulls: CommitPull[];
+}
+
 /** Outcome of one repo or worktree in a "fetch all" or "pull all". */
 export interface BulkResult {
   path: string;
@@ -318,6 +702,63 @@ export interface NewIssue {
   body: string;
   labels: string[];
   assignees: string[];
+}
+
+/** What a new pull request from a worktree's branch would be, for the create dialog. */
+export interface PullPlan {
+  /** The clone's repo on GitHub. */
+  slug: string;
+  /** Repos the pull request can go to: the clone's own, and the parent of a fork. */
+  targets: string[];
+  target: string;
+  /** The worktree's branch, read from git. */
+  head: string;
+  /** The branch's name on origin: the name of its upstream, or `head` when it has none yet. */
+  remoteBranch: string;
+  /** Branches of the target to merge into, and the chosen one. */
+  baseBranches: string[];
+  base: string;
+  /**
+   * Commit where the branch left the base, from the local copy of the base branch; null when the
+   * clone has no copy of it, and then nothing is listed.
+   */
+  mergeBase: string | null;
+  /** The worktree's HEAD, full sha. */
+  headSha: string;
+  commits: CommitSummary[];
+  /** More commits than listed. */
+  moreCommits: boolean;
+  files: CommitFile[];
+  /** The repo's pull request template, from the worktree's HEAD. */
+  template: string | null;
+  /** The branch must be pushed first: it has no upstream or commits the upstream lacks. */
+  needsPush: boolean;
+  /** Commits on the base branch that the branch does not have. */
+  behind: number;
+  /** Files with changes not committed, which will not be part of it. */
+  uncommitted: number;
+  /** An open pull request for this branch, if there is one. */
+  existing: { number: number; url: string } | null;
+}
+
+export interface NewPull {
+  path: string;
+  target: string;
+  base: string;
+  title: string;
+  body: string;
+  draft: boolean;
+  reviewers: string[];
+  labels: string[];
+  assignees: string[];
+}
+
+export interface CreatedPull {
+  slug: string;
+  number: number;
+  url: string;
+  /** Steps after creating it that failed, such as a reviewer GitHub refused. */
+  warnings: string[];
 }
 
 export interface PullComment {

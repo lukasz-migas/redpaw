@@ -4,7 +4,80 @@ import { useSyncExternalStore } from "react";
 
 export type Route =
   | { page: "pull"; slug: string; number: number }
-  | { page: "run"; slug: string; runId: number };
+  | { page: "run"; slug: string; runId: number }
+  | ({ page: "repo"; key: string } & RepoParams);
+
+/** What the repo page shows, kept in its address so back, reload and shared links return to it. */
+export interface RepoParams {
+  /** The tab, by name; the page's first tab when missing. */
+  tab?: string;
+  /** The search of the commits tab. */
+  q?: string;
+  /** The commit opened in the commits tab. */
+  commit?: string;
+  /** The branch the commits tab reads, when not the worktree's own. */
+  ref?: string;
+  /** The worktree, by path, whose branch the new pull request dialog is open for. */
+  newPull?: string;
+}
+
+const REPO_PARAMS = ["tab", "q", "commit", "ref", "newPull"] as const;
+
+/** The tabs of the board, each with its own address so back returns to it. */
+export const TABS = ["attention", "local", "reviews", "issues", "repos", "pins", "activity", "releases"] as const;
+export type Tab = (typeof TABS)[number];
+
+/** Link to a tab of the board; the first tab is the bare board. */
+export function tabHref(tab: Tab): string {
+  return tab === "attention" ? "#/" : `#/${tab}`;
+}
+
+/** The tab a hash points at; anything that is not a tab shows the first one. */
+export function parseTab(hash: string): Tab {
+  const name = /^#\/(\w+)$/.exec(hash)?.[1];
+  return TABS.find((tab) => tab === name) ?? "attention";
+}
+
+let lastTab: Tab = "attention";
+
+/** Remember the tab the board shows, for the "Board" links of other pages. */
+export function rememberTab(tab: Tab): void {
+  lastTab = tab;
+}
+
+/** Link back to the board, on the tab it showed last. */
+export function boardHref(): string {
+  return tabHref(lastTab);
+}
+
+/**
+ * Link to the in-app page of a repo, by its row key (lower-cased slug, or the path of a local-only
+ * clone), optionally on a tab, a search or a commit.
+ */
+export function repoHref(key: string, params: RepoParams = {}): string {
+  const query = new URLSearchParams();
+  for (const name of REPO_PARAMS) {
+    const value = params[name];
+    if (value) query.set(name, value);
+  }
+  // "?" and "#" in a folder name would end the key early
+  const path = encodeURI(key).replaceAll("?", "%3F").replaceAll("#", "%23");
+  return `#/repo/${path}${query.size > 0 ? `?${query}` : ""}`;
+}
+
+/**
+ * Go to an in-app address. `replace` swaps the current history entry instead of adding one, for
+ * changes such as typing in a search box that back should skip.
+ */
+export function navigate(href: string, replace = false): void {
+  if (!replace) {
+    window.location.hash = href;
+    return;
+  }
+  window.history.replaceState(window.history.state, "", href);
+  // replaceState does not announce itself; the page listens for hash changes
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
 
 /** Link to the in-app page of a pull request. */
 export function pullHref(slug: string, number: number): string {
@@ -24,6 +97,20 @@ export function runIdOf(url: string | null): number | null {
 
 /** The page a hash points at, or null for the board. */
 export function parseRoute(hash: string): Route | null {
+  const repo = /^#\/repo\/([^?]+)(?:\?(.*))?$/.exec(hash);
+  if (repo) {
+    try {
+      const route: Route = { page: "repo", key: decodeURIComponent(repo[1] as string) };
+      const query = new URLSearchParams(repo[2] ?? "");
+      for (const name of REPO_PARAMS) {
+        const value = query.get(name);
+        if (value) route[name] = value;
+      }
+      return route;
+    } catch {
+      return null; // a malformed escape
+    }
+  }
   const match = /^#\/(pull|run)\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
   if (!match) return null;
   const slug = match[2] as string;
@@ -41,8 +128,16 @@ function subscribe(onChange: () => void): () => void {
   return () => window.removeEventListener("hashchange", onChange);
 }
 
+function currentHash(): string {
+  return window.location.hash;
+}
+
 /** The current route, re-rendering when the hash changes. */
 export function useRoute(): Route | null {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
-  return parseRoute(hash);
+  return parseRoute(useSyncExternalStore(subscribe, currentHash));
+}
+
+/** The current board tab, re-rendering when the hash changes. */
+export function useTab(): Tab {
+  return parseTab(useSyncExternalStore(subscribe, currentHash));
 }

@@ -5,6 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
     <title>redpaw</title>
+    <!-- icons are built by scripts/build-icons.sh -->
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="/favicon-light.svg" type="image/svg+xml" media="(prefers-color-scheme: light)" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      // the saved theme and text size before the first paint, so the page does not flash (see src/web/theme.ts)
+      try {
+        const theme = localStorage.getItem("redpaw-theme");
+        const dark = theme ? theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.classList.toggle("dark", dark);
+        const palette = localStorage.getItem("redpaw-palette");
+        if (palette) document.documentElement.dataset.palette = palette;
+        const sizes = {
+          "font-size": ["redpaw-font-size", { small: "14px", large: "18px" }],
+          "--page-width": ["redpaw-page-width", { wide: "100rem", full: "100%" }],
+          "--file-list-width": ["redpaw-file-list-width", { narrow: "16rem", wide: "32rem" }],
+        };
+        for (const [property, [key, values]] of Object.entries(sizes)) {
+          const value = values[localStorage.getItem(key)];
+          if (value) document.documentElement.style.setProperty(property, value);
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>
