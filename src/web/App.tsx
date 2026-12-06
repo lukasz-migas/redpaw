@@ -33,9 +33,11 @@ import { PinsTab } from "./components/PinsTab.tsx";
 import { RemoteDialog } from "./components/RemoteDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
+import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
 import { actionFor, comboOf, emitShortcut } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
+import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
@@ -100,6 +102,13 @@ function Board({
   // the welcome tour opens by itself on the first visit to the board in this browser; a link to a
   // page leaves it for a later visit, as the user came to do something there
   const [tourOpen, setTourOpen] = useState(() => !onboardingSeen() && !parseRoute(window.location.hash));
+  // what changed since the last visit opens the same way, unless the tour does: a new user has
+  // nothing to compare with, and closing the tour marks every change as seen
+  const [whatsNew, setWhatsNew] = useState<WhatsNewRelease[] | null>(() => {
+    if (!onboardingSeen() || parseRoute(window.location.hash)) return null;
+    const unseen = unseenReleases(WHATS_NEW, whatsNewSeen());
+    return unseen.length > 0 ? unseen : null;
+  });
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
 
@@ -431,6 +440,15 @@ function Board({
         <button type="button" onClick={() => setTourOpen(true)} className="hover:text-foreground hover:underline">
           Welcome tour
         </button>
+        {WHATS_NEW.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setWhatsNew(WHATS_NEW)}
+            className="hover:text-foreground hover:underline"
+          >
+            What's new
+          </button>
+        )}
         <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
           Source on GitHub
         </a>
@@ -458,7 +476,7 @@ function Board({
         rows={showHidden ? rows : shown}
         current={route?.page === "repo" ? routeRow : null}
         onClose={() => setPaletteOpen(false)}
-        onTour={() => setTourOpen(true)}
+        onDialog={(id) => (id === "tour" ? setTourOpen(true) : setWhatsNew(WHATS_NEW))}
       />
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
       <PinDialog
@@ -492,8 +510,20 @@ function Board({
         open={tourOpen}
         dark={dark}
         unconfigured={unconfigured}
-        onClose={() => setTourOpen(false)}
+        onClose={() => {
+          setTourOpen(false);
+          markWhatsNewSeen();
+        }}
         onAddRepos={() => setSettingsOpen(true)}
+      />
+      <WhatsNewDialog
+        open={whatsNew !== null}
+        releases={whatsNew ?? []}
+        dark={dark}
+        onClose={() => {
+          setWhatsNew(null);
+          markWhatsNewSeen();
+        }}
       />
       {local && <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />}
     </div>

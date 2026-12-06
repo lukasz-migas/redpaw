@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { searchItems, TOUR_ITEM } from "../src/web/components/CommandPalette.tsx";
+import { DIALOG_ITEMS, searchItems } from "../src/web/components/CommandPalette.tsx";
 import { onboardingSeen, STEPS } from "../src/web/components/OnboardingDialog.tsx";
+import { releaseDate } from "../src/web/components/WhatsNewDialog.tsx";
+import { unseenReleases, WHATS_NEW, type WhatsNewRelease } from "../src/web/whatsNew.ts";
 
 describe("onboarding tour", () => {
   it("has pages with distinct, filled-in features", () => {
@@ -13,8 +15,8 @@ describe("onboarding tour", () => {
   });
 
   it("is found in the palette by typing", () => {
-    expect(searchItems([TOUR_ITEM], "welcome")).toEqual([TOUR_ITEM]);
-    expect(searchItems([TOUR_ITEM], "tour")).toEqual([TOUR_ITEM]);
+    expect(searchItems(DIALOG_ITEMS, "tour").map((item) => item.id)).toEqual(["tour"]);
+    expect(searchItems(DIALOG_ITEMS, "new").map((item) => item.id)).toEqual(["whats-new"]);
   });
 
   it("counts as seen when storage cannot be read, so it never nags", () => {
@@ -31,5 +33,36 @@ describe("onboarding tour", () => {
       if (original) Object.defineProperty(globalThis, "localStorage", original);
       else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
+  });
+});
+
+describe("what's new", () => {
+  const releases: WhatsNewRelease[] = [
+    { id: "2027-02-01", items: [{ title: "c", text: "c" }] },
+    { id: "2027-01-01", items: [{ title: "b", text: "b" }] },
+    { id: "2026-12-01", items: [{ title: "a", text: "a" }] },
+  ];
+
+  it("shows the releases newer than the one seen", () => {
+    expect(unseenReleases(releases, "2026-12-01").map((release) => release.id)).toEqual(["2027-02-01", "2027-01-01"]);
+    expect(unseenReleases(releases, "2027-02-01")).toEqual([]);
+  });
+
+  it("shows only the newest to a browser that never saw any", () => {
+    expect(unseenReleases(releases, null).map((release) => release.id)).toEqual(["2027-02-01"]);
+  });
+
+  it("keeps its own list newest first, with dated ids and filled-in items", () => {
+    const ids = WHATS_NEW.map((release) => release.id);
+    expect(ids).toEqual([...ids].sort().reverse());
+    for (const release of WHATS_NEW) {
+      expect(release.id).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(release.items.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("writes a release date, or the id when it is not a date", () => {
+    expect(releaseDate("2026-12-06")).toMatch(/2026/);
+    expect(releaseDate("soon")).toBe("soon");
   });
 });

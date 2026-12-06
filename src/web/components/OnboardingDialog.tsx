@@ -224,23 +224,7 @@ export function OnboardingDialog({
           {page ? <Features step={page} /> : <Welcome dark={dark} />}
         </div>
         <div className="relative flex items-center gap-3 border-t bg-muted/40 px-6 py-3">
-          <div className="flex gap-1.5" role="tablist" aria-label="Tour pages">
-            {Array.from({ length: last + 1 }, (_, index) => (
-              <button
-                // biome-ignore lint/suspicious/noArrayIndexKey: the pages are fixed
-                key={index}
-                type="button"
-                role="tab"
-                aria-selected={index === step}
-                aria-label={`Page ${index + 1} of ${last + 1}`}
-                onClick={() => go(index)}
-                className={cn(
-                  "h-1.5 rounded-full transition-all",
-                  index === step ? "w-6 bg-orange-500" : "w-1.5 bg-foreground/20 hover:bg-foreground/40",
-                )}
-              />
-            ))}
-          </div>
+          <PageDots count={last + 1} current={step} label="Tour pages" onPick={go} />
           <div className="ml-auto flex gap-2">
             {step === 0 ? (
               <Button variant="ghost" onClick={close}>
@@ -262,6 +246,39 @@ export function OnboardingDialog({
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One dot per page, the current one long and orange; a dot jumps to its page. */
+export function PageDots({
+  count,
+  current,
+  label,
+  onPick,
+}: {
+  count: number;
+  current: number;
+  label: string;
+  onPick: (index: number) => void;
+}) {
+  return (
+    <div className="flex gap-1.5" role="tablist" aria-label={label}>
+      {Array.from({ length: count }, (_, index) => (
+        <button
+          // biome-ignore lint/suspicious/noArrayIndexKey: the pages are fixed
+          key={index}
+          type="button"
+          role="tab"
+          aria-selected={index === current}
+          aria-label={`Page ${index + 1} of ${count}`}
+          onClick={() => onPick(index)}
+          className={cn(
+            "h-1.5 rounded-full transition-all",
+            index === current ? "w-6 bg-orange-500" : "w-1.5 bg-foreground/20 hover:bg-foreground/40",
+          )}
+        />
+      ))}
+    </div>
   );
 }
 

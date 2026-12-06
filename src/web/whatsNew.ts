@@ -1,0 +1,70 @@
+/**
+ * What changed in the app, shown once per browser after an update (components/WhatsNewDialog.tsx).
+ *
+ * To announce something, add a release at the top of `WHATS_NEW` with today's date as its id, and
+ * one item per change. A picture is optional: put the file in `public/whats-new/` and give its
+ * path from the site root (`/whats-new/<file>.png`); `imageDark` is used instead on a dark page
+ * when it is given. Any format a browser shows in <img> works: PNG or WebP for a still, an animated
+ * GIF (or animated WebP, which is far smaller) to show a new feature in action. Pictures look best
+ * at 16:10, about 1600x1000 for a still and 800x500 for an animation, which plays in a loop; what
+ * does not fit is cut off at the bottom.
+ */
+
+export interface WhatsNewItem {
+  title: string;
+  text: string;
+  /** Screenshot or animated GIF for a light page, or for both when `imageDark` is missing. */
+  image?: string;
+  /** Screenshot or animated GIF for a dark page. */
+  imageDark?: string;
+}
+
+export interface WhatsNewRelease {
+  /** The day it shipped, as YYYY-MM-DD; also what "seen" is remembered by. */
+  id: string;
+  items: WhatsNewItem[];
+}
+
+/** Newest first. */
+export const WHATS_NEW: WhatsNewRelease[] = [
+  {
+    id: "2026-12-06",
+    items: [
+      {
+        title: "A welcome tour",
+        text: 'A short tour of the board and what you can do from it. Open it again any time from the footer or by searching for "tour".',
+      },
+    ],
+  },
+];
+
+const SEEN_KEY = "redpaw-whats-new";
+
+/** Id of the newest release seen in this browser, or null when none was. */
+export function whatsNewSeen(): string | null {
+  try {
+    return localStorage.getItem(SEEN_KEY);
+  } catch {
+    return WHATS_NEW[0]?.id ?? null; // storage blocked: never nag
+  }
+}
+
+/** Remember that every release up to the newest one was seen. */
+export function markWhatsNewSeen(releases: WhatsNewRelease[] = WHATS_NEW): void {
+  const newest = releases[0]?.id;
+  if (!newest) return;
+  try {
+    localStorage.setItem(SEEN_KEY, newest);
+  } catch {
+    // not remembered; shown again next time
+  }
+}
+
+/**
+ * The releases to show by themselves: those newer than the one seen. A browser that has not seen
+ * any (it was in use before this list existed) gets only the newest, not the whole history.
+ */
+export function unseenReleases(releases: WhatsNewRelease[], seen: string | null): WhatsNewRelease[] {
+  if (seen === null) return releases.slice(0, 1);
+  return releases.filter((release) => release.id > seen);
+}
