@@ -72,6 +72,17 @@ export function hasLocalWork(worktree: WorktreeState): boolean {
   return worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0;
 }
 
+/**
+ * True when a pull request could be opened from a worktree: it is on a branch with commits that is
+ * not the default branch, the repo has a remote and is on GitHub, and no open pull request (of
+ * those the board knows) comes from that branch.
+ */
+export function canOpenPull(local: LocalRepo, worktree: WorktreeState, remote: RemoteRepo | null): boolean {
+  const { branch } = worktree;
+  if (!branch || !worktree.head || worktree.error || !local.origin || !remote || remote.error) return false;
+  return branch !== remote.defaultBranch && !remote.pulls.some((pull) => pull.headRef === branch);
+}
+
 /** Totals across every worktree of a repo. */
 export function localTotals(local: LocalRepo): {
   changed: number;

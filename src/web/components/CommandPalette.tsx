@@ -1,13 +1,22 @@
 /**
  * Quick search over repos, open pull requests and issues of the board, opened with a shortcut ("/"
  * or Cmd+K unless changed). A query that starts with "commits:" searches the history of every repo.
+ * On a repo page it also offers to create a pull request from each of its branches that can have one.
  */
 
-import { CircleDot, FolderGit2, GitCommitHorizontal, GitPullRequest, type LucideIcon, Search } from "lucide-react";
+import {
+  CircleDot,
+  FolderGit2,
+  GitCommitHorizontal,
+  GitPullRequest,
+  GitPullRequestArrow,
+  type LucideIcon,
+  Search,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import type { RepoRow } from "../../shared/board.ts";
+import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { RepoCommitMatches } from "../../shared/types.ts";
 import { ago, useCommitSearch } from "../api.ts";
 import { pullHref, repoHref } from "../route.ts";
@@ -17,7 +26,7 @@ const MAX_RESULTS = 50;
 
 export interface PaletteItem {
   id: string;
-  kind: "repo" | "pull" | "issue" | "commit";
+  kind: "repo" | "pull" | "issue" | "commit" | "action";
   title: string;
   /** Muted text after the title: the repo, the number. */
   detail: string;
@@ -29,7 +38,23 @@ const ICON: Record<PaletteItem["kind"], LucideIcon> = {
   pull: GitPullRequest,
   issue: CircleDot,
   commit: GitCommitHorizontal,
+  action: GitPullRequestArrow,
 };
+
+/** "Create pull request" for each worktree of a repo whose branch can have one. */
+export function pullActions(row: RepoRow | null): PaletteItem[] {
+  const local = row?.local;
+  if (!row || !local) return [];
+  return local.worktrees
+    .filter((worktree) => canOpenPull(local, worktree, row.remote))
+    .map((worktree) => ({
+      id: `action:pull:${worktree.path}`,
+      kind: "action",
+      title: `Create pull request from ${worktree.branch}`,
+      detail: `${row.owner}/${row.name}`,
+      href: repoHref(row.key, { tab: "worktrees", newPull: worktree.path }),
+    }));
+}
 
 /** The prefix that turns the palette into a search of every repo's commits. */
 const COMMITS_PREFIX = /^commits?:\s*/i;
@@ -119,11 +144,22 @@ function go(item: PaletteItem): void {
   else window.open(item.href, "_blank", "noreferrer");
 }
 
-export function CommandPalette({ open, rows, onClose }: { open: boolean; rows: RepoRow[]; onClose: () => void }) {
+export function CommandPalette({
+  open,
+  rows,
+  current,
+  onClose,
+}: {
+  open: boolean;
+  rows: RepoRow[];
+  /** The repo of the page shown, whose actions come first. */
+  current: RepoRow | null;
+  onClose: () => void;
+}) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
-  const items = useMemo(() => paletteItems(rows), [rows]);
+  const items = useMemo(() => [...pullActions(current), ...paletteItems(rows)], [current, rows]);
   const commitQuery = commitSearchOf(query);
   const [commitSearch, setCommitSearch] = useState("");
   useEffect(() => {

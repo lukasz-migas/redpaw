@@ -56,7 +56,7 @@ const PAGE = 50;
 const SEARCH_DELAY_MS = 300;
 
 /** "+12 -3", "image" for a picture git counts no lines in, or "binary". */
-function lineCounts(additions: number | null, deletions: number | null, path = "") {
+export function lineCounts(additions: number | null, deletions: number | null, path = "") {
   if (additions === null || deletions === null) {
     return imageType(path) ? (
       <span className="inline-flex items-center gap-1 text-muted-foreground">
@@ -140,23 +140,26 @@ function Highlight({ text, term }: { text: string; term: string }) {
   return <>{parts}</>;
 }
 
-function CommitFileDiff({
+/** The diff of one file a commit changed, or (with `base`) the commits after `base` up to `sha`. */
+export function CommitFileDiff({
   path,
   sha,
+  base,
   file,
   diffStyle,
 }: {
   path: string;
   sha: string;
+  base?: string;
   file: CommitFile;
   diffStyle: DiffStyle;
 }) {
   return (
     <PictureOrText
       file={file.path}
-      before={file.kind === "added" ? null : worktreeImageUrl(path, file.path, "before", sha)}
-      after={file.kind === "deleted" ? null : worktreeImageUrl(path, file.path, "after", sha)}
-      text={() => <CommitTextDiff path={path} sha={sha} file={file.path} diffStyle={diffStyle} />}
+      before={file.kind === "added" ? null : worktreeImageUrl(path, file.path, "before", sha, "", base)}
+      after={file.kind === "deleted" ? null : worktreeImageUrl(path, file.path, "after", sha, "", base)}
+      text={() => <CommitTextDiff path={path} sha={sha} base={base} file={file.path} diffStyle={diffStyle} />}
     />
   );
 }
@@ -164,15 +167,17 @@ function CommitFileDiff({
 function CommitTextDiff({
   path,
   sha,
+  base,
   file,
   diffStyle,
 }: {
   path: string;
   sha: string;
+  base?: string;
   file: string;
   diffStyle: DiffStyle;
 }) {
-  const diff = useCommitDiff(path, sha, file);
+  const diff = useCommitDiff(path, sha, file, base);
   if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
   if (diff.error) return <ErrorText error={diff.error} className="p-3" />;
   return (

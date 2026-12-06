@@ -1,7 +1,10 @@
-/** One worktree on the repo page, with its local actions (push, pull, open in) and its uncommitted changes. */
+/**
+ * One worktree on the repo page, with its local actions (push, pull, create a pull request, open
+ * in) and its uncommitted changes.
+ */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Code, Terminal } from "lucide-react";
+import { ArrowDown, ArrowUp, Code, GitPullRequestArrow, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { hasLocalWork } from "../../shared/board.ts";
@@ -11,7 +14,16 @@ import { ErrorText } from "./form.tsx";
 import { WorkChips } from "./status.tsx";
 import { WorktreeChanges } from "./WorktreeChanges.tsx";
 
-export function WorktreeRow({ repo, worktree }: { repo: LocalRepo; worktree: WorktreeState }) {
+export function WorktreeRow({
+  repo,
+  worktree,
+  onCreatePull,
+}: {
+  repo: LocalRepo;
+  worktree: WorktreeState;
+  /** Open the new pull request dialog; missing when the branch cannot have one. */
+  onCreatePull?: () => void;
+}) {
   // one action at a time per worktree; the board refreshes itself when the server is done
   const action = useMutation({
     mutationFn: ({ url, target }: { url: string; target?: "editor" | "terminal" }) =>
@@ -56,6 +68,11 @@ export function WorktreeRow({ repo, worktree }: { repo: LocalRepo; worktree: Wor
               onClick={() => action.mutate({ url: "/api/git/push" })}
             >
               <ArrowUp /> {running("/api/git/push") ? "Pushing" : worktree.upstream ? "Push" : "Publish branch"}
+            </Button>
+          )}
+          {onCreatePull && (
+            <Button variant="outline" size="xs" disabled={action.isPending} onClick={onCreatePull}>
+              <GitPullRequestArrow /> Create pull request
             </Button>
           )}
           {worktree.behind > 0 && (

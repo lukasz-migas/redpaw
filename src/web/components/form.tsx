@@ -29,3 +29,49 @@ export function ErrorText({ error, className }: { error: unknown; className?: st
     </p>
   );
 }
+
+/** A set of names shown as toggle buttons. */
+export function Toggles({
+  label,
+  options,
+  chosen,
+  onToggle,
+}: {
+  label: string;
+  options: { name: string; mark?: ReactNode }[];
+  chosen: Set<string>;
+  onToggle: (name: string) => void;
+}) {
+  if (options.length === 0) return null;
+  return (
+    <fieldset className="space-y-1">
+      <legend className="text-xs font-medium text-muted-foreground">{label}</legend>
+      <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+        {options.map((option) => (
+          <button
+            key={option.name}
+            type="button"
+            aria-pressed={chosen.has(option.name)}
+            onClick={() => onToggle(option.name)}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              chosen.has(option.name)
+                ? "border-primary bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:bg-muted",
+            )}
+          >
+            {option.mark}
+            {option.name}
+          </button>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/** The set with `name` added, or removed when it was in it. */
+export function toggled(set: Set<string>, name: string): Set<string> {
+  const next = new Set(set);
+  if (!next.delete(name)) next.add(name);
+  return next;
+}

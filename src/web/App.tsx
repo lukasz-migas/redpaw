@@ -424,7 +424,12 @@ function Board({
         <span className="sm:ml-auto">Made by Lukasz Migas</span>
       </footer>
 
-      <CommandPalette open={paletteOpen} rows={showHidden ? rows : shown} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette
+        open={paletteOpen}
+        rows={showHidden ? rows : shown}
+        current={route?.page === "repo" ? routeRow : null}
+        onClose={() => setPaletteOpen(false)}
+      />
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
       <PinDialog
         open={pinDialog.open}

@@ -582,6 +582,61 @@ export interface NewIssue {
   assignees: string[];
 }
 
+/** What a new pull request from a worktree's branch would be, for the create dialog. */
+export interface PullPlan {
+  /** The clone's repo on GitHub. */
+  slug: string;
+  /** Repos the pull request can go to: the clone's own, and the parent of a fork. */
+  targets: string[];
+  target: string;
+  /** The worktree's branch, read from git. */
+  head: string;
+  /** Branches of the target to merge into (first 100), and the chosen one. */
+  baseBranches: string[];
+  base: string;
+  /**
+   * Commit where the branch left the base, from the local copy of the base branch; null when the
+   * clone has no copy of it, and then nothing is listed.
+   */
+  mergeBase: string | null;
+  /** The worktree's HEAD, full sha. */
+  headSha: string;
+  commits: CommitSummary[];
+  /** More commits than listed. */
+  moreCommits: boolean;
+  files: CommitFile[];
+  /** The repo's pull request template, from the worktree's HEAD. */
+  template: string | null;
+  /** The branch must be pushed first: it has no upstream or commits the upstream lacks. */
+  needsPush: boolean;
+  /** Commits on the base branch that the branch does not have. */
+  behind: number;
+  /** Files with changes not committed, which will not be part of it. */
+  uncommitted: number;
+  /** An open pull request for this branch, if there is one. */
+  existing: { number: number; url: string } | null;
+}
+
+export interface NewPull {
+  path: string;
+  target: string;
+  base: string;
+  title: string;
+  body: string;
+  draft: boolean;
+  reviewers: string[];
+  labels: string[];
+  assignees: string[];
+}
+
+export interface CreatedPull {
+  slug: string;
+  number: number;
+  url: string;
+  /** Steps after creating it that failed, such as a reviewer GitHub refused. */
+  warnings: string[];
+}
+
 export interface PullComment {
   author: string | null;
   body: string;

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { RepoRow } from "../src/shared/board.ts";
+import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
   type CheckState,
@@ -12,15 +12,25 @@ import {
   type FileChange,
   type JobReport,
   type JobSummary,
+  type LocalRepo,
   type PullDetail,
+  type PullPlan,
   type RemoteRepo,
   type RunDetail,
   type Summary,
   type TestReport,
+  type WorktreeState,
 } from "../src/shared/types.ts";
-import { commitItems, commitSearchOf, type PaletteItem, searchItems } from "../src/web/components/CommandPalette.tsx";
+import {
+  commitItems,
+  commitSearchOf,
+  type PaletteItem,
+  pullActions,
+  searchItems,
+} from "../src/web/components/CommandPalette.tsx";
 import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
+import { branchTitle, defaultPullTitle, pullWarnings } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
@@ -176,7 +186,13 @@ describe("routes", () => {
   });
 
   it("keeps the tab, search, commit and branch of a repo page in its link", () => {
-    const params = { tab: "commits", q: 'author:"Ann Lee" fix & #2', commit: "abcdef1", ref: "feature/x?y" };
+    const params = {
+      tab: "commits",
+      q: 'author:"Ann Lee" fix & #2',
+      commit: "abcdef1",
+      ref: "feature/x?y",
+      newPull: "/code/wt one",
+    };
     expect(parseRoute(repoHref("/code/what?#odd", params))).toEqual({
       page: "repo",
       key: "/code/what?#odd",
@@ -742,5 +758,90 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "p", "repo")).toBe("repoPulls");
     expect(actionFor(shortcuts, "w", "board")).toBeNull();
     expect(actionFor(shortcuts, "c", "repo")).toBe("newIssue");
+  });
+});
+
+describe("new pull requests", () => {
+  const worktree = (branch: string | null, extra: Partial<WorktreeState> = {}): WorktreeState => ({
+    path: `/code/${branch}`,
+    branch,
+    head: "abc1234",
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    changed: 0,
+    untracked: 0,
+    conflicted: 0,
+    isMain: false,
+    ...extra,
+  });
+  const remote = {
+    slug: "org/app",
+    defaultBranch: "main",
+    pulls: [{ headRef: "has-pull" }],
+  } as unknown as RemoteRepo;
+  const local = { path: "/code/main", origin: "git@github.com:org/app.git", worktrees: [] } as unknown as LocalRepo;
+
+  it("offers one for a branch with commits that is not the default and has no open pull request", () => {
+    expect(canOpenPull(local, worktree("feature"), remote)).toBe(true);
+    expect(canOpenPull(local, worktree("main"), remote)).toBe(false);
+    expect(canOpenPull(local, worktree("has-pull"), remote)).toBe(false);
+    expect(canOpenPull(local, worktree(null), remote)).toBe(false);
+    expect(canOpenPull(local, worktree("feature", { head: null }), remote)).toBe(false);
+    expect(canOpenPull(local, worktree("feature"), null)).toBe(false);
+    expect(canOpenPull({ ...local, origin: null }, worktree("feature"), remote)).toBe(false);
+  });
+
+  it("lists the offer in the command palette, linked to the dialog of that worktree", () => {
+    const row = {
+      key: "org/app",
+      owner: "org",
+      name: "app",
+      local: { ...local, worktrees: [worktree("main"), worktree("feature")] },
+      remote,
+    } as unknown as RepoRow;
+    expect(pullActions(row)).toEqual([
+      {
+        id: "action:pull:/code/feature",
+        kind: "action",
+        title: "Create pull request from feature",
+        detail: "org/app",
+        href: repoHref("org/app", { tab: "worktrees", newPull: "/code/feature" }),
+      },
+    ]);
+    expect(pullActions(null)).toEqual([]);
+  });
+
+  it("starts the title from the one commit, or from the branch name", () => {
+    expect(branchTitle("lukasz/fix-the_parser")).toBe("Fix the parser");
+    expect(branchTitle("plain")).toBe("Plain");
+    expect(branchTitle("trailing/")).toBe("trailing/");
+    const plan = { head: "feat/new-thing", commits: [{ subject: "Add the thing" }] } as PullPlan;
+    expect(defaultPullTitle(plan)).toBe("Add the thing");
+    expect(defaultPullTitle({ ...plan, commits: [...plan.commits, ...plan.commits] })).toBe("New thing");
+  });
+
+  it("warns without blocking", () => {
+    const plan = {
+      slug: "org/app",
+      target: "org/app",
+      head: "feature",
+      base: "main",
+      mergeBase: "a".repeat(40),
+      commits: [{}],
+      behind: 2,
+      uncommitted: 1,
+    } as PullPlan;
+    expect(pullWarnings(plan)).toEqual([
+      "feature is 2 commits behind main.",
+      "1 file has changes that are not committed and will not be part of it.",
+    ]);
+    expect(pullWarnings({ ...plan, mergeBase: null, behind: 0, uncommitted: 0 })).toEqual([
+      "This clone has no copy of main from org/app; fetch to see what will be in it.",
+    ]);
+    expect(pullWarnings({ ...plan, head: "main", commits: [], behind: 0, uncommitted: 0 })).toEqual([
+      "The branch is the base branch.",
+      "main has no commits that main lacks.",
+    ]);
   });
 });

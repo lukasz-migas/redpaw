@@ -207,35 +207,37 @@ Open a pull request from a pushed or unpushed branch without going to github.com
 
 Entry points:
 
-- [ ] A "Create pull request" button on a worktree row of the repo page when its branch is not the
+- [x] A "Create pull request" button on a worktree row of the repo page when its branch is not the
       default branch and has no open pull request
-- [ ] The same offer after a commit and push from the commit form
-- [ ] The command palette: "Create pull request" for the current repo page
+- [x] The same offer after a commit and push from the commit form (the row's button shows as soon
+      as the branch can have a pull request, so it is there once the commit form is done)
+- [x] The command palette: "Create pull request" for the current repo page. The dialog is kept in
+      the address (`&newPull=<worktree path>`), so back closes it
 
 The dialog:
 
-- [ ] Head: the worktree's branch, read from git and never from the request. Base: the default
+- [x] Head: the worktree's branch, read from git and never from the request. Base: the default
       branch, changeable from the repo's branches (`listBranches`)
-- [ ] Title: the commit subject when there is one commit, otherwise the branch name made readable
-- [ ] Body: markdown with a preview tab; prefilled from the repo's pull request template
+- [x] Title: the commit subject when there is one commit, otherwise the branch name made readable
+- [x] Body: markdown with a preview tab; prefilled from the repo's pull request template
       (`.github/pull_request_template.md` and the other places GitHub looks) when there is one
-- [ ] "Draft with AI": a title and description written from the commit messages and the diff, by
+- [x] "Draft with AI": a title and description written from the commit messages and the diff, by
       the provider chosen for summaries (ADR 0011), with the user's pull request instructions
-- [ ] Draft checkbox; reviewers, assignees and labels from the same lists as the issue dialog
-- [ ] What will be in it: the commits and the changed files between base and head, with the diff
+- [x] Draft checkbox; reviewers, assignees and labels from the same lists as the issue dialog
+- [x] What will be in it: the commits and the changed files between base and head, with the diff
       viewer of the commits tab (`git log base..head`, `git diff base...head`)
-- [ ] Warnings, not blocks: the branch is behind the base, the branch has uncommitted changes, a
+- [x] Warnings, not blocks: the branch is behind the base, the branch has uncommitted changes, a
       pull request for this branch already exists (link to it instead)
 
 On create:
 
-- [ ] Push first when the branch has no upstream or is ahead (the existing `push`, which publishes
+- [x] Push first when the branch has no upstream or is ahead (the existing `push`, which publishes
       a new branch; never force)
-- [ ] `POST /repos/{slug}/pulls`, then request the reviewers and set labels and assignees
-- [ ] Open the new pull request on its in-app page, and refresh the board
-- [ ] A clone of a fork: offer the parent repo as the target (`owner:branch` as head) when the
-      board knows the parent
-- [ ] Tests: the requests sent against a stub, the push happening only when needed, the head
+- [x] `POST /repos/{slug}/pulls`, then request the reviewers and set labels and assignees
+- [x] Open the new pull request on its in-app page, and refresh the board
+- [x] A clone of a fork: offer the parent repo as the target (`owner:branch` as head); the parent
+      comes from GitHub's answer for the clone's repo
+- [x] Tests: the requests sent against a stub, the push happening only when needed, the head
       branch taken from git, a refusal for a worktree or repo not on the board
 
 ## Step 7 - Cross-repo views

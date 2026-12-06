@@ -36,6 +36,14 @@ export const COMMIT_INSTRUCTIONS =
   "wrapped at 72 characters. Leave the body out when the title says it all. " +
   UNTRUSTED;
 
+export const PULL_DRAFT_INSTRUCTIONS =
+  "You write the title and description of a new pull request from its commit messages and diff. " +
+  "Answer with the title alone on the first line, in plain text, at most 72 characters and without a " +
+  "trailing period; then a blank line and the description in short GitHub markdown: what the change does " +
+  "and why in one or two sentences, then a list of the notable changes, then how it was tested if the " +
+  "material says so. Leave a part out when there is nothing to say. " +
+  UNTRUSTED;
+
 /** The built-in instructions, followed by the user's own from the settings when there are any. */
 export function withUserInstructions(instructions: string, extra: string): string {
   return extra.trim() ? `${instructions}\n\nThe maintainer also asks:\n${extra.trim()}` : instructions;

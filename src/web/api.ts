@@ -12,6 +12,7 @@ import type {
   IssueOptions,
   JobReport,
   PullDetail,
+  PullPlan,
   RemoteStatus,
   RepoCommitMatches,
   RepoRefs,
@@ -100,15 +101,19 @@ export function useCommitSearch(q: string) {
   });
 }
 
-/** Address of a picture of a worktree: before or after a commit changed it, or (without `sha`) in HEAD or on disk. */
+/**
+ * Address of a picture of a worktree: before or after a commit changed it (compared with `base`
+ * when given), or (without `sha`) in HEAD or on disk.
+ */
 export function worktreeImageUrl(
   path: string,
   file: string,
   side: "before" | "after",
   sha?: string,
   stamp = "",
+  base?: string,
 ): string {
-  const query = new URLSearchParams({ path, file, side, ...(sha ? { sha } : { v: stamp }) });
+  const query = new URLSearchParams({ path, file, side, ...(sha ? { sha } : { v: stamp }), ...(base ? { base } : {}) });
   return `/api/git/blob?${query}`;
 }
 
@@ -166,13 +171,26 @@ export function useCommit(path: string, sha: string) {
   });
 }
 
-/** The diff of one file a commit changed. */
-export function useCommitDiff(path: string, sha: string, file: string) {
-  const query = `path=${encodeURIComponent(path)}&sha=${sha}&file=${encodeURIComponent(file)}`;
+/** The diff of one file a commit changed, or that the commits after `base` up to `sha` changed. */
+export function useCommitDiff(path: string, sha: string, file: string, base?: string) {
+  const query = `path=${encodeURIComponent(path)}&sha=${sha}&file=${encodeURIComponent(file)}${base ? `&base=${base}` : ""}`;
   return useQuery({
-    queryKey: ["commit-diff", path, sha, file],
+    queryKey: ["commit-diff", path, sha, file, base ?? ""],
     queryFn: () => json<{ patch: string }>(`/api/git/commit-diff?${query}`),
     staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/**
+ * What a pull request from a worktree's branch would be; empty `target` and `base` ask for the
+ * server's defaults (the clone's repo and its default branch).
+ */
+export function usePullPlan(path: string, target: string, base: string) {
+  const query = new URLSearchParams({ path, target, base });
+  return useQuery({
+    queryKey: ["pull-plan", path, target, base],
+    queryFn: () => json<PullPlan>(`/api/pull/plan?${query}`),
+    placeholderData: (previous) => previous,
   });
 }
 

@@ -17,9 +17,11 @@ export interface RepoParams {
   commit?: string;
   /** The branch the commits tab reads, when not the worktree's own. */
   ref?: string;
+  /** The worktree, by path, whose branch the new pull request dialog is open for. */
+  newPull?: string;
 }
 
-const REPO_PARAMS = ["tab", "q", "commit", "ref"] as const;
+const REPO_PARAMS = ["tab", "q", "commit", "ref", "newPull"] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */
 export const TABS = ["attention", "local", "reviews", "issues", "repos", "pins"] as const;

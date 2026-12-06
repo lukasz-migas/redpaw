@@ -8,12 +8,13 @@ import { ArrowLeft, CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { RepoRow } from "../../shared/board.ts";
+import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
 import { boardHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
+import { NewPullDialog } from "./NewPullDialog.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { Section } from "./Section.tsx";
@@ -120,6 +121,8 @@ export function RepoPage({
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
   const shown = tab && tabs.includes(tab) ? tab : tabs[0];
+  // the address names the worktree by path; only one of this repo opens the dialog
+  const newPullPath = local?.worktrees.find((worktree) => worktree.path === params.newPull)?.path ?? null;
   const counts: Partial<Record<RepoTab, number>> = {
     worktrees: local?.worktrees.length,
     pulls: onGitHub?.pullCount,
@@ -215,7 +218,16 @@ export function RepoPage({
           {local.error && <p className="text-sm text-red-500">{local.error}</p>}
           <ul className="divide-y rounded-lg border">
             {local.worktrees.map((worktree) => (
-              <WorktreeRow key={worktree.path} repo={local} worktree={worktree} />
+              <WorktreeRow
+                key={worktree.path}
+                repo={local}
+                worktree={worktree}
+                onCreatePull={
+                  canOpenPull(local, worktree, onGitHub)
+                    ? () => navigate(repoHref(repoKey, { ...params, newPull: worktree.path }))
+                    : undefined
+                }
+              />
             ))}
           </ul>
         </div>
@@ -319,6 +331,12 @@ export function RepoPage({
             )}
           </Section>
         </div>
+      )}
+      {onGitHub && newPullPath && (
+        <NewPullDialog
+          path={newPullPath}
+          onClose={() => navigate(repoHref(repoKey, { ...params, newPull: undefined }), true)}
+        />
       )}
     </article>
   );

@@ -329,6 +329,7 @@ describe("write routes", () => {
       "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",
       "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
       "/api/search/commits?q=",
+      "/api/pull/plan?path=/etc",
       `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
       "/api/commit-info?slug=org/app&shas=HEAD",
     ]) {
@@ -359,6 +360,14 @@ describe("write routes", () => {
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);
     expect((await post("/api/runs/force-delete", { slug: "org/app", runId: 1 })).status).toBe(404);
     expect((await post("/api/open-file", { path: "/etc", file: "passwd", line: 1 })).status).toBe(400);
+    for (const [url, body] of [
+      ["/api/pull/create", { path: "/etc", base: "main", title: "t" }],
+      ["/api/pull/create", { path: "/r/app", base: "main", title: "  " }],
+      ["/api/pull/create", { path: "/r/app", title: "t" }],
+      ["/api/pull/draft", { path: "/etc" }],
+    ] as const) {
+      expect([url, (await post(url, body)).status]).toEqual([url, 400]);
+    }
     expect((await post("/api/open-file", { path: "/r/app", file: "a.ts", line: 0 })).status).toBe(400);
     expect((await post("/api/open-file", { path: "/r/app", file: "", line: 3 })).status).toBe(400);
   });

@@ -44,6 +44,7 @@ import {
   worktreeImage,
 } from "./gitActions.ts";
 import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
+import { createPull, planPull, pullDraftMaterial } from "./newPull.ts";
 import { commentOnPull, fetchPull, mergePull, pullImage, reviewPull } from "./pulls.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
@@ -52,6 +53,7 @@ import {
   type CommitFile,
   commitMaterial,
   MAX_FAILED_JOBS,
+  PULL_DRAFT_INSTRUCTIONS,
   PULL_INSTRUCTIONS,
   parseCommitMessage,
   pullMaterial,
@@ -353,17 +355,19 @@ export function createApp(
   });
 
   /**
-   * A picture of a worktree for an image diff: with `sha`, before or after that commit changed it;
-   * without, as in HEAD or as it is on disk now.
+   * A picture of a worktree for an image diff: with `sha`, before or after that commit changed it
+   * (compared with `base` when given, for a range of commits); without, as in HEAD or on disk now.
    */
   app.get("/api/git/blob", async (c) => {
     const found = findWorktree(c.req.query("path"));
     if (!found) return unknownWorktree(c);
-    const { sha, file = "" } = c.req.query();
+    const { sha, file = "", base } = c.req.query();
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
     return image(c, file, Boolean(sha), () =>
-      sha ? commitImage(found.worktree.path, sha, file, side) : worktreeImage(found.worktree.path, file, side),
+      sha
+        ? commitImage(found.worktree.path, sha, file, side, base || undefined)
+        : worktreeImage(found.worktree.path, file, side),
     );
   });
 
@@ -386,12 +390,14 @@ export function createApp(
     return attempt(c, 500, () => commitDetail(found.worktree.path, c.req.query("sha") ?? ""));
   });
 
-  /** The diff of one file a commit changed. */
+  /** The diff of one file a commit changed, or a range of commits changed when `base` is given. */
   app.get("/api/git/commit-diff", async (c) => {
     const found = findWorktree(c.req.query("path"));
     if (!found) return unknownWorktree(c);
-    const { sha = "", file = "" } = c.req.query();
-    return attempt(c, 500, async () => ({ patch: await commitFileDiff(found.worktree.path, sha, file) }));
+    const { sha = "", file = "", base } = c.req.query();
+    return attempt(c, 500, async () => ({
+      patch: await commitFileDiff(found.worktree.path, sha, file, base || undefined),
+    }));
   });
 
   /** Commit the chosen files, whole, and optionally push. */
@@ -634,6 +640,73 @@ export function createApp(
         labels: strings(body.labels),
         assignees: strings(body.assignees),
       });
+      void board.run("remote").catch(() => undefined);
+      return created;
+    });
+  });
+
+  // ---- new pull requests (ADR 0013) ----
+
+  /** A worktree on the board whose repo is on GitHub and on the board, for opening a pull request. */
+  const pullSource = (dir: unknown): { path: string; slug: string } | null => {
+    const found = findWorktree(dir);
+    const slug = trackedSlug(found?.repo.slug);
+    return found && slug ? { path: found.worktree.path, slug } : null;
+  };
+  const unknownSource = (c: Context) =>
+    c.json({ error: "path must be a worktree on the board of a repository on GitHub" }, 400);
+  const wanted = (target: unknown, base: unknown) => ({
+    target: typeof target === "string" && target ? target : undefined,
+    base: typeof base === "string" && base ? base : undefined,
+  });
+
+  /** What a pull request from a worktree's branch would contain, with its warnings. */
+  app.get("/api/pull/plan", async (c) => {
+    const source = pullSource(c.req.query("path"));
+    if (!source) return unknownSource(c);
+    const { target, base } = c.req.query();
+    return attempt(c, 502, () => planPull(cache, source.path, source.slug, wanted(target, base)));
+  });
+
+  /** A title and description for a new pull request, written by the summary provider. */
+  app.post("/api/pull/draft", async (c) => {
+    const body = await readBody(c);
+    const source = pullSource(body.path);
+    if (!source) return unknownSource(c);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    return attempt(c, 502, async () => {
+      const plan = await planPull(cache, source.path, source.slug, wanted(body.target, body.base));
+      const material = await pullDraftMaterial(source.path, plan);
+      const instructions = withUserInstructions(PULL_DRAFT_INSTRUCTIONS, board.config.pullInstructions);
+      const draft = parseCommitMessage(await provider.complete(instructions, material));
+      if (!draft.title) throw new Error(`${provider.label} did not answer with a title`);
+      return { ...draft, provider: provider.label };
+    });
+  });
+
+  /** Push the worktree's branch if needed and open a pull request from it. */
+  app.post("/api/pull/create", async (c) => {
+    const body = await readBody(c);
+    const source = pullSource(body.path);
+    if (!source) return unknownSource(c);
+    const { target, base } = wanted(body.target, body.base);
+    if (!base || typeof body.title !== "string" || !body.title.trim()) {
+      return c.json({ error: "A base branch and a title are needed" }, 400);
+    }
+    return attempt(c, 502, async () => {
+      const created = await createPull(cache, source.path, source.slug, {
+        path: source.path,
+        target: target ?? source.slug,
+        base,
+        title: body.title as string,
+        body: typeof body.body === "string" ? body.body : "",
+        draft: body.draft === true,
+        reviewers: strings(body.reviewers),
+        labels: strings(body.labels),
+        assignees: strings(body.assignees),
+      });
+      void board.run("local").catch(() => undefined);
       void board.run("remote").catch(() => undefined);
       return created;
     });

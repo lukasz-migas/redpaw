@@ -241,23 +241,35 @@ export async function commitDetail(cwd: string, sha: string): Promise<CommitDeta
   };
 }
 
-/** One file a commit changed, with the trees it is compared between. The file must be one the commit lists. */
+/**
+ * One file a commit changed, with the trees it is compared between: its first parent, or the
+ * commit `against` when given (the start of a range of commits). The file must be one the
+ * comparison lists.
+ */
 async function commitChange(
   cwd: string,
   sha: string,
   file: string,
+  against?: string,
 ): Promise<{ base: string; full: string; change: CommitFile }> {
   const full = await resolveCommit(cwd, sha);
-  const parents = (await git(cwd, ["show", "-s", "--format=%P", full])).trim().split(" ").filter(Boolean);
-  const base = await baseOf(cwd, parents);
+  let base: string;
+  if (against) base = await resolveCommit(cwd, against);
+  else {
+    const parents = (await git(cwd, ["show", "-s", "--format=%P", full])).trim().split(" ").filter(Boolean);
+    base = await baseOf(cwd, parents);
+  }
   const change = (await changedFiles(cwd, base, full)).find((entry) => entry.path === file);
   if (!change) throw new Error(`Not a file of this commit: ${file}`);
   return { base, full, change };
 }
 
-/** The diff of one file a commit changed, compared with its first parent. The file must be one the commit lists. */
-export async function commitFileDiff(cwd: string, sha: string, file: string): Promise<string> {
-  const { base, full, change } = await commitChange(cwd, sha, file);
+/**
+ * The diff of one file a commit changed, compared with its first parent or with the commit
+ * `against`. The file must be one the comparison lists.
+ */
+export async function commitFileDiff(cwd: string, sha: string, file: string, against?: string): Promise<string> {
+  const { base, full, change } = await commitChange(cwd, sha, file, against);
   const paths = change.from ? [change.from, file] : [file];
   return git(cwd, ["diff", "--no-color", "--no-ext-diff", "-M", base, full, "--", ...paths], { env: LITERAL_ENV });
 }
@@ -276,12 +288,69 @@ export async function readImage(cwd: string, rev: string, file: string): Promise
 }
 
 /**
- * A picture a commit changed, as it was before the commit (at its first parent, under its old
- * name if renamed) or after it. The file must be one the commit lists.
+ * A picture a commit changed, as it was before the commit (at its first parent or at `against`,
+ * under its old name if renamed) or after it. The file must be one the comparison lists.
  */
-export async function commitImage(cwd: string, sha: string, file: string, side: "before" | "after"): Promise<Buffer> {
-  const { base, full, change } = await commitChange(cwd, sha, file);
+export async function commitImage(
+  cwd: string,
+  sha: string,
+  file: string,
+  side: "before" | "after",
+  against?: string,
+): Promise<Buffer> {
+  const { base, full, change } = await commitChange(cwd, sha, file, against);
   if (side === "before" && change.kind === "added") throw new MissingFile(`${file} was added by this commit`);
   if (side === "after" && change.kind === "deleted") throw new MissingFile(`${file} was deleted by this commit`);
   return side === "before" ? readImage(cwd, base, change.from ?? file) : readImage(cwd, full, file);
+}
+
+/** Commits listed at most for a range, as in a pull request. */
+export const MAX_RANGE_COMMITS = 250;
+
+/** The commit where `ref` and `head` part, or null when they share no history. */
+export async function mergeBase(cwd: string, ref: string, head: string): Promise<string | null> {
+  const base = await git(cwd, ["merge-base", "--end-of-options", ref, head]).catch(() => "");
+  return base.trim() || null;
+}
+
+/**
+ * The commits of `base..head` (both full shas), newest first, and the files they changed
+ * together, as a pull request from `head` into a branch at `base` would show them.
+ */
+export async function rangeLog(
+  cwd: string,
+  base: string,
+  head: string,
+): Promise<{ commits: CommitSummary[]; more: boolean; files: CommitFile[] }> {
+  const [from, to] = await Promise.all([resolveCommit(cwd, base), resolveCommit(cwd, head)]);
+  const [log, files] = await Promise.all([
+    git(cwd, [
+      "log",
+      `--format=${LOG_FORMAT}`,
+      "--shortstat",
+      "-M",
+      "--diff-merges=first-parent",
+      `--max-count=${MAX_RANGE_COMMITS + 1}`,
+      `${from}..${to}`,
+    ]),
+    changedFiles(cwd, from, to),
+  ]);
+  const commits = parseLog(log);
+  return { commits: commits.slice(0, MAX_RANGE_COMMITS), more: commits.length > MAX_RANGE_COMMITS, files };
+}
+
+/** The whole messages of the commits of `base..head`, oldest first, for an AI draft. */
+export async function rangeMessages(cwd: string, base: string, head: string): Promise<string[]> {
+  const [from, to] = await Promise.all([resolveCommit(cwd, base), resolveCommit(cwd, head)]);
+  const out = await git(cwd, [
+    "log",
+    "--reverse",
+    "--format=%x1e%B",
+    `--max-count=${MAX_RANGE_COMMITS}`,
+    `${from}..${to}`,
+  ]);
+  return out
+    .split(RECORD)
+    .map((message) => message.trim())
+    .filter(Boolean);
 }
