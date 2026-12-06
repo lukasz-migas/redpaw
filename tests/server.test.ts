@@ -323,6 +323,12 @@ describe("write routes", () => {
       "/api/git/commits?path=/etc",
       "/api/git/commit?path=/etc&sha=abcdef1",
       "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
+      "/api/git/refs?path=/etc",
+      "/api/git/blob?path=/etc&file=a.png&side=after",
+      "/api/git/blob?path=/r/app&file=a.png&side=middle",
+      "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",
+      "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
+      "/api/search/commits?q=",
       `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
       "/api/commit-info?slug=org/app&shas=HEAD",
     ]) {
@@ -352,6 +358,9 @@ describe("write routes", () => {
     expect((await post("/api/runs/cancel", { slug: "org/app", runId: "1" })).status).toBe(400);
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);
     expect((await post("/api/runs/force-delete", { slug: "org/app", runId: 1 })).status).toBe(404);
+    expect((await post("/api/open-file", { path: "/etc", file: "passwd", line: 1 })).status).toBe(400);
+    expect((await post("/api/open-file", { path: "/r/app", file: "a.ts", line: 0 })).status).toBe(400);
+    expect((await post("/api/open-file", { path: "/r/app", file: "", line: 3 })).status).toBe(400);
   });
 
   it("fetches pictures only from GitHub's upload addresses", async () => {
@@ -532,6 +541,53 @@ describe("commit message route", () => {
     const response = await ask(normaliseConfig({ summaryAi: { provider: "claude" } }), ["hello.txt"]);
     expect(response.status).toBe(400);
     expect(asked.length).toBe(before);
+  });
+});
+
+describe("picture and commit search routes", () => {
+  let dir = "";
+  let app: ReturnType<typeof createApp>;
+  const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-blob-")));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "logo.png"), "png bytes");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "Add logo");
+    writeFileSync(path.join(dir, "logo.png"), "new bytes");
+    const board = {
+      snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
+      config: {},
+    } as unknown as Board;
+    app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("serves a picture as an image that cannot run scripts", async () => {
+    const path_ = encodeURIComponent(dir);
+    const now = await get(`/api/git/blob?path=${path_}&file=logo.png&side=after`);
+    expect(now.status).toBe(200);
+    expect(await now.text()).toBe("new bytes");
+    expect(now.headers.get("content-type")).toBe("image/png");
+    expect(now.headers.get("cache-control")).toBe("no-store");
+    expect(now.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(now.headers.get("content-security-policy")).toContain("sandbox");
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+    const added = await get(`/api/git/blob?path=${path_}&file=logo.png&side=after&sha=${sha}`);
+    expect(await added.text()).toBe("png bytes");
+    expect(added.headers.get("cache-control")).toContain("max-age");
+    // the commit added it, so there is nothing before
+    expect((await get(`/api/git/blob?path=${path_}&file=logo.png&side=before&sha=${sha}`)).status).toBe(404);
+  });
+
+  it("finds commits across repos and refuses an empty search", async () => {
+    const found = await get("/api/search/commits?q=logo");
+    expect(await found.json()).toMatchObject([{ path: dir, commits: [{ subject: "Add logo" }] }]);
+    expect(await (await get("/api/search/commits?q=nothing-like-this")).json()).toEqual([]);
+    expect((await get("/api/search/commits?q=author:")).status).toBe(400);
+    const refs = await get(`/api/git/refs?path=${encodeURIComponent(dir)}`);
+    expect(await refs.json()).toEqual({ current: "main", local: ["main"], remote: [] });
   });
 });
 

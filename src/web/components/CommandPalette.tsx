@@ -1,10 +1,15 @@
-/** Quick search over repos, open pull requests and issues of the board, opened with a shortcut ("/" or Cmd+K unless changed). */
+/**
+ * Quick search over repos, open pull requests and issues of the board, opened with a shortcut ("/"
+ * or Cmd+K unless changed). A query that starts with "commits:" searches the history of every repo.
+ */
 
-import { CircleDot, FolderGit2, GitPullRequest, type LucideIcon, Search } from "lucide-react";
+import { CircleDot, FolderGit2, GitCommitHorizontal, GitPullRequest, type LucideIcon, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
+import type { RepoCommitMatches } from "../../shared/types.ts";
+import { ago, useCommitSearch } from "../api.ts";
 import { pullHref, repoHref } from "../route.ts";
 
 /** Results shown at most; typing more narrows them down. */
@@ -12,7 +17,7 @@ const MAX_RESULTS = 50;
 
 export interface PaletteItem {
   id: string;
-  kind: "repo" | "pull" | "issue";
+  kind: "repo" | "pull" | "issue" | "commit";
   title: string;
   /** Muted text after the title: the repo, the number. */
   detail: string;
@@ -23,7 +28,37 @@ const ICON: Record<PaletteItem["kind"], LucideIcon> = {
   repo: FolderGit2,
   pull: GitPullRequest,
   issue: CircleDot,
+  commit: GitCommitHorizontal,
 };
+
+/** The prefix that turns the palette into a search of every repo's commits. */
+const COMMITS_PREFIX = /^commits?:\s*/i;
+const SEARCH_DELAY_MS = 300;
+
+/** The commit search in a palette query, or null when the query is not one. */
+export function commitSearchOf(query: string): string | null {
+  return COMMITS_PREFIX.test(query) ? query.replace(COMMITS_PREFIX, "").trim() : null;
+}
+
+/** Commits found across repos as palette items, newest first; each opens in its repo's commits tab. */
+export function commitItems(matches: RepoCommitMatches[], rows: RepoRow[], now: number): PaletteItem[] {
+  const items: (PaletteItem & { date: string })[] = [];
+  for (const match of matches) {
+    const row = rows.find((candidate) => candidate.local?.path === match.path);
+    if (!row) continue;
+    for (const commit of match.commits) {
+      items.push({
+        id: `commit:${row.key}:${commit.sha}`,
+        kind: "commit",
+        title: commit.subject,
+        detail: `${row.owner}/${row.name} ${commit.shortSha}, ${commit.author}, ${ago(commit.date, now)} ago`,
+        href: repoHref(row.key, { tab: "commits", commit: commit.sha }),
+        date: commit.date,
+      });
+    }
+  }
+  return items.sort((a, b) => b.date.localeCompare(a.date)).map(({ date: _date, ...item }) => item);
+}
 
 /** Every repo, open pull request and open issue the board knows, repos first. */
 export function paletteItems(rows: RepoRow[]): PaletteItem[] {
@@ -89,7 +124,20 @@ export function CommandPalette({ open, rows, onClose }: { open: boolean; rows: R
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const items = useMemo(() => paletteItems(rows), [rows]);
-  const results = useMemo(() => searchItems(items, query), [items, query]);
+  const commitQuery = commitSearchOf(query);
+  const [commitSearch, setCommitSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setCommitSearch(commitQuery ?? ""), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [commitQuery]);
+  const commits = useCommitSearch(commitQuery === null ? "" : commitSearch);
+  const results = useMemo(
+    () =>
+      commitQuery === null
+        ? searchItems(items, query)
+        : commitItems(commits.data ?? [], rows, Date.now()).slice(0, MAX_RESULTS),
+    [items, query, commitQuery, commits.data, rows],
+  );
 
   // a fresh search each time it opens
   useEffect(() => {
@@ -130,7 +178,7 @@ export function CommandPalette({ open, rows, onClose }: { open: boolean; rows: R
               else return;
               event.preventDefault();
             }}
-            placeholder="Search repositories, pull requests and issues"
+            placeholder="Search repositories, pull requests and issues; commits: to search history"
             aria-label="Search"
             aria-controls="palette-results"
             aria-activedescendant={results[active] ? `palette-${active}` : undefined}
@@ -165,13 +213,30 @@ export function CommandPalette({ open, rows, onClose }: { open: boolean; rows: R
               >
                 <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate">{item.title}</span>
-                <span className="ml-auto shrink-0 truncate pl-2 text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "ml-auto truncate pl-2 text-xs text-muted-foreground",
+                    item.kind === "commit" ? "max-w-[50%]" : "shrink-0",
+                  )}
+                >
                   {item.kind === "repo" ? "" : item.detail}
                 </span>
               </div>
             );
           })}
-          {results.length === 0 && <p className="px-3 py-6 text-center text-sm text-muted-foreground">No matches.</p>}
+          {results.length === 0 && (
+            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+              {commitQuery === null
+                ? "No matches."
+                : !commitQuery
+                  ? "Type words from a commit message, or author:, path:, code:, since:"
+                  : commits.isFetching || commitSearch !== commitQuery
+                    ? "Searching every repository"
+                    : commits.error
+                      ? commits.error.message
+                      : "No commits match."}
+            </p>
+          )}
         </div>
       </DialogContent>
     </Dialog>

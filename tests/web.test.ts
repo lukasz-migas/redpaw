@@ -18,7 +18,8 @@ import {
   type Summary,
   type TestReport,
 } from "../src/shared/types.ts";
-import { type PaletteItem, searchItems } from "../src/web/components/CommandPalette.tsx";
+import { commitItems, commitSearchOf, type PaletteItem, searchItems } from "../src/web/components/CommandPalette.tsx";
+import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
@@ -172,6 +173,18 @@ describe("routes", () => {
     expect(parseRoute(repoHref("org/my.app"))).toEqual({ page: "repo", key: "org/my.app" });
     expect(parseRoute(repoHref("/Users/me/code/odd name%"))).toEqual({ page: "repo", key: "/Users/me/code/odd name%" });
     expect(parseRoute("#/repo/%E0")).toBeNull();
+  });
+
+  it("keeps the tab, search, commit and branch of a repo page in its link", () => {
+    const params = { tab: "commits", q: 'author:"Ann Lee" fix & #2', commit: "abcdef1", ref: "feature/x?y" };
+    expect(parseRoute(repoHref("/code/what?#odd", params))).toEqual({
+      page: "repo",
+      key: "/code/what?#odd",
+      ...params,
+    });
+    expect(repoHref("org/app", { tab: "commits", q: "" })).toBe("#/repo/org/app?tab=commits");
+    // unknown params are dropped
+    expect(parseRoute("#/repo/org/app?tab=commits&evil=1")).toEqual({ page: "repo", key: "org/app", tab: "commits" });
   });
 
   it("round-trips tab links and falls back to the first tab", () => {
@@ -510,7 +523,8 @@ describe("PullPage", () => {
         "Stale remark",
         "Comments on earlier versions",
         "Comment on GitHub",
-        "No text changes to show",
+        // logo.png has no text diff; it is drawn as a picture, loaded in the browser
+        "Reading picture",
         "Approve",
         "Request changes",
         "Check out locally",
@@ -605,6 +619,64 @@ describe("quick search", () => {
     expect(searchItems(items, "redpaw").map((item) => item.id)).toEqual(["1", "2"]);
     expect(searchItems(items, "alerts redpaw").map((item) => item.id)).toEqual(["2"]);
     expect(searchItems(items, "  ").map((item) => item.id)).toEqual(["1", "2", "3"]);
+  });
+
+  it("searches commits after the commits: prefix", () => {
+    expect(commitSearchOf("commits: fix parser")).toBe("fix parser");
+    expect(commitSearchOf("Commit:author:ann")).toBe("author:ann");
+    expect(commitSearchOf("fix parser")).toBeNull();
+  });
+
+  it("lists found commits newest first, linked to their repo's commits tab", () => {
+    const commit = (sha: string, subject: string, date: string) =>
+      ({ sha, shortSha: sha.slice(0, 7), subject, author: "Ann", date }) as never;
+    const rows = [
+      { key: "org/a", owner: "org", name: "a", local: { path: "/code/a" } },
+      { key: "org/b", owner: "org", name: "b", local: { path: "/code/b" } },
+    ] as unknown as RepoRow[];
+    const now = Date.parse("2026-12-06T12:00:00Z");
+    const items = commitItems(
+      [
+        { path: "/code/a", commits: [commit("a".repeat(40), "Old fix", "2026-12-01T12:00:00Z")] },
+        { path: "/code/b", commits: [commit("b".repeat(40), "New fix", "2026-12-06T10:00:00Z")] },
+        { path: "/code/gone", commits: [commit("c".repeat(40), "Unknown repo", "2026-12-06T11:00:00Z")] },
+      ],
+      rows,
+      now,
+    );
+    expect(items.map((item) => item.title)).toEqual(["New fix", "Old fix"]);
+    expect(items[0]?.href).toBe(repoHref("org/b", { tab: "commits", commit: "b".repeat(40) }));
+    expect(items[0]?.detail).toContain("org/b bbbbbbb, Ann");
+  });
+});
+
+describe("image diff helpers", () => {
+  const pixels = (width: number, height: number, rgba: number[]) =>
+    ({
+      width,
+      height,
+      data: new Uint8ClampedArray(Array.from({ length: width * height }, () => rgba).flat()),
+    }) as ImageData;
+
+  it("formats sizes", () => {
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(3 * 1024 * 1024)).toBe("3.0 MB");
+  });
+
+  it("marks pixels that changed beyond a small threshold, and the area only one picture covers", () => {
+    const before = pixels(2, 1, [100, 100, 100, 255]);
+    const after = pixels(2, 1, [100, 100, 100, 255]);
+    after.data.set([110, 100, 100, 255], 0); // within the threshold
+    expect(differencePixels(before, after, pixels(2, 1, [0, 0, 0, 0]))).toBe(0);
+    after.data.set([200, 100, 100, 255], 4);
+    const out = pixels(2, 1, [0, 0, 0, 0]);
+    expect(differencePixels(before, after, out)).toBe(0.5);
+    expect(Array.from(out.data.slice(4))).toEqual([255, 0, 255, 255]);
+    // a wider picture: the extra column counts as changed
+    expect(
+      differencePixels(pixels(1, 1, [0, 0, 0, 255]), pixels(2, 1, [0, 0, 0, 255]), pixels(2, 1, [0, 0, 0, 0])),
+    ).toBe(0.5);
   });
 });
 

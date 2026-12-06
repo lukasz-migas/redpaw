@@ -8,6 +8,8 @@ import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { commitChoice } from "../shared/ai.ts";
 import { localKey } from "../shared/board.ts";
+import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../shared/commitSearch.ts";
+import { imageType } from "../shared/files.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
   AiChoice,
@@ -21,16 +23,28 @@ import type {
   Summary,
   WorktreeState,
 } from "../shared/types.ts";
-import { MAX_COMMITS } from "../shared/types.ts";
+import { MAX_COMMITS, type RepoCommitMatches } from "../shared/types.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
-import { commitDetail, commitFileDiff, listCommits } from "./commits.ts";
+import { commitDetail, commitFileDiff, commitImage, listCommits, listRefs, MissingFile } from "./commits.ts";
 import type { Cache } from "./config.ts";
 import { isRecord, isSlug, normaliseConfig } from "./config.ts";
-import { bulk, checkoutPull, commit, fetchRepo, fileDiff, listChanges, openIn, pull, push } from "./gitActions.ts";
+import {
+  bulk,
+  checkoutPull,
+  commit,
+  fetchRepo,
+  fileDiff,
+  listChanges,
+  openAtLine,
+  openIn,
+  pull,
+  push,
+  worktreeImage,
+} from "./gitActions.ts";
 import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
-import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
+import { commentOnPull, fetchPull, mergePull, pullImage, reviewPull } from "./pulls.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
   COMMIT_DIFF_BUDGET,
@@ -57,6 +71,8 @@ import { jobReport, runReports } from "./testview.ts";
 export type AppEnv = { Bindings: { local?: boolean }; Variables: { device?: Device } };
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Commits per repo in a search across every repo. */
+const SEARCH_PER_REPO = 5;
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 
 function isLocal(value: string | undefined, isUrl: boolean): boolean {
@@ -129,6 +145,26 @@ export function createApp(
       return c.json({ error: message(error) }, status);
     }
   };
+
+  /**
+   * Answer with the bytes of a picture, or 404 when the file does not exist on that side. An SVG
+   * opened on its own cannot run scripts or load anything.
+   */
+  const image = async (c: Context, file: string, immutable: boolean, read: () => Promise<Buffer>) => {
+    try {
+      const bytes = await read();
+      return c.body(new Uint8Array(bytes), 200, {
+        "Content-Type": imageType(file) ?? "application/octet-stream",
+        "Cache-Control": immutable ? "private, max-age=86400" : "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      });
+    } catch (error) {
+      return c.json({ error: message(error) }, error instanceof MissingFile ? 404 : 500);
+    }
+  };
+  const sideOf = (value: unknown): "before" | "after" | null =>
+    value === "before" || value === "after" ? value : null;
 
   app.use("/api/*", async (c, next) => {
     const host = c.req.header("host");
@@ -289,7 +325,58 @@ export function createApp(
     const found = findWorktree(c.req.query("path"));
     if (!found) return unknownWorktree(c);
     const limit = Math.min(MAX_COMMITS, Math.max(1, Math.floor(Number(c.req.query("limit"))) || 50));
-    return attempt(c, 500, () => listCommits(found.worktree.path, limit, found.repo.origin !== null));
+    const query = parseCommitQuery(c.req.query("q") ?? "");
+    const ref = c.req.query("ref") || undefined;
+    return attempt(c, 500, () => listCommits(found.worktree.path, limit, found.repo.origin !== null, { query, ref }));
+  });
+
+  /** Branch names of a worktree's repo, for the branch picker of the commits tab. */
+  app.get("/api/git/refs", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    return attempt(c, 500, () => listRefs(found.worktree.path));
+  });
+
+  /** Commits that match a search, in every repo on the board, all branches, newest first per repo. */
+  app.get("/api/search/commits", async (c) => {
+    const query = parseCommitQuery(c.req.query("q") ?? "");
+    if (isEmptyQuery(query)) return c.json({ error: "The search is empty" }, 400);
+    const results = await Promise.all(
+      board.snapshot.local.map(async (repo): Promise<RepoCommitMatches | null> => {
+        const log = await listCommits(repo.path, SEARCH_PER_REPO, false, { query, ref: ALL_BRANCHES }).catch(
+          () => null,
+        );
+        return log && log.commits.length > 0 ? { path: repo.path, commits: log.commits } : null;
+      }),
+    );
+    return c.json(results.filter((result) => result !== null));
+  });
+
+  /**
+   * A picture of a worktree for an image diff: with `sha`, before or after that commit changed it;
+   * without, as in HEAD or as it is on disk now.
+   */
+  app.get("/api/git/blob", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const { sha, file = "" } = c.req.query();
+    const side = sideOf(c.req.query("side"));
+    if (!side) return c.json({ error: "side must be before or after" }, 400);
+    return image(c, file, Boolean(sha), () =>
+      sha ? commitImage(found.worktree.path, sha, file, side) : worktreeImage(found.worktree.path, file, side),
+    );
+  });
+
+  /** Open a file of a worktree in the editor chosen in the settings, at a line. */
+  app.post("/api/open-file", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const line = Number(body.line);
+    if (typeof body.file !== "string" || !body.file || !Number.isSafeInteger(line) || line < 1) {
+      return c.json({ error: "file and a line number are needed" }, 400);
+    }
+    return attempt(c, 500, () => openAtLine(found.worktree.path, body.file as string, line, board.config.editor));
   });
 
   /** One commit of a worktree's repo in full, with the files it changed. */
@@ -580,6 +667,18 @@ export function createApp(
     } catch (error) {
       return c.json({ error: message(error) }, 502);
     }
+  });
+
+  /** A picture a pull request changed, before or after, for an image diff. */
+  app.get("/api/pull/blob", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownPull(c);
+    const side = sideOf(c.req.query("side"));
+    if (!side) return c.json({ error: "side must be before or after" }, 400);
+    const { file = "", from } = c.req.query();
+    return image(c, side === "before" && from ? from : file, true, () =>
+      pullImage(target.slug, target.number, file, from || null, side),
+    );
   });
 
   type PullBody = Record<string, unknown>;

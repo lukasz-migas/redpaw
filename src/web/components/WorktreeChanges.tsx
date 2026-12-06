@@ -5,16 +5,17 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { Search, Sparkles } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
 import type { CommitDraft, FileChange, PullThread, WorktreeState } from "../../shared/types.ts";
-import { post, useChanges, useConfig, useFileDiff } from "../api.ts";
+import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeImageUrl } from "../api.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
+import { PictureOrText } from "./ImageDiff.tsx";
 
 export const KIND: Record<FileChange["kind"], { letter: string; className: string }> = {
   modified: { letter: "M", className: "text-amber-500" },
@@ -67,7 +68,18 @@ export function suggestedTitle(files: FileChange[]): string | null {
  * A patch of one or more files, each drawn on its own; a very long patch waits for a click.
  * `name` labels a one-file patch whose header names no file.
  */
-export function PatchView({ patch, name, diffStyle }: { patch: string; name: string; diffStyle: DiffStyle }) {
+export function PatchView({
+  patch,
+  name,
+  diffStyle,
+  onOpenLine,
+}: {
+  patch: string;
+  name: string;
+  diffStyle: DiffStyle;
+  /** Open a file of the patch at a line of its new side, when its line number is clicked. */
+  onOpenLine?: (file: string, line: number) => void;
+}) {
   const [showLarge, setShowLarge] = useState(false);
   // one patch per file: the viewer draws the first file of a patch only
   const patches = useMemo(() => patch.split(/^(?=diff --git )/m).filter((part) => part.includes("@@")), [patch]);
@@ -95,11 +107,31 @@ export function PatchView({ patch, name, diffStyle }: { patch: string; name: str
         return (
           <div key={partName}>
             {patches.length > 1 && <p className="bg-muted/40 px-3 py-1 font-mono text-xs">{partName}</p>}
-            <Diff patch={part} threads={NO_THREADS} diffStyle={diffStyle} now={0} />
+            <PatchPart patch={part} file={partName} diffStyle={diffStyle} onOpenLine={onOpenLine} />
           </div>
         );
       })}
     </div>
+  );
+}
+
+/** One file of a patch; keeps its line handler stable so the viewer does not redraw on every render. */
+function PatchPart({
+  patch,
+  file,
+  diffStyle,
+  onOpenLine,
+}: {
+  patch: string;
+  file: string;
+  diffStyle: DiffStyle;
+  onOpenLine?: (file: string, line: number) => void;
+}) {
+  const latest = useRef(onOpenLine);
+  latest.current = onOpenLine;
+  const open = useCallback((line: number) => latest.current?.(file, line), [file]);
+  return (
+    <Diff patch={patch} threads={NO_THREADS} diffStyle={diffStyle} now={0} onOpenLine={onOpenLine ? open : undefined} />
   );
 }
 
@@ -115,10 +147,43 @@ function FileDiffView({
   stamp: string;
   diffStyle: DiffStyle;
 }) {
+  const isNew = file.kind === "untracked" || file.kind === "added";
+  return (
+    <PictureOrText
+      file={file.path}
+      before={isNew ? null : worktreeImageUrl(path, file.path, "before", undefined, stamp)}
+      after={file.kind === "deleted" ? null : worktreeImageUrl(path, file.path, "after", undefined, stamp)}
+      text={() => <TextDiffView path={path} file={file} stamp={stamp} diffStyle={diffStyle} />}
+    />
+  );
+}
+
+function TextDiffView({
+  path,
+  file,
+  stamp,
+  diffStyle,
+}: {
+  path: string;
+  file: FileChange;
+  stamp: string;
+  diffStyle: DiffStyle;
+}) {
   const diff = useFileDiff(path, file.path, stamp);
   if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
   if (diff.error) return <ErrorText error={diff.error} className="p-3" />;
-  return <PatchView patch={diff.data?.patch ?? ""} name={file.path} diffStyle={diffStyle} />;
+  return (
+    <PatchView
+      patch={diff.data?.patch ?? ""}
+      name={file.path}
+      diffStyle={diffStyle}
+      onOpenLine={(name, line) =>
+        openAtLine(path, name, line).catch((error: unknown) =>
+          window.alert(`Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
+        )
+      }
+    />
+  );
 }
 
 export function WorktreeChanges({
@@ -333,6 +398,9 @@ export function WorktreeChanges({
                 {open.from && <span className="text-muted-foreground">{open.from} to </span>}
                 {open.path}
               </p>
+              <span className="hidden text-xs text-muted-foreground lg:inline" title="The file opens as it is now">
+                line numbers open the editor
+              </span>
               {DIFF_STYLES.map((style) => (
                 <Button
                   key={style}

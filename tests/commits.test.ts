@@ -3,7 +3,18 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { commitDetail, commitFileDiff, listCommits, parseCommitFiles, parseLog } from "../src/server/commits.ts";
+import {
+  commitDetail,
+  commitFileDiff,
+  commitImage,
+  listCommits,
+  listRefs,
+  MissingFile,
+  parseCommitFiles,
+  parseLog,
+  searchArgs,
+} from "../src/server/commits.ts";
+import { ALL_BRANCHES, parseCommitQuery } from "../src/shared/commitSearch.ts";
 
 describe("parseLog", () => {
   it("reads fields, parents, refs and the stat line of each record", () => {
@@ -132,5 +143,104 @@ describe("commit history of a real repo", () => {
     git(empty, "init", "-q");
     expect(await listCommits(empty, 10, false)).toEqual({ commits: [], more: false });
     rmSync(empty, { recursive: true, force: true });
+  });
+});
+
+describe("searchArgs", () => {
+  it("passes each value as one argument, matched literally and ignoring case", () => {
+    expect(searchArgs(parseCommitQuery('"--all" author:ann code:-x since:3d path:src'))).toEqual({
+      flags: ["--regexp-ignore-case", "--fixed-strings", "--grep=--all", "--author=ann", "-S-x", "--since=3 days ago"],
+      paths: ["src"],
+    });
+  });
+});
+
+describe("searching and pictures in a real repo", () => {
+  let dir: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+  const commitAs = (author: string, message: string) =>
+    git(
+      "-c",
+      `user.name=${author}`,
+      "-c",
+      "user.email=x@x",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      message,
+    );
+  const PNG_A = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]);
+  const PNG_B = Buffer.from([0x89, 0x50, 0x4e, 0x47, 2]);
+  const sha = (subject: string) => git("log", "--all", "--format=%H", `--grep=^${subject}$`);
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-search-")));
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "logo.png"), PNG_A);
+    writeFileSync(path.join(dir, "notes.txt"), "plain\n");
+    git("add", ".");
+    commitAs("Ann Lee", "Add logo");
+    writeFileSync(path.join(dir, "logo.png"), PNG_B);
+    writeFileSync(path.join(dir, "notes.txt"), "plain\nTODO later\n");
+    git("add", ".");
+    commitAs("Bo", "Fix the Parser");
+    git("mv", "logo.png", "icon.png");
+    commitAs("Bo", "Rename logo");
+    git("rm", "-q", "icon.png");
+    commitAs("Bo", "Drop icon");
+    git("checkout", "-q", "-b", "side");
+    commitAs("Cy", "Side work");
+    git("checkout", "-q", "main");
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const subjects = async (input: string, ref?: string) =>
+    (await listCommits(dir, 10, false, { query: parseCommitQuery(input), ref })).commits.map((c) => c.subject);
+
+  it("searches messages, authors, paths, added code and dates", async () => {
+    expect(await subjects("parser")).toEqual(["Fix the Parser"]);
+    expect(await subjects("author:ann")).toEqual(["Add logo"]);
+    expect(await subjects("path:notes.txt")).toEqual(["Fix the Parser", "Add logo"]);
+    expect(await subjects("code:TODO")).toEqual(["Fix the Parser"]);
+    expect(await subjects("since:2000-01-01 author:cy")).toEqual([]);
+    expect(await subjects("until:2000-01-01")).toEqual([]);
+    // a search that looks like a flag is only text
+    expect(await subjects('"--all"')).toEqual([]);
+  });
+
+  it("reads another branch or every branch, and refuses unknown ones", async () => {
+    expect(await subjects("author:cy")).toEqual([]);
+    expect(await subjects("author:cy", "side")).toEqual(["Side work"]);
+    expect(await subjects("author:cy", ALL_BRANCHES)).toEqual(["Side work"]);
+    await expect(subjects("", "nope")).rejects.toThrow("No such branch: nope");
+    await expect(subjects("", "--output=/tmp/x")).rejects.toThrow("No such branch");
+  });
+
+  it("jumps to one commit by sha", async () => {
+    expect(await subjects(sha("Add logo").slice(0, 8))).toEqual(["Add logo"]);
+    await expect(subjects("0000000")).rejects.toThrow("No such commit");
+  });
+
+  it("lists branches", async () => {
+    expect(await listRefs(dir)).toEqual({ current: "main", local: ["main", "side"], remote: [] });
+  });
+
+  it("reads a picture before and after the commits that added, changed, renamed and deleted it", async () => {
+    expect(await commitImage(dir, sha("Add logo"), "logo.png", "after")).toEqual(PNG_A);
+    await expect(commitImage(dir, sha("Add logo"), "logo.png", "before")).rejects.toThrow(MissingFile);
+    expect(await commitImage(dir, sha("Fix the Parser"), "logo.png", "before")).toEqual(PNG_A);
+    expect(await commitImage(dir, sha("Fix the Parser"), "logo.png", "after")).toEqual(PNG_B);
+    // a rename reads the old name before
+    expect(await commitImage(dir, sha("Rename logo"), "icon.png", "before")).toEqual(PNG_B);
+    await expect(commitImage(dir, sha("Drop icon"), "icon.png", "after")).rejects.toThrow(MissingFile);
+  });
+
+  it("refuses files that are not pictures or not part of the commit", async () => {
+    await expect(commitImage(dir, sha("Fix the Parser"), "notes.txt", "after")).rejects.toThrow("Not a picture");
+    await expect(commitImage(dir, sha("Side work"), "logo.png", "after")).rejects.toThrow("Not a file of this commit");
   });
 });

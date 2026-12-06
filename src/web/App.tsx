@@ -324,6 +324,8 @@ function Board({
             ) : (
               <RepoPage
                 key={route.key}
+                repoKey={route.key}
+                params={route}
                 row={routeRow}
                 hidden={routeRow !== null && hidden.has(routeRow.key)}
                 now={now}

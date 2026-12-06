@@ -3,8 +3,10 @@
  * files it changed, and the diff of one of those files. Nothing here writes to the clone.
  */
 
-import type { CommitDetail, CommitFile, CommitLog, CommitSummary } from "../shared/types.ts";
-import { git } from "./git.ts";
+import { ALL_BRANCHES, type CommitQuery, isEmptyQuery } from "../shared/commitSearch.ts";
+import { imageType, MAX_IMAGE_BYTES } from "../shared/files.ts";
+import type { CommitDetail, CommitFile, CommitLog, CommitSummary, RepoRefs } from "../shared/types.ts";
+import { git, gitBytes } from "./git.ts";
 
 /** Separators git puts between fields and between records; they never occur in names or refs. */
 const FIELD = "\x1f";
@@ -102,26 +104,89 @@ async function hasHead(cwd: string): Promise<boolean> {
   );
 }
 
+/** Searches that read every diff (`code:`) take longer than the usual git timeout. */
+const SLOW_SEARCH_TIMEOUT_MS = 60_000;
+
+/** Unpushed commits looked at, at most, to mark the commits of a page. */
+const MAX_UNPUSHED = 1000;
+
+/** Local and remote branch names of a repo, and the branch its worktree has checked out. */
+export async function listRefs(cwd: string): Promise<RepoRefs> {
+  const [refs, current] = await Promise.all([
+    git(cwd, ["for-each-ref", "--format=%(refname)%00%(refname:short)", "refs/heads", "refs/remotes"]),
+    git(cwd, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => ""),
+  ]);
+  const local: string[] = [];
+  const remote: string[] = [];
+  for (const line of refs.split("\n")) {
+    const [full = "", short = ""] = line.split("\0");
+    if (full.startsWith("refs/heads/")) local.push(short);
+    // "origin/HEAD" only points at another remote branch
+    else if (full.startsWith("refs/remotes/") && !full.endsWith("/HEAD")) remote.push(short);
+  }
+  return { current: current.trim() || null, local, remote };
+}
+
+/** The `git log` flags for a search. Each value is one argument, so nothing in it is read as a flag. */
+export function searchArgs(query: CommitQuery): { flags: string[]; paths: string[] } {
+  const flags: string[] = [];
+  if (query.text || query.author) flags.push("--regexp-ignore-case", "--fixed-strings");
+  if (query.text) flags.push(`--grep=${query.text}`);
+  if (query.author) flags.push(`--author=${query.author}`);
+  if (query.code) flags.push(`-S${query.code}`);
+  if (query.since) flags.push(`--since=${query.since}`);
+  if (query.until) flags.push(`--until=${query.until}`);
+  return { flags, paths: query.paths };
+}
+
 /**
- * The newest `limit` commits of the worktree's HEAD. With `hasRemote`, commits on no remote are
- * marked unpushed. A repo without commits has an empty history.
+ * The newest `limit` commits of the worktree's HEAD, or of `ref` (a branch the repo has, or
+ * ALL_BRANCHES), that match `query`. With `hasRemote`, commits on no remote are marked unpushed.
+ * A query that is a sha gives that one commit. A repo without commits has an empty history.
  */
-export async function listCommits(cwd: string, limit: number, hasRemote: boolean): Promise<CommitLog> {
+export async function listCommits(
+  cwd: string,
+  limit: number,
+  hasRemote: boolean,
+  { query, ref }: { query?: CommitQuery; ref?: string } = {},
+): Promise<CommitLog> {
   if (!(await hasHead(cwd))) return { commits: [], more: false };
+  let revision = ["HEAD"];
+  if (ref === ALL_BRANCHES) revision = ["--all"];
+  else if (ref) {
+    const refs = await listRefs(cwd);
+    if (!refs.local.includes(ref) && !refs.remote.includes(ref)) throw new Error(`No such branch: ${ref}`);
+    revision = ["--end-of-options", ref];
+  }
+  let max = limit + 1;
+  let flags: string[] = [];
+  let paths: string[] = [];
+  if (query?.sha) {
+    revision = [await resolveCommit(cwd, query.sha)];
+    max = 1;
+  } else if (query && !isEmptyQuery(query)) {
+    ({ flags, paths } = searchArgs(query));
+  }
   const [log, unpushed] = await Promise.all([
-    git(cwd, [
-      "log",
-      `--format=${LOG_FORMAT}`,
-      "--shortstat",
-      "-M",
-      // a merge counts what it changed against its first parent, as the commit view shows it
-      "--diff-merges=first-parent",
-      `--max-count=${limit + 1}`,
-      "HEAD",
-      "--",
-    ]),
+    git(
+      cwd,
+      [
+        "log",
+        `--format=${LOG_FORMAT}`,
+        "--shortstat",
+        "-M",
+        // a merge counts what it changed against its first parent, as the commit view shows it
+        "--diff-merges=first-parent",
+        `--max-count=${max}`,
+        ...flags,
+        ...revision,
+        "--",
+        ...paths,
+      ],
+      { timeout: query?.code ? SLOW_SEARCH_TIMEOUT_MS : undefined, env: LITERAL_ENV },
+    ),
     hasRemote
-      ? git(cwd, ["rev-list", `--max-count=${limit + 1}`, "HEAD", "--not", "--remotes"]).then(
+      ? git(cwd, ["rev-list", `--max-count=${MAX_UNPUSHED}`, ...revision, "--not", "--remotes"]).then(
           (out) => new Set(out.split("\n").filter(Boolean)),
         )
       : new Set<string>(),
@@ -176,13 +241,47 @@ export async function commitDetail(cwd: string, sha: string): Promise<CommitDeta
   };
 }
 
-/** The diff of one file a commit changed, compared with its first parent. The file must be one the commit lists. */
-export async function commitFileDiff(cwd: string, sha: string, file: string): Promise<string> {
+/** One file a commit changed, with the trees it is compared between. The file must be one the commit lists. */
+async function commitChange(
+  cwd: string,
+  sha: string,
+  file: string,
+): Promise<{ base: string; full: string; change: CommitFile }> {
   const full = await resolveCommit(cwd, sha);
   const parents = (await git(cwd, ["show", "-s", "--format=%P", full])).trim().split(" ").filter(Boolean);
   const base = await baseOf(cwd, parents);
   const change = (await changedFiles(cwd, base, full)).find((entry) => entry.path === file);
   if (!change) throw new Error(`Not a file of this commit: ${file}`);
+  return { base, full, change };
+}
+
+/** The diff of one file a commit changed, compared with its first parent. The file must be one the commit lists. */
+export async function commitFileDiff(cwd: string, sha: string, file: string): Promise<string> {
+  const { base, full, change } = await commitChange(cwd, sha, file);
   const paths = change.from ? [change.from, file] : [file];
   return git(cwd, ["diff", "--no-color", "--no-ext-diff", "-M", base, full, "--", ...paths], { env: LITERAL_ENV });
+}
+
+/** A file that does not exist on the side asked for, such as the "before" of an added file. */
+export class MissingFile extends Error {}
+
+/** The bytes of a picture at a commit (`rev:path`), refusing anything that is not a picture or is too large. */
+export async function readImage(cwd: string, rev: string, file: string): Promise<Buffer> {
+  if (!imageType(file)) throw new Error(`Not a picture: ${file}`);
+  const object = `${rev}:${file}`;
+  const size = await git(cwd, ["cat-file", "-s", object]).catch(() => null);
+  if (size === null) throw new MissingFile(`${file} does not exist at ${rev.slice(0, 7)}`);
+  if (Number(size) > MAX_IMAGE_BYTES) throw new Error(`${file} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+  return gitBytes(cwd, ["cat-file", "blob", object], MAX_IMAGE_BYTES + 1);
+}
+
+/**
+ * A picture a commit changed, as it was before the commit (at its first parent, under its old
+ * name if renamed) or after it. The file must be one the commit lists.
+ */
+export async function commitImage(cwd: string, sha: string, file: string, side: "before" | "after"): Promise<Buffer> {
+  const { base, full, change } = await commitChange(cwd, sha, file);
+  if (side === "before" && change.kind === "added") throw new MissingFile(`${file} was added by this commit`);
+  if (side === "after" && change.kind === "deleted") throw new MissingFile(`${file} was deleted by this commit`);
+  return side === "before" ? readImage(cwd, base, change.from ?? file) : readImage(cwd, full, file);
 }

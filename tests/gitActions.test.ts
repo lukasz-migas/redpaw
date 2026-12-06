@@ -1,10 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { MissingFile } from "../src/server/commits.ts";
 import { readLocalRepos } from "../src/server/git.ts";
-import { bulk, commit, fetchRepo, fileDiff, listChanges, parseChanges, pull, push } from "../src/server/gitActions.ts";
+import {
+  bulk,
+  commit,
+  editorUrl,
+  fetchRepo,
+  fileDiff,
+  listChanges,
+  parseChanges,
+  pull,
+  push,
+  worktreeImage,
+} from "../src/server/gitActions.ts";
 
 describe("parseChanges", () => {
   it("reads every record type, including paths with spaces and renames", () => {
@@ -63,6 +75,54 @@ describe("fileDiff", () => {
 
   it("refuses a path that is not a change", async () => {
     await expect(fileDiff(dir, "../etc/passwd")).rejects.toThrow("Not a changed file");
+  });
+});
+
+describe("worktreeImage", () => {
+  let dir: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+  const write = (file: string, bytes: string) => writeFileSync(path.join(dir, file), bytes);
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-image-")));
+    git("init", "-q", "-b", "main");
+    write("logo.png", "old");
+    write("gone.png", "gone");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
+    write("logo.png", "new");
+    write("fresh.png", "fresh");
+    rmSync(path.join(dir, "gone.png"));
+    symlinkSync("/etc/hosts", path.join(dir, "link.png"));
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("reads HEAD before and the disk after", async () => {
+    expect((await worktreeImage(dir, "logo.png", "before")).toString()).toBe("old");
+    expect((await worktreeImage(dir, "logo.png", "after")).toString()).toBe("new");
+    expect((await worktreeImage(dir, "fresh.png", "after")).toString()).toBe("fresh");
+    expect((await worktreeImage(dir, "gone.png", "before")).toString()).toBe("gone");
+  });
+
+  it("has no before for a new file and no after for a deleted one", async () => {
+    await expect(worktreeImage(dir, "fresh.png", "before")).rejects.toThrow(MissingFile);
+    await expect(worktreeImage(dir, "gone.png", "after")).rejects.toThrow(MissingFile);
+  });
+
+  it("never follows a link, and refuses unchanged files and other kinds of file", async () => {
+    await expect(worktreeImage(dir, "link.png", "after")).rejects.toThrow("not a file on disk");
+    await expect(worktreeImage(dir, "../x.png", "after")).rejects.toThrow("Not a changed file");
+    await expect(worktreeImage(dir, "notes.txt", "after")).rejects.toThrow("Not a picture");
+  });
+});
+
+describe("editorUrl", () => {
+  it("builds the address each editor opens at a line", () => {
+    expect(editorUrl("vscode", "/r/my app/a#b.ts", 12)).toBe("vscode://file/r/my%20app/a%23b.ts:12");
+    expect(editorUrl("cursor", "/r/a.ts", 3)).toBe("cursor://file/r/a.ts:3");
+    expect(editorUrl("zed", "/r/a.ts", 3)).toBe("zed://file/r/a.ts:3");
+    expect(editorUrl("pycharm", "/r/my app/a&b.py", 7)).toBe("pycharm://open?file=%2Fr%2Fmy%20app%2Fa%26b.py&line=7");
   });
 });
 

@@ -5,6 +5,9 @@
  */
 
 import { execFile, spawn } from "node:child_process";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
+import { imageType, MAX_IMAGE_BYTES } from "../shared/files.ts";
 import {
   type BulkResult,
   EDITORS,
@@ -13,6 +16,7 @@ import {
   type LocalRepo,
   type TerminalId,
 } from "../shared/types.ts";
+import { MissingFile, readImage } from "./commits.ts";
 import { git, parseStatus } from "./git.ts";
 
 /** Hooks, signing and network round trips can be slow. */
@@ -110,6 +114,27 @@ export async function fileDiff(cwd: string, file: string): Promise<string> {
   const base = hasHead ? "HEAD" : (await git(cwd, ["hash-object", "-t", "tree", "/dev/null"])).trim();
   const paths = change.from ? [change.from, file] : [file];
   return git(cwd, ["diff", "--no-color", "--no-ext-diff", "-M", base, "--", ...paths], { env: WRITE_ENV });
+}
+
+/**
+ * A changed picture of a worktree, as it is in HEAD (under its old name if renamed) or as it is
+ * on disk now. The path must be one `listChanges` reports; a link on disk is never followed.
+ */
+export async function worktreeImage(cwd: string, file: string, side: "before" | "after"): Promise<Buffer> {
+  if (!imageType(file)) throw new Error(`Not a picture: ${file}`);
+  const change = (await listChanges(cwd)).find((entry) => entry.path === file);
+  if (!change) throw new Error(`Not a changed file: ${file}`);
+  if (side === "before") {
+    if (change.kind === "untracked") throw new MissingFile(`${file} is new`);
+    return readImage(cwd, "HEAD", change.from ?? file);
+  }
+  if (change.kind === "deleted") throw new MissingFile(`${file} was deleted`);
+  const full = path.resolve(cwd, file);
+  if (path.relative(cwd, full).startsWith("..")) throw new Error(`Not inside the worktree: ${file}`);
+  const stat = await lstat(full).catch(() => null);
+  if (!stat?.isFile()) throw new MissingFile(`${file} is not a file on disk`);
+  if (stat.size > MAX_IMAGE_BYTES) throw new Error(`${file} is larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+  return readFile(full);
 }
 
 /**
@@ -244,6 +269,52 @@ export function openIn(dir: string, app: EditorId | TerminalId): Promise<void> {
     // detached, because a terminal keeps running long after this request is answered
     const child = spawn(command, isEditor ? [dir] : [], { cwd: dir, detached: true, stdio: "ignore" });
     child.once("error", (error) => reject(new Error(`Could not start ${command}: ${error.message}`)));
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+/** Open a file at a line in an editor; editors take this as an address on macOS. */
+export function editorUrl(app: EditorId, file: string, line: number): string {
+  if (app === "pycharm") return `pycharm://open?file=${encodeURIComponent(file)}&line=${line}`;
+  const scheme = app === "vscode" ? "vscode" : app;
+  // "?" and "#" would end the path early
+  return `${scheme}://file${encodeURI(file).replaceAll("?", "%3F").replaceAll("#", "%23")}:${line}`;
+}
+
+/** The command line that opens a file at a line, for each editor on Linux. */
+function editorArgs(app: EditorId, file: string, line: number): string[] {
+  if (app === "pycharm") return ["--line", String(line), file];
+  if (app === "zed") return [`${file}:${line}`];
+  return ["--goto", `${file}:${line}`];
+}
+
+/** Open a file of a worktree at a line in one of the known editors. The file must be inside the worktree. */
+export function openAtLine(dir: string, file: string, line: number, app: EditorId): Promise<void> {
+  const full = path.resolve(dir, file);
+  const relative = path.relative(dir, full);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+    return Promise.reject(new Error(`Not inside the worktree: ${file}`));
+  }
+  if (process.platform === "darwin") {
+    return new Promise<void>((resolve, reject) => {
+      execFile("open", [editorUrl(app, full, line)], { timeout: 10_000 }, (error, _stdout, stderr) =>
+        error ? reject(new Error(stderr.trim() || error.message)) : resolve(),
+      );
+    });
+  }
+  if (process.platform === "win32") {
+    return Promise.reject(new Error("Opening apps is not supported on Windows yet"));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(EDITOR_COMMAND[app], editorArgs(app, full, line), {
+      cwd: dir,
+      detached: true,
+      stdio: "ignore",
+    });
+    child.once("error", (error) => reject(new Error(`Could not start ${EDITOR_COMMAND[app]}: ${error.message}`)));
     child.once("spawn", () => {
       child.unref();
       resolve();

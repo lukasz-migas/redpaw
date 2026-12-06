@@ -51,6 +51,13 @@ export const DIFF_SYNTAX: Setting<"pierre" | "github" | "one" | "solarized" | "c
   fallback: "pierre",
 };
 
+/** How changes inside a changed line are marked in the diff viewer (`lineDiffType` of @pierre/diffs). */
+export const DIFF_WORDS: Setting<"word-alt" | "char" | "none"> = {
+  key: "redpaw-diff-words",
+  labels: { "word-alt": "Words", char: "Characters", none: "Off" },
+  fallback: "word-alt",
+};
+
 /** Colours of added and removed lines in the diff viewer. */
 export const DIFF_CHANGES: Setting<"classic" | "colorblind"> = {
   key: "redpaw-diff-changes",

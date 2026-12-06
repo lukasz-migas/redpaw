@@ -8,7 +8,7 @@ import { type CSSProperties, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
-import { DIFF_CHANGES, DIFF_SYNTAX, useDark, useSetting } from "../theme.ts";
+import { DIFF_CHANGES, DIFF_SYNTAX, DIFF_WORDS, useDark, useSetting } from "../theme.ts";
 import { Markdown } from "./Markdown.tsx";
 
 export type DiffStyle = "unified" | "split";
@@ -66,6 +66,7 @@ export function Diff({
   threads,
   diffStyle,
   now,
+  onOpenLine,
 }: {
   /** A whole one-file patch, header included (see `filePatch`). */
   patch: string;
@@ -73,10 +74,13 @@ export function Diff({
   threads: PullThread[];
   diffStyle: DiffStyle;
   now: number;
+  /** Called with a line number of the new side when its number is clicked, to open it in an editor. */
+  onOpenLine?: (line: number) => void;
 }) {
   const dark = useDark();
   const syntax = useSetting(DIFF_SYNTAX);
   const changes = useSetting(DIFF_CHANGES);
+  const words = useSetting(DIFF_WORDS);
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -94,10 +98,16 @@ export function Diff({
       diffStyle,
       theme: SYNTAX_THEMES[syntax],
       themeType: dark ? "dark" : "light",
+      lineDiffType: words,
       // the page draws its own file header, with the link to comment on GitHub
       disableFileHeader: true,
+      ...(onOpenLine && {
+        onLineNumberClick: ({ annotationSide, lineNumber }) => {
+          if (annotationSide === "additions") onOpenLine(lineNumber);
+        },
+      }),
     }),
-    [diffStyle, dark, syntax],
+    [diffStyle, dark, syntax, words, onOpenLine],
   );
   return (
     <PatchDiff

@@ -501,6 +501,22 @@ export interface CommitLog {
   more: boolean;
 }
 
+/** Branch names of a repo, for the branch picker of the commits tab. */
+export interface RepoRefs {
+  /** The branch the worktree has checked out; null when HEAD is detached. */
+  current: string | null;
+  local: string[];
+  /** Remote branches as "origin/name". */
+  remote: string[];
+}
+
+/** Commits of one repo that matched a search across every repo. */
+export interface RepoCommitMatches {
+  /** The main worktree of the repo. */
+  path: string;
+  commits: CommitSummary[];
+}
+
 /** One file a commit changed, compared with its first parent. */
 export interface CommitFile {
   path: string;

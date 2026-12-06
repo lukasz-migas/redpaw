@@ -23,27 +23,53 @@ export async function git(
   args: string[],
   options: { timeout?: number; env?: Record<string, string>; okCodes?: number[] } = {},
 ): Promise<string> {
+  return limited(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        execFile(
+          "git",
+          // --no-optional-locks keeps background polling from blocking the user's own git commands
+          ["--no-optional-locks", ...args],
+          {
+            cwd,
+            timeout: options.timeout ?? GIT_TIMEOUT_MS,
+            maxBuffer: 16 * 1024 * 1024,
+            env: options.env ? { ...process.env, ...options.env } : process.env,
+          },
+          (error, stdout, stderr) => {
+            const ok = !error || (typeof error.code === "number" && options.okCodes?.includes(error.code));
+            if (!ok) reject(new Error(stderr.trim() || error.message));
+            else resolve(stdout);
+          },
+        );
+      }),
+  );
+}
+
+/** Run git and return stdout as bytes, for file contents that may not be text. Fails above `maxBytes`. */
+export async function gitBytes(cwd: string, args: string[], maxBytes: number): Promise<Buffer> {
+  return limited(
+    () =>
+      new Promise<Buffer>((resolve, reject) => {
+        execFile(
+          "git",
+          ["--no-optional-locks", ...args],
+          { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: maxBytes, encoding: "buffer" },
+          (error, stdout, stderr) => {
+            if (error) reject(new Error(stderr.toString().trim() || error.message));
+            else resolve(stdout);
+          },
+        );
+      }),
+  );
+}
+
+/** Run a git process once fewer than MAX_GIT_PROCESSES are running. */
+async function limited<T>(run: () => Promise<T>): Promise<T> {
   if (running >= MAX_GIT_PROCESSES) await new Promise<void>((resolve) => waiting.push(resolve));
   running += 1;
   try {
-    return await new Promise<string>((resolve, reject) => {
-      execFile(
-        "git",
-        // --no-optional-locks keeps background polling from blocking the user's own git commands
-        ["--no-optional-locks", ...args],
-        {
-          cwd,
-          timeout: options.timeout ?? GIT_TIMEOUT_MS,
-          maxBuffer: 16 * 1024 * 1024,
-          env: options.env ? { ...process.env, ...options.env } : process.env,
-        },
-        (error, stdout, stderr) => {
-          const ok = !error || (typeof error.code === "number" && options.okCodes?.includes(error.code));
-          if (!ok) reject(new Error(stderr.trim() || error.message));
-          else resolve(stdout);
-        },
-      );
-    });
+    return await run();
   } finally {
     running -= 1;
     waiting.shift()?.();

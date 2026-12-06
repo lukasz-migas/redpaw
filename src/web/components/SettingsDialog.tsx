@@ -42,6 +42,7 @@ import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
   DIFF_SYNTAX,
+  DIFF_WORDS,
   FILE_LIST_WIDTH,
   FONT_SIZE,
   PAGE_WIDTH,
@@ -660,6 +661,11 @@ function AppearanceSettings() {
           />
         </div>
       </Group>
+      <SettingButtons
+        title="Changes inside a line"
+        help="Marks the words or characters that changed within a changed line."
+        setting={DIFF_WORDS}
+      />
       <SettingButtons
         title="Added and removed lines"
         help="Blue and orange are easier to tell apart with red-green colour blindness."

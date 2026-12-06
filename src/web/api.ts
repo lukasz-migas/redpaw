@@ -13,6 +13,8 @@ import type {
   JobReport,
   PullDetail,
   RemoteStatus,
+  RepoCommitMatches,
+  RepoRefs,
   RepoRun,
   RunDetail,
   Session,
@@ -63,14 +65,68 @@ export function useFileDiff(path: string, file: string | null, stamp = "") {
   });
 }
 
-/** The newest `limit` commits of a worktree's branch, read again when `stamp` (its HEAD) changes. */
-export function useCommits(path: string | null, limit: number, stamp = "") {
+/**
+ * The newest `limit` commits of a worktree's branch, or of `ref`, that match the search `q`; read
+ * again when `stamp` (its HEAD) changes.
+ */
+export function useCommits(path: string | null, limit: number, stamp = "", q = "", ref = "") {
+  const query = new URLSearchParams({ path: path ?? "", limit: String(limit), q, ref });
   return useQuery({
-    queryKey: ["commits", path, limit, stamp],
-    queryFn: () => json<CommitLog>(`/api/git/commits?path=${encodeURIComponent(path ?? "")}&limit=${limit}`),
+    queryKey: ["commits", path, limit, stamp, q, ref],
+    queryFn: () => json<CommitLog>(`/api/git/commits?${query}`),
     enabled: path !== null,
     placeholderData: (previous) => previous,
   });
+}
+
+/** Branch names of a worktree's repo, for the branch picker of the commits tab. */
+export function useRefs(path: string | null, stamp = "") {
+  return useQuery({
+    queryKey: ["refs", path, stamp],
+    queryFn: () => json<RepoRefs>(`/api/git/refs?path=${encodeURIComponent(path ?? "")}`),
+    enabled: path !== null,
+    staleTime: 60_000,
+  });
+}
+
+/** Commits that match a search in every repo on the board; nothing while `q` is empty. */
+export function useCommitSearch(q: string) {
+  return useQuery({
+    queryKey: ["commit-search", q],
+    queryFn: () => json<RepoCommitMatches[]>(`/api/search/commits?q=${encodeURIComponent(q)}`),
+    enabled: q.trim() !== "",
+    staleTime: 30_000,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/** Address of a picture of a worktree: before or after a commit changed it, or (without `sha`) in HEAD or on disk. */
+export function worktreeImageUrl(
+  path: string,
+  file: string,
+  side: "before" | "after",
+  sha?: string,
+  stamp = "",
+): string {
+  const query = new URLSearchParams({ path, file, side, ...(sha ? { sha } : { v: stamp }) });
+  return `/api/git/blob?${query}`;
+}
+
+/** Address of a picture a pull request changed, before or after. */
+export function pullImageUrl(
+  slug: string,
+  number: number,
+  file: string,
+  from: string | null,
+  side: "before" | "after",
+): string {
+  const query = new URLSearchParams({ slug, number: String(number), file, side, ...(from ? { from } : {}) });
+  return `/api/pull/blob?${query}`;
+}
+
+/** Open a file of a worktree at a line, in the editor chosen in the settings. */
+export function openAtLine(path: string, file: string, line: number): Promise<unknown> {
+  return post("/api/open-file", { path, file, line });
 }
 
 /** Commits asked about per request, which keeps the address short. */

@@ -265,14 +265,33 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
   return body;
 }
 
+/** A GitHub answer that was not a success, with its status. */
+export class GitHubError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /**
  * Download a file GitHub serves through a redirect to its storage (a job log, an artifact).
  * Reading stops at `maxBytes`: with `keepTail` the end of the file is kept and the start dropped,
- * otherwise the download fails.
+ * otherwise the download fails. `accept` asks for another media type, such as a file's raw bytes.
  */
-export async function restDownload(pathname: string, maxBytes: number, keepTail = false): Promise<Buffer> {
-  const response = await request(`${API}${pathname}`, { signal: AbortSignal.timeout(120_000) });
-  if (!response.ok || !response.body) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+export async function restDownload(
+  pathname: string,
+  maxBytes: number,
+  keepTail = false,
+  accept?: string,
+): Promise<Buffer> {
+  const response = await request(`${API}${pathname}`, {
+    signal: AbortSignal.timeout(120_000),
+    headers: accept ? { Accept: accept } : {},
+  });
+  if (!response.ok || !response.body) {
+    throw new GitHubError(response.status, `GitHub responded ${response.status} ${response.statusText}`);
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response.body) {

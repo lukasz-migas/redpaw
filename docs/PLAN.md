@@ -153,51 +153,52 @@ The two gaps found when using the commits tab. Both read only; nothing here writ
 Image diffs (a must). Today an image shows "No text changes to show" in the commits tab, the
 uncommitted changes and the pull request page.
 
-- [ ] Server: `GET /api/git/blob?path&rev&file` returns one file's bytes at a commit (`git show
+- [x] Server: `GET /api/git/blob?path&rev&file` returns one file's bytes at a commit (`git show
       rev:file`), or from disk for an uncommitted change. Only image types (png, jpg, gif, webp,
       avif, bmp, ico, svg), a size cap (10 MB), the right content type, and the file must be one the
       commit or the changes list. SVG is served with a strict content security policy so it cannot
       run scripts
-- [ ] `ImageDiff` component, picked in `PatchView` when the file is an image:
+- [x] `ImageDiff` component, picked in `PatchView` when the file is an image:
   - added or deleted: the one image, with its size in pixels and bytes
   - changed: four modes, as in GitHub Desktop: side by side, swipe (a slider over the two),
     onion skin (fade between them) and difference (changed pixels highlighted, drawn on a canvas)
   - a checkerboard behind transparent images; fit to the pane, click for full size
   - SVG: a toggle between the picture and the text diff
-- [ ] Commits tab and uncommitted changes: before is the first parent (or HEAD), after is the
+- [x] Commits tab and uncommitted changes: before is the first parent (or HEAD), after is the
       commit (or the file on disk)
-- [ ] Pull request page: before and after from the base and head commits through the GitHub
+- [x] Pull request page: before and after from the base and head commits through the GitHub
       contents API, served through the server so images in private repos load
-- [ ] The file list marks images with an icon instead of "binary"
-- [ ] Tests: the route refuses non-image files, files outside the commit and oversized files; the
+- [x] The file list marks images with an icon instead of "binary"
+- [x] Tests: the route refuses non-image files, files outside the commit and oversized files; the
       component picks the right mode for added, deleted and changed
 
 History search, in the commits tab:
 
-- [ ] A search box over the commit list. Plain text searches the message (`git log --grep -i
+- [x] A search box over the commit list. Plain text searches the message (`git log --grep -i
       --fixed-strings`); prefixes narrow it:
   - `author:name` (`--author`)
   - `path:src/foo` (commits that touched a file or folder; `-- path`)
   - `code:text` (commits that added or removed the text, `-S`; slower, so it says so)
   - `since:2026-11-01`, `until:...` and short forms like `since:2w`
   - a sha or sha prefix jumps to that commit
-- [ ] A branch picker: the worktree's branch (today's behaviour), another local or remote branch,
+- [x] A branch picker: the worktree's branch (today's behaviour), another local or remote branch,
       or all branches (`--all`), read only
-- [ ] Results load in pages like the list today; matches in subjects are highlighted
-- [ ] Every search value goes to git as one argument, never as a pattern for the shell, and only
+- [x] Results load in pages like the list today; matches in subjects are highlighted
+- [x] Every search value goes to git as one argument, never as a pattern for the shell, and only
       the fixed flags above are built (ADR 0007)
-- [ ] The search is kept in the address (`#/repo/<key>/commits?q=...`), and a commit has its own
-      link (`#/repo/<key>/commit/<sha>`) so the back button and shared links work
-- [ ] Search across every repo on the board from the command palette ("commits: text"), grouped
+- [x] The search is kept in the address (`#/repo/<key>?tab=commits&q=...`), and a commit has its
+      own link (`&commit=<sha>`, also `&ref=<branch>`) so the back button and shared links work
+- [x] Search across every repo on the board from the command palette ("commits: text"), grouped
       by repo, newest first, capped per repo
-- [ ] Tests: the parsing of the search prefixes, and each prefix against a temporary repo
+- [x] Tests: the parsing of the search prefixes, and each prefix against a temporary repo
 
 Smaller diff improvements:
 
-- [ ] Word-level highlights inside changed lines (`lineDiffType` in `@pierre/diffs`), with a
-      setting
-- [ ] "Open in editor at this line" from a diff line, for every editor in the settings (VS Code,
-      Cursor, Zed and PyCharm all take a line)
+- [x] Word-level highlights inside changed lines (`lineDiffType` in `@pierre/diffs`), with a
+      setting (words were already the library default; the setting adds characters and off)
+- [x] "Open in editor at this line" from a diff line, for every editor in the settings (VS Code,
+      Cursor, Zed and PyCharm all take a line). Clicking a line number on the new side opens it
+      (commits tab and uncommitted changes, where the file is on disk)
 
 ## Step 6 - Create pull requests in the app
 

@@ -5,14 +5,13 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
-import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
-import { boardHref, pullHref } from "../route.ts";
+import { boardHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
 import { RepoActions } from "./RepoActions.tsx";
@@ -57,6 +56,8 @@ function AllOnGitHub({ href, shown, total }: { href: string; shown: number; tota
 }
 
 export function RepoPage({
+  repoKey,
+  params,
   row,
   hidden,
   now,
@@ -66,6 +67,10 @@ export function RepoPage({
   pinnedIds,
   onPinRun,
 }: {
+  /** The row key the address names. */
+  repoKey: string;
+  /** Tab, search and commit from the address. */
+  params: RepoParams;
   /** The repo to show; null when the address names a repo the board does not know. */
   row: RepoRow | null;
   hidden: boolean;
@@ -79,7 +84,9 @@ export function RepoPage({
   /** Pin the workflow and branch of a run straight away. */
   onPinRun: (pin: PinEntry) => void;
 }) {
-  const [tab, setTab] = useState<RepoTab>("worktrees");
+  const tab = params.tab as RepoTab | undefined;
+  // each tab is an entry of its own in the history, so back returns to the previous tab
+  const setTab = (name: RepoTab) => navigate(repoHref(repoKey, { tab: name }));
   const shortcuts = useConfig()?.shortcuts;
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means
@@ -112,7 +119,7 @@ export function RepoPage({
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
-  const shown = tabs.includes(tab) ? tab : tabs[0];
+  const shown = tab && tabs.includes(tab) ? tab : tabs[0];
   const counts: Partial<Record<RepoTab, number>> = {
     worktrees: local?.worktrees.length,
     pulls: onGitHub?.pullCount,
@@ -216,7 +223,14 @@ export function RepoPage({
 
       {shown === "commits" && local && (
         <div role="tabpanel">
-          <RepoCommits key={local.path} repo={local} githubSlug={onGitHub?.slug ?? null} now={now} />
+          <RepoCommits
+            key={local.path}
+            repo={local}
+            githubSlug={onGitHub?.slug ?? null}
+            now={now}
+            params={params}
+            onParams={(next, replace) => navigate(repoHref(repoKey, { ...params, tab: "commits", ...next }), replace)}
+          />
         </div>
       )}
 

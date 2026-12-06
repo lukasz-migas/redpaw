@@ -4,7 +4,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ExternalLink, GitMerge, MessageSquarePlus } from "lucide-react";
+import { ArrowLeft, ExternalLink, GitMerge, ImageIcon, MessageSquarePlus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,11 +17,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { filePatch, patchSides } from "../../shared/diff.ts";
+import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
-import { ago, post, usePull } from "../api.ts";
+import { ago, post, pullImageUrl, usePull } from "../api.ts";
 import { boardHref, runHref, runIdOf } from "../route.ts";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
+import { PictureOrText } from "./ImageDiff.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -120,11 +122,15 @@ function Conversation({ pull, now }: { pull: PullDetail; now: number }) {
 }
 
 function FileDiff({
+  slug,
+  number,
   file,
   threads,
   diffStyle,
   now,
 }: {
+  slug: string;
+  number: number;
   file: PullFile;
   threads: PullThread[];
   diffStyle: DiffStyle;
@@ -150,6 +156,7 @@ function FileDiff({
           {file.path}
         </span>
         {file.status !== "modified" && <Badge variant="outline">{file.status}</Badge>}
+        {imageType(file.path) && <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="picture" />}
         <span className="ml-auto shrink-0 font-mono text-xs">
           <span className="text-emerald-500">+{file.additions}</span>{" "}
           <span className="text-red-500">-{file.deletions}</span>
@@ -173,15 +180,24 @@ function FileDiff({
             ))}
           </div>
         )}
-        {patch ? (
-          // a closed file is not drawn at all, so a huge diff costs nothing until it is opened
-          open && <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
-        ) : (
-          <p className="px-3 py-2 text-xs text-muted-foreground">
-            {file.additions + file.deletions === 0
-              ? "No text changes to show (binary file, or renamed without edits)."
-              : "This diff is too large for GitHub to send. Open it on GitHub."}
-          </p>
+        {/* a closed file is not drawn at all, so a huge diff or a picture costs nothing until it is opened */}
+        {open && (
+          <PictureOrText
+            file={file.path}
+            before={file.status === "added" ? null : pullImageUrl(slug, number, file.path, file.from ?? null, "before")}
+            after={file.status === "removed" ? null : pullImageUrl(slug, number, file.path, null, "after")}
+            text={() =>
+              patch ? (
+                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
+              ) : (
+                <p className="px-3 py-2 text-xs text-muted-foreground">
+                  {file.additions + file.deletions === 0
+                    ? "No text changes to show (binary file, or renamed without edits)."
+                    : "This diff is too large for GitHub to send. Open it on GitHub."}
+                </p>
+              )
+            }
+          />
         )}
       </div>
     </details>
@@ -421,6 +437,8 @@ export function PullPage({
           {pull.files.map((file) => (
             <FileDiff
               key={file.path}
+              slug={pull.slug}
+              number={pull.number}
               file={file}
               threads={threadsByFile.get(file.path) ?? NO_THREADS}
               diffStyle={diffStyle}

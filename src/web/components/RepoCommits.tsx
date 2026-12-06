@@ -14,31 +14,58 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  ImageIcon,
+  Search,
+  X,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { ALL_BRANCHES, parseCommitQuery } from "../../shared/commitSearch.ts";
+import { imageType } from "../../shared/files.ts";
 import {
+  type CommitFile,
   type CommitPull,
   type CommitRemote,
-  type CommitSummary,
   type LocalRepo,
   MAX_COMMITS,
 } from "../../shared/types.ts";
-import { ago, useCommit, useCommitDiff, useCommitRemote, useCommits } from "../api.ts";
-import { pullHref } from "../route.ts";
+import {
+  ago,
+  openAtLine,
+  useCommit,
+  useCommitDiff,
+  useCommitRemote,
+  useCommits,
+  useRefs,
+  worktreeImageUrl,
+} from "../api.ts";
+import { pullHref, type RepoParams } from "../route.ts";
 import type { DiffStyle } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
+import { PictureOrText } from "./ImageDiff.tsx";
 import { CheckIcon } from "./status.tsx";
 import { DIFF_STYLES, KIND, PatchView } from "./WorktreeChanges.tsx";
 
 /** Commits added by each "show more". */
 const PAGE = 50;
 
-/** "+12 -3", or "binary" when git counts no lines. */
-function lineCounts(additions: number | null, deletions: number | null) {
-  if (additions === null || deletions === null) return <span className="text-muted-foreground">binary</span>;
+/** Waiting time after the last key press before a search runs. */
+const SEARCH_DELAY_MS = 300;
+
+/** "+12 -3", "image" for a picture git counts no lines in, or "binary". */
+function lineCounts(additions: number | null, deletions: number | null, path = "") {
+  if (additions === null || deletions === null) {
+    return imageType(path) ? (
+      <span className="inline-flex items-center gap-1 text-muted-foreground">
+        <ImageIcon className="size-3" /> image
+      </span>
+    ) : (
+      <span className="text-muted-foreground">binary</span>
+    );
+  }
   return (
     <>
       <span className="text-emerald-500">+{additions}</span> <span className="text-red-500">-{deletions}</span>
@@ -93,7 +120,48 @@ function CopySha({ sha }: { sha: string }) {
   );
 }
 
+/** Parts of `text` that contain `term` (any case) marked, for the subjects of search results. */
+function Highlight({ text, term }: { text: string; term: string }) {
+  if (!term) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const needle = term.toLowerCase();
+  const parts: ReactNode[] = [];
+  let from = 0;
+  for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, from)) {
+    parts.push(
+      text.slice(from, at),
+      <mark key={at} className="rounded-sm bg-amber-300/40 text-inherit">
+        {text.slice(at, at + term.length)}
+      </mark>,
+    );
+    from = at + term.length;
+  }
+  parts.push(text.slice(from));
+  return <>{parts}</>;
+}
+
 function CommitFileDiff({
+  path,
+  sha,
+  file,
+  diffStyle,
+}: {
+  path: string;
+  sha: string;
+  file: CommitFile;
+  diffStyle: DiffStyle;
+}) {
+  return (
+    <PictureOrText
+      file={file.path}
+      before={file.kind === "added" ? null : worktreeImageUrl(path, file.path, "before", sha)}
+      after={file.kind === "deleted" ? null : worktreeImageUrl(path, file.path, "after", sha)}
+      text={() => <CommitTextDiff path={path} sha={sha} file={file.path} diffStyle={diffStyle} />}
+    />
+  );
+}
+
+function CommitTextDiff({
   path,
   sha,
   file,
@@ -107,13 +175,25 @@ function CommitFileDiff({
   const diff = useCommitDiff(path, sha, file);
   if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
   if (diff.error) return <ErrorText error={diff.error} className="p-3" />;
-  return <PatchView patch={diff.data?.patch ?? ""} name={file} diffStyle={diffStyle} />;
+  return (
+    <PatchView
+      patch={diff.data?.patch ?? ""}
+      name={file}
+      diffStyle={diffStyle}
+      onOpenLine={(name, line) =>
+        openAtLine(path, name, line).catch((error: unknown) =>
+          window.alert(`Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
+        )
+      }
+    />
+  );
 }
 
 /** One commit opened in the list. */
 function CommitView({
   path,
-  summary,
+  sha,
+  unpushed,
   slug,
   githubSlug,
   remote,
@@ -121,7 +201,9 @@ function CommitView({
 }: {
   /** The worktree whose repo holds the commit. */
   path: string;
-  summary: CommitSummary;
+  sha: string;
+  /** The commit is on no remote, so it has no page on GitHub. */
+  unpushed: boolean;
   /** "owner/name" on GitHub, for a link to a commit that is pushed. */
   slug: string | null;
   /** "owner/name" when the board tracks the repo, for links to its pull requests. */
@@ -130,7 +212,7 @@ function CommitView({
   remote: CommitRemote | undefined;
   now: number;
 }) {
-  const commit = useCommit(path, summary.sha);
+  const commit = useCommit(path, sha);
   const [focused, setFocused] = useState<string | null>(null);
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
 
@@ -185,7 +267,7 @@ function CommitView({
         {detail.parents.length > 1 && (
           <span className="text-muted-foreground">(a merge, compared with its first parent)</span>
         )}
-        {slug && !summary.unpushed && (
+        {slug && !unpushed && (
           <Button asChild variant="outline" size="xs" className="ml-auto">
             <a href={`https://github.com/${slug}/commit/${detail.sha}`} target="_blank" rel="noreferrer">
               <ExternalLink /> GitHub
@@ -219,7 +301,7 @@ function CommitView({
                     <bdi>{file.path}</bdi>
                   </span>
                   <span className="shrink-0 font-mono text-xs tabular-nums">
-                    {lineCounts(file.additions, file.deletions)}
+                    {lineCounts(file.additions, file.deletions, file.path)}
                   </span>
                 </button>
               </li>
@@ -233,6 +315,9 @@ function CommitView({
                     {open.from && <span className="text-muted-foreground">{open.from} to </span>}
                     {open.path}
                   </p>
+                  <span className="hidden text-xs text-muted-foreground lg:inline" title="The file opens as it is now">
+                    line numbers open the editor
+                  </span>
                   {DIFF_STYLES.map((style) => (
                     <Button
                       key={style}
@@ -245,7 +330,7 @@ function CommitView({
                     </Button>
                   ))}
                 </div>
-                <CommitFileDiff key={open.path} path={path} sha={detail.sha} file={open.path} diffStyle={diffStyle} />
+                <CommitFileDiff key={open.path} path={path} sha={detail.sha} file={open} diffStyle={diffStyle} />
               </>
             )}
           </div>
@@ -259,51 +344,177 @@ export function RepoCommits({
   repo,
   githubSlug,
   now,
+  params,
+  onParams,
 }: {
   repo: LocalRepo;
   /** "owner/name" of the repo when the board tracks it on GitHub, for the checks and pull requests of pushed commits. */
   githubSlug: string | null;
   now: number;
+  /** Search, branch and opened commit, from the page's address. */
+  params: RepoParams;
+  /** Change the address; `replace` for changes back should skip, such as typing. */
+  onParams: (next: RepoParams, replace?: boolean) => void;
 }) {
   const [worktreePath, setWorktreePath] = useState(repo.path);
   const [limit, setLimit] = useState(PAGE);
-  const [opened, setOpened] = useState<string | null>(null);
+  const q = params.q ?? "";
+  const [draft, setDraft] = useState(q);
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
-  const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "");
+  const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "", q, params.ref ?? "");
+  const refs = useRefs(worktree?.path ?? null, worktree?.head ?? "");
   const pushed = (log.data?.commits ?? []).filter((commit) => !commit.unpushed).map((commit) => commit.sha);
   const remote = useCommitRemote(githubSlug, pushed);
+  const query = parseCommitQuery(q);
+  const searching = q.trim() !== "";
+
+  // the search runs a moment after typing stops, and back skips the steps in between
+  const latestOnParams = useRef(onParams);
+  latestOnParams.current = onParams;
+  useEffect(() => {
+    if (draft === q) return;
+    const timer = setTimeout(
+      () => latestOnParams.current({ q: draft || undefined, commit: undefined }, true),
+      SEARCH_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [draft, q]);
+  // a search changed by back or a link shows in the box
+  useEffect(() => setDraft(q), [q]);
 
   if (!worktree) return <p className="text-sm text-muted-foreground">This repository has no worktree to read.</p>;
   const commits = log.data?.commits ?? [];
+  const opened = params.commit ?? null;
+  const isOpened = (sha: string) => opened !== null && opened.length >= 7 && sha.startsWith(opened);
+  // a linked commit that is not in the list, such as one from another branch or further back
+  const linked = opened && log.data && !commits.some((commit) => isOpened(commit.sha)) ? opened : null;
+  const setOpened = (sha: string | null) => onParams({ commit: sha ?? undefined }, true);
 
   return (
     <div className="space-y-2">
-      {repo.worktrees.length > 1 && (
+      <div className="flex flex-wrap items-center gap-2">
+        {repo.worktrees.length > 1 && (
+          <select
+            className={cn(SELECT, "w-auto max-w-full")}
+            aria-label="Worktree"
+            value={worktree.path}
+            onChange={(event) => {
+              setWorktreePath(event.target.value);
+              setLimit(PAGE);
+              onParams({ commit: undefined, ref: undefined });
+            }}
+          >
+            {repo.worktrees.map((candidate) => (
+              <option key={candidate.path} value={candidate.path}>
+                {candidate.branch ?? `detached at ${candidate.head ?? "?"}`}
+                {candidate.isMain ? "" : ` (${candidate.path.split("/").pop()})`}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           className={cn(SELECT, "w-auto max-w-full")}
-          aria-label="Worktree"
-          value={worktree.path}
+          aria-label="Branch"
+          value={params.ref ?? ""}
           onChange={(event) => {
-            setWorktreePath(event.target.value);
             setLimit(PAGE);
-            setOpened(null);
+            onParams({ ref: event.target.value || undefined, commit: undefined });
           }}
         >
-          {repo.worktrees.map((candidate) => (
-            <option key={candidate.path} value={candidate.path}>
-              {candidate.branch ?? `detached at ${candidate.head ?? "?"}`}
-              {candidate.isMain ? "" : ` (${candidate.path.split("/").pop()})`}
+          <option value="">{worktree.branch ? `${worktree.branch} (checked out)` : "HEAD (detached)"}</option>
+          <option value={ALL_BRANCHES}>All branches</option>
+          {(refs.data?.local ?? [])
+            .filter((name) => name !== worktree.branch)
+            .map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          {(refs.data?.remote ?? []).map((name) => (
+            <option key={name} value={name}>
+              {name}
             </option>
           ))}
         </select>
+        <div className="relative min-w-48 flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") onParams({ q: draft || undefined, commit: undefined }, true);
+              else if (event.key === "Escape" && draft) {
+                event.stopPropagation();
+                setDraft("");
+              }
+            }}
+            placeholder="Search messages, a sha, or author: path: code: since: until:"
+            title={
+              "Words search commit messages. Narrow with author:name, path:src/file, code:text (added or removed), " +
+              'since:2w, until:2026-11-01. Quote values with spaces: author:"Ann Lee". A sha opens that commit.'
+            }
+            aria-label="Search commits"
+            className="h-8 pr-8 pl-8"
+          />
+          {draft && (
+            <button
+              type="button"
+              aria-label="Clear the search"
+              onClick={() => {
+                setDraft("");
+                onParams({ q: undefined, commit: undefined }, true);
+              }}
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+      {query.problems.map((problem) => (
+        <p key={problem} className="text-xs text-red-500">
+          {problem}
+        </p>
+      ))}
+      {query.code && log.isFetching && (
+        <p className="text-xs text-muted-foreground">Searching the changes of every commit, which takes a while.</p>
       )}
       {log.isLoading && <p className="text-sm text-muted-foreground">Reading commits</p>}
       <ErrorText error={log.error} />
-      {log.data && commits.length === 0 && <p className="text-sm text-muted-foreground">No commits yet.</p>}
+      {log.data && commits.length === 0 && (
+        <p className="text-sm text-muted-foreground">{searching ? "No commits match." : "No commits yet."}</p>
+      )}
+      {searching && commits.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {commits.length}
+          {log.data?.more ? "+" : ""} matching commit{commits.length === 1 && !log.data?.more ? "" : "s"}
+        </p>
+      )}
+      {linked && (
+        <div className="rounded-lg border">
+          <div className="flex items-center gap-2 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1 truncate">
+              Commit <span className="font-mono">{linked.slice(0, 7)}</span>, not in this list
+            </span>
+            <Button variant="ghost" size="xs" onClick={() => setOpened(null)}>
+              <X /> Close
+            </Button>
+          </div>
+          <CommitView
+            path={worktree.path}
+            sha={linked}
+            unpushed={false}
+            slug={repo.slug}
+            githubSlug={githubSlug}
+            remote={remote[linked]}
+            now={now}
+          />
+        </div>
+      )}
       {commits.length > 0 && (
         <ul className="divide-y rounded-lg border">
           {commits.map((commit) => {
-            const isOpen = commit.sha === opened;
+            const isOpen = isOpened(commit.sha);
             const info = remote[commit.sha];
             return (
               <li key={commit.sha} className={cn(isOpen && "bg-muted/20")}>
@@ -326,7 +537,9 @@ export function RepoCommits({
                     )}
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-2 text-sm">
-                        <span className="truncate">{commit.subject}</span>
+                        <span className="truncate">
+                          <Highlight text={commit.subject} term={query.text} />
+                        </span>
                         {commit.refs.map((ref) => (
                           <Badge key={ref} variant="outline" className="shrink-0 font-mono">
                             {ref}
@@ -362,7 +575,8 @@ export function RepoCommits({
                 {isOpen && (
                   <CommitView
                     path={worktree.path}
-                    summary={commit}
+                    sha={commit.sha}
+                    unpushed={commit.unpushed}
                     slug={repo.slug}
                     githubSlug={githubSlug}
                     remote={info}
@@ -381,7 +595,7 @@ export function RepoCommits({
           disabled={log.isFetching}
           onClick={() => setLimit((old) => Math.min(MAX_COMMITS, old + PAGE))}
         >
-          {log.isFetching ? "Reading" : "Show older commits"}
+          {log.isFetching ? "Reading" : searching ? "Show more matches" : "Show older commits"}
         </Button>
       )}
     </div>
