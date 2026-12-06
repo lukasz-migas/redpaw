@@ -427,13 +427,13 @@ export function createApp(
     });
   });
 
-  /** Forgotten work in every clone on the board, of the kinds chosen in the settings. */
+  /** Forgotten work in every clone on the board that is not hidden, of the kinds chosen in the settings. */
   app.get("/api/forgotten", async (c) => {
     const { forgottenDays, forgottenKinds } = board.config;
     const kinds = new Set(forgottenKinds);
-    const repos = await Promise.all(
-      board.snapshot.local.map((repo) => forgottenWork(repo, forgottenDays, kinds).catch(() => null)),
-    );
+    const hidden = new Set(board.config.hidden);
+    const shown = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
+    const repos = await Promise.all(shown.map((repo) => forgottenWork(repo, forgottenDays, kinds).catch(() => null)));
     return c.json(repos.filter((repo) => repo !== null));
   });
 
@@ -905,9 +905,11 @@ export function createApp(
     if (!target) return unknownPull(c);
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
-    const { file = "", from } = c.req.query();
-    return blob(c, side === "before" && from ? from : file, true, () =>
-      pullBlob(target.slug, target.number, file, from || null, side),
+    const { file = "", from, head } = c.req.query();
+    // kept by the browser only when the address names the head it was read at
+    const known = head !== undefined && /^[0-9a-f]{40}$/.test(head) ? head : null;
+    return blob(c, side === "before" && from ? from : file, known !== null, () =>
+      pullBlob(target.slug, target.number, file, from || null, side, known),
     );
   });
 

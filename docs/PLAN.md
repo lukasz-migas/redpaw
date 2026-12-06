@@ -373,6 +373,25 @@ Nits:
       appears and then vanishes without a word. Accept a pasted GitHub address as well, and show an
       error for anything else. With a test for the parsing.
 
+Review of steps 5 to 8 (2026-12-06), all fixed with a test that fails on the old code, except the
+rendered view, which was checked in the browser:
+
+- [x] Commits tab: picking a branch failed in every clone with a remote (`--not` after
+      `--end-of-options` in the unpushed check)
+- [x] New pull request: a branch whose upstream is the base branch (made from `origin/main`) could
+      push into it. Refused now; a branch whose upstream has another name is pushed to it by name
+- [x] Pull request pictures and rich files were cached for a day under an address without the
+      head; the address carries the head sha now
+- [x] Rendered views of uncommitted files did not update after another edit; read again when the
+      window gets the focus back, as the text diff is
+- [x] A search for a number that looks like a sha (a ticket id) failed; it searches the messages
+      when no commit has that sha
+- [x] Activity and "All branches" listed stash commits (`--all`); they read branches and remotes
+- [x] The base branch picker read only the first 100 branches; up to a thousand now
+- [x] Forgotten work showed hidden repos
+- [x] Committing in two worktrees of one repo gave results that could not be told apart
+- [x] Doc comments on the new exported components
+
 Still to review:
 
 - [ ] Run `/code-review` in the redpaw folder. The review above ran in a stale copy that held only

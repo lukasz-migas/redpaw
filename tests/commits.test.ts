@@ -194,6 +194,10 @@ describe("searching and pictures in a real repo", () => {
     git("checkout", "-q", "-b", "side");
     commitAs("Cy", "Side work");
     git("checkout", "-q", "main");
+    commitAs("Bo", "Close ticket 1234567");
+    // a stash, whose commits are on no branch
+    writeFileSync(path.join(dir, "notes.txt"), "half done\n");
+    git("-c", "user.name=Bo", "-c", "user.email=x@x", "stash", "-q");
   });
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -216,13 +220,16 @@ describe("searching and pictures in a real repo", () => {
     expect(await subjects("author:cy")).toEqual([]);
     expect(await subjects("author:cy", "side")).toEqual(["Side work"]);
     expect(await subjects("author:cy", ALL_BRANCHES)).toEqual(["Side work"]);
+    expect((await subjects("", ALL_BRANCHES)).filter((subject) => /^(WIP|index) on/.test(subject))).toEqual([]);
     await expect(subjects("", "nope")).rejects.toThrow("No such branch: nope");
     await expect(subjects("", "--output=/tmp/x")).rejects.toThrow("No such branch");
   });
 
   it("jumps to one commit by sha", async () => {
     expect(await subjects(sha("Add logo").slice(0, 8))).toEqual(["Add logo"]);
-    await expect(subjects("0000000")).rejects.toThrow("No such commit");
+    // a number that is no commit's sha is searched for in the messages
+    expect(await subjects("1234567")).toEqual(["Close ticket 1234567"]);
+    expect(await subjects("0000000")).toEqual([]);
   });
 
   it("lists branches", async () => {
@@ -244,5 +251,25 @@ describe("searching and pictures in a real repo", () => {
       "Not a file the diff can show",
     );
     await expect(commitBlob(dir, sha("Side work"), "logo.png", "after")).rejects.toThrow("Not a file of this commit");
+  });
+
+  // last, since it adds a remote
+  it("marks the unpushed commits of another branch than HEAD", async () => {
+    const bare = `${dir}-remote.git`;
+    execFileSync("git", ["init", "-q", "--bare", bare]);
+    try {
+      git("remote", "add", "origin", bare);
+      git("push", "-q", "origin", "main");
+      const { commits } = await listCommits(dir, 10, true, { ref: "side" });
+      expect(commits.map((commit) => [commit.subject, commit.unpushed])).toEqual([
+        ["Side work", true],
+        ["Drop icon", false],
+        ["Rename logo", false],
+        ["Fix the Parser", false],
+        ["Add logo", false],
+      ]);
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+    }
   });
 });

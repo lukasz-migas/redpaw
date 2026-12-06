@@ -8,7 +8,7 @@ import type { CreatedPull, NewPull, PullPlan } from "../shared/types.ts";
 import { commitFileDiff, listRefs, mergeBase, rangeLog, rangeMessages } from "./commits.ts";
 import type { Cache } from "./config.ts";
 import { git, parseSlug, parseStatus } from "./git.ts";
-import { push } from "./gitActions.ts";
+import { push, pushTo } from "./gitActions.ts";
 import { listBranches, restGet, restSend } from "./github.ts";
 import { COMMIT_DIFF_BUDGET, type CommitFile, commitMaterial } from "./summaries.ts";
 
@@ -137,6 +137,7 @@ async function prepare(
     targets,
     target,
     head: state.branch,
+    remoteBranch: state.remoteBranch,
     headRef,
     baseBranches,
     base,
@@ -196,8 +197,9 @@ export async function createPull(cache: Cache, cwd: string, slug: string, reques
   if (!title) throw new Error("The pull request needs a title");
   const plan = await prepare(cache, cwd, slug, { target: request.target, base: request.base });
   if (plan.existing) throw new Error(`${plan.head} already has a pull request: #${plan.existing.number}`);
-  if (plan.target === slug && plan.head === plan.base) throw new Error("The branch is the base branch");
-  if (plan.needsPush) await push(cwd);
+  // the pull request comes from the branch on origin, which may have another name than the local one
+  if (plan.target === slug && plan.remoteBranch === plan.base) throw new Error("The branch is the base branch");
+  if (plan.needsPush) await (plan.remoteBranch === plan.head ? push(cwd) : pushTo(cwd, plan.remoteBranch));
   const created = await restSend("POST", `/repos/${plan.target}/pulls`, {
     title,
     body: request.body,

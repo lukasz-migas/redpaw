@@ -30,7 +30,9 @@ export async function myCommits(repo: LocalRepo, from: string, to: string): Prom
   if (!email) return [];
   const out = await git(repo.path, [
     "log",
-    "--all",
+    // not "--all", which also walks the stash, whose commits are on no branch
+    "--branches",
+    "--remotes",
     "--no-merges",
     "--fixed-strings",
     "--regexp-ignore-case",

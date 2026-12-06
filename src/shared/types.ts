@@ -711,7 +711,9 @@ export interface PullPlan {
   target: string;
   /** The worktree's branch, read from git. */
   head: string;
-  /** Branches of the target to merge into (first 100), and the chosen one. */
+  /** The branch's name on origin: the name of its upstream, or `head` when it has none yet. */
+  remoteBranch: string;
+  /** Branches of the target to merge into, and the chosen one. */
   baseBranches: string[];
   base: string;
   /**

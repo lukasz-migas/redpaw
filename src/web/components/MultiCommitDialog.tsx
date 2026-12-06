@@ -52,31 +52,38 @@ export interface Step {
 }
 
 export interface StepResult {
+  /** The worktree, which names the result. */
+  path: string;
   label: string;
   committed: boolean;
   error: string | null;
   pull: CreatedPull | null;
 }
 
-/** Every worktree on the board with changes to commit and no conflicts. */
+/**
+ * Every worktree on the board with changes to commit and no conflicts. Worktrees of the same repo
+ * are told apart by their branch.
+ */
 export function commitCandidates(rows: RepoRow[]): Candidate[] {
-  return rows.flatMap((row) =>
-    (row.local?.worktrees ?? [])
-      .filter((worktree) => !worktree.error && worktree.conflicted === 0 && worktree.changed + worktree.untracked > 0)
-      .map((worktree) => {
-        const local = row.local as NonNullable<RepoRow["local"]>;
-        const remote = row.remote;
-        const pullable = canOpenPull(local, worktree, remote) && remote?.defaultBranch;
-        return {
-          path: worktree.path,
-          label: `${row.owner === "local" ? "" : `${row.owner}/`}${row.name}`,
-          branch: worktree.branch,
-          stamp: `${worktree.changed}:${worktree.untracked}:${worktree.head}`,
-          canPush: Boolean(local.origin && worktree.branch),
-          pull: pullable && remote ? { target: remote.slug, base: remote.defaultBranch as string } : null,
-        };
-      }),
-  );
+  return rows.flatMap((row) => {
+    const worktrees = (row.local?.worktrees ?? []).filter(
+      (worktree) => !worktree.error && worktree.conflicted === 0 && worktree.changed + worktree.untracked > 0,
+    );
+    const name = `${row.owner === "local" ? "" : `${row.owner}/`}${row.name}`;
+    return worktrees.map((worktree) => {
+      const local = row.local as NonNullable<RepoRow["local"]>;
+      const remote = row.remote;
+      const pullable = canOpenPull(local, worktree, remote) && remote?.defaultBranch;
+      return {
+        path: worktree.path,
+        label: worktrees.length > 1 ? `${name} (${worktree.branch ?? "detached HEAD"})` : name,
+        branch: worktree.branch,
+        stamp: `${worktree.changed}:${worktree.untracked}:${worktree.head}`,
+        canPush: Boolean(local.origin && worktree.branch),
+        pull: pullable && remote ? { target: remote.slug, base: remote.defaultBranch as string } : null,
+      };
+    });
+  });
 }
 
 /**
@@ -117,7 +124,13 @@ async function runSteps(steps: Step[], progress: (results: StepResult[]) => void
   const results: StepResult[] = [];
   const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
   for (const step of steps) {
-    const result: StepResult = { label: step.candidate.label, committed: false, error: null, pull: null };
+    const result: StepResult = {
+      path: step.candidate.path,
+      label: step.candidate.label,
+      committed: false,
+      error: null,
+      pull: null,
+    };
     try {
       await post("/api/git/commit", {
         path: step.candidate.path,
@@ -203,6 +216,7 @@ function Pick({
   );
 }
 
+/** The dialog that commits, and optionally pushes and opens pull requests, in several worktrees at once. */
 export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows: RepoRow[]; onClose: () => void }) {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [title, setTitle] = useState("");
@@ -319,7 +333,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
         {!run.isIdle && (
           <ul className="divide-y rounded-lg border">
             {results.map((result) => (
-              <li key={result.label} className="flex items-start gap-2 px-3 py-1.5 text-sm">
+              <li key={result.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
                 {result.error ? (
                   <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-red-500" />
                 ) : (

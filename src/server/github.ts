@@ -320,10 +320,18 @@ export async function restSend(method: "POST" | "PUT", pathname: string, body?: 
   return payload;
 }
 
-/** Branch names of a repo (first 100), for the pin picker. */
+/** Pages of 100 branches read at most: a thousand branches. */
+const MAX_BRANCH_PAGES = 10;
+
+/** Branch names of a repo (up to a thousand), for the pin picker and the base of a pull request. */
 export async function listBranches(cache: Cache, slug: string): Promise<string[]> {
-  const body = await restGet(cache, `/repos/${slug}/branches?per_page=100`);
-  return (body as Json[]).map((branch) => branch.name);
+  const names: string[] = [];
+  for (let page = 1; page <= MAX_BRANCH_PAGES; page += 1) {
+    const body = (await restGet(cache, `/repos/${slug}/branches?per_page=100&page=${page}`)) as Json[];
+    names.push(...body.map((branch) => branch.name));
+    if (body.length < 100) break;
+  }
+  return names;
 }
 
 /** Labels and assignable people of a repo (first 100 of each), for the new-issue dialog. */

@@ -138,6 +138,7 @@ function ReleaseCard({ release, now }: { release: ReleaseRepo; now: number }) {
   );
 }
 
+/** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
 export function ReleasesTab({ now }: { now: number }) {
   const releases = useReleases();
   if (releases.error) return <ErrorText error={releases.error} />;

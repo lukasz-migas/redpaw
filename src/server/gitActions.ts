@@ -170,6 +170,14 @@ export async function push(cwd: string): Promise<void> {
   await write(cwd, status.upstream ? ["push"] : ["push", "--set-upstream", "origin", status.branch]);
 }
 
+/**
+ * Push HEAD to `branch` on origin, whatever `push.default` says, for a branch whose upstream has
+ * another name. Never forces.
+ */
+export async function pushTo(cwd: string, branch: string): Promise<void> {
+  await write(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+}
+
 /** Fetch every remote of a repo. */
 export async function fetchRepo(cwd: string): Promise<void> {
   await write(cwd, ["fetch", "--all"]);

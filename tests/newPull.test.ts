@@ -38,6 +38,7 @@ describe("creating a pull request from a worktree", () => {
   let parent: { full_name: string; default_branch: string } | null;
   let existing: unknown[];
   let refuseReviewers: boolean;
+  let manyBranches: boolean;
   const cache = new Cache(":memory:");
   const commit = (message: string) =>
     run(dir, "-c", "user.name=T", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qam", message);
@@ -91,6 +92,7 @@ describe("creating a pull request from a worktree", () => {
     parent = null;
     existing = [];
     refuseReviewers = false;
+    manyBranches = false;
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? "GET";
       calls.push({ method, url, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
@@ -99,7 +101,13 @@ describe("creating a pull request from a worktree", () => {
       if (method === "GET" && /^\/repos\/[^/]+\/[^/]+$/.test(pathname)) {
         return reply({ default_branch: "main", fork: parent !== null, parent });
       }
-      if (pathname.endsWith("/branches")) return reply([{ name: "main" }, { name: "dev" }]);
+      if (pathname.endsWith("/branches")) {
+        if (!manyBranches) return reply([{ name: "main" }, { name: "dev" }]);
+        // a full first page, and the rest on the second
+        const page = new URL(url).searchParams.get("page");
+        const names = page === "1" ? Array.from({ length: 100 }, (_, i) => `b${i}`) : ["release/2.1"];
+        return reply(names.map((name) => ({ name })));
+      }
       if (method === "GET" && pathname.endsWith("/pulls")) return reply(existing);
       if (method === "POST" && pathname.endsWith("/pulls")) {
         return reply({ number: 42, html_url: "https://github.com/x/y/pull/42" }, 201);
@@ -213,5 +221,44 @@ describe("creating a pull request from a worktree", () => {
     run(dir, "checkout", "-q", "--detach");
     await expect(planPull(cache, dir, "org/app")).rejects.toThrow("HEAD is detached");
     run(dir, "checkout", "-q", "feature/add-login");
+  });
+
+  it("reads every page of branches for the base", async () => {
+    manyBranches = true;
+    const plan = await planPull(cache, dir, "org/app", { base: "release/2.1" });
+    expect(plan.base).toBe("release/2.1");
+    expect(plan.baseBranches).toHaveLength(102);
+  });
+
+  it("never pushes into the base branch through an upstream of that name", async () => {
+    const before = run(bare, "rev-parse", "main");
+    run(dir, "checkout", "-q", "-b", "tracks-main", "--track", "origin/main");
+    try {
+      writeFileSync(path.join(dir, "a.txt"), "on tracks-main\n");
+      commit("Work on a branch made from origin/main");
+      const plan = await planPull(cache, dir, "org/app");
+      expect(plan).toMatchObject({ head: "tracks-main", remoteBranch: "main", base: "main", needsPush: true });
+      await expect(createPull(cache, dir, "org/app", request())).rejects.toThrow("The branch is the base branch");
+      expect(run(bare, "rev-parse", "main")).toBe(before);
+      expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+    } finally {
+      run(dir, "checkout", "-q", "feature/add-login");
+    }
+  });
+
+  it("pushes a branch to its upstream when that has another name, and opens the pull request from it", async () => {
+    run(dir, "checkout", "-q", "-b", "local-fix", "main");
+    try {
+      run(dir, "push", "-q", "origin", "local-fix:fix-123");
+      run(dir, "branch", "-q", "--set-upstream-to", "origin/fix-123");
+      writeFileSync(path.join(dir, "a.txt"), "fixed\n");
+      commit("Fix it");
+      expect((await planPull(cache, dir, "org/app")).remoteBranch).toBe("fix-123");
+      await createPull(cache, dir, "org/app", request());
+      expect(run(bare, "rev-parse", "fix-123")).toBe(run(dir, "rev-parse", "HEAD"));
+      expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ head: "fix-123", base: "main" });
+    } finally {
+      run(dir, "checkout", "-q", "feature/add-login");
+    }
   });
 });

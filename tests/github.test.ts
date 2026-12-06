@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { attachmentLocation, commitInfo, createIssue, restDownload } from "../src/server/github.ts";
-import { commentOnPull, mapPull, mergePull, reviewPull } from "../src/server/pulls.ts";
+import { commentOnPull, mapPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -152,6 +152,29 @@ describe("attachmentLocation", () => {
       await expect(attachmentLocation(url)).rejects.toThrow("Not the address of a GitHub upload");
     }
     expect(fetched).not.toHaveBeenCalled();
+  });
+});
+
+describe("pullBlob", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the pull request again when the caller has seen a newer head", async () => {
+    let head = "1".repeat(40);
+    const refs: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith("/pulls/5")) return Response.json({ base: { sha: "b".repeat(40) }, head: { sha: head } });
+      if (pathname.includes("/compare/")) return Response.json({ merge_base_commit: { sha: "m".repeat(40) } });
+      refs.push(searchParams.get("ref") ?? "");
+      return new Response(`bytes at ${searchParams.get("ref")}`);
+    });
+    const first = await pullBlob("org/blob-head", 5, "a.png", null, "after", head);
+    expect(first.toString()).toBe(`bytes at ${"1".repeat(40)}`);
+    // the author pushes; within a minute the page asks for the new head
+    head = "2".repeat(40);
+    const second = await pullBlob("org/blob-head", 5, "a.png", null, "after", head);
+    expect(second.toString()).toBe(`bytes at ${"2".repeat(40)}`);
+    expect(refs).toEqual(["1".repeat(40), "2".repeat(40)]);
   });
 });
 

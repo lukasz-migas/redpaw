@@ -46,12 +46,13 @@ const rows = [
 describe("committing in several repos", () => {
   const candidates = commitCandidates(rows);
 
-  it("offers every worktree with changes and no conflicts, with what each can do", () => {
+  it("offers every worktree with changes and no conflicts, named apart, with what each can do", () => {
     expect(
       candidates.map((candidate) => [candidate.label, candidate.branch, candidate.canPush, candidate.pull]),
     ).toEqual([
-      ["org/app", "main", true, null],
-      ["org/app", "feature", true, { target: "org/app", base: "main" }],
+      // two worktrees of one repo are told apart by their branch
+      ["org/app (main)", "main", true, null],
+      ["org/app (feature)", "feature", true, { target: "org/app", base: "main" }],
       ["notes", "notes", false, null],
     ]);
   });

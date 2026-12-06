@@ -826,6 +826,7 @@ describe("new pull requests", () => {
       slug: "org/app",
       target: "org/app",
       head: "feature",
+      remoteBranch: "feature",
       base: "main",
       mergeBase: "a".repeat(40),
       commits: [{}],
@@ -839,9 +840,17 @@ describe("new pull requests", () => {
     expect(pullWarnings({ ...plan, mergeBase: null, behind: 0, uncommitted: 0 })).toEqual([
       "This clone has no copy of main from org/app; fetch to see what will be in it.",
     ]);
-    expect(pullWarnings({ ...plan, head: "main", commits: [], behind: 0, uncommitted: 0 })).toEqual([
+    const quiet = { ...plan, behind: 0, uncommitted: 0 };
+    expect(pullWarnings({ ...quiet, head: "main", remoteBranch: "main", commits: [] })).toEqual([
       "The branch is the base branch.",
       "main has no commits that main lacks.",
+    ]);
+    // a branch made from origin/main tracks the base branch itself
+    expect(pullWarnings({ ...quiet, remoteBranch: "main" })).toEqual([
+      "feature tracks origin/main, the base branch; push it to a branch of its own first.",
+    ]);
+    expect(pullWarnings({ ...quiet, remoteBranch: "fix-123" })).toEqual([
+      "feature tracks origin/fix-123, so the pull request is from fix-123.",
     ]);
   });
 });

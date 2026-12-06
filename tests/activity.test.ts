@@ -111,6 +111,12 @@ describe("myCommits", () => {
     // on another branch, still counted
     git("checkout", "-q", "-b", "side");
     commitAs("me@x", "Mine on a branch", "2026-03-04T08:00:00");
+    // a stash made in the range is not work on a branch
+    writeFileSync(path.join(root, "a.txt"), "half done\n");
+    execFileSync("git", ["-c", "user.email=me@x", "-c", "user.name=T", "stash", "-q"], {
+      cwd: root,
+      env: { ...process.env, GIT_AUTHOR_DATE: "2026-03-04T09:00:00", GIT_COMMITTER_DATE: "2026-03-04T09:00:00" },
+    });
   });
 
   afterAll(() => rmSync(root, { recursive: true, force: true }));

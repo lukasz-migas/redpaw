@@ -142,7 +142,8 @@ export function searchArgs(query: CommitQuery): { flags: string[]; paths: string
 /**
  * The newest `limit` commits of the worktree's HEAD, or of `ref` (a branch the repo has, or
  * ALL_BRANCHES), that match `query`. With `hasRemote`, commits on no remote are marked unpushed.
- * A query that is a sha gives that one commit. A repo without commits has an empty history.
+ * A query that is a sha gives that one commit, and is searched for in the messages when no commit
+ * has it. A repo without commits has an empty history.
  */
 export async function listCommits(
   cwd: string,
@@ -152,7 +153,8 @@ export async function listCommits(
 ): Promise<CommitLog> {
   if (!(await hasHead(cwd))) return { commits: [], more: false };
   let revision = ["HEAD"];
-  if (ref === ALL_BRANCHES) revision = ["--all"];
+  // not "--all", which also walks the stash and notes, whose commits are on no branch
+  if (ref === ALL_BRANCHES) revision = ["--branches", "--remotes", "HEAD"];
   else if (ref) {
     const refs = await listRefs(cwd);
     if (!refs.local.includes(ref) && !refs.remote.includes(ref)) throw new Error(`No such branch: ${ref}`);
@@ -161,9 +163,13 @@ export async function listCommits(
   let max = limit + 1;
   let flags: string[] = [];
   let paths: string[] = [];
-  if (query?.sha) {
-    revision = [await resolveCommit(cwd, query.sha)];
+  const sha = query?.sha ? await resolveCommit(cwd, query.sha).catch(() => null) : null;
+  if (sha) {
+    revision = [sha];
     max = 1;
+  } else if (query?.sha) {
+    // a number or a word that only looks like a sha, such as a ticket id: search the messages for it
+    ({ flags, paths } = searchArgs({ ...query, text: query.sha, sha: null }));
   } else if (query && !isEmptyQuery(query)) {
     ({ flags, paths } = searchArgs(query));
   }
@@ -186,7 +192,8 @@ export async function listCommits(
       { timeout: query?.code ? SLOW_SEARCH_TIMEOUT_MS : undefined, env: LITERAL_ENV },
     ),
     hasRemote
-      ? git(cwd, ["rev-list", `--max-count=${MAX_UNPUSHED}`, ...revision, "--not", "--remotes"]).then(
+      ? // "--not --remotes" before the revision, which may end the options with "--end-of-options"
+        git(cwd, ["rev-list", `--max-count=${MAX_UNPUSHED}`, "--not", "--remotes", "--not", ...revision]).then(
           (out) => new Set(out.split("\n").filter(Boolean)),
         )
       : new Set<string>(),

@@ -44,7 +44,15 @@ export function defaultPullTitle(plan: PullPlan): string {
 /** What the user should know before creating it; none of these stops it, except an existing pull request. */
 export function pullWarnings(plan: PullPlan): string[] {
   const warnings: string[] = [];
-  if (plan.target === plan.slug && plan.head === plan.base) warnings.push("The branch is the base branch.");
+  if (plan.target === plan.slug && plan.remoteBranch === plan.base) {
+    warnings.push(
+      plan.remoteBranch === plan.head
+        ? "The branch is the base branch."
+        : `${plan.head} tracks origin/${plan.base}, the base branch; push it to a branch of its own first.`,
+    );
+  } else if (plan.remoteBranch !== plan.head) {
+    warnings.push(`${plan.head} tracks origin/${plan.remoteBranch}, so the pull request is from ${plan.remoteBranch}.`);
+  }
   if (!plan.mergeBase) {
     warnings.push(`This clone has no copy of ${plan.base} from ${plan.target}; fetch to see what will be in it.`);
   } else if (plan.commits.length === 0) warnings.push(`${plan.head} has no commits that ${plan.base} lacks.`);
@@ -59,6 +67,7 @@ export function pullWarnings(plan: PullPlan): string[] {
   return warnings;
 }
 
+/** The dialog that opens a pull request from the branch of the worktree at `path`. */
 export function NewPullDialog({ path, onClose }: { path: string; onClose: () => void }) {
   // empty target and base ask the server for its defaults
   const [target, setTarget] = useState("");
@@ -120,7 +129,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
     setAssignees(new Set());
   };
 
-  const sameBranch = data !== undefined && data.target === data.slug && data.head === data.base;
+  const sameBranch = data !== undefined && data.target === data.slug && data.remoteBranch === data.base;
   const ready = data !== undefined && !data.existing && !sameBranch && shownTitle.trim() !== "" && !create.isPending;
   const submit = (event: FormEvent) => {
     event.preventDefault();

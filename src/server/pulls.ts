@@ -188,12 +188,19 @@ const MAX_MERGE_BASES = 200;
 const recentPulls = new Map<string, { at: number; pull: Json }>();
 const RECENT_PULL_MS = 60_000;
 
-/** The commits a pull request's diff is between: where its branch left the base branch, and its head. */
-async function pullSides(slug: string, number: number): Promise<{ before: string; after: string }> {
+/**
+ * The commits a pull request's diff is between: where its branch left the base branch, and its
+ * head. `head` is the head the caller saw; a remembered pull request with another head is read again.
+ */
+async function pullSides(
+  slug: string,
+  number: number,
+  head: string | null,
+): Promise<{ before: string; after: string }> {
   const id = `${slug}#${number}`;
   const recent = recentPulls.get(id);
   let pull: Json;
-  if (recent && Date.now() - recent.at < RECENT_PULL_MS) pull = recent.pull;
+  if (recent && Date.now() - recent.at < RECENT_PULL_MS && (!head || recent.pull.head.sha === head)) pull = recent.pull;
   else {
     pull = await restGet(null, `/repos/${slug}/pulls/${number}`);
     if (recentPulls.size >= MAX_MERGE_BASES) recentPulls.clear();
@@ -220,10 +227,11 @@ export async function pullBlob(
   file: string,
   from: string | null,
   side: "before" | "after",
+  head: string | null = null,
 ): Promise<Buffer> {
   const name = side === "before" && from ? from : file;
   if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
-  const sides = await pullSides(slug, number);
+  const sides = await pullSides(slug, number, head);
   const encoded = name.split("/").map(encodeURIComponent).join("/");
   try {
     return await restDownload(

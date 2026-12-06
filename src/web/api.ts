@@ -120,15 +120,19 @@ export function worktreeBlobUrl(
   return `/api/git/blob?${query}`;
 }
 
-/** Address of a picture or rich text file a pull request changed, before or after. */
+/**
+ * Address of a picture or rich text file a pull request changed, before or after. `head` is the
+ * pull request's head commit, so a push gives a new address instead of an old cached file.
+ */
 export function pullBlobUrl(
   slug: string,
   number: number,
+  head: string,
   file: string,
   from: string | null,
   side: "before" | "after",
 ): string {
-  const query = new URLSearchParams({ slug, number: String(number), file, side, ...(from ? { from } : {}) });
+  const query = new URLSearchParams({ slug, number: String(number), head, file, side, ...(from ? { from } : {}) });
   return `/api/pull/blob?${query}`;
 }
 

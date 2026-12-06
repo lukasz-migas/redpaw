@@ -124,6 +124,7 @@ function Conversation({ pull, now }: { pull: PullDetail; now: number }) {
 function FileDiff({
   slug,
   number,
+  head,
   file,
   threads,
   diffStyle,
@@ -131,6 +132,7 @@ function FileDiff({
 }: {
   slug: string;
   number: number;
+  head: string;
   file: PullFile;
   threads: PullThread[];
   diffStyle: DiffStyle;
@@ -184,8 +186,10 @@ function FileDiff({
         {open && (
           <RichDiff
             file={file.path}
-            before={file.status === "added" ? null : pullBlobUrl(slug, number, file.path, file.from ?? null, "before")}
-            after={file.status === "removed" ? null : pullBlobUrl(slug, number, file.path, null, "after")}
+            before={
+              file.status === "added" ? null : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before")
+            }
+            after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after")}
             text={() =>
               patch ? (
                 <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
@@ -439,6 +443,7 @@ export function PullPage({
               key={file.path}
               slug={pull.slug}
               number={pull.number}
+              head={pull.headSha}
               file={file}
               threads={threadsByFile.get(file.path) ?? NO_THREADS}
               diffStyle={diffStyle}

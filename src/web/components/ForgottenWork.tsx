@@ -40,6 +40,7 @@ export function forgottenLines(repo: ForgottenRepo, now: number): { kind: string
 
 const ICON = { unpushed: GitBranch, stashes: Archive, stale: Hourglass, merged: GitMerge } as const;
 
+/** Forgotten work on the attention tab: unpushed branches, stashes, old changes and merged branches. */
 export function ForgottenWork({ now }: { now: number }) {
   const kinds = useConfig()?.forgottenKinds ?? [];
   const forgotten = useForgotten(kinds.length > 0);

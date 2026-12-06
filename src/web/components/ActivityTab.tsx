@@ -68,6 +68,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+/** The "My activity" tab: your commits, pull requests, reviews and issues by day, with a copy and an AI standup. */
 export function ActivityTab() {
   const config = useConfig();
   const [range, setRange] = useState(() => presetRange("today", new Date()));

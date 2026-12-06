@@ -563,6 +563,37 @@ describe("commit message route", () => {
   });
 });
 
+describe("forgotten work route", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-forgotten-route-")));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "First");
+    writeFileSync(path.join(dir, "a.txt"), "half done\n");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "stash", "-q");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("leaves out the repos hidden from the board", async () => {
+    const forgotten = async (hidden: string[]) => {
+      const board = {
+        snapshot: {
+          local: [{ path: dir, name: "app", slug: null, origin: null, worktrees: [], lastCommit: null }],
+          remote: {},
+        },
+        config: normaliseConfig({ forgottenKinds: ["stashes"], hidden }),
+      } as unknown as Board;
+      const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+      return (await app.request("/api/forgotten", { headers: { host: "127.0.0.1:4317" } }, LOCAL)).json();
+    };
+    expect(await forgotten([])).toHaveLength(1);
+    expect(await forgotten([dir])).toEqual([]);
+  });
+});
+
 describe("review and explain routes", () => {
   let dir = "";
   let sha = "";

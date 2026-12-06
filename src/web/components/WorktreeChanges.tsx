@@ -5,7 +5,7 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { ScanSearch, Search, Sparkles } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -161,6 +161,20 @@ function PatchPart({
   );
 }
 
+/**
+ * How many times the window got the focus back. A file edited again elsewhere leaves the stamp as it
+ * was, so the diff is read again when the user returns, as the text diff's query does.
+ */
+function useFocusCount(): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    const bump = () => setCount((value) => value + 1);
+    window.addEventListener("focus", bump);
+    return () => window.removeEventListener("focus", bump);
+  }, []);
+  return count;
+}
+
 /** The diff of the file in focus; an untracked folder shows each of its files. */
 function FileDiffView({
   path,
@@ -276,6 +290,7 @@ export function WorktreeChanges({
 }) {
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const changes = useChanges(worktree.path, stamp);
+  const focusCount = useFocusCount();
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
@@ -521,7 +536,7 @@ export function WorktreeChanges({
               key={open.path}
               path={worktree.path}
               file={open}
-              stamp={stamp}
+              stamp={`${stamp}:${focusCount}`}
               diffStyle={diffStyle}
               line={open.path === focused ? line : undefined}
             />
