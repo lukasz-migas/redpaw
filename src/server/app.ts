@@ -15,6 +15,7 @@ import type {
   Activity,
   AiChoice,
   CommitDraft,
+  CommitReview,
   Device,
   LocalRepo,
   MergeMethod,
@@ -64,12 +65,17 @@ import {
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
   type CommitFile,
+  commitExplainKey,
   commitMaterial,
+  EXPLAIN_COMMIT_INSTRUCTIONS,
+  explainMaterial,
   MAX_FAILED_JOBS,
   PULL_DRAFT_INSTRUCTIONS,
   PULL_INSTRUCTIONS,
   parseCommitMessage,
+  parseFindings,
   pullMaterial,
+  REVIEW_INSTRUCTIONS,
   RUN_INSTRUCTIONS,
   runMaterial,
   STANDUP_INSTRUCTIONS,
@@ -387,7 +393,8 @@ export function createApp(
     return attempt(c, 502, async () => {
       const { items } = await activity(from, to);
       if (items.length === 0) throw new Error("There is no activity to write about");
-      const summary = await provider.complete(STANDUP_INSTRUCTIONS, standupMaterial(items, from, to));
+      const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
+      const summary = await provider.complete(instructions, standupMaterial(items, from, to));
       return { summary: summary.trim(), provider: provider.label };
     });
   });
@@ -414,7 +421,8 @@ export function createApp(
         `Previous tag: ${release.tag ?? "none"}; next: ${release.nextTag}`,
         `Commit messages, oldest first:\n${(messages ?? release.commits.map((commit) => commit.subject).reverse()).map((text) => `---\n${text}`).join("\n")}`,
       ].join("\n\n");
-      const summary = await provider.complete(CHANGELOG_INSTRUCTIONS, material);
+      const instructions = withUserInstructions(CHANGELOG_INSTRUCTIONS, board.config.writingInstructions);
+      const summary = await provider.complete(instructions, material);
       return { summary: summary.trim(), provider: provider.label };
     });
   });
@@ -506,6 +514,75 @@ export function createApp(
     });
   });
 
+  /** The chosen changed files of a worktree with as many of their diffs as can be sent. */
+  const chosenDiffs = async (path: string, names: string[]): Promise<CommitFile[]> => {
+    const chosen = new Set(names);
+    const changes = (await listChanges(path)).filter((change) => chosen.has(change.path));
+    if (changes.length === 0) throw new Error("No files selected");
+    // read diffs one by one until there is no room left to send them
+    const files: CommitFile[] = [];
+    let room = COMMIT_DIFF_BUDGET;
+    for (const change of changes) {
+      const patch = room > 0 ? await fileDiff(path, change.path) : null;
+      if (patch && patch.length <= room) room -= patch.length; // one that does not fit is left out, the rest may fit
+      files.push({ path: change.path, kind: change.kind, patch });
+    }
+    return files;
+  };
+
+  /**
+   * An AI review of the chosen files before they are committed, by the provider chosen for commit
+   * messages: findings with file and line. Advice only; the commit does not wait for it.
+   */
+  app.post("/api/git/review", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const provider = ai(commitChoice(board.config));
+    if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
+    const { path } = found.worktree;
+    return attempt(c, 502, async (): Promise<CommitReview> => {
+      const files = await chosenDiffs(path, strings(body.files));
+      const answer = await provider.complete(REVIEW_INSTRUCTIONS, commitMaterial(files));
+      return { findings: parseFindings(answer, new Set(files.map((file) => file.path))), provider: provider.label };
+    });
+  });
+
+  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+
+  /** The explanation of a commit written earlier, or null. */
+  app.get("/api/git/explain", (c) => {
+    const sha = c.req.query("sha");
+    if (!fullSha(sha)) return c.json({ error: "sha must be a full commit sha" }, 400);
+    return c.json({ summary: cache.get<Summary>(commitExplainKey(sha)) });
+  });
+
+  /** Explain a commit with the summary provider, from its message and diff; kept by sha. */
+  app.post("/api/git/explain", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    if (!fullSha(body.sha)) return c.json({ error: "sha must be a full commit sha" }, 400);
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const { path } = found.worktree;
+    const sha = body.sha;
+    return attempt(c, 502, async () => {
+      const detail = await commitDetail(path, sha);
+      const files: CommitFile[] = [];
+      let room = COMMIT_DIFF_BUDGET;
+      for (const file of detail.files) {
+        const patch = room > 0 ? await commitFileDiff(path, sha, file.path) : null;
+        if (patch && patch.length <= room) room -= patch.length;
+        files.push({ path: file.path, kind: file.kind, patch });
+      }
+      const material = explainMaterial(detail, files);
+      return {
+        summary: await summarise(cache, commitExplainKey(sha), provider, EXPLAIN_COMMIT_INSTRUCTIONS, material),
+      };
+    });
+  });
+
   /** A commit message for the chosen files, written by the provider chosen for commit messages. */
   app.post("/api/git/commit-message", async (c) => {
     const body = await readBody(c);
@@ -514,18 +591,8 @@ export function createApp(
     const provider = ai(commitChoice(board.config));
     if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
     const { path } = found.worktree;
-    const chosen = new Set(strings(body.files));
     return attempt(c, 502, async (): Promise<CommitDraft> => {
-      const changes = (await listChanges(path)).filter((change) => chosen.has(change.path));
-      if (changes.length === 0) throw new Error("No files selected");
-      // read diffs one by one until there is no room left to send them
-      const files: CommitFile[] = [];
-      let room = COMMIT_DIFF_BUDGET;
-      for (const change of changes) {
-        const patch = room > 0 ? await fileDiff(path, change.path) : null;
-        if (patch && patch.length <= room) room -= patch.length; // one that does not fit is left out, the rest may fit
-        files.push({ path: change.path, kind: change.kind, patch });
-      }
+      const files = await chosenDiffs(path, strings(body.files));
       const instructions = withUserInstructions(COMMIT_INSTRUCTIONS, board.config.commitInstructions);
       const message = parseCommitMessage(await provider.complete(instructions, commitMaterial(files)));
       if (!message.title) throw new Error(`${provider.label} did not answer with a commit message`);

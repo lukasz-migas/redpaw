@@ -314,13 +314,17 @@ Rich diffs, building on the blob route of step 5:
 All through the providers of ADR 0011, off until a provider is chosen, and sending a diff or a log
 only when asked.
 
-- [ ] Review before commit: a button in the commit form that reads the chosen changes and lists
+- [x] Review before commit: a button in the commit form that reads the chosen changes and lists
       findings with file and line (debug prints, secrets, leftover TODOs, likely bugs), each
       opening the diff at that line. Never blocks the commit
-- [ ] Explain this commit: a short summary in the opened commit of the commits tab, cached by sha
-- [ ] Pull request descriptions (step 6) use the existing pull request instructions setting;
+- [x] Explain this commit: a short summary in the opened commit of the commits tab, cached by sha
+- [x] Pull request descriptions (step 6) use the existing pull request instructions setting;
       standups and changelog drafts (step 7) get one instructions setting of their own
-- [ ] Tests: each prompt's material against fixtures, the cache, nothing sent while AI is off
+- [x] Tests: each prompt's material against fixtures, the cache, nothing sent while AI is off
+
+Notes: the review uses the commit message provider (it reads the same diff) and asks for a JSON
+list; findings about files that were not sent, or without a message, are dropped. Explanations use
+the summary provider and are kept under `summary:commit:<sha>`, so every clone of a repo shares one.
 
 ## Review findings (2026-12-05)
 

@@ -4,13 +4,21 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { Search, Sparkles } from "lucide-react";
+import { ScanSearch, Search, Sparkles } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
-import type { CommitDraft, FileChange, PullThread, WorktreeState } from "../../shared/types.ts";
+import {
+  AI_PROVIDERS,
+  type CommitDraft,
+  type CommitReview,
+  type FileChange,
+  type PullThread,
+  type ReviewFinding,
+  type WorktreeState,
+} from "../../shared/types.ts";
 import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
@@ -73,10 +81,13 @@ export function PatchView({
   name,
   diffStyle,
   onOpenLine,
+  line,
 }: {
   patch: string;
   name: string;
   diffStyle: DiffStyle;
+  /** A line of the new side of the file `name` to mark and scroll to. */
+  line?: number;
   /** Open a file of the patch at a line of its new side, when its line number is clicked. */
   onOpenLine?: (file: string, line: number) => void;
 }) {
@@ -107,7 +118,13 @@ export function PatchView({
         return (
           <div key={partName}>
             {patches.length > 1 && <p className="bg-muted/40 px-3 py-1 font-mono text-xs">{partName}</p>}
-            <PatchPart patch={part} file={partName} diffStyle={diffStyle} onOpenLine={onOpenLine} />
+            <PatchPart
+              patch={part}
+              file={partName}
+              diffStyle={diffStyle}
+              onOpenLine={onOpenLine}
+              line={partName === name ? line : undefined}
+            />
           </div>
         );
       })}
@@ -121,17 +138,26 @@ function PatchPart({
   file,
   diffStyle,
   onOpenLine,
+  line,
 }: {
   patch: string;
   file: string;
   diffStyle: DiffStyle;
   onOpenLine?: (file: string, line: number) => void;
+  line?: number;
 }) {
   const latest = useRef(onOpenLine);
   latest.current = onOpenLine;
   const open = useCallback((line: number) => latest.current?.(file, line), [file]);
   return (
-    <Diff patch={patch} threads={NO_THREADS} diffStyle={diffStyle} now={0} onOpenLine={onOpenLine ? open : undefined} />
+    <Diff
+      patch={patch}
+      threads={NO_THREADS}
+      diffStyle={diffStyle}
+      now={0}
+      onOpenLine={onOpenLine ? open : undefined}
+      line={line}
+    />
   );
 }
 
@@ -141,11 +167,13 @@ function FileDiffView({
   file,
   stamp,
   diffStyle,
+  line,
 }: {
   path: string;
   file: FileChange;
   stamp: string;
   diffStyle: DiffStyle;
+  line?: number;
 }) {
   const isNew = file.kind === "untracked" || file.kind === "added";
   return (
@@ -153,7 +181,7 @@ function FileDiffView({
       file={file.path}
       before={isNew ? null : worktreeBlobUrl(path, file.path, "before", undefined, stamp)}
       after={file.kind === "deleted" ? null : worktreeBlobUrl(path, file.path, "after", undefined, stamp)}
-      text={() => <TextDiffView path={path} file={file} stamp={stamp} diffStyle={diffStyle} />}
+      text={() => <TextDiffView path={path} file={file} stamp={stamp} diffStyle={diffStyle} line={line} />}
     />
   );
 }
@@ -163,11 +191,13 @@ function TextDiffView({
   file,
   stamp,
   diffStyle,
+  line,
 }: {
   path: string;
   file: FileChange;
   stamp: string;
   diffStyle: DiffStyle;
+  line?: number;
 }) {
   const diff = useFileDiff(path, file.path, stamp);
   if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
@@ -177,12 +207,62 @@ function TextDiffView({
       patch={diff.data?.patch ?? ""}
       name={file.path}
       diffStyle={diffStyle}
-      onOpenLine={(name, line) =>
-        openAtLine(path, name, line).catch((error: unknown) =>
+      line={line}
+      onOpenLine={(name, at) =>
+        openAtLine(path, name, at).catch((error: unknown) =>
           window.alert(`Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
         )
       }
     />
+  );
+}
+
+const FINDING_TONE: Record<ReviewFinding["kind"], string> = {
+  bug: "text-red-500",
+  secret: "text-red-500",
+  debug: "text-amber-500",
+  todo: "text-amber-500",
+  other: "text-muted-foreground",
+};
+
+/** What an AI review found; each finding opens its file's diff at its line. */
+function ReviewFindings({
+  review,
+  onOpen,
+}: {
+  review: { data?: CommitReview; error: unknown; isPending: boolean };
+  onOpen: (file: string, line?: number) => void;
+}) {
+  if (review.isPending) return <p className="text-xs text-muted-foreground">Reviewing</p>;
+  if (review.error) return <ErrorText error={review.error} />;
+  if (!review.data) return null;
+  const { findings, provider } = review.data;
+  if (findings.length === 0)
+    return <p className="text-xs text-muted-foreground">{provider} found nothing to point out.</p>;
+  return (
+    <div className="space-y-1">
+      <p className="text-xs text-muted-foreground">
+        {provider} points out {findings.length} thing{findings.length === 1 ? "" : "s"}; commit when you are happy:
+      </p>
+      <ul className="max-h-40 space-y-0.5 overflow-y-auto">
+        {findings.map((finding) => (
+          <li key={`${finding.file}:${finding.line}:${finding.message}`}>
+            <button
+              type="button"
+              onClick={() => onOpen(finding.file, finding.line ?? undefined)}
+              className="w-full rounded px-1 text-left text-xs hover:bg-muted/50"
+            >
+              <span className={cn("font-medium", FINDING_TONE[finding.kind])}>{finding.kind}</span>{" "}
+              <span className="font-mono text-muted-foreground">
+                {finding.file}
+                {finding.line ? `:${finding.line}` : ""}
+              </span>{" "}
+              {finding.message}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -202,6 +282,8 @@ export function WorktreeChanges({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
+  /** The line of the focused file a review finding points at. */
+  const [line, setLine] = useState<number | undefined>(undefined);
 
   const files = changes.data ?? [];
   const needle = filter.trim().toLowerCase();
@@ -226,6 +308,7 @@ export function WorktreeChanges({
       setBody("");
       setExcluded(new Set());
       setFocused(null);
+      review.reset();
     },
     // a failed push after a successful commit leaves fewer files to show
     onSettled: () => changes.refetch(),
@@ -241,6 +324,14 @@ export function WorktreeChanges({
       setBody(message.body);
     },
   });
+  const review = useMutation({
+    mutationFn: () =>
+      post<CommitReview>("/api/git/review", { path: worktree.path, files: chosen.map((file) => file.path) }),
+  });
+  const focus = (path: string, at?: number) => {
+    setFocused(path);
+    setLine(at);
+  };
   const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending;
   const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending;
   // with several worktrees open, the shortcut writes for the one holding the focus, else the first
@@ -313,7 +404,7 @@ export function WorktreeChanges({
               />
               <button
                 type="button"
-                onClick={() => setFocused(file.path)}
+                onClick={() => focus(file.path)}
                 className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left outline-none focus-visible:underline"
                 title={file.from ? `${file.from} to ${file.path}` : file.path}
               >
@@ -353,19 +444,32 @@ export function WorktreeChanges({
             placeholder="Description (optional)"
             aria-label="Commit description"
           />
+          <ReviewFindings review={review} onOpen={focus} />
           <ErrorText error={save.error ?? draft.error} />
           <div className="flex items-center justify-end gap-2">
             {aiOn && config && (
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="mr-auto"
                 disabled={!canDraft}
                 aria-label="Write the commit message with AI"
                 title={`Write the title and description with AI from the diff of the selected files${shortcutHint(config.shortcuts.writeCommitMessage)}`}
                 onClick={() => draft.mutate()}
               >
                 <Sparkles className={cn(draft.isPending && "animate-pulse")} />
+              </Button>
+            )}
+            {aiOn && config && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="-ml-2 mr-auto"
+                disabled={chosen.length === 0 || review.isPending}
+                aria-label="Review the changes with AI"
+                title={`Review the selected files with ${AI_PROVIDERS[commitChoice(config).provider]} before committing: likely bugs, secrets, debug output, TODOs. Never blocks the commit`}
+                onClick={() => review.mutate()}
+              >
+                <ScanSearch className={cn(review.isPending && "animate-pulse")} />
               </Button>
             )}
             {canPush && worktree.branch && (
@@ -413,7 +517,14 @@ export function WorktreeChanges({
                 </Button>
               ))}
             </div>
-            <FileDiffView key={open.path} path={worktree.path} file={open} stamp={stamp} diffStyle={diffStyle} />
+            <FileDiffView
+              key={open.path}
+              path={worktree.path}
+              file={open}
+              stamp={stamp}
+              diffStyle={diffStyle}
+              line={open.path === focused ? line : undefined}
+            />
           </>
         ) : (
           <p className="p-3 text-sm text-muted-foreground">Pick a file to see its diff.</p>

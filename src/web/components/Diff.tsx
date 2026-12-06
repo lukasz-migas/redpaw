@@ -10,7 +10,7 @@ import {
   PatchDiff,
   type ThemesType,
 } from "@pierre/diffs/react";
-import { type CSSProperties, useMemo } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
@@ -99,12 +99,34 @@ export function TextsDiff({ name, before, after }: { name: string; before: strin
   );
 }
 
+/**
+ * Scroll the line of the new side into view once the viewer has drawn it. The viewer draws into an
+ * open shadow root, a moment after it mounts.
+ */
+function useScrollToLine(box: React.RefObject<HTMLDivElement | null>, line: number | undefined, patch: string) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new patch is drawn anew, so the line is looked up again
+  useEffect(() => {
+    if (!line) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const hosts = [...(box.current?.querySelectorAll("*") ?? [])].filter((element) => element.shadowRoot);
+      const row = hosts
+        .flatMap((host) => [...(host.shadowRoot?.querySelectorAll(`[data-line="${line}"]`) ?? [])])
+        .find((element) => element.getAttribute("data-line-type") !== "change-deletion");
+      if (row || ++tries > 40) window.clearInterval(timer);
+      row?.scrollIntoView({ block: "center" });
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [box, line, patch]);
+}
+
 export function Diff({
   patch,
   threads,
   diffStyle,
   now,
   onOpenLine,
+  line,
 }: {
   /** A whole one-file patch, header included (see `filePatch`). */
   patch: string;
@@ -114,8 +136,12 @@ export function Diff({
   now: number;
   /** Called with a line number of the new side when its number is clicked, to open it in an editor. */
   onOpenLine?: (line: number) => void;
+  /** A line of the new side to mark and scroll to. */
+  line?: number;
 }) {
   const { dark, syntax, words, style } = useDiffLook();
+  const box = useRef<HTMLDivElement>(null);
+  useScrollToLine(box, line, patch);
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -145,18 +171,21 @@ export function Diff({
     [diffStyle, dark, syntax, words, onOpenLine],
   );
   return (
-    <PatchDiff
-      patch={patch}
-      options={options}
-      style={style}
-      lineAnnotations={annotations}
-      renderAnnotation={(annotation) => (
-        <div className="space-y-2 whitespace-normal px-3 py-2">
-          {annotation.metadata.map((thread) => (
-            <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
-          ))}
-        </div>
-      )}
-    />
+    <div ref={box}>
+      <PatchDiff
+        patch={patch}
+        options={options}
+        selectedLines={line ? { start: line, end: line, side: "additions" } : null}
+        style={style}
+        lineAnnotations={annotations}
+        renderAnnotation={(annotation) => (
+          <div className="space-y-2 whitespace-normal px-3 py-2">
+            {annotation.metadata.map((thread) => (
+              <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
+            ))}
+          </div>
+        )}
+      />
+    </div>
   );
 }

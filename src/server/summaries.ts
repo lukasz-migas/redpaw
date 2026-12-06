@@ -1,6 +1,14 @@
 /** AI summaries of pull requests and failed runs: what is sent, what is asked, and the cache. */
 
-import type { JobReport, PullDetail, RunDetail, Summary } from "../shared/types.ts";
+import {
+  type CommitDetail,
+  type JobReport,
+  type PullDetail,
+  REVIEW_KINDS,
+  type ReviewFinding,
+  type RunDetail,
+  type Summary,
+} from "../shared/types.ts";
 import type { AiProvider } from "./ai.ts";
 import type { Cache } from "./config.ts";
 
@@ -58,6 +66,21 @@ export const CHANGELOG_INSTRUCTIONS =
   "write for the people who use the library, and keep each point to one line. " +
   UNTRUSTED;
 
+export const REVIEW_INSTRUCTIONS =
+  "You review changes a developer is about to commit, before they commit them. Point out only real " +
+  "problems: likely bugs, secrets or credentials, debug output left in (print, console.log, debugger), " +
+  "and leftover TODO or FIXME notes added by this change. Do not comment on style or naming. " +
+  'Answer with JSON only, no prose and no code fences: an array of objects {"file": path, "line": number ' +
+  'in the new file or null, "kind": one of "bug", "secret", "debug", "todo", "other", "message": one short ' +
+  "sentence}. Answer [] when there is nothing to point out. " +
+  UNTRUSTED;
+
+export const EXPLAIN_COMMIT_INSTRUCTIONS =
+  "You explain one git commit to a developer reading the history. Answer in short GitHub markdown: " +
+  "one or two sentences on what the commit does and why (from its message and diff), then, only when " +
+  "useful, a short list of the notable changes. Do not repeat the diff, and say so when it was cut short. " +
+  UNTRUSTED;
+
 /** The built-in instructions, followed by the user's own from the settings when there are any. */
 export function withUserInstructions(instructions: string, extra: string): string {
   return extra.trim() ? `${instructions}\n\nThe maintainer also asks:\n${extra.trim()}` : instructions;
@@ -69,6 +92,47 @@ export function withUserInstructions(instructions: string, extra: string): strin
  */
 export function summaryKey(kind: "pull" | "run", slug: string, ref: string): string {
   return `summary:${kind}:${slug.toLowerCase()}:${ref}`;
+}
+
+/** The cache key of the explanation of a commit; a full sha names the same commit in every clone. */
+export function commitExplainKey(sha: string): string {
+  return `summary:commit:${sha}`;
+}
+
+/** A commit's message and as much of its diff as fits, for an explanation. */
+export function explainMaterial(commit: CommitDetail, files: CommitFile[]): string {
+  const message = commit.body ? `${commit.subject}\n\n${commit.body}` : commit.subject;
+  return [`Commit message:\n${message}`, `Diff:\n${commitMaterial(files)}`].join("\n\n");
+}
+
+/**
+ * The findings of a review answer: the first JSON array in it, keeping only entries about the
+ * files that were sent, with a message, and a positive line number or none.
+ */
+export function parseFindings(text: string, files: Set<string>): ReviewFinding[] {
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start < 0 || end < start) throw new Error("The answer was not a list of findings");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    throw new Error("The answer was not a list of findings");
+  }
+  if (!Array.isArray(parsed)) throw new Error("The answer was not a list of findings");
+  return parsed.flatMap((entry): ReviewFinding[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const { file, line, kind, message } = entry as Record<string, unknown>;
+    if (typeof file !== "string" || !files.has(file) || typeof message !== "string" || !message.trim()) return [];
+    return [
+      {
+        file,
+        line: typeof line === "number" && Number.isInteger(line) && line > 0 ? line : null,
+        kind: REVIEW_KINDS.find((candidate) => candidate === kind) ?? "other",
+        message: message.trim(),
+      },
+    ];
+  });
 }
 
 /** Title, description and as much of the diff as fits the budget. */

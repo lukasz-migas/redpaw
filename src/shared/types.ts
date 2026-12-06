@@ -332,6 +332,8 @@ export interface Config {
   runInstructions: string;
   /** The user's own instructions, added to those for commit messages; may be empty. */
   commitInstructions: string;
+  /** Added to the built-in instructions for standups and release notes. */
+  writingInstructions: string;
   /** Keyboard shortcuts of the board. */
   shortcuts: Shortcuts;
   /** Days without a change after which uncommitted work counts as forgotten. */
@@ -412,6 +414,22 @@ export interface ReleaseRepo {
   /** Suggested next tag. */
   nextTag: string;
   error?: string;
+}
+
+export const REVIEW_KINDS = ["bug", "secret", "debug", "todo", "other"] as const;
+
+/** Something an AI review of the changes to commit points out. Advice only; it never blocks a commit. */
+export interface ReviewFinding {
+  file: string;
+  /** Line in the file as it is now, or null for the whole file. */
+  line: number | null;
+  kind: (typeof REVIEW_KINDS)[number];
+  message: string;
+}
+
+export interface CommitReview {
+  findings: ReviewFinding[];
+  provider: string;
 }
 
 export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;

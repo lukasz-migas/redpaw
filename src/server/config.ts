@@ -89,6 +89,7 @@ export function normaliseConfig(input: unknown): Config {
     pullInstructions: instructions(raw.pullInstructions),
     runInstructions: instructions(raw.runInstructions),
     commitInstructions: instructions(raw.commitInstructions),
+    writingInstructions: instructions(raw.writingInstructions),
     shortcuts: shortcuts(raw.shortcuts),
     forgottenDays:
       typeof raw.forgottenDays === "number" && Number.isInteger(raw.forgottenDays)

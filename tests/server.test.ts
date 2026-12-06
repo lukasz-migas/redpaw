@@ -49,6 +49,7 @@ describe("normaliseConfig", () => {
       pullInstructions: "",
       runInstructions: "",
       commitInstructions: "",
+      writingInstructions: "",
       shortcuts: DEFAULT_SHORTCUTS,
       forgottenDays: 14,
       forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
@@ -558,6 +559,94 @@ describe("commit message route", () => {
     const before = asked.length;
     const response = await ask(normaliseConfig({ summaryAi: { provider: "claude" } }), ["hello.txt"]);
     expect(response.status).toBe(400);
+    expect(asked.length).toBe(before);
+  });
+});
+
+describe("review and explain routes", () => {
+  let dir = "";
+  let sha = "";
+  let answer = "";
+  const asked: { instructions: string; material: string }[] = [];
+  const provider: AiProvider = {
+    label: "Test model",
+    complete: async (instructions, material) => {
+      asked.push({ instructions, material });
+      return answer;
+    },
+  };
+  const appFor = (config: Config, cache = new Cache(":memory:")) => {
+    const board = {
+      snapshot: { local: [{ path: dir, slug: null, worktrees: [{ path: dir }] }], remote: {} },
+      config,
+    } as unknown as Board;
+    return createApp(board, cache, noCi, noRemote(), (choice) => (choice.provider === "none" ? null : provider));
+  };
+  const send = (app: ReturnType<typeof createApp>, url: string, body: unknown) =>
+    app.request(
+      url,
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
+  const get = (app: ReturnType<typeof createApp>, url: string) =>
+    app.request(url, { headers: { host: "127.0.0.1:4317" } }, LOCAL);
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-review-")));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+    git("init", "-q");
+    writeFileSync(path.join(dir, "hello.txt"), "hello\n");
+    git("add", ".");
+    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "Add a greeting");
+    sha = git("rev-parse", "HEAD");
+    writeFileSync(path.join(dir, "hello.txt"), "hello\nconsole.log(1)\n");
+    writeFileSync(path.join(dir, "other.txt"), "not chosen\n");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("reviews only the chosen files and returns the findings", async () => {
+    answer = '[{"file": "hello.txt", "line": 2, "kind": "debug", "message": "Debug output"}]';
+    const app = appFor(normaliseConfig({ commitAi: { provider: "claude" } }));
+    const response = await send(app, "/api/git/review", { path: dir, files: ["hello.txt"] });
+    expect(await response.json()).toEqual({
+      findings: [{ file: "hello.txt", line: 2, kind: "debug", message: "Debug output" }],
+      provider: "Test model",
+    });
+    expect(asked.at(-1)?.material).toContain("+console.log(1)");
+    expect(asked.at(-1)?.material).not.toContain("not chosen");
+  });
+
+  it("reviews nothing while commit messages are off, and says when the answer makes no sense", async () => {
+    const before = asked.length;
+    const off = appFor(normaliseConfig({ summaryAi: { provider: "claude" } }));
+    expect((await send(off, "/api/git/review", { path: dir, files: ["hello.txt"] })).status).toBe(400);
+    expect(asked.length).toBe(before);
+    answer = "All good!";
+    const on = appFor(normaliseConfig({ commitAi: { provider: "claude" } }));
+    expect((await send(on, "/api/git/review", { path: dir, files: ["hello.txt"] })).status).toBe(502);
+  });
+
+  it("explains a commit once and keeps the explanation by sha", async () => {
+    answer = "Adds a greeting.";
+    const app = appFor(normaliseConfig({ summaryAi: { provider: "claude" } }));
+    expect(await (await get(app, `/api/git/explain?sha=${sha}`)).json()).toEqual({ summary: null });
+    const response = await send(app, "/api/git/explain", { path: dir, sha });
+    expect((await response.json()).summary).toMatchObject({ text: "Adds a greeting.", provider: "Test model" });
+    expect(asked.at(-1)?.material).toContain("Commit message:\nAdd a greeting");
+    expect(asked.at(-1)?.material).toContain("+hello");
+    expect((await (await get(app, `/api/git/explain?sha=${sha}`)).json()).summary.text).toBe("Adds a greeting.");
+  });
+
+  it("explains nothing for a short sha or while summaries are off", async () => {
+    const before = asked.length;
+    const on = appFor(normaliseConfig({ summaryAi: { provider: "claude" } }));
+    expect((await send(on, "/api/git/explain", { path: dir, sha: sha.slice(0, 7) })).status).toBe(400);
+    expect((await get(on, `/api/git/explain?sha=${sha.slice(0, 7)}`)).status).toBe(400);
+    const off = appFor(normaliseConfig({ commitAi: { provider: "claude" } }));
+    expect((await send(off, "/api/git/explain", { path: dir, sha })).status).toBe(400);
     expect(asked.length).toBe(before);
   });
 });

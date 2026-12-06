@@ -7,7 +7,9 @@ import { Cache, normaliseConfig } from "../src/server/config.ts";
 import {
   COMMIT_DIFF_BUDGET,
   commitMaterial,
+  explainMaterial,
   parseCommitMessage,
+  parseFindings,
   pullMaterial,
   runMaterial,
   summarise,
@@ -15,7 +17,7 @@ import {
   withUserInstructions,
 } from "../src/server/summaries.ts";
 import { commitChoice, effectiveEffort } from "../src/shared/ai.ts";
-import type { JobReport, PullDetail, RunDetail } from "../src/shared/types.ts";
+import type { CommitDetail, JobReport, PullDetail, RunDetail } from "../src/shared/types.ts";
 import { MAX_INSTRUCTIONS } from "../src/shared/types.ts";
 
 afterEach(() => {
@@ -100,6 +102,40 @@ describe("settings", () => {
     const long = normaliseConfig({ pullInstructions: `  ${"x".repeat(5000)}  `, runInstructions: 4 });
     expect(long.pullInstructions).toHaveLength(MAX_INSTRUCTIONS);
     expect(long.runInstructions).toBe("");
+  });
+
+  it("reads review findings from an answer, keeping only usable ones", () => {
+    const answer = `Here you go:
+\`\`\`json
+[
+  {"file": "a.ts", "line": 3, "kind": "debug", "message": " console.log left in "},
+  {"file": "a.ts", "line": 2.5, "kind": "nonsense", "message": "Odd line"},
+  {"file": "a.ts", "line": -1, "kind": "bug", "message": "Negative line"},
+  {"file": "elsewhere.ts", "line": 1, "kind": "bug", "message": "Not sent"},
+  {"file": "a.ts", "line": 1, "kind": "bug", "message": "   "},
+  "not an object"
+]
+\`\`\``;
+    expect(parseFindings(answer, new Set(["a.ts"]))).toEqual([
+      { file: "a.ts", line: 3, kind: "debug", message: "console.log left in" },
+      { file: "a.ts", line: null, kind: "other", message: "Odd line" },
+      { file: "a.ts", line: null, kind: "bug", message: "Negative line" },
+    ]);
+    expect(parseFindings("[]", new Set(["a.ts"]))).toEqual([]);
+    expect(() => parseFindings("Looks fine to me.", new Set())).toThrow("not a list of findings");
+    expect(() => parseFindings("[not json]", new Set())).toThrow("not a list of findings");
+  });
+
+  it("explains a commit from its message and diff", () => {
+    const commit = { subject: "Fix the parser", body: "It broke on tabs." } as CommitDetail;
+    const material = explainMaterial(commit, [
+      { path: "a.ts", kind: "modified", patch: "diff --git a/a.ts b/a.ts\n+x" },
+      { path: "logo.png", kind: "added", patch: null },
+    ]);
+    expect(material).toContain("Commit message:\nFix the parser\n\nIt broke on tabs.");
+    expect(material).toContain("+x");
+    expect(material).toContain("logo.png (added)");
+    expect(explainMaterial({ subject: "Bump", body: "" } as CommitDetail, [])).toContain("Commit message:\nBump\n");
   });
 
   it("splits a commit message into title and body", () => {

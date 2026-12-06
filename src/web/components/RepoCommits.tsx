@@ -43,6 +43,7 @@ import {
   worktreeBlobUrl,
 } from "../api.ts";
 import { pullHref, type RepoParams } from "../route.ts";
+import { CommitExplain } from "./CommitExplain.tsx";
 import type { DiffStyle } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
 import { RichDiff } from "./RichDiff.tsx";
@@ -232,6 +233,7 @@ function CommitView({
   return (
     <div className="space-y-3 px-3 pb-3">
       {detail.body && <p className="text-sm whitespace-pre-wrap break-words text-foreground/90">{detail.body}</p>}
+      <CommitExplain path={path} sha={detail.sha} now={now} />
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
         <dt>Author</dt>
         <dd className="truncate">

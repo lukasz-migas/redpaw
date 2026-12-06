@@ -602,7 +602,7 @@ function AiSettings({ config, onSave, enabled }: CategoryProps & { enabled: bool
       </p>
       <Group
         title="Summaries"
-        help="Of pull requests and failed runs, written when you ask for one. A summary written earlier stays until you write it again."
+        help="Of pull requests, commits and failed runs, and standups and release notes, written when you ask for one. A summary written earlier stays until you write it again."
       >
         <ProviderPicker
           choice={config.summaryAi}
@@ -623,12 +623,18 @@ function AiSettings({ config, onSave, enabled }: CategoryProps & { enabled: bool
               value={config.runInstructions}
               onSave={(runInstructions) => onSave({ ...config, runInstructions })}
             />
+            <InstructionsField
+              label="Your instructions for standups and release notes"
+              placeholder="Keep it to five points. Mention issue numbers."
+              value={config.writingInstructions}
+              onSave={(writingInstructions) => onSave({ ...config, writingInstructions })}
+            />
           </div>
         )}
       </Group>
       <Group
         title="Commit messages"
-        help="A title and description for the files you are about to commit, written from their diff when you ask for one. A small, fast model is usually enough."
+        help="A title and description, or a review, for the files you are about to commit, written from their diff when you ask. A small, fast model is usually enough."
       >
         <label className="flex items-center gap-2 text-sm">
           <input
