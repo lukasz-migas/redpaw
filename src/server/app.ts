@@ -21,13 +21,15 @@ import type {
   Summary,
   WorktreeState,
 } from "../shared/types.ts";
+import { MAX_COMMITS } from "../shared/types.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
+import { commitDetail, commitFileDiff, listCommits } from "./commits.ts";
 import type { Cache } from "./config.ts";
 import { isRecord, isSlug, normaliseConfig } from "./config.ts";
 import { bulk, checkoutPull, commit, fetchRepo, fileDiff, listChanges, openIn, pull, push } from "./gitActions.ts";
-import { attachmentLocation, createIssue, issueOptions, listBranches } from "./github.ts";
+import { attachmentLocation, commitChecks, createIssue, issueOptions, listBranches } from "./github.ts";
 import { commentOnPull, fetchPull, mergePull, reviewPull } from "./pulls.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls, type Remote } from "./remote.ts";
 import {
@@ -282,6 +284,29 @@ export function createApp(
     return attempt(c, 500, async () => ({ patch: await fileDiff(found.worktree.path, file) }));
   });
 
+  /** The newest commits of a worktree's branch. */
+  app.get("/api/git/commits", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const limit = Math.min(MAX_COMMITS, Math.max(1, Math.floor(Number(c.req.query("limit"))) || 50));
+    return attempt(c, 500, () => listCommits(found.worktree.path, limit, found.repo.origin !== null));
+  });
+
+  /** One commit of a worktree's repo in full, with the files it changed. */
+  app.get("/api/git/commit", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    return attempt(c, 500, () => commitDetail(found.worktree.path, c.req.query("sha") ?? ""));
+  });
+
+  /** The diff of one file a commit changed. */
+  app.get("/api/git/commit-diff", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    const { sha = "", file = "" } = c.req.query();
+    return attempt(c, 500, async () => ({ patch: await commitFileDiff(found.worktree.path, sha, file) }));
+  });
+
   /** Commit the chosen files, whole, and optionally push. */
   app.post("/api/git/commit", async (c) => {
     const body = await readBody(c);
@@ -384,6 +409,17 @@ export function createApp(
       const [workflows, branches] = await Promise.all([ci.listWorkflows(slug), listBranches(cache, slug)]);
       return { workflows, branches };
     });
+  });
+
+  /** Check state of commits of a repo on the board, by full sha (comma separated). */
+  app.get("/api/commit-checks", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    const shas = (c.req.query("shas") ?? "").split(",").filter(Boolean);
+    if (shas.length > MAX_COMMITS || shas.some((sha) => !/^[0-9a-f]{40}$/.test(sha))) {
+      return c.json({ error: `shas must be up to ${MAX_COMMITS} full commit shas` }, 400);
+    }
+    return attempt(c, 502, () => commitChecks(slug, shas));
   });
 
   /** Recent runs of every workflow of a repo on the board, for its page. */

@@ -18,7 +18,7 @@ function Linked({ text }: { text: string }) {
     <>
       {text.split(/(https:\/\/\S+)/).map((part, index) =>
         part.startsWith("https://") ? (
-          // the parts of one text never reorder, so the index is a fine key
+          // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one text never reorder, so the index is a fine key
           <a key={index} href={part} target="_blank" rel="noreferrer" className="underline">
             {part}
           </a>

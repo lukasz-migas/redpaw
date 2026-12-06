@@ -102,12 +102,14 @@ export function IssueDialog({
     create.reset();
   };
   // a fresh form each time the dialog opens
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clear is recreated every render; only opening should reset
   useEffect(() => {
     if (!open) return;
     setKey(initialKey ?? "");
     clear();
   }, [open, initialKey]);
   // labels and people belong to one repo
+  // biome-ignore lint/correctness/useExhaustiveDependencies: slug is the trigger, the picks reset when the repo changes
   useEffect(() => {
     setLabels(new Set());
     setAssignees(new Set());

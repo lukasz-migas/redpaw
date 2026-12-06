@@ -1,9 +1,12 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import type {
   AiStatus,
+  CheckState,
+  CommitDetail,
+  CommitLog,
   Config,
   FileChange,
   IssueOptions,
@@ -57,6 +60,63 @@ export function useFileDiff(path: string, file: string | null, stamp = "") {
       json<{ patch: string }>(`/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file ?? "")}`),
     enabled: file !== null,
     gcTime: 0,
+  });
+}
+
+/** The newest `limit` commits of a worktree's branch, read again when `stamp` (its HEAD) changes. */
+export function useCommits(path: string | null, limit: number, stamp = "") {
+  return useQuery({
+    queryKey: ["commits", path, limit, stamp],
+    queryFn: () => json<CommitLog>(`/api/git/commits?path=${encodeURIComponent(path ?? "")}&limit=${limit}`),
+    enabled: path !== null,
+    placeholderData: (previous) => previous,
+  });
+}
+
+/** Commits asked about per request, which keeps the address short. */
+const CHECKS_PER_REQUEST = 50;
+
+/**
+ * The check state of pushed commits of a repo on GitHub, by full sha. Asked in groups, each read
+ * again every 30 seconds while one of its commits still has checks running.
+ */
+export function useCommitChecks(slug: string | null, shas: string[]): Record<string, CheckState> {
+  const groups: string[][] = [];
+  for (let i = 0; i < shas.length; i += CHECKS_PER_REQUEST) groups.push(shas.slice(i, i + CHECKS_PER_REQUEST));
+  return useQueries({
+    queries: groups.map((group) => ({
+      queryKey: ["commit-checks", slug?.toLowerCase(), group],
+      queryFn: () =>
+        json<Record<string, CheckState>>(
+          `/api/commit-checks?slug=${encodeURIComponent(slug ?? "")}&shas=${group.join(",")}`,
+        ),
+      enabled: slug !== null,
+      staleTime: 60_000,
+      refetchInterval: (query: { state: { data?: Record<string, CheckState> } }) =>
+        Object.values(query.state.data ?? {}).some((state) => state === "PENDING" || state === "EXPECTED")
+          ? 30_000
+          : false,
+    })),
+    combine: (results) => Object.assign({}, ...results.map((result) => result.data ?? {})),
+  });
+}
+
+/** One commit in full. A commit never changes, so it is read once. */
+export function useCommit(path: string, sha: string) {
+  return useQuery({
+    queryKey: ["commit", path, sha],
+    queryFn: () => json<CommitDetail>(`/api/git/commit?path=${encodeURIComponent(path)}&sha=${sha}`),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/** The diff of one file a commit changed. */
+export function useCommitDiff(path: string, sha: string, file: string) {
+  const query = `path=${encodeURIComponent(path)}&sha=${sha}&file=${encodeURIComponent(file)}`;
+  return useQuery({
+    queryKey: ["commit-diff", path, sha, file],
+    queryFn: () => json<{ patch: string }>(`/api/git/commit-diff?${query}`),
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }
 

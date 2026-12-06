@@ -1,4 +1,7 @@
-/** One repo on its own page, in tabs: worktrees with their changes and commit form, pull requests, issues and Actions runs. */
+/**
+ * One repo on its own page, in tabs: worktrees with their changes and commit form, the commit history,
+ * pull requests, issues and Actions runs.
+ */
 
 import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
@@ -13,7 +16,9 @@ import { boardHref, pullHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
 import { RepoActions } from "./RepoActions.tsx";
+import { RepoCommits } from "./RepoCommits.tsx";
 import { Section } from "./Section.tsx";
+import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon } from "./status.tsx";
 import { WorktreeRow } from "./WorktreeRow.tsx";
 
@@ -23,11 +28,12 @@ const REVIEW_LABEL = {
   REVIEW_REQUIRED: "review required",
 } as const;
 
-type RepoTab = "worktrees" | "pulls" | "issues" | "actions";
+type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions";
 
 /** The shortcut that shows each tab. */
 const TAB_SHORTCUT = {
   worktrees: "repoWorktrees",
+  commits: "repoCommits",
   pulls: "repoPulls",
   issues: "repoIssues",
   actions: "repoActions",
@@ -35,6 +41,7 @@ const TAB_SHORTCUT = {
 
 const TAB_LABEL: Record<RepoTab, string> = {
   worktrees: "Worktrees and files",
+  commits: "Commits",
   pulls: "Pull requests",
   issues: "Issues",
   actions: "Actions",
@@ -77,6 +84,7 @@ export function RepoPage({
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means
   useShortcut("repoWorktrees", () => setTab("worktrees"));
+  useShortcut("repoCommits", () => setTab("commits"));
   useShortcut("repoPulls", () => setTab("pulls"));
   useShortcut("repoIssues", () => setTab("issues"));
   useShortcut("repoActions", () => setTab("actions"));
@@ -100,7 +108,7 @@ export function RepoPage({
   const { local, remote } = row;
   const onGitHub = remote && !remote.error ? remote : null;
   const tabs: RepoTab[] = [
-    ...(local ? (["worktrees"] as const) : []),
+    ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
@@ -167,14 +175,15 @@ export function RepoPage({
       </header>
 
       {tabs.length > 0 && (
-        <div role="tablist" aria-label="Repository" className="-mx-4 flex gap-1 overflow-x-auto border-b px-4">
+        // the border sits on the inner row, so the tabs' -mb-px overlap stays inside the scroll area
+        <div className="-mx-4 overflow-x-auto px-4">
+          <div role="tablist" aria-label="Repository" className="flex min-w-max gap-1 border-b">
           {tabs.map((name) => (
             <button
               key={name}
               type="button"
               role="tab"
               aria-selected={name === shown}
-              title={shortcuts ? `${TAB_LABEL[name]}${shortcutHint(shortcuts[TAB_SHORTCUT[name]])}` : undefined}
               onClick={() => setTab(name)}
               className={cn(
                 "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
@@ -187,8 +196,10 @@ export function RepoPage({
               {counts[name] !== undefined && (
                 <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">{counts[name]}</span>
               )}
+              <ShortcutKey combo={shortcuts?.[TAB_SHORTCUT[name]][0]} does="show this tab" />
             </button>
           ))}
+          </div>
         </div>
       )}
 
@@ -200,6 +211,12 @@ export function RepoPage({
               <WorktreeRow key={worktree.path} repo={local} worktree={worktree} />
             ))}
           </ul>
+        </div>
+      )}
+
+      {shown === "commits" && local && (
+        <div role="tabpanel">
+          <RepoCommits key={local.path} repo={local} now={now} />
         </div>
       )}
 

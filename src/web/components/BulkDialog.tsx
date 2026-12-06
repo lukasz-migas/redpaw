@@ -48,7 +48,7 @@ export function BulkDialog({
   });
   useEffect(() => {
     if (action) run.reset();
-  }, [action]);
+  }, [action, run.reset]);
 
   const text = TEXT[action ?? "fetch"];
   // failures first, since they are what needs reading

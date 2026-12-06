@@ -190,6 +190,36 @@ export async function fetchRepos(slugs: string[]): Promise<{ viewer: string; rep
   return { viewer, repos };
 }
 
+/** Commits asked about in one query. */
+const COMMITS_PER_QUERY = 100;
+
+/**
+ * The combined check state of each given commit (full 40-character shas) of a repo, keyed by sha.
+ * A commit GitHub does not know, such as one never pushed, is left out.
+ */
+export async function commitChecks(slug: string, shas: string[]): Promise<Record<string, CheckState>> {
+  const valid = shas.filter((sha) => /^[0-9a-f]{40}$/.test(sha));
+  const [owner, name] = slug.split("/");
+  const result: Record<string, CheckState> = {};
+  const batches: string[][] = [];
+  for (let i = 0; i < valid.length; i += COMMITS_PER_QUERY) batches.push(valid.slice(i, i + COMMITS_PER_QUERY));
+  await Promise.all(
+    batches.map(async (batch) => {
+      const parts = batch.map(
+        (sha, index) => `c${index}: object(oid: "${sha}") { ... on Commit { oid statusCheckRollup { state } } }`,
+      );
+      const payload = await graphql(
+        `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
+        { owner, name },
+      );
+      for (const node of Object.values<Json>(payload.data.repository ?? {})) {
+        if (node?.oid) result[node.oid] = (node.statusCheckRollup?.state ?? null) as CheckState;
+      }
+    }),
+  );
+  return result;
+}
+
 /**
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
  * Pass null instead of a cache for responses that are not worth keeping.

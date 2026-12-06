@@ -6,8 +6,10 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { Attention, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork } from "../../shared/board.ts";
-import { ago } from "../api.ts";
+import type { ShortcutAction } from "../../shared/types.ts";
+import { ago, useConfig } from "../api.ts";
 import { pullHref, repoHref, type Tab, tabHref } from "../route.ts";
+import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, WorkChips } from "./status.tsx";
 
 const TAB_LABEL: Record<Tab, string> = {
@@ -20,7 +22,18 @@ const TAB_LABEL: Record<Tab, string> = {
 };
 
 /** Links styled as tabs, each with the number of entries behind it. */
+/** The shortcut that opens each board tab. */
+export const TAB_SHORTCUT = {
+  attention: "goAttention",
+  local: "goLocal",
+  reviews: "goReviews",
+  issues: "goIssues",
+  repos: "goRepos",
+  pins: "goPins",
+} as const satisfies Record<Tab, ShortcutAction>;
+
 export function TabBar({ tab, counts }: { tab: Tab; counts: Record<Tab, number> }) {
+  const shortcuts = useConfig()?.shortcuts;
   return (
     <nav aria-label="Board" className="-mx-4 overflow-x-auto px-4">
       <ul className="flex min-w-max gap-1 border-b">
@@ -47,6 +60,7 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Record<Tab, number> 
               >
                 {counts[name]}
               </span>
+              <ShortcutKey combo={shortcuts?.[TAB_SHORTCUT[name]][0]} does="open this tab" />
             </a>
           </li>
         ))}

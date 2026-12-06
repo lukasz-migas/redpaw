@@ -319,6 +319,14 @@ describe("write routes", () => {
     expect(changes.status).toBe(400);
     const diff = await app.request("/api/git/diff?path=/etc&file=passwd", { headers: { host: "localhost" } }, LOCAL);
     expect(diff.status).toBe(400);
+    for (const url of [
+      "/api/git/commits?path=/etc",
+      "/api/git/commit?path=/etc&sha=abcdef1",
+      "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
+    ]) {
+      const response = await app.request(url, { headers: { host: "localhost" } }, LOCAL);
+      expect([url, response.status]).toEqual([url, 400]);
+    }
     const runs = await app.request("/api/runs?slug=other/repo", { headers: { host: "localhost" } }, LOCAL);
     expect(runs.status).toBe(400);
     expect(refreshed).toEqual([]);
@@ -416,7 +424,7 @@ describe("test view and summary routes", () => {
       "/api/run/reports?slug=org/app&runId=3",
       "/api/summary?kind=run&slug=other/repo&ref=3:2",
       "/api/summary?kind=issue&slug=org/app&ref=3:2",
-      "/api/summary?kind=run&slug=org/app&ref=" + encodeURIComponent("3:2' OR 1"),
+      `/api/summary?kind=run&slug=org/app&ref=${encodeURIComponent("3:2' OR 1")}`,
     ]) {
       expect([url, (await get(url)).status]).toEqual([url, 400]);
     }

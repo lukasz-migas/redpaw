@@ -16,7 +16,7 @@ import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 
-const KIND: Record<FileChange["kind"], { letter: string; className: string }> = {
+export const KIND: Record<FileChange["kind"], { letter: string; className: string }> = {
   modified: { letter: "M", className: "text-amber-500" },
   added: { letter: "A", className: "text-emerald-500" },
   deleted: { letter: "D", className: "text-red-500" },
@@ -28,11 +28,51 @@ const KIND: Record<FileChange["kind"], { letter: string; className: string }> = 
 /** Diffs longer than this wait for a click, so a generated file does not freeze the page. */
 const LARGE_DIFF_LINES = 3000;
 const NO_THREADS: PullThread[] = [];
-const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
+export const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
 
 /** The commit message git expects: the title, then a blank line and the body when there is one. */
 export function commitMessage(title: string, body: string): string {
   return body.trim() ? `${title.trim()}\n\n${body.trim()}` : title.trim();
+}
+
+/**
+ * A patch of one or more files, each drawn on its own; a very long patch waits for a click.
+ * `name` labels a one-file patch whose header names no file.
+ */
+export function PatchView({ patch, name, diffStyle }: { patch: string; name: string; diffStyle: DiffStyle }) {
+  const [showLarge, setShowLarge] = useState(false);
+  // one patch per file: the viewer draws the first file of a patch only
+  const patches = useMemo(() => patch.split(/^(?=diff --git )/m).filter((part) => part.includes("@@")), [patch]);
+
+  if (patches.length === 0) {
+    return (
+      <p className="p-3 text-sm text-muted-foreground">No text changes to show (a binary file or a mode change).</p>
+    );
+  }
+  const lines = patches.reduce((sum, part) => sum + part.split("\n").length, 0);
+  if (lines > LARGE_DIFF_LINES && !showLarge) {
+    return (
+      <div className="space-y-2 p-3 text-sm text-muted-foreground">
+        <p>This diff has {lines.toLocaleString()} lines.</p>
+        <Button variant="outline" size="sm" onClick={() => setShowLarge(true)}>
+          Show it anyway
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="divide-y">
+      {patches.map((part) => {
+        const partName = /^diff --git a\/.* b\/(.*)$/m.exec(part)?.[1] ?? name;
+        return (
+          <div key={partName}>
+            {patches.length > 1 && <p className="bg-muted/40 px-3 py-1 font-mono text-xs">{partName}</p>}
+            <Diff patch={part} threads={NO_THREADS} diffStyle={diffStyle} now={0} />
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 /** The diff of the file in focus; an untracked folder shows each of its files. */
@@ -48,44 +88,9 @@ function FileDiffView({
   diffStyle: DiffStyle;
 }) {
   const diff = useFileDiff(path, file.path, stamp);
-  const [showLarge, setShowLarge] = useState(false);
-  // one patch per file: the viewer draws the first file of a patch only
-  const patches = useMemo(
-    () => (diff.data?.patch ?? "").split(/^(?=diff --git )/m).filter((part) => part.includes("@@")),
-    [diff.data],
-  );
-
   if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
   if (diff.error) return <ErrorText error={diff.error} className="p-3" />;
-  if (patches.length === 0) {
-    return (
-      <p className="p-3 text-sm text-muted-foreground">No text changes to show (a binary file or a mode change).</p>
-    );
-  }
-  const lines = patches.reduce((sum, patch) => sum + patch.split("\n").length, 0);
-  if (lines > LARGE_DIFF_LINES && !showLarge) {
-    return (
-      <div className="space-y-2 p-3 text-sm text-muted-foreground">
-        <p>This diff has {lines.toLocaleString()} lines.</p>
-        <Button variant="outline" size="sm" onClick={() => setShowLarge(true)}>
-          Show it anyway
-        </Button>
-      </div>
-    );
-  }
-  return (
-    <div className="divide-y">
-      {patches.map((patch) => {
-        const name = /^diff --git a\/.* b\/(.*)$/m.exec(patch)?.[1] ?? file.path;
-        return (
-          <div key={name}>
-            {patches.length > 1 && <p className="bg-muted/40 px-3 py-1 font-mono text-xs">{name}</p>}
-            <Diff patch={patch} threads={NO_THREADS} diffStyle={diffStyle} now={0} />
-          </div>
-        );
-      })}
-    </div>
-  );
+  return <PatchView patch={diff.data?.patch ?? ""} name={file.path} diffStyle={diffStyle} />;
 }
 
 export function WorktreeChanges({

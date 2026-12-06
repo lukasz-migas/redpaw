@@ -21,7 +21,7 @@ import { APP_NAME, type Pin, REPO_URL, type ShortcutAction, shortcutScope } from
 import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
 import { AlertsDialog } from "./components/AlertsDialog.tsx";
-import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TabBar } from "./components/BoardTabs.tsx";
+import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TAB_SHORTCUT, TabBar } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import { CommandPalette } from "./components/CommandPalette.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
@@ -41,14 +41,9 @@ const RunPage = lazy(() => import("./components/RunPage.tsx").then((module) => (
 const RepoPage = lazy(() => import("./components/RepoPage.tsx").then((module) => ({ default: module.RepoPage })));
 
 /** The board tab each "go to" shortcut opens. */
-const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = {
-  goAttention: "attention",
-  goLocal: "local",
-  goReviews: "reviews",
-  goIssues: "issues",
-  goRepos: "repos",
-  goPins: "pins",
-};
+const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = Object.fromEntries(
+  Object.entries(TAB_SHORTCUT).map(([tab, action]) => [action, tab]),
+);
 
 /** True while the user is typing somewhere or a dialog is open, when single-key shortcuts must stay quiet. */
 function shortcutsBlocked(target: EventTarget | null): boolean {
@@ -114,6 +109,7 @@ function Board({
   const routeId = route ? (route.page === "pull" ? route.number : route.page === "run" ? route.runId : null) : null;
 
   // a page starts at its top
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page and id are triggers, so a new page scrolls up
   useEffect(() => {
     if (routeKey) window.scrollTo(0, 0);
   }, [routeKey, route?.page, routeId]);

@@ -48,7 +48,7 @@ export function TestResults({ report }: { report: TestReport }) {
       {report.failures.length > 0 && (
         <ul className="divide-y rounded-lg border">
           {report.failures.slice(0, MAX_FAILURES).map((failure, index) => (
-            // a test can fail twice in one report (retries), so the name alone is not a key
+            // biome-ignore lint/suspicious/noArrayIndexKey: a test can fail twice in one report (retries), so the name alone is not a key
             <li key={`${failure.name} ${index}`} className="space-y-0.5 px-3 py-1.5">
               <p className="break-words font-mono text-xs">{failure.name}</p>
               {failure.message && <p className="break-words text-xs text-muted-foreground">{failure.message}</p>}
@@ -82,7 +82,7 @@ function Highlighted({ text, query }: { text: string; query: string }) {
     <>
       {parts.map((part, index) =>
         index % 2 === 1 ? (
-          // keyed by position: parts repeat, and the list is never reordered
+          // biome-ignore lint/suspicious/noArrayIndexKey: parts repeat, and the list is never reordered
           <mark key={index} className="rounded-sm bg-amber-300/70 text-inherit dark:bg-amber-400/40">
             {part}
           </mark>
@@ -132,8 +132,8 @@ export function LogTail({
       className="relative max-h-[32rem] overflow-auto rounded-lg border bg-muted/30 py-2 font-mono text-xs leading-5"
     >
       {lines.map((line, index) => (
-        // keyed by position: lines repeat, and the list is never reordered
         <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat, and the list is never reordered
           key={index}
           data-line={index}
           className={cn(
@@ -234,7 +234,7 @@ function JobDetails({
       {report.annotations.length > 0 && (
         <ul className="space-y-1">
           {report.annotations.map((annotation, index) => (
-            // keyed by position: annotations have no id and can repeat
+            // biome-ignore lint/suspicious/noArrayIndexKey: annotations have no id and can repeat
             <li key={index} className="text-xs">
               <Badge variant={annotation.level === "failure" ? "destructive" : "outline"}>{annotation.level}</Badge>{" "}
               {annotation.path && annotation.path !== ".github" && (

@@ -100,6 +100,7 @@ export const SHORTCUT_ACTIONS = {
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
   repoWorktrees: "Show Worktrees and files",
+  repoCommits: "Show Commits",
   repoPulls: "Show Pull requests",
   repoIssues: "Show Issues",
   repoActions: "Show Actions",
@@ -145,6 +146,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goRepos: [],
   goPins: [],
   repoWorktrees: ["w"],
+  repoCommits: ["h"],
   repoPulls: ["p"],
   repoIssues: ["i"],
   repoActions: ["a"],
@@ -466,6 +468,60 @@ export interface FileChange {
   kind: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
   /** At least part of the change is already in the index. */
   staged: boolean;
+}
+
+/** Most commits of a branch the commits tab lists. */
+export const MAX_COMMITS = 500;
+
+/** One commit in the history of a worktree's branch. */
+export interface CommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  author: string;
+  authorEmail: string;
+  /** Author date, ISO 8601. */
+  date: string;
+  /** Full shas of the parents; two or more for a merge, none for a root commit. */
+  parents: string[];
+  /** Branches and tags pointing at the commit, as `git log --decorate` names them. */
+  refs: string[];
+  /** On no remote yet. Always false in a repo without remotes. */
+  unpushed: boolean;
+  /** Files changed, compared with the first parent. */
+  fileCount: number;
+  /** Lines added and removed, compared with the first parent; binary files count none. */
+  additions: number;
+  deletions: number;
+}
+
+/** The newest commits of a branch, and whether older ones were left out. */
+export interface CommitLog {
+  commits: CommitSummary[];
+  more: boolean;
+}
+
+/** One file a commit changed, compared with its first parent. */
+export interface CommitFile {
+  path: string;
+  /** Previous path of a rename. */
+  from?: string;
+  kind: "modified" | "added" | "deleted" | "renamed";
+  /** Lines added; null for a binary file. */
+  additions: number | null;
+  /** Lines removed; null for a binary file. */
+  deletions: number | null;
+}
+
+/** One commit in full: the whole message, author and committer, and the files it changed. */
+export interface CommitDetail extends Omit<CommitSummary, "unpushed" | "fileCount" | "additions" | "deletions"> {
+  /** The message after the subject line, trimmed. */
+  body: string;
+  committer: string;
+  committerEmail: string;
+  /** Commit date, ISO 8601. */
+  committedAt: string;
+  files: CommitFile[];
 }
 
 /** Outcome of one repo or worktree in a "fetch all" or "pull all". */
