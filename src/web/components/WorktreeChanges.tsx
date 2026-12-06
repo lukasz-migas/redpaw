@@ -5,12 +5,14 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { Search, Sparkles } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { commitChoice } from "../../shared/ai.ts";
 import type { CommitDraft, FileChange, PullThread, WorktreeState } from "../../shared/types.ts";
 import { post, useChanges, useConfig, useFileDiff } from "../api.ts";
+import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 
@@ -129,7 +131,8 @@ export function WorktreeChanges({
     onSettled: () => changes.refetch(),
   });
   const config = useConfig();
-  const aiOn = config !== undefined && config.commitAi.provider !== "none";
+  const aiOn = config !== undefined && commitChoice(config).provider !== "none";
+  const form = useRef<HTMLDivElement>(null);
   const draft = useMutation({
     mutationFn: () =>
       post<CommitDraft>("/api/git/commit-message", { path: worktree.path, files: chosen.map((file) => file.path) }),
@@ -139,6 +142,13 @@ export function WorktreeChanges({
     },
   });
   const ready = chosen.length > 0 && title.trim() !== "" && !conflicted && !save.isPending;
+  const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending;
+  // with several worktrees open, the shortcut writes for the one holding the focus, else the first
+  useShortcut("writeCommitMessage", () => {
+    const forms = [...document.querySelectorAll("[data-commit-form]")];
+    const target = forms.find((element) => element.contains(document.activeElement)) ?? forms[0];
+    if (target === form.current && canDraft) draft.mutate();
+  });
 
   const toggle = (path: string) =>
     setExcluded((old) => {
@@ -161,7 +171,11 @@ export function WorktreeChanges({
   if (files.length === 0) return null;
 
   return (
-    <div className="grid overflow-hidden rounded-lg border bg-card md:grid-cols-[min(var(--file-list-width),50%)_minmax(0,1fr)]">
+    <div
+      ref={form}
+      data-commit-form
+      className="grid overflow-hidden rounded-lg border bg-card md:grid-cols-[min(var(--file-list-width),50%)_minmax(0,1fr)]"
+    >
       <div className="flex min-w-0 flex-col border-b md:border-r md:border-b-0">
         <div className="space-y-2 border-b p-2">
           <div className="relative">
@@ -233,28 +247,35 @@ export function WorktreeChanges({
             }}
           />
           <textarea
-            className={cn(TEXTAREA, "min-h-16")}
+            className={cn(TEXTAREA, "min-h-28")}
             value={body}
             onChange={(event) => setBody(event.target.value)}
             placeholder="Description (optional)"
             aria-label="Commit description"
           />
           <ErrorText error={save.error ?? draft.error} />
-          <div className="flex flex-wrap justify-end gap-2">
-            {aiOn && (
+          <div className="flex items-center justify-end gap-2">
+            {aiOn && config && (
               <Button
                 variant="ghost"
-                size="sm"
+                size="icon-sm"
                 className="mr-auto"
-                disabled={chosen.length === 0 || draft.isPending || save.isPending}
-                title="Sends the diff of the selected files to the provider chosen in the settings, and replaces the title and description"
+                disabled={!canDraft}
+                aria-label="Write the commit message with AI"
+                title={`Write the title and description with AI from the diff of the selected files${shortcutHint(config.shortcuts.writeCommitMessage)}`}
                 onClick={() => draft.mutate()}
               >
-                <Sparkles /> {draft.isPending ? "Writing" : "Write with AI"}
+                <Sparkles className={cn(draft.isPending && "animate-pulse")} />
               </Button>
             )}
             {canPush && worktree.branch && (
-              <Button variant="outline" size="sm" disabled={!ready} onClick={() => save.mutate(true)}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="min-w-0"
+                disabled={!ready}
+                onClick={() => save.mutate(true)}
+              >
                 Commit and push
               </Button>
             )}

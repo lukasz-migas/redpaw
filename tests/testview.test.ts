@@ -82,6 +82,38 @@ describe("stepLogs", () => {
     expect(logs.find((log) => log.number === 3)?.lines.at(-1)?.error).toBe(true);
   });
 
+  it("cuts at the line that starts a step, not at the whole second it started in", () => {
+    const raw = [
+      "2026-12-05T13:15:20.1000000Z ##[group]Run make build",
+      "2026-12-05T13:15:30.2000000Z build finished",
+      "2026-12-05T13:15:30.6000000Z ##[group]Run ./composite",
+      "2026-12-05T13:15:30.7000000Z ##[group]Run inner script",
+      "2026-12-05T13:15:31.0000000Z inner output",
+      "2026-12-05T13:15:39.9000000Z Post job cleanup.",
+      "2026-12-05T13:15:40.1000000Z cleaned",
+    ].join("\n");
+    const logs = stepLogs(raw, [
+      step(1, "2026-12-05T13:15:20Z"),
+      step(2, "2026-12-05T13:15:30Z"),
+      // a start time rounded up past its first line
+      step(3, "2026-12-05T13:15:40Z"),
+    ]);
+    expect(texts(logs)).toEqual({
+      1: ["Run make build", "build finished"],
+      2: ["Run ./composite", "Run inner script", "inner output"],
+      3: ["Post job cleanup.", "cleaned"],
+    });
+  });
+
+  it("gives no lines to a skipped step", () => {
+    const raw = ["2026-12-05T13:15:20.1000000Z ##[group]Run one", "2026-12-05T13:15:21.5000000Z ##[group]Run two"].join(
+      "\n",
+    );
+    const skipped = { ...step(2, "2026-12-05T13:15:21Z"), conclusion: "skipped" as const };
+    const logs = stepLogs(raw, [step(1, "2026-12-05T13:15:20Z"), skipped, step(3, "2026-12-05T13:15:21Z")]);
+    expect(texts(logs)).toEqual({ 1: ["Run one"], 3: ["Run two"] });
+  });
+
   it("keeps the end of a long step and counts what it left out", () => {
     const raw = Array.from({ length: 1200 }, (_, i) => `2026-12-05T13:15:20.0000000Z line ${i}`).join("\n");
     const [log] = stepLogs(raw, [step(1, "2026-12-05T13:15:20Z")]);

@@ -29,8 +29,23 @@ describe("normaliseConfig", () => {
       pins: [],
       editor: "vscode",
       terminal: "terminal",
-      summaryAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
-      commitAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
+      summaryAi: {
+        provider: "none",
+        claudeModel: "sonnet",
+        codexModel: "gpt-6.2-sol",
+        copilotModel: "claude-sonnet-5.5",
+        ollamaModel: "",
+        effort: "default",
+      },
+      commitAi: {
+        provider: "none",
+        claudeModel: "sonnet",
+        codexModel: "gpt-6.2-sol",
+        copilotModel: "claude-sonnet-5.5",
+        ollamaModel: "",
+        effort: "default",
+      },
+      commitUsesSummaryAi: false,
       pullInstructions: "",
       runInstructions: "",
       commitInstructions: "",
@@ -47,6 +62,16 @@ describe("normaliseConfig", () => {
     expect(shortcuts.refresh).toEqual([]);
     expect(shortcuts.goPins).toEqual(DEFAULT_SHORTCUTS.goPins); // not mentioned, so the default
     expect(normaliseConfig({ shortcuts: { search: [] } }).shortcuts.search).toEqual([]);
+  });
+
+  it("lets a board and a repo shortcut share a key, but not with one that works everywhere", () => {
+    const { shortcuts } = normaliseConfig({
+      shortcuts: { refresh: ["r"], goPins: ["p", "r"], repoPulls: ["p"], repoActions: ["r"] },
+    });
+    expect(shortcuts.goPins).toEqual(["p"]);
+    expect(shortcuts.repoPulls).toEqual(["p"]);
+    expect(shortcuts.repoActions).toEqual([]);
+    expect(normaliseConfig({}).shortcuts.repoIssues).toEqual(["i"]);
   });
 
   it("accepts only known editors and terminals", () => {
@@ -485,6 +510,11 @@ describe("commit message route", () => {
     expect(asked.at(-1)?.material).toContain("+hello");
     expect(asked.at(-1)?.material).not.toContain("not chosen");
     expect(asked.at(-1)?.instructions).toContain("Use Conventional Commits.");
+  });
+
+  it("can use the summary provider instead", async () => {
+    const config = normaliseConfig({ summaryAi: { provider: "claude" }, commitUsesSummaryAi: true });
+    expect((await ask(config, ["hello.txt"])).status).toBe(200);
   });
 
   it("asks nobody while commit messages are off", async () => {

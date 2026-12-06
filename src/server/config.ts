@@ -6,10 +6,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pinId } from "../shared/board.ts";
 import {
+  AI_EFFORTS,
   AI_PROVIDERS,
   type AiChoice,
   APP_NAME,
   CLAUDE_MODELS,
+  CODEX_MODELS,
+  COPILOT_MODELS,
   type Config,
   DEFAULT_SHORTCUTS,
   EDITORS,
@@ -17,6 +20,7 @@ import {
   SHORTCUT_ACTIONS,
   type ShortcutAction,
   type Shortcuts,
+  shortcutsClash,
   TERMINALS,
 } from "../shared/types.ts";
 
@@ -80,6 +84,7 @@ export function normaliseConfig(input: unknown): Config {
     // settings saved before commit messages had their own provider kept the summary one at the top level
     summaryAi: aiChoice(isRecord(raw.summaryAi) ? raw.summaryAi : { ...raw, provider: raw.ai }),
     commitAi: aiChoice(raw.commitAi),
+    commitUsesSummaryAi: raw.commitUsesSummaryAi === true,
     pullInstructions: instructions(raw.pullInstructions),
     runInstructions: instructions(raw.runInstructions),
     commitInstructions: instructions(raw.commitInstructions),
@@ -92,7 +97,10 @@ function aiChoice(value: unknown): AiChoice {
   return {
     provider: oneOf(AI_PROVIDERS, raw.provider, "none"),
     claudeModel: oneOf(CLAUDE_MODELS, raw.claudeModel, "sonnet"),
+    codexModel: oneOf(CODEX_MODELS, raw.codexModel, "gpt-6.2-sol"),
+    copilotModel: oneOf(COPILOT_MODELS, raw.copilotModel, "claude-sonnet-5.5"),
     ollamaModel: typeof raw.ollamaModel === "string" && MODEL_PATTERN.test(raw.ollamaModel) ? raw.ollamaModel : "",
+    effort: oneOf(AI_EFFORTS, raw.effort, "default"),
   };
 }
 
@@ -102,17 +110,18 @@ function instructions(value: unknown): string {
 
 /**
  * Valid combos per action, defaults for an action the input does not mention. A combo bound to two
- * actions stays with the first, so one key press never does two things.
+ * actions that work on the same page stays with the first, so one key press never does two things.
  */
 function shortcuts(value: unknown): Shortcuts {
   const raw = isRecord(value) ? value : {};
-  const taken = new Set<string>();
+  const taken = new Map<string, ShortcutAction[]>();
   const result = { ...DEFAULT_SHORTCUTS };
   for (const action of Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]) {
     const combos = Array.isArray(raw[action]) ? strings(raw[action]) : DEFAULT_SHORTCUTS[action];
     result[action] = combos.filter((combo) => {
-      if (!COMBO_PATTERN.test(combo) || taken.has(combo)) return false;
-      taken.add(combo);
+      const owners = taken.get(combo) ?? [];
+      if (!COMBO_PATTERN.test(combo) || owners.some((owner) => shortcutsClash(owner, action))) return false;
+      taken.set(combo, [...owners, action]);
       return true;
     });
   }

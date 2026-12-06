@@ -21,7 +21,7 @@ import { type PaletteItem, searchItems } from "../src/web/components/CommandPale
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
-import { RunPage } from "../src/web/components/RunPage.tsx";
+import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { commitMessage } from "../src/web/components/WorktreeChanges.tsx";
 import { parseRoute, parseTab, pullHref, repoHref, runHref, runIdOf, tabHref } from "../src/web/route.ts";
 import { actionFor, comboOf } from "../src/web/shortcuts.ts";
@@ -195,6 +195,28 @@ describe("routes", () => {
   });
 });
 
+describe("log search", () => {
+  const lines = [
+    { text: "Collected 3 items", error: false },
+    { text: "E   AssertionError: boom", error: true },
+    { text: "collected again (1+1)", error: false },
+  ];
+
+  it("finds the lines that contain the query, ignoring case", () => {
+    expect(matchingLines(lines, "COLLECTED")).toEqual([0, 2]);
+    expect(matchingLines(lines, "(1+1)")).toEqual([2]);
+    expect(matchingLines(lines, "")).toEqual([]);
+  });
+
+  it("marks every match and the line of the current one", () => {
+    const html = renderToString(createElement(LogTail, { lines, query: "collected", activeLine: 2 }));
+    expect(html.match(/<mark[^>]*>/g)).toHaveLength(2);
+    expect(html).toMatch(/<mark[^>]*>Collected<\/mark> 3 items/);
+    expect(html).toMatch(/<div data-line="2" class="[^"]*bg-amber[^"]*">/);
+    expect(html).not.toMatch(/<div data-line="0" class="[^"]*bg-amber/);
+  });
+});
+
 describe("RunPage", () => {
   const job: JobSummary = {
     id: 7,
@@ -277,13 +299,20 @@ describe("RunPage", () => {
   };
   const junit: TestReport = { source: "results/junit.xml", passed: 40, failed: 0, skipped: 2, failures: [] };
 
-  const CLAUDE_SUMMARY = { provider: "claude", claudeModel: "sonnet", ollamaModel: "" } as const;
+  const CLAUDE_SUMMARY = {
+    provider: "claude",
+    claudeModel: "sonnet",
+    codexModel: "gpt-6.2-sol",
+    copilotModel: "claude-sonnet-5.5",
+    ollamaModel: "",
+    effort: "default",
+  } as const;
   const render = (config: Partial<Config>, summary: Summary | null = null): string => {
     const client = new QueryClient();
     client.setQueryData(["run", "org/app", 3], run);
     client.setQueryData(["job", "org/app", 7], report);
     client.setQueryData(["run-reports", "org/app", 3, 2], [junit]);
-    client.setQueryData(["config"], { summaryAi: { provider: "none" }, ...config });
+    client.setQueryData(["config"], { summaryAi: { provider: "none" }, shortcuts: DEFAULT_SHORTCUTS, ...config });
     client.setQueryData(["summary", "run", "org/app", "3:2"], { summary });
     return renderToString(
       createElement(
@@ -321,7 +350,7 @@ describe("RunPage", () => {
     expect(html.includes("Run ruff")).toBe(false);
     // the failed step's log is open, the others wait for a click
     expect(html.includes("Current runner version")).toBe(false);
-    expect(html).toMatch(/<div class="[^"]*text-red[^"]*">E {3}AssertionError: boom<\/div>/);
+    expect(html).toMatch(/<div data-line="1" class="[^"]*text-red[^"]*">E {3}AssertionError: boom<\/div>/);
   });
 
   it("opens a running job on its running step, with clickable steps and the log so far", () => {
@@ -600,6 +629,8 @@ describe("shortcut combos", () => {
     expect(press("?", "Slash", { shiftKey: true })).toBe("?");
     expect(press("ArrowUp", "ArrowUp", { shiftKey: true })).toBe("shift+ArrowUp");
     expect(press(" ", "Space")).toBe("Space");
+    expect(press("Backspace", "Backspace")).toBe("Backspace");
+    expect(press("Dead", "KeyE", { altKey: true })).toBe("alt+e"); // Alt+E starts an accent on a Mac
     expect(press("Meta", "MetaLeft", { metaKey: true })).toBeNull();
   });
 
@@ -607,5 +638,16 @@ describe("shortcut combos", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "mod+k")).toBe("search");
     expect(actionFor(DEFAULT_SHORTCUTS, "c")).toBe("newIssue");
     expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
+    expect(actionFor(DEFAULT_SHORTCUTS, "alt+e")).toBe("explainFailure");
+    expect(actionFor(DEFAULT_SHORTCUTS, "alt+c")).toBe("writeCommitMessage");
+  });
+
+  it("picks the shortcut that works on the current page", () => {
+    const shortcuts = { ...DEFAULT_SHORTCUTS, goPins: ["p"] };
+    expect(actionFor(shortcuts, "p", "board")).toBe("goPins");
+    expect(actionFor(shortcuts, "p", "repo")).toBe("repoPulls");
+    expect(actionFor(shortcuts, "w", "board")).toBeNull();
+    expect(actionFor(shortcuts, "c", "repo")).toBe("newIssue");
   });
 });

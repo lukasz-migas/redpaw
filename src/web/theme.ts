@@ -1,7 +1,8 @@
 /**
  * Look of the page, kept per browser: light, dark or the system's theme (the `dark` class on
- * <html>), the text size (the root font size, which every rem-based size follows), and the widths
- * of the page and of the file list next to a diff (CSS variables, defaults in index.css).
+ * <html>), a colour palette (`data-palette` on <html>, colours in index.css), the text size (the
+ * root font size, which every rem-based size follows), the widths of the page and of the file list
+ * next to a diff (CSS variables, defaults in index.css), and the colours of the diff viewer.
  */
 
 import { useEffect, useSyncExternalStore } from "react";
@@ -13,17 +14,49 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
 export const THEMES = { system: "System", light: "Light", dark: "Dark" } as const;
 export type ThemeChoice = keyof typeof THEMES;
 
+/** A setting with a few named choices, stored under `key`. */
+export interface Setting<K extends string> {
+  key: string;
+  labels: Record<K, string>;
+  fallback: K;
+}
+
 /**
  * A setting with a few named sizes, applied as a style property of <html>. The fallback removes
  * the property, so the stylesheet's value applies. Keep the values in step with index.html.
  */
-interface SizeSetting<K extends string> {
-  key: string;
+interface SizeSetting<K extends string> extends Setting<K> {
   property: string;
-  labels: Record<K, string>;
   values: Record<K, string>;
-  fallback: K;
 }
+
+/** Colours of the whole page, each with a light and a dark variant; keep in step with index.css. */
+export const PALETTE: Setting<"neutral" | "slate" | "rust" | "forest"> = {
+  key: "redpaw-palette",
+  labels: { neutral: "Neutral", slate: "Slate", rust: "Rust", forest: "Forest" },
+  fallback: "neutral",
+};
+
+/** Syntax colours of the diff viewer, each a pair of light and dark themes (components/Diff.tsx). */
+export const DIFF_SYNTAX: Setting<"pierre" | "github" | "one" | "solarized" | "catppuccin" | "vitesse"> = {
+  key: "redpaw-diff-syntax",
+  labels: {
+    pierre: "Pierre",
+    github: "GitHub",
+    one: "One",
+    solarized: "Solarized",
+    catppuccin: "Catppuccin",
+    vitesse: "Vitesse",
+  },
+  fallback: "pierre",
+};
+
+/** Colours of added and removed lines in the diff viewer. */
+export const DIFF_CHANGES: Setting<"classic" | "colorblind"> = {
+  key: "redpaw-diff-changes",
+  labels: { classic: "Green and red", colorblind: "Blue and orange" },
+  fallback: "classic",
+};
 
 export const FONT_SIZE: SizeSetting<"default" | "small" | "large"> = {
   key: "redpaw-font-size",
@@ -89,9 +122,9 @@ function readDark(): boolean {
   return theme === "system" ? window.matchMedia(DARK_QUERY).matches : theme === "dark";
 }
 
-function readSize<K extends string>(setting: SizeSetting<K>): K {
+function readSetting<K extends string>(setting: Setting<K>): K {
   const stored = read(setting.key);
-  return stored !== null && Object.hasOwn(setting.values, stored) ? (stored as K) : setting.fallback;
+  return stored !== null && Object.hasOwn(setting.labels, stored) ? (stored as K) : setting.fallback;
 }
 
 /** The theme picked in this browser; "system" until one is picked. */
@@ -105,11 +138,11 @@ export function useDark(): boolean {
   return useSyncExternalStore(subscribe, readDark, () => true);
 }
 
-/** The size picked in this browser for one setting. */
-export function useSize<K extends string>(setting: SizeSetting<K>): K {
+/** The choice made in this browser for one setting. */
+export function useSetting<K extends string>(setting: Setting<K>): K {
   return useSyncExternalStore(
     subscribe,
-    () => readSize(setting),
+    () => readSetting(setting),
     () => setting.fallback,
   );
 }
@@ -124,9 +157,9 @@ export function setDark(dark: boolean): void {
   setTheme(dark ? "dark" : "light");
 }
 
-/** Pick a size for one setting, and remember it in this browser. */
-export function setSize<K extends string>(setting: SizeSetting<K>, size: K): void {
-  write(setting.key, size === setting.fallback ? null : size);
+/** Make a choice for one setting, and remember it in this browser. */
+export function setSetting<K extends string>(setting: Setting<K>, value: K): void {
+  write(setting.key, value === setting.fallback ? null : value);
 }
 
 function applySize<K extends string>(setting: SizeSetting<K>, size: K): void {
@@ -135,15 +168,20 @@ function applySize<K extends string>(setting: SizeSetting<K>, size: K): void {
   else style.setProperty(setting.property, setting.values[size]);
 }
 
-/** Keep <html> in step with the theme and the sizes. Call once, at the root. */
+/** Keep <html> in step with the theme, palette and sizes. Call once, at the root. */
 export function useApplyTheme(): void {
   const dark = useDark();
-  const fontSize = useSize(FONT_SIZE);
-  const pageWidth = useSize(PAGE_WIDTH);
-  const fileListWidth = useSize(FILE_LIST_WIDTH);
+  const palette = useSetting(PALETTE);
+  const fontSize = useSetting(FONT_SIZE);
+  const pageWidth = useSetting(PAGE_WIDTH);
+  const fileListWidth = useSetting(FILE_LIST_WIDTH);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+  useEffect(() => {
+    if (palette === PALETTE.fallback) delete document.documentElement.dataset.palette;
+    else document.documentElement.dataset.palette = palette;
+  }, [palette]);
   useEffect(() => applySize(FONT_SIZE, fontSize), [fontSize]);
   useEffect(() => applySize(PAGE_WIDTH, pageWidth), [pageWidth]);
   useEffect(() => applySize(FILE_LIST_WIDTH, fileListWidth), [fileListWidth]);

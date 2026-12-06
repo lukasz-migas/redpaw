@@ -6,6 +6,7 @@
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
+import { commitChoice } from "../shared/ai.ts";
 import { localKey } from "../shared/board.ts";
 import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
@@ -302,7 +303,7 @@ export function createApp(
     const body = await readBody(c);
     const found = findWorktree(body.path);
     if (!found) return unknownWorktree(c);
-    const provider = ai(board.config.commitAi);
+    const provider = ai(commitChoice(board.config));
     if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
     const { path } = found.worktree;
     const chosen = new Set(strings(body.files));

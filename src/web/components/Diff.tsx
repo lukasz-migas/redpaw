@@ -3,18 +3,38 @@
  * existing review threads shown under the lines they belong to.
  */
 
-import { type DiffLineAnnotation, type FileDiffOptions, PatchDiff } from "@pierre/diffs/react";
+import { type DiffLineAnnotation, type FileDiffOptions, PatchDiff, type ThemesType } from "@pierre/diffs/react";
 import { type CSSProperties, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
-import { useDark } from "../theme.ts";
+import { DIFF_CHANGES, DIFF_SYNTAX, useDark, useSetting } from "../theme.ts";
 import { Markdown } from "./Markdown.tsx";
 
 export type DiffStyle = "unified" | "split";
 
-/** Sizes that match the rest of the page; colours come from the library's light or dark theme. */
+/** Sizes that match the rest of the page. */
 const STYLE = { "--diffs-font-size": "12px", "--diffs-line-height": "20px" } as CSSProperties;
+
+/** The light and dark syntax theme of each choice in the settings (shiki theme names). */
+const SYNTAX_THEMES: Record<typeof DIFF_SYNTAX.fallback, ThemesType> = {
+  pierre: { light: "pierre-light", dark: "pierre-dark" },
+  github: { light: "github-light-default", dark: "github-dark-default" },
+  one: { light: "one-light", dark: "one-dark-pro" },
+  solarized: { light: "solarized-light", dark: "solarized-dark" },
+  catppuccin: { light: "catppuccin-latte", dark: "catppuccin-mocha" },
+  vitesse: { light: "vitesse-light", dark: "vitesse-dark" },
+};
+
+/** Colours of added and removed lines; the classic green and red are the library's own. */
+const CHANGE_STYLES: Record<typeof DIFF_CHANGES.fallback, CSSProperties> = {
+  classic: STYLE,
+  colorblind: {
+    ...STYLE,
+    "--diffs-addition-color-override": "#3b82f6",
+    "--diffs-deletion-color-override": "#f59e0b",
+  } as CSSProperties,
+};
 
 /** One review conversation, read-only. */
 export function Thread({ thread, now }: { thread: PullThread; now: number }) {
@@ -55,6 +75,8 @@ export function Diff({
   now: number;
 }) {
   const dark = useDark();
+  const syntax = useSetting(DIFF_SYNTAX);
+  const changes = useSetting(DIFF_CHANGES);
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -70,17 +92,18 @@ export function Diff({
   const options = useMemo(
     (): FileDiffOptions<PullThread[], undefined> => ({
       diffStyle,
+      theme: SYNTAX_THEMES[syntax],
       themeType: dark ? "dark" : "light",
       // the page draws its own file header, with the link to comment on GitHub
       disableFileHeader: true,
     }),
-    [diffStyle, dark],
+    [diffStyle, dark, syntax],
   );
   return (
     <PatchDiff
       patch={patch}
       options={options}
-      style={STYLE}
+      style={CHANGE_STYLES[changes]}
       lineAnnotations={annotations}
       renderAnnotation={(annotation) => (
         <div className="space-y-2 whitespace-normal px-3 py-2">

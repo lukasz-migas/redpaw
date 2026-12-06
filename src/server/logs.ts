@@ -54,37 +54,83 @@ function logLine(line: string): LogLine | null {
 }
 
 /**
- * Cut a raw job log (timestamps included) into the steps of its job by the time each line was
- * written: a line belongs to the last step that had started by then, and a line without a time
- * to the step of the line before. GitHub gives step times to the second, so the lines a step
- * writes in the second the next one starts go to the next one.
+ * Lines the runner writes first in a step: the header of a script or action ("##[group]Run ..."),
+ * the start of a post step, and the start of "Complete job".
+ */
+const STEP_START =
+  /^(?:##\[group\]Run |Post job cleanup\.$|Cleaning up orphan processes$|Evaluate and set job outputs$)/;
+const SECOND = 1000;
+
+/** A raw log line without its time and colour codes, with the time it was written. */
+interface TimedLine {
+  /** Milliseconds; a line without a time takes the time of the line before. */
+  at: number;
+  text: string;
+}
+
+function timedLines(raw: string): TimedLine[] {
+  const lines: TimedLine[] = [];
+  let at = Number.NEGATIVE_INFINITY;
+  for (const rawLine of raw.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (rawLine === "") continue;
+    const stamp = TIMESTAMP.exec(rawLine);
+    if (stamp) at = Date.parse(stamp[1] as string);
+    lines.push({ at, text: rawLine.replace(TIMESTAMP, "").replace(ANSI, "") });
+  }
+  return lines;
+}
+
+/**
+ * Index of the first line of a step that started at `start` (a whole second, as GitHub gives
+ * it), searching from `from`. The time alone is off by up to a second, so the cut snaps to a
+ * line that starts a step: first one written in the step's start second, else the last one in
+ * the second before (the start time may be rounded up). Without either, the first line written
+ * at or after the start time.
+ */
+function stepStart(lines: TimedLine[], from: number, start: number): number {
+  let byTime = lines.length;
+  let before = -1;
+  for (let i = from; i < lines.length; i += 1) {
+    const line = lines[i] as TimedLine;
+    if (line.at >= start + SECOND) break;
+    if (line.at >= start && byTime === lines.length) byTime = i;
+    if (!STEP_START.test(line.text)) continue;
+    if (line.at >= start) return i;
+    if (line.at >= start - SECOND) before = i;
+  }
+  return before >= 0 ? before : byTime;
+}
+
+/**
+ * Cut a raw job log (timestamps included) into the steps of its job, using the start time of
+ * each step and the lines the runner writes when a step starts (see `stepStart`).
  */
 export function stepLogs(raw: string, steps: StepSummary[]): StepLog[] {
   const starts = steps
-    .filter((step) => step.startedAt !== null)
+    // skipped steps write nothing, but can carry a start time that would take lines from others
+    .filter((step) => step.startedAt !== null && step.conclusion !== "skipped")
     .map((step) => ({ number: step.number, at: Date.parse(step.startedAt as string) }))
     .sort((a, b) => a.at - b.at);
   if (starts.length === 0) return [];
-  const byStep = new Map<number, LogLine[]>();
-  let index = 0; // log lines are in time order, so the step only ever moves forward
-  for (const rawLine of raw.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const stamp = TIMESTAMP.exec(rawLine);
-    if (stamp) {
-      const at = Math.floor(Date.parse(stamp[1] as string) / 1000) * 1000;
-      while (index + 1 < starts.length && (starts[index + 1]?.at ?? Number.POSITIVE_INFINITY) <= at) index += 1;
-    } else if (rawLine === "") {
-      continue;
-    }
-    const line = logLine(rawLine.replace(TIMESTAMP, "").replace(ANSI, ""));
-    if (!line) continue;
-    const number = starts[index]?.number as number;
-    const lines = byStep.get(number) ?? [];
-    lines.push(line);
-    byStep.set(number, lines);
+  const lines = timedLines(raw);
+  // the first step takes everything before the second one starts
+  const firsts = [0];
+  for (const step of starts.slice(1)) {
+    // after the line that started the step before, which is itself a step start
+    firsts.push(stepStart(lines, (firsts.at(-1) as number) + 1, step.at));
   }
-  return [...byStep].map(([number, lines]) => ({
-    number,
-    lines: lines.slice(-STEP_LINES),
-    omitted: Math.max(0, lines.length - STEP_LINES),
-  }));
+  const logs: StepLog[] = [];
+  starts.forEach((step, index) => {
+    const own = lines
+      .slice(firsts[index], firsts[index + 1] ?? lines.length)
+      .map((line) => logLine(line.text))
+      .filter((line) => line !== null);
+    if (own.length === 0) return;
+    logs.push({
+      number: step.number,
+      lines: own.slice(-STEP_LINES),
+      omitted: Math.max(0, own.length - STEP_LINES),
+    });
+  });
+  return logs;
 }

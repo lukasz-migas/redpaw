@@ -14,6 +14,7 @@ import {
   summaryKey,
   withUserInstructions,
 } from "../src/server/summaries.ts";
+import { commitChoice, effectiveEffort } from "../src/shared/ai.ts";
 import type { JobReport, PullDetail, RunDetail } from "../src/shared/types.ts";
 import { MAX_INSTRUCTIONS } from "../src/shared/types.ts";
 
@@ -22,13 +23,15 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-/** Put a stand-in for the claude CLI first on the PATH. */
-function fakeClaude(script: string): void {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-claude-"));
-  writeFileSync(path.join(dir, "claude"), `#!/bin/sh\n${script}\n`);
-  chmodSync(path.join(dir, "claude"), 0o755);
+/** Put a stand-in for an AI CLI first on the PATH. */
+function fakeCli(command: string, script: string): void {
+  const dir = mkdtempSync(path.join(os.tmpdir(), `redpaw-${command}-`));
+  writeFileSync(path.join(dir, command), `#!/bin/sh\n${script}\n`);
+  chmodSync(path.join(dir, command), 0o755);
   vi.stubEnv("PATH", `${dir}${path.delimiter}${process.env.PATH}`);
 }
+
+const fakeClaude = (script: string) => fakeCli("claude", script);
 
 describe("settings", () => {
   const choice = (input: unknown) => normaliseConfig({ commitAi: input }).commitAi;
@@ -38,10 +41,22 @@ describe("settings", () => {
       summaryAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
       commitAi: { provider: "none", claudeModel: "sonnet", ollamaModel: "" },
     });
-    expect(choice({ provider: "gpt", ollamaModel: "llama3.2; rm -rf ~", claudeModel: "gpt-5" })).toEqual({
+    expect(
+      choice({
+        provider: "gpt",
+        ollamaModel: "llama3.2; rm -rf ~",
+        claudeModel: "gpt-5",
+        codexModel: "--yolo",
+        copilotModel: "o1",
+        effort: "huge",
+      }),
+    ).toEqual({
       provider: "none",
       claudeModel: "sonnet",
+      codexModel: "gpt-6.2-sol",
+      copilotModel: "claude-sonnet-5.5",
       ollamaModel: "",
+      effort: "default",
     });
     expect(choice({ provider: "ollama", ollamaModel: "hf.co/user/model:Q4" })).toMatchObject({
       provider: "ollama",
@@ -55,8 +70,30 @@ describe("settings", () => {
 
   it("reads the summary provider of settings saved before each feature had its own", () => {
     const old = normaliseConfig({ ai: "ollama", ollamaModel: "llama3.2" });
-    expect(old.summaryAi).toEqual({ provider: "ollama", claudeModel: "sonnet", ollamaModel: "llama3.2" });
+    expect(old.summaryAi).toEqual({
+      provider: "ollama",
+      claudeModel: "sonnet",
+      codexModel: "gpt-6.2-sol",
+      copilotModel: "claude-sonnet-5.5",
+      ollamaModel: "llama3.2",
+      effort: "default",
+    });
     expect(old.commitAi.provider).toBe("none");
+  });
+
+  it("asks only for efforts the provider knows", () => {
+    expect(effectiveEffort(choice({ provider: "claude", effort: "xhigh" }))).toBe("xhigh");
+    expect(effectiveEffort(choice({ provider: "claude", effort: "on" }))).toBe("default");
+    expect(effectiveEffort(choice({ provider: "ollama", effort: "max" }))).toBe("default");
+    expect(aiProvider(choice({ provider: "claude", claudeModel: "opus", effort: "high" }))?.label).toBe(
+      "Claude Opus, high effort",
+    );
+  });
+
+  it("writes commit messages with the summary provider when asked to", () => {
+    const config = normaliseConfig({ summaryAi: { provider: "claude" }, commitAi: { provider: "ollama" } });
+    expect(commitChoice(config).provider).toBe("ollama");
+    expect(commitChoice({ ...config, commitUsesSummaryAi: true }).provider).toBe("claude");
   });
 
   it("keeps instructions short", () => {
@@ -92,6 +129,8 @@ describe("settings", () => {
   });
 });
 
+const choiceOf = (input: unknown) => normaliseConfig({ commitAi: input }).commitAi;
+
 describe("claude provider", () => {
   const claude = aiProvider(normaliseConfig({ commitAi: { provider: "claude" } }).commitAi) as AiProvider;
 
@@ -115,6 +154,10 @@ describe("claude provider", () => {
     ) as AiProvider;
     const args = (await haiku.complete("i", "m")).split("\n");
     expect(args[args.indexOf("--model") + 1]).toBe("haiku");
+    expect(args).not.toContain("--effort");
+    const deep = aiProvider(choiceOf({ provider: "claude", effort: "max" })) as AiProvider;
+    const deepArgs = (await deep.complete("i", "m")).split("\n");
+    expect(deepArgs[deepArgs.indexOf("--effort") + 1]).toBe("max");
   });
 
   it("reports what the CLI said when it fails", async () => {
@@ -128,7 +171,67 @@ describe("claude provider", () => {
     vi.stubGlobal("fetch", async () => {
       throw new Error("connection refused");
     });
-    expect(await aiStatus()).toEqual({ claude: false, ollama: false, ollamaModels: [] });
+    expect(await aiStatus()).toEqual({ claude: false, codex: false, copilot: false, ollama: false, ollamaModels: [] });
+  });
+});
+
+describe("codex provider", () => {
+  it("passes the material on stdin and switches tools, config and saving off", async () => {
+    fakeCli("codex", 'for arg in "$@"; do echo "arg:$arg"; done; echo "stdin:$(cat)"');
+    const codex = aiProvider(choiceOf({ provider: "codex", codexModel: "gpt-6-luna", effort: "high" })) as AiProvider;
+    expect(codex.label).toBe("Codex GPT-6 Luna, high effort");
+    const lines = (await codex.complete("Summarise this.", "the --model x diff")).split("\n");
+    expect(lines.at(-1)).toBe("stdin:the --model x diff");
+    const args = lines.slice(0, -1).map((line) => line.slice(4));
+    expect(args[0]).toBe("exec");
+    expect(args.at(-1)).toBe("Summarise this.");
+    expect(args).toEqual(expect.arrayContaining(["--ephemeral", "--ignore-user-config", "--ignore-rules"]));
+    expect(args[args.indexOf("--sandbox") + 1]).toBe("read-only");
+    expect(args[args.indexOf("--disable") + 1]).toBe("shell_tool");
+    expect(args).toContain('web_search="disabled"');
+    expect(args).toContain('model_reasoning_effort="high"');
+    expect(args[args.indexOf("--model") + 1]).toBe("gpt-6-luna");
+    expect(args).not.toContain("the --model x diff");
+  });
+
+  it("leaves the effort to codex by default", async () => {
+    fakeCli("codex", 'for arg in "$@"; do echo "$arg"; done; cat > /dev/null');
+    const args = (await (aiProvider(choiceOf({ provider: "codex" })) as AiProvider).complete("i", "m")).split("\n");
+    expect(args.some((arg) => arg.startsWith("model_reasoning_effort"))).toBe(false);
+  });
+});
+
+describe("copilot provider", () => {
+  it("hides every tool and sends instructions and material on stdin", async () => {
+    fakeCli("copilot", 'for arg in "$@"; do echo "arg:$arg"; done; echo "stdin:$(cat)"');
+    const copilot = aiProvider(choiceOf({ provider: "copilot", effort: "low" })) as AiProvider;
+    expect(copilot.label).toBe("Copilot Claude Sonnet 5.5, low effort");
+    const output = await copilot.complete("Summarise this.", "the --yolo diff");
+    expect(output).toContain("stdin:Summarise this.\n\n<material>\nthe --yolo diff\n</material>");
+    const args = output
+      .split("\n")
+      .filter((line) => line.startsWith("arg:"))
+      .map((line) => line.slice(4));
+    expect(args).toEqual(
+      expect.arrayContaining([
+        "--silent",
+        "--available-tools=none",
+        "--deny-tool=shell",
+        "--deny-tool=read",
+        "--no-custom-instructions",
+        "--disable-builtin-mcps",
+      ]),
+    );
+    expect(args).not.toContain("-p");
+    expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5.5");
+    expect(args[args.indexOf("--reasoning-effort") + 1]).toBe("low");
+  });
+
+  it("reports what the CLI said when it fails", async () => {
+    fakeCli("copilot", 'cat > /dev/null; echo "No authentication information found" >&2; exit 1');
+    await expect((aiProvider(choiceOf({ provider: "copilot" })) as AiProvider).complete("i", "m")).rejects.toThrow(
+      "No authentication",
+    );
   });
 });
 
@@ -153,6 +256,21 @@ describe("ollama provider", () => {
     ]);
   });
 
+  it("asks a thinking model to think as much as chosen", async () => {
+    const bodies: { think?: unknown }[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({ response: "ok" });
+    });
+    for (const effort of ["off", "on", "high"]) {
+      await (aiProvider(choiceOf({ provider: "ollama", ollamaModel: "gpt-oss", effort })) as AiProvider).complete(
+        "i",
+        "m",
+      );
+    }
+    expect(bodies.map((body) => body.think)).toEqual([false, true, "high"]);
+  });
+
   it("explains a server that is down or a model that is missing", async () => {
     vi.stubGlobal("fetch", async () => {
       throw new Error("connection refused");
@@ -165,7 +283,11 @@ describe("ollama provider", () => {
   it("lists the installed models for the settings dialog", async () => {
     fakeClaude("echo 2.1.0");
     vi.stubGlobal("fetch", async () => Response.json({ models: [{ name: "llama3.2:latest" }, { name: "qwen3:8b" }] }));
-    expect(await aiStatus()).toEqual({ claude: true, ollama: true, ollamaModels: ["llama3.2:latest", "qwen3:8b"] });
+    expect(await aiStatus()).toMatchObject({
+      claude: true,
+      ollama: true,
+      ollamaModels: ["llama3.2:latest", "qwen3:8b"],
+    });
   });
 });
 

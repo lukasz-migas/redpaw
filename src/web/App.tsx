@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
-import { APP_NAME, type Pin, type ShortcutAction } from "../shared/types.ts";
+import { APP_NAME, type Pin, REPO_URL, type ShortcutAction, shortcutScope } from "../shared/types.ts";
 import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
 import { AlertsDialog } from "./components/AlertsDialog.tsx";
@@ -32,7 +32,7 @@ import { RemoteDialog } from "./components/RemoteDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
 import { pairCode, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
-import { actionFor, comboOf } from "./shortcuts.ts";
+import { actionFor, comboOf, emitShortcut } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
@@ -41,10 +41,7 @@ const RunPage = lazy(() => import("./components/RunPage.tsx").then((module) => (
 const RepoPage = lazy(() => import("./components/RepoPage.tsx").then((module) => ({ default: module.RepoPage })));
 
 /** The board tab each "go to" shortcut opens. */
-const TAB_ACTIONS: Record<
-  Exclude<ShortcutAction, "search" | "newIssue" | "refresh" | "settings" | "toggleTheme">,
-  Tab
-> = {
+const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = {
   goAttention: "attention",
   goLocal: "local",
   goReviews: "reviews",
@@ -128,25 +125,33 @@ function Board({
 
   // keyboard shortcuts from the settings; by default "c" creates an issue, as on github.com, and "/" and Cmd+K search
   const shortcuts = config?.shortcuts;
+  const onRepoPage = route?.page === "repo";
   useEffect(() => {
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       const combo = comboOf(event);
-      const action = combo ? actionFor(shortcuts, combo) : null;
-      // a combo with Cmd or Ctrl works anywhere; a plain key would get in the way of typing
-      if (!combo || !action || (!combo.startsWith("mod+") && shortcutsBlocked(event.target))) return;
+      // the repo page has its own shortcuts for its tabs, which may share keys with the board's
+      const action = combo ? actionFor(shortcuts, combo, onRepoPage ? "repo" : "board") : null;
+      // a combo with Cmd, Ctrl or Alt works anywhere; a plain key would get in the way of typing
+      const modified = /^(mod|alt)\+/.test(combo ?? "");
+      if (!combo || !action || (!modified && shortcutsBlocked(event.target))) return;
+      const tab = TAB_ACTIONS[action];
       event.preventDefault();
       if (action === "search") setPaletteOpen((open) => !open);
+      else if (action === "back") window.history.back();
+      // these belong to a part of a page, which listens for them (and ignores them when it is not shown)
+      else if (action === "explainFailure" || action === "writeCommitMessage" || shortcutScope(action) === "repo")
+        emitShortcut(action);
       else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
       else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
-      else window.location.hash = tabHref(TAB_ACTIONS[action]);
+      else if (tab) window.location.hash = tabHref(tab);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [routeKey, shortcuts, refresh]);
+  }, [routeKey, onRepoPage, shortcuts, refresh]);
 
   if (!snapshot || !config) {
     return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
@@ -174,7 +179,7 @@ function Board({
   const bulkCount = snapshot.local.filter((repo) => repo.origin && !hidden.has(localKey(repo))).length;
 
   return (
-    <div className="min-h-dvh">
+    <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-10 border-b bg-background/85 backdrop-blur">
         <div className="mx-auto flex max-w-(--page-width) items-center gap-3 px-4 py-2">
           <h1 className="shrink-0 text-sm font-semibold tracking-tight">
@@ -208,6 +213,17 @@ function Board({
             <span className="hidden lg:inline" title="Time since the last successful update">
               GitHub {ago(snapshot.remoteAt, now)}, local {ago(snapshot.localAt, now)}
             </span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="-ml-1"
+              aria-label="Refresh now"
+              title="Refresh now"
+              disabled={refreshing}
+              onClick={refresh}
+            >
+              <RefreshCw className={cn(refreshing && "animate-spin")} />
+            </Button>
           </span>
           <Button
             variant="ghost"
@@ -238,16 +254,6 @@ function Board({
             onClick={() => setBulk("pull")}
           >
             <ArrowDownToLine />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Refresh now"
-            title="Refresh now"
-            disabled={refreshing}
-            onClick={refresh}
-          >
-            <RefreshCw className={cn(refreshing && "animate-spin")} />
           </Button>
           <Button
             variant="ghost"
@@ -296,7 +302,7 @@ function Board({
         </div>
       </header>
 
-      <main className="mx-auto max-w-(--page-width) space-y-6 px-4 py-6">
+      <main className="mx-auto w-full max-w-(--page-width) flex-1 space-y-6 px-4 py-6">
         {snapshot.githubError && (
           <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
             <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
@@ -393,6 +399,32 @@ function Board({
           </>
         )}
       </main>
+
+      <footer className="mx-auto flex w-full max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-4 text-xs text-muted-foreground">
+        <span>
+          {APP_NAME} {__APP_VERSION__}
+        </span>
+        <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
+          Source on GitHub
+        </a>
+        <a
+          href={`${REPO_URL}/issues`}
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-foreground hover:underline"
+        >
+          Report a problem
+        </a>
+        <a
+          href={`${REPO_URL}/blob/main/LICENSE`}
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-foreground hover:underline"
+        >
+          MIT License
+        </a>
+        <span className="sm:ml-auto">Made by Lukasz Migas</span>
+      </footer>
 
       <CommandPalette open={paletteOpen} rows={showHidden ? rows : shown} onClose={() => setPaletteOpen(false)} />
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />

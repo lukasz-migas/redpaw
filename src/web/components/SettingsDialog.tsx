@@ -9,27 +9,50 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { commitChoice, effectiveEffort, effortsFor } from "../../shared/ai.ts";
 import { slugFromInput } from "../../shared/board.ts";
 import {
+  AI_EFFORTS,
   AI_PROVIDERS,
   type AiChoice,
+  type AiEffort,
   type AiProviderId,
   type AiStatus,
   CLAUDE_MODELS,
   type ClaudeModelId,
+  CODEX_MODELS,
+  COPILOT_MODELS,
+  type CodexModelId,
   type Config,
+  type CopilotModelId,
   DEFAULT_SHORTCUTS,
   EDITORS,
   type EditorId,
   MAX_INSTRUCTIONS,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
+  type ShortcutScope,
+  shortcutScope,
+  shortcutsClash,
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
 import { useAiStatus } from "../api.ts";
-import { actionFor, comboOf, formatCombo } from "../shortcuts.ts";
-import { FILE_LIST_WIDTH, FONT_SIZE, PAGE_WIDTH, setSize, setTheme, THEMES, useSize, useTheme } from "../theme.ts";
+import { comboOf, formatCombo } from "../shortcuts.ts";
+import {
+  DIFF_CHANGES,
+  DIFF_SYNTAX,
+  FILE_LIST_WIDTH,
+  FONT_SIZE,
+  PAGE_WIDTH,
+  PALETTE,
+  type Setting,
+  setSetting,
+  setTheme,
+  THEMES,
+  useSetting,
+  useTheme,
+} from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "hidden";
@@ -296,14 +319,24 @@ function ComboRecorder({ label, onRecord }: { label: string; onRecord: (combo: s
   );
 }
 
+const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo"];
+const SCOPE_LABEL: Record<ShortcutScope, string> = {
+  any: "Everywhere",
+  board: "Everywhere except a repository page",
+  repo: "Repository page",
+};
+
 function ShortcutSettings({ config, onSave }: CategoryProps) {
   const [error, setError] = useState<string | null>(null);
   const { shortcuts } = config;
   const save = (action: ShortcutAction, combos: string[]) =>
     onSave({ ...config, shortcuts: { ...shortcuts, [action]: combos } });
   const record = (action: ShortcutAction) => (combo: string) => {
-    const owner = actionFor(shortcuts, combo);
-    if (owner === action) return setError(null);
+    if (shortcuts[action].includes(combo)) return setError(null);
+    // a board and a repo shortcut may share a key, since only one of them works on any page
+    const owner = (Object.keys(shortcuts) as ShortcutAction[]).find(
+      (other) => shortcuts[other].includes(combo) && shortcutsClash(other, action),
+    );
     if (owner) {
       setError(`${formatCombo(combo)} is already used by "${SHORTCUT_ACTIONS[owner]}". Remove it there first.`);
       return;
@@ -318,36 +351,44 @@ function ShortcutSettings({ config, onSave }: CategoryProps) {
       help={
         <>
           Click Add and press the keys. A single key, such as <Kbd combo="c" />, works while you are not typing in a box
-          and no dialog is open; a combo with <Kbd combo="mod" /> works everywhere.
+          and no dialog is open; a combo with <Kbd combo="mod" /> works everywhere. The repository page has its own
+          shortcuts, which can share keys with the board's.
         </>
       }
     >
-      <ul className="divide-y rounded-lg border">
-        {(Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]).map((action) => (
-          <li key={action} className="flex flex-wrap items-center gap-2 py-1.5 pl-3 pr-1.5">
-            <span className="min-w-0 flex-1 text-sm">{SHORTCUT_ACTIONS[action]}</span>
-            {shortcuts[action].map((combo) => (
-              <span key={combo} className="inline-flex items-center rounded-md border bg-muted/50 pl-1.5">
-                <kbd className="font-sans text-xs">{formatCombo(combo)}</kbd>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`Remove ${formatCombo(combo)} from ${SHORTCUT_ACTIONS[action]}`}
-                  onClick={() =>
-                    save(
-                      action,
-                      shortcuts[action].filter((item) => item !== combo),
-                    )
-                  }
-                >
-                  <X />
-                </Button>
-              </span>
-            ))}
-            <ComboRecorder label={SHORTCUT_ACTIONS[action]} onRecord={record(action)} />
-          </li>
-        ))}
-      </ul>
+      {SCOPE_ORDER.map((scope) => (
+        <section key={scope} className="space-y-1.5">
+          <h4 className="text-xs font-medium text-muted-foreground">{SCOPE_LABEL[scope]}</h4>
+          <ul className="divide-y rounded-lg border">
+            {(Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[])
+              .filter((action) => shortcutScope(action) === scope)
+              .map((action) => (
+                <li key={action} className="flex flex-wrap items-center gap-2 py-1.5 pl-3 pr-1.5">
+                  <span className="min-w-0 flex-1 text-sm">{SHORTCUT_ACTIONS[action]}</span>
+                  {shortcuts[action].map((combo) => (
+                    <span key={combo} className="inline-flex items-center rounded-md border bg-muted/50 pl-1.5">
+                      <kbd className="font-sans text-xs">{formatCombo(combo)}</kbd>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Remove ${formatCombo(combo)} from ${SHORTCUT_ACTIONS[action]}`}
+                        onClick={() =>
+                          save(
+                            action,
+                            shortcuts[action].filter((item) => item !== combo),
+                          )
+                        }
+                      >
+                        <X />
+                      </Button>
+                    </span>
+                  ))}
+                  <ComboRecorder label={SHORTCUT_ACTIONS[action]} onRecord={record(action)} />
+                </li>
+              ))}
+          </ul>
+        </section>
+      ))}
       <ErrorText error={error} />
       <Button
         variant="outline"
@@ -408,9 +449,11 @@ function ProviderPicker({
   onChange: (choice: AiChoice) => void;
 }) {
   const models = [...new Set([...(status?.ollamaModels ?? []), choice.ollamaModel].filter(Boolean))];
+  const { provider } = choice;
+  const cli = provider === "claude" || provider === "codex" || provider === "copilot";
   const missing =
-    choice.provider === "claude" && status && !status.claude
-      ? "The claude CLI was not found on this machine."
+    cli && status && !status[provider]
+      ? `The ${provider} CLI was not found on this machine.`
       : choice.provider === "ollama" && status && !status.ollama
         ? "Ollama is not running on this machine."
         : choice.provider === "ollama" && !choice.ollamaModel
@@ -418,7 +461,7 @@ function ProviderPicker({
           : null;
   return (
     <>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         <Choice<AiProviderId>
           label="Provider"
           value={choice.provider}
@@ -431,6 +474,22 @@ function ProviderPicker({
             value={choice.claudeModel}
             choices={CLAUDE_MODELS}
             onChange={(claudeModel) => onChange({ ...choice, claudeModel })}
+          />
+        )}
+        {choice.provider === "codex" && (
+          <Choice<CodexModelId>
+            label="Model"
+            value={choice.codexModel}
+            choices={CODEX_MODELS}
+            onChange={(codexModel) => onChange({ ...choice, codexModel })}
+          />
+        )}
+        {choice.provider === "copilot" && (
+          <Choice<CopilotModelId>
+            label="Model"
+            value={choice.copilotModel}
+            choices={COPILOT_MODELS}
+            onChange={(copilotModel) => onChange({ ...choice, copilotModel })}
           />
         )}
         {choice.provider === "ollama" && (
@@ -449,7 +508,28 @@ function ProviderPicker({
             </select>
           </Field>
         )}
+        {choice.provider !== "none" && (
+          <Choice<AiEffort>
+            label="Reasoning effort"
+            value={effectiveEffort(choice)}
+            choices={
+              Object.fromEntries(effortsFor(choice.provider).map((id) => [id, AI_EFFORTS[id]])) as Record<
+                AiEffort,
+                string
+              >
+            }
+            onChange={(effort) => onChange({ ...choice, effort })}
+          />
+        )}
       </div>
+      {choice.provider === "ollama" && effectiveEffort(choice) !== "default" && (
+        <p className="text-xs text-muted-foreground">
+          Thinking on or off works for models that can think; Low to High only for some, such as gpt-oss.
+        </p>
+      )}
+      {choice.provider === "copilot" && effectiveEffort(choice) !== "default" && (
+        <p className="text-xs text-muted-foreground">Which levels work depends on the model.</p>
+      )}
       {missing && <p className="text-xs text-amber-600 dark:text-amber-400">{missing}</p>}
     </>
   );
@@ -497,12 +577,22 @@ function AiSettings({ config, onSave, enabled }: CategoryProps & { enabled: bool
         title="Commit messages"
         help="A title and description for the files you are about to commit, written from their diff when you ask for one. A small, fast model is usually enough."
       >
-        <ProviderPicker
-          choice={config.commitAi}
-          status={status}
-          onChange={(commitAi) => onSave({ ...config, commitAi })}
-        />
-        {config.commitAi.provider !== "none" && (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.commitUsesSummaryAi}
+            onChange={(event) => onSave({ ...config, commitUsesSummaryAi: event.target.checked })}
+          />
+          Use the same provider and model as for summaries
+        </label>
+        {!config.commitUsesSummaryAi && (
+          <ProviderPicker
+            choice={config.commitAi}
+            status={status}
+            onChange={(commitAi) => onSave({ ...config, commitAi })}
+          />
+        )}
+        {commitChoice(config).provider !== "none" && (
           <div className="pt-1">
             <InstructionsField
               label="Your instructions"
@@ -517,47 +607,64 @@ function AiSettings({ config, onSave, enabled }: CategoryProps & { enabled: bool
   );
 }
 
-/** Theme, text size and widths. Kept in this browser, so a phone and a desktop can differ. */
+/** One look setting of this browser, as side-by-side buttons. */
+function SettingButtons<K extends string>({
+  title,
+  help,
+  setting,
+}: {
+  title: string;
+  help?: string;
+  setting: Setting<K>;
+}) {
+  const value = useSetting(setting);
+  return (
+    <Group title={title} help={help}>
+      <Segmented label={title} value={value} choices={setting.labels} onChange={(next) => setSetting(setting, next)} />
+    </Group>
+  );
+}
+
+/** Theme, palette, text size, widths and diff colours. Kept in this browser, so a phone and a desktop can differ. */
 function AppearanceSettings() {
   const theme = useTheme();
-  const fontSize = useSize(FONT_SIZE);
-  const pageWidth = useSize(PAGE_WIDTH);
-  const fileListWidth = useSize(FILE_LIST_WIDTH);
+  const syntax = useSetting(DIFF_SYNTAX);
   return (
     <>
       <Group title="Theme" help="System follows the light or dark setting of this device.">
         <Segmented label="Theme" value={theme} choices={THEMES} onChange={setTheme} />
       </Group>
-      <Group title="Text size" help="Scales the whole page.">
-        <Segmented
-          label="Text size"
-          value={fontSize}
-          choices={FONT_SIZE.labels}
-          onChange={(size) => setSize(FONT_SIZE, size)}
-        />
-      </Group>
-      <Group
+      <SettingButtons
+        title="Colours"
+        help="Tints the page and colours its main buttons, in light and dark."
+        setting={PALETTE}
+      />
+      <SettingButtons title="Text size" help="Scales the whole page." setting={FONT_SIZE} />
+      <SettingButtons
         title="Page width"
         help="How wide the board and its pages grow on a large screen. Full uses the whole window."
-      >
-        <Segmented
-          label="Page width"
-          value={pageWidth}
-          choices={PAGE_WIDTH.labels}
-          onChange={(size) => setSize(PAGE_WIDTH, size)}
-        />
-      </Group>
-      <Group
+        setting={PAGE_WIDTH}
+      />
+      <SettingButtons
         title="File list width"
         help="The list of changed files next to the diff of a worktree. It never takes more than half of the panel."
-      >
-        <Segmented
-          label="File list width"
-          value={fileListWidth}
-          choices={FILE_LIST_WIDTH.labels}
-          onChange={(size) => setSize(FILE_LIST_WIDTH, size)}
-        />
+        setting={FILE_LIST_WIDTH}
+      />
+      <Group title="Diff viewer" help="Colours of the code in diffs of pull requests and of worktree changes.">
+        <div className="grid grid-cols-2 gap-2">
+          <Choice
+            label="Syntax colours"
+            value={syntax}
+            choices={DIFF_SYNTAX.labels}
+            onChange={(next) => setSetting(DIFF_SYNTAX, next)}
+          />
+        </div>
       </Group>
+      <SettingButtons
+        title="Added and removed lines"
+        help="Blue and orange are easier to tell apart with red-green colour blindness."
+        setting={DIFF_CHANGES}
+      />
       <p className="text-xs text-muted-foreground">These are kept in this browser only.</p>
     </>
   );

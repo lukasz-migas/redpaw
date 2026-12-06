@@ -50,6 +50,22 @@ commit or run id, so nothing is summarised twice.
   small fast model can write them while a larger one writes summaries. "Write with AI" in the commit
   form sends the diffs of the selected files (within the same 70 000 character budget) and fills in
   the title and description. They are not cached. Settings saved before this kept the summary
-  provider at the top level (`ai`, `ollamaModel`); they are read as the summary choice. `--bare` is not used because it turns off the
+  provider at the top level (`ai`, `ollamaModel`); they are read as the summary choice.
+- Each feature also has a reasoning effort: `--effort` for Claude (low to max), `think` for Ollama
+  (on, off, or low to high for models such as gpt-oss). "Default" sends neither. Commit messages
+  can reuse the summary choice with one checkbox. `--bare` is not used because it turns off the
   subscription login. Ollama is asked at `http://127.0.0.1:11434` with the model chosen in the
   settings from the ones it has installed.
+- Codex and Copilot are providers too, each with a short list of common models and an effort
+  (low to max). Both run outside any project with the user's own login and the same rule: the
+  material goes on stdin, never on the command line.
+  - `codex exec` runs with `--ephemeral`, `--ignore-user-config` (no MCP servers), `--ignore-rules`,
+    a read-only sandbox, AGENTS.md off (`project_doc_max_bytes=0`), web search off and every
+    feature that runs code or acts (shell, exec, apps, plugins, hooks, agents, browser) disabled.
+    The instructions are the prompt; codex appends stdin as a `<stdin>` block. Effort is
+    `model_reasoning_effort`.
+  - `copilot` runs with `--available-tools=none` (built-in and MCP tools hidden), every tool kind
+    denied, custom instructions and built-in MCP servers off. It has no system prompt flag, so the
+    instructions and the material, marked off in `<material>` tags, both go on stdin. Effort is
+    `--reasoning-effort`; which levels work depends on the model. Copilot still keeps its own
+    session history, which no flag turns off.

@@ -17,6 +17,8 @@
         const theme = localStorage.getItem("redpaw-theme");
         const dark = theme ? theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
         document.documentElement.classList.toggle("dark", dark);
+        const palette = localStorage.getItem("redpaw-palette");
+        if (palette) document.documentElement.dataset.palette = palette;
         const sizes = {
           "font-size": ["redpaw-font-size", { small: "14px", large: "18px" }],
           "--page-width": ["redpaw-page-width", { wide: "100rem", full: "100%" }],

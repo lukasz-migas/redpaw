@@ -2,6 +2,8 @@
 
 /** Product name; also set in package.json and index.html. */
 export const APP_NAME = "redpaw";
+/** Where the source, issues and license live. */
+export const REPO_URL = "https://github.com/lukasz-migas/redpaw";
 
 /**
  * Apps the "open in" buttons can launch. A fixed list on purpose: the API never runs a command
@@ -13,18 +15,47 @@ export type EditorId = keyof typeof EDITORS;
 export type TerminalId = keyof typeof TERMINALS;
 
 /** Where AI summaries come from (ADR 0011). Off by default: a summary sends code to the provider. */
-export const AI_PROVIDERS = { none: "Off", claude: "Claude", ollama: "Ollama" } as const;
+export const AI_PROVIDERS = {
+  none: "Off",
+  claude: "Claude",
+  codex: "Codex",
+  copilot: "Copilot",
+  ollama: "Ollama",
+} as const;
 export type AiProviderId = keyof typeof AI_PROVIDERS;
 /** Models the claude CLI accepts by alias; each follows the newest model of its family. */
 export const CLAUDE_MODELS = { sonnet: "Sonnet", opus: "Opus", haiku: "Haiku" } as const;
 export type ClaudeModelId = keyof typeof CLAUDE_MODELS;
+/** Common models the codex CLI runs, by the names `codex --model` takes. */
+export const CODEX_MODELS = {
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6.2-astra": "GPT-6.2 Astra",
+  "gpt-6.1-terra": "GPT-6.1 Terra",
+  "gpt-6-luna": "GPT-6 Luna",
+} as const;
+export type CodexModelId = keyof typeof CODEX_MODELS;
+/** Common models the copilot CLI runs, by the names `copilot --model` takes. */
+export const COPILOT_MODELS = {
+  "claude-sonnet-5.5": "Claude Sonnet 5.5",
+  "claude-opus-5.5": "Claude Opus 5.5",
+  "claude-haiku-5.5": "Claude Haiku 5.5",
+  "gpt-6.2-sol": "GPT-6.2 Sol",
+  "gpt-6-luna": "GPT-6 Luna",
+} as const;
+export type CopilotModelId = keyof typeof COPILOT_MODELS;
 /** A provider and the model it runs, chosen separately for each AI feature. */
 export interface AiChoice {
   provider: AiProviderId;
   /** Model the claude CLI runs. */
   claudeModel: ClaudeModelId;
+  /** Model the codex CLI runs. */
+  codexModel: CodexModelId;
+  /** Model the copilot CLI runs. */
+  copilotModel: CopilotModelId;
   /** Model Ollama runs, as `ollama list` names it; empty until one is chosen. */
   ollamaModel: string;
+  /** Reasoning effort; "default" leaves it to the provider. */
+  effort: AiEffort;
 }
 
 /** A commit message written by AI, for the commit form to fill in. */
@@ -36,13 +67,29 @@ export interface CommitDraft {
   provider: string;
 }
 
+/** How hard a model thinks before answering. Which levels apply depends on the provider (src/shared/ai.ts). */
+export const AI_EFFORTS = {
+  default: "Default",
+  off: "Off",
+  on: "On",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+} as const;
+export type AiEffort = keyof typeof AI_EFFORTS;
+
 /** Longest extra instruction text kept for one kind of summary. */
 export const MAX_INSTRUCTIONS = 2000;
 
 /** Actions the user can bind keys to, with what the settings call them. */
 export const SHORTCUT_ACTIONS = {
   search: "Search the board",
+  back: "Back to the previous page",
   newIssue: "New issue",
+  explainFailure: "Explain a failed run with AI",
+  writeCommitMessage: "Write the commit message with AI",
   refresh: "Refresh",
   settings: "Open settings",
   toggleTheme: "Switch light and dark",
@@ -52,8 +99,31 @@ export const SHORTCUT_ACTIONS = {
   goIssues: "Go to Issues",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
+  repoWorktrees: "Show Worktrees and files",
+  repoPulls: "Show Pull requests",
+  repoIssues: "Show Issues",
+  repoActions: "Show Actions",
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
+
+/**
+ * Where a shortcut works: "any" everywhere, "repo" only on a repository page and "board" everywhere
+ * else. A board and a repo shortcut can share a key, since only one of them is ever in use.
+ */
+export type ShortcutScope = "any" | "board" | "repo";
+
+/** Where the shortcut of `action` works. */
+export function shortcutScope(action: ShortcutAction): ShortcutScope {
+  if (action.startsWith("repo")) return "repo";
+  if (action.startsWith("go")) return "board";
+  return "any";
+}
+
+/** Whether two actions would both answer the same key on some page, so they cannot share one. */
+export function shortcutsClash(a: ShortcutAction, b: ShortcutAction): boolean {
+  const [scopeA, scopeB] = [shortcutScope(a), shortcutScope(b)];
+  return scopeA === "any" || scopeB === "any" || scopeA === scopeB;
+}
 /**
  * Keys bound to each action, as combos such as "mod+k" or "c" (see src/web/shortcuts.ts). An
  * action can have several, or none.
@@ -61,7 +131,10 @@ export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
 export type Shortcuts = Record<ShortcutAction, string[]>;
 export const DEFAULT_SHORTCUTS: Shortcuts = {
   search: ["mod+k", "/"],
+  back: ["Backspace"],
   newIssue: ["c"],
+  explainFailure: ["alt+e"],
+  writeCommitMessage: ["alt+c"],
   refresh: [],
   settings: [],
   toggleTheme: [],
@@ -71,6 +144,10 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goIssues: [],
   goRepos: [],
   goPins: [],
+  repoWorktrees: ["w"],
+  repoPulls: ["p"],
+  repoIssues: ["i"],
+  repoActions: ["a"],
 };
 
 /** State of one git worktree (the main clone is also a worktree). */
@@ -237,8 +314,10 @@ export interface Config {
   terminal: TerminalId;
   /** Who writes summaries of pull requests and failed runs. */
   summaryAi: AiChoice;
-  /** Who writes commit messages. */
+  /** Who writes commit messages, unless `commitUsesSummaryAi` is set. */
   commitAi: AiChoice;
+  /** Commit messages come from the same provider, model and effort as summaries. */
+  commitUsesSummaryAi: boolean;
   /** The user's own instructions, added to those for pull request summaries; may be empty. */
   pullInstructions: string;
   /** The user's own instructions, added to those for failed run summaries; may be empty. */
@@ -326,6 +405,8 @@ export interface Summary {
 /** Which AI providers are installed on the machine that runs the server. */
 export interface AiStatus {
   claude: boolean;
+  codex: boolean;
+  copilot: boolean;
   ollama: boolean;
   ollamaModels: string[];
 }

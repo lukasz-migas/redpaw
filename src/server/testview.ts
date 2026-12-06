@@ -17,8 +17,8 @@ function message(error: unknown): string {
  * progress gets the log written so far, cut into steps, and is read again on every request.
  */
 export async function jobReport(ci: CiProvider, cache: Cache, slug: string, jobId: number): Promise<JobReport> {
-  // "job2": reports kept before step logs existed lack them
-  const key = `job2:${slug.toLowerCase()}:${jobId}`;
+  // "job3": reports kept earlier lack step logs, or cut them only by the second
+  const key = `job3:${slug.toLowerCase()}:${jobId}`;
   const cached = cache.get<JobReport>(key);
   if (cached) return cached;
   const job = await ci.getJob(slug, jobId);

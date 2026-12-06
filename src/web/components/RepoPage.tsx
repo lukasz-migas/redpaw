@@ -1,16 +1,18 @@
-/** One repo on its own page: worktrees with their changes and commit form, Actions runs, pull requests and issues. */
+/** One repo on its own page, in tabs: worktrees with their changes and commit form, pull requests, issues and Actions runs. */
 
 import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
-import type { Pin as PinEntry } from "../../shared/types.ts";
-import { ago, post } from "../api.ts";
+import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
+import { ago, post, useConfig } from "../api.ts";
 import { boardHref, pullHref } from "../route.ts";
+import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
-import { ACTIONS_ID, RepoActions } from "./RepoActions.tsx";
+import { RepoActions } from "./RepoActions.tsx";
 import { Section } from "./Section.tsx";
 import { CheckIcon } from "./status.tsx";
 import { WorktreeRow } from "./WorktreeRow.tsx";
@@ -20,6 +22,23 @@ const REVIEW_LABEL = {
   CHANGES_REQUESTED: "changes requested",
   REVIEW_REQUIRED: "review required",
 } as const;
+
+type RepoTab = "worktrees" | "pulls" | "issues" | "actions";
+
+/** The shortcut that shows each tab. */
+const TAB_SHORTCUT = {
+  worktrees: "repoWorktrees",
+  pulls: "repoPulls",
+  issues: "repoIssues",
+  actions: "repoActions",
+} as const satisfies Record<RepoTab, ShortcutAction>;
+
+const TAB_LABEL: Record<RepoTab, string> = {
+  worktrees: "Worktrees and files",
+  pulls: "Pull requests",
+  issues: "Issues",
+  actions: "Actions",
+};
 
 function AllOnGitHub({ href, shown, total }: { href: string; shown: number; total: number }) {
   if (total <= shown) return null;
@@ -53,6 +72,14 @@ export function RepoPage({
   /** Pin the workflow and branch of a run straight away. */
   onPinRun: (pin: PinEntry) => void;
 }) {
+  const [tab, setTab] = useState<RepoTab>("worktrees");
+  const shortcuts = useConfig()?.shortcuts;
+  const newIssueKeys = shortcuts?.newIssue ?? [];
+  // a tab the repo does not have is ignored below, as when it is picked by other means
+  useShortcut("repoWorktrees", () => setTab("worktrees"));
+  useShortcut("repoPulls", () => setTab("pulls"));
+  useShortcut("repoIssues", () => setTab("issues"));
+  useShortcut("repoActions", () => setTab("actions"));
   const fetchRemotes = useMutation({ mutationFn: (path: string) => post("/api/git/fetch", { path }) });
   const back = (
     <a
@@ -71,6 +98,18 @@ export function RepoPage({
     );
   }
   const { local, remote } = row;
+  const onGitHub = remote && !remote.error ? remote : null;
+  const tabs: RepoTab[] = [
+    ...(local ? (["worktrees"] as const) : []),
+    ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
+  ];
+  // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
+  const shown = tabs.includes(tab) ? tab : tabs[0];
+  const counts: Partial<Record<RepoTab, number>> = {
+    worktrees: local?.worktrees.length,
+    pulls: onGitHub?.pullCount,
+    issues: onGitHub?.issueCount,
+  };
 
   return (
     <article className="space-y-6">
@@ -86,7 +125,7 @@ export function RepoPage({
               type="button"
               title="Show recent Actions runs"
               className="inline-flex rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => document.getElementById(ACTIONS_ID)?.scrollIntoView({ behavior: "smooth" })}
+              onClick={() => setTab("actions")}
             >
               <CheckIcon state={remote.defaultBranchChecks} />
             </button>
@@ -114,15 +153,10 @@ export function RepoPage({
               <RefreshCw className={cn(fetchRemotes.isPending && "animate-spin")} /> Fetch
             </Button>
           )}
-          {remote && !remote.error && (
-            <>
-              <Button variant="outline" size="sm" onClick={onNewIssue}>
-                <CirclePlus /> New issue
-              </Button>
-              <Button variant="outline" size="sm" onClick={onPin}>
-                <Pin /> Pin workflow
-              </Button>
-            </>
+          {onGitHub && (
+            <Button variant="outline" size="sm" onClick={onPin}>
+              <Pin /> Pin workflow
+            </Button>
           )}
           <Button variant="ghost" size="sm" onClick={onToggleHidden}>
             {hidden ? <Eye /> : <EyeOff />} {hidden ? "Show on board" : "Hide from board"}
@@ -132,23 +166,53 @@ export function RepoPage({
         {remote?.error && <p className="text-sm text-red-500">GitHub: {remote.error}</p>}
       </header>
 
-      {local && (
-        <Section title={`Worktrees ${local.worktrees.length}`}>
+      {tabs.length > 0 && (
+        <div role="tablist" aria-label="Repository" className="-mx-4 flex gap-1 overflow-x-auto border-b px-4">
+          {tabs.map((name) => (
+            <button
+              key={name}
+              type="button"
+              role="tab"
+              aria-selected={name === shown}
+              title={shortcuts ? `${TAB_LABEL[name]}${shortcutHint(shortcuts[TAB_SHORTCUT[name]])}` : undefined}
+              onClick={() => setTab(name)}
+              className={cn(
+                "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
+                name === shown
+                  ? "border-foreground font-medium text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {TAB_LABEL[name]}
+              {counts[name] !== undefined && (
+                <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">{counts[name]}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {shown === "worktrees" && local && (
+        <div role="tabpanel" className="space-y-2">
           {local.error && <p className="text-sm text-red-500">{local.error}</p>}
           <ul className="divide-y rounded-lg border">
             {local.worktrees.map((worktree) => (
               <WorktreeRow key={worktree.path} repo={local} worktree={worktree} />
             ))}
           </ul>
-        </Section>
+        </div>
       )}
 
-      {remote && !remote.error && <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} />}
+      {shown === "actions" && remote && (
+        <div role="tabpanel">
+          <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} />
+        </div>
+      )}
 
-      {remote && !remote.error && (
-        <div className="grid items-start gap-6 lg:grid-cols-2">
+      {shown === "pulls" && remote && (
+        <div role="tabpanel">
           <Section
-            title={`Pull requests ${remote.pullCount}`}
+            title={`Open pull requests ${remote.pullCount}`}
             aside={<AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />}
           >
             {remote.pulls.length === 0 ? (
@@ -176,10 +240,21 @@ export function RepoPage({
               </ul>
             )}
           </Section>
+        </div>
+      )}
 
+      {shown === "issues" && remote && (
+        <div role="tabpanel">
           <Section
-            title={`Issues ${remote.issueCount}`}
-            aside={<AllOnGitHub href={`${remote.url}/issues`} shown={remote.issues.length} total={remote.issueCount} />}
+            title={`Open issues ${remote.issueCount}`}
+            aside={
+              <div className="flex items-center gap-3">
+                <AllOnGitHub href={`${remote.url}/issues`} shown={remote.issues.length} total={remote.issueCount} />
+                <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
+                  <CirclePlus /> New issue
+                </Button>
+              </div>
+            }
           >
             {remote.issues.length === 0 ? (
               <p className="text-sm text-muted-foreground">No open issues.</p>
