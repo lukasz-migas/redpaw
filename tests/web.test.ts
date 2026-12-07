@@ -25,7 +25,7 @@ import {
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
-import { configChanges } from "../src/web/api.ts";
+import { configChanges, readClock, subscribeClock } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import {
   allItems,
@@ -1499,5 +1499,44 @@ describe("WorktreeRow", () => {
     const html = render({ ...worktree, error: "not a git repository" });
     expect(html).not.toContain("Switch or create a branch");
     expect(html).toContain("main");
+  });
+});
+
+describe("shared clock", () => {
+  // each test uses its own interval, as clocks are shared for the life of the module
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("runs one timer for all its listeners, only while there are any", () => {
+    vi.useFakeTimers();
+    const first = vi.fn();
+    const second = vi.fn();
+    const stopFirst = subscribeClock(1_000, first);
+    const stopSecond = subscribeClock(1_000, second);
+    expect(vi.getTimerCount()).toBe(1);
+    const before = readClock(1_000);
+    vi.advanceTimersByTime(1_000);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(readClock(1_000)).toBe(before + 1_000);
+    stopFirst();
+    expect(vi.getTimerCount()).toBe(1);
+    stopSecond();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(5_000);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps its time between ticks and catches up after standing still", () => {
+    vi.useFakeTimers();
+    const start = readClock(2_000);
+    vi.advanceTimersByTime(1_500);
+    expect(readClock(2_000)).toBe(start); // less than a tick: the same value, as React expects of a store
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(readClock(2_000)).toBe(Date.now()); // nobody listened for ten minutes
+    const stop = subscribeClock(2_000, () => {});
+    expect(readClock(2_000)).toBe(Date.now());
+    stop();
   });
 });

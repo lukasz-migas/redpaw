@@ -4,11 +4,11 @@
  */
 
 import { ArrowDown, ArrowUp, CircleDot, EyeOff, GitPullRequest, Lock } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { memo, type ReactNode, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals, type RepoRow } from "../../shared/board.ts";
 import type { CheckState } from "../../shared/types.ts";
-import { ago } from "../api.ts";
+import { ago, useNow } from "../api.ts";
 import { repoHref } from "../route.ts";
 import { ChecksLink, LocalSummary } from "./status.tsx";
 
@@ -80,7 +80,13 @@ function Count({ icon: Icon, value, label }: { icon: typeof CircleDot; value: nu
   );
 }
 
-function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; now: number; withOwner: boolean }) {
+/** Time since `iso` on the shared clock, so only this label re-renders as time passes, not its row. */
+function Age({ iso }: { iso: string }) {
+  return ago(iso, useNow());
+}
+
+/** Memoised: a row re-renders only when its own data changes, as the board keeps unchanged rows (`reuseRows`). */
+const Row = memo(function Row({ row, hidden, withOwner }: { row: RepoRow; hidden: boolean; withOwner: boolean }) {
   const main = row.local?.worktrees.find((worktree) => worktree.isMain) ?? row.local?.worktrees[0];
   return (
     <li>
@@ -130,12 +136,12 @@ function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; n
           className="hidden text-right text-xs text-muted-foreground md:block"
           title={row.local?.lastCommit?.subject}
         >
-          {row.local?.lastCommit ? ago(row.local.lastCommit.date, now) : ""}
+          {row.local?.lastCommit ? <Age iso={row.local.lastCommit.date} /> : ""}
         </span>
       </a>
     </li>
   );
-}
+});
 
 /** A column heading that sorts by its column, and flips the direction when clicked again. */
 function SortButton({
@@ -171,11 +177,17 @@ function SortButton({
   );
 }
 
-export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<string>; now: number }) {
+/**
+ * The repo table. Memoised, as are its rows: the board re-renders as time passes and on every update
+ * from the server, while the table needs to only when its rows or the hidden set change.
+ */
+export const RepoTable = memo(function RepoTable({ rows, hidden }: { rows: RepoRow[]; hidden: ReadonlySet<string> }) {
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
-  const sorted = sortRows(rows, sort);
   const grouped = sort.key === "name";
-  const groups = grouped ? [...Map.groupBy(sorted, (row) => row.owner)] : [["", sorted] as const];
+  const groups = useMemo(() => {
+    const sorted = sortRows(rows, sort);
+    return sort.key === "name" ? [...Map.groupBy(sorted, (row) => row.owner)] : [["", sorted] as const];
+  }, [rows, sort]);
   const heading = { sort, onSort: setSort };
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
@@ -210,7 +222,7 @@ export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<
           )}
           <ul className="divide-y border-b last:border-b-0">
             {group.map((row) => (
-              <Row key={row.key} row={row} hidden={hidden.has(row.key)} now={now} withOwner={!grouped} />
+              <Row key={row.key} row={row} hidden={hidden.has(row.key)} withOwner={!grouped} />
             ))}
           </ul>
         </section>
@@ -218,4 +230,4 @@ export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<
       {rows.length === 0 && <p className="p-4 text-sm text-muted-foreground">No repositories match</p>}
     </div>
   );
-}
+});

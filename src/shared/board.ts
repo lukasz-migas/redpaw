@@ -41,7 +41,7 @@ export function slugFromInput(value: string): string | null {
  * Join local clones and GitHub repos into rows, sorted by owner then name. A second clone of the
  * same GitHub repo joins the row of the first, its worktrees marked with the clone they belong to.
  */
-export function buildRows(snapshot: Snapshot): RepoRow[] {
+export function buildRows(snapshot: Pick<Snapshot, "local" | "remote">): RepoRow[] {
   const rows = new Map<string, RepoRow>();
   for (const local of snapshot.local) {
     const key = localKey(local);
@@ -65,6 +65,30 @@ export function buildRows(snapshot: Snapshot): RepoRow[] {
     rows.set(key, { key, name, owner, local: null, remote });
   }
   return [...rows.values()].sort((a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name));
+}
+
+/** True when two values hold the same data: the same object, or equal as JSON. */
+function sameData(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * `next` with every row whose clone and GitHub data equal those of the row of the same key in
+ * `previous` replaced by that row, so the page can skip re-rendering it; `previous` itself when every
+ * row is kept, in the same order. The page's query cache keeps unchanged clones and GitHub repos the
+ * same objects, so the JSON comparison runs mostly for rows that did change, and for repos cloned
+ * twice, whose row `buildRows` merges anew each time.
+ */
+export function reuseRows(previous: RepoRow[], next: RepoRow[]): RepoRow[] {
+  const before = new Map(previous.map((row) => [row.key, row]));
+  let unchanged = previous.length === next.length;
+  const merged = next.map((row, index) => {
+    const old = before.get(row.key);
+    const kept = old && sameData(old.local, row.local) && sameData(old.remote, row.remote) ? old : row;
+    if (kept !== previous[index]) unchanged = false;
+    return kept;
+  });
+  return unchanged ? previous : merged;
 }
 
 /**
