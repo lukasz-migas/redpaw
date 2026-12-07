@@ -29,8 +29,9 @@ import { isEditDraft, isText, useDraft } from "../drafts.ts";
 import { issueHref, navigate, pullHref } from "../route.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { ErrorText, SELECT, TEXTAREA, Toggles, toggled } from "./form.tsx";
+import { ErrorText, SELECT, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { Section } from "./Section.tsx";
 
 type IssueAction = "comment" | "close" | "reopen" | "labels" | "assignees" | "edit";
@@ -197,13 +198,12 @@ function Description({ issue }: { issue: IssueDetail }) {
   }
   return (
     <Section title="Description">
-      <textarea
-        className={`${TEXTAREA} min-h-48`}
+      <MarkdownEditor
+        label="Description"
+        className="min-h-48"
         value={draft.text}
-        onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        onChange={(text) => setDraft({ ...draft, text })}
         onKeyDown={(event) => event.key === "Escape" && !write.isPending && setDraft(null)}
-        aria-label="Description"
-        // biome-ignore lint/a11y/noAutofocus: the user just asked to edit this text
         autoFocus
       />
       <div className="flex gap-2">
@@ -346,16 +346,15 @@ function Actions({ issue }: { issue: IssueDetail }) {
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
       {issue.can.comment && (
-        <textarea
+        <MarkdownEditor
           ref={box}
-          className={TEXTAREA}
+          label="Comment"
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={setText}
           onKeyDown={(event) => {
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && hasText && !busy) run("comment");
           }}
           placeholder="Leave a comment (markdown)"
-          aria-label="Comment"
         />
       )}
       <div className="flex flex-wrap items-center gap-2">

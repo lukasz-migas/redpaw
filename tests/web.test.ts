@@ -47,6 +47,7 @@ import {
 import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.tsx";
 import { IssuePage } from "../src/web/components/IssuePage.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
+import { MarkdownEditor, MarkdownPreview } from "../src/web/components/MarkdownEditor.tsx";
 import { branchTitle, defaultPullTitle, pullWarnings } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
@@ -1287,5 +1288,29 @@ describe("toasts", () => {
     ).resolves.toBeUndefined();
     expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "not a fast-forward" });
     expect(currentToasts()).toHaveLength(2);
+  });
+});
+
+describe("MarkdownEditor", () => {
+  it("starts in Write with the box labelled and both tabs offered", () => {
+    const html = renderToString(
+      createElement(MarkdownEditor, { label: "Comment", value: "**hi**", onChange: () => {}, placeholder: "Say" }),
+    );
+    expect(html).toMatch(/<textarea[^>]*aria-label="Comment"/);
+    expect(html).toContain("Say");
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Write</);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Preview</);
+    expect(html).not.toContain("<strong>");
+  });
+
+  it("previews the text as markdown, or says there is nothing", () => {
+    expect(renderToString(createElement(MarkdownPreview, { text: "**hi**" }))).toContain("<strong>hi</strong>");
+    expect(renderToString(createElement(MarkdownPreview, { text: "  \n" }))).toContain("Nothing to preview.");
+  });
+
+  it("shows pictures as links when asked not to load them", () => {
+    const text = "![shot](https://example.com/shot.png)";
+    expect(renderToString(createElement(MarkdownPreview, { text }))).toContain("<img");
+    expect(renderToString(createElement(MarkdownPreview, { text, images: false }))).not.toContain("<img");
   });
 });
