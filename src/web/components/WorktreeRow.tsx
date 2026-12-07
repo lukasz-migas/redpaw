@@ -126,7 +126,9 @@ export function WorktreeRow({
         </div>
       )}
       <ErrorText error={action.error} />
-      {dirty && !worktree.error && <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} />}
+      {dirty && !worktree.error && (
+        <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} slug={repo.slug} />
+      )}
       {branching && <BranchDialog worktree={worktree} onClose={() => setBranching(false)} />}
     </li>
   );

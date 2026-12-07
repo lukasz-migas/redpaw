@@ -1295,7 +1295,11 @@ describe("toasts", () => {
 describe("MarkdownEditor", () => {
   it("starts in Write with the box labelled and both tabs offered", () => {
     const html = renderToString(
-      createElement(MarkdownEditor, { label: "Comment", value: "**hi**", onChange: () => {}, placeholder: "Say" }),
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(MarkdownEditor, { label: "Comment", value: "**hi**", onChange: () => {}, placeholder: "Say" }),
+      ),
     );
     expect(html).toMatch(/<textarea[^>]*aria-label="Comment"/);
     expect(html).toContain("Say");

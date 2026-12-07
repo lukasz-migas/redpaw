@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
-import { attachmentLocation, commitInfo, createIssue, restDownload } from "../src/server/github.ts";
+import { attachmentLocation, commitInfo, createIssue, listMentions, restDownload } from "../src/server/github.ts";
 import {
   changeAssignees,
   changeLabels,
@@ -658,5 +658,44 @@ describe("GitHub Actions reads", () => {
     expect(urls.filter((url) => url.includes("/artifacts/"))).toEqual([
       "https://api.github.com/repos/o/r/actions/artifacts/1/zip",
     ]);
+  });
+});
+
+describe("listMentions", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads issues and pull requests with their state, and stops at a page that is not full", async () => {
+    const urls: string[] = [];
+    const first = Array.from({ length: 100 }, (_, index) => ({
+      number: 200 - index,
+      title: `Issue ${index}`,
+      state: "open",
+    }));
+    first[0] = {
+      number: 200,
+      title: "Merged fix",
+      state: "closed",
+      pull_request: { merged_at: "2026-12-01T00:00:00Z" },
+    } as never;
+    first[1] = { number: 199, title: "Open pull", state: "open", pull_request: { merged_at: null } } as never;
+    first[2] = { number: 198, title: "Closed pull", state: "closed", pull_request: { merged_at: null } } as never;
+    const second = [{ number: 3, title: "Old bug", state: "closed" }];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify(url.endsWith("page=1") ? first : second));
+    });
+
+    const mentions = await listMentions(new Cache(":memory:"), "o/r");
+
+    expect(urls.map((url) => new URL(url).searchParams.get("page"))).toEqual(["1", "2"]);
+    expect(new URL(urls[0] as string).searchParams.get("state")).toBe("all");
+    expect(mentions).toHaveLength(101);
+    expect(mentions.slice(0, 4)).toEqual([
+      { number: 200, title: "Merged fix", kind: "pull", state: "merged" },
+      { number: 199, title: "Open pull", kind: "pull", state: "open" },
+      { number: 198, title: "Closed pull", kind: "pull", state: "closed" },
+      { number: 197, title: "Issue 3", kind: "issue", state: "open" },
+    ]);
+    expect(mentions.at(-1)).toEqual({ number: 3, title: "Old bug", kind: "issue", state: "closed" });
   });
 });

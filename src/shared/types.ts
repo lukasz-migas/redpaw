@@ -257,6 +257,14 @@ export interface IssueSummary {
   labels: { name: string; color: string }[];
 }
 
+/** An issue or pull request that a "#" typed in a text box can refer to. */
+export interface Mention {
+  number: number;
+  title: string;
+  kind: "issue" | "pull";
+  state: "open" | "closed" | "merged";
+}
+
 /** What GitHub knows about a repo. */
 export interface RemoteRepo {
   slug: string;

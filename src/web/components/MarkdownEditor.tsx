@@ -1,10 +1,11 @@
 /** A markdown text box with Write and Preview tabs, as on GitHub. */
 
-import { type ComponentProps, type KeyboardEvent, type Ref, useEffect, useRef, useState } from "react";
+import { type ComponentProps, type KeyboardEvent, type Ref, useContext, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { TEXTAREA } from "./form.tsx";
-import { Markdown } from "./Markdown.tsx";
+import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { MentionTextarea } from "./MentionTextarea.tsx";
 
 /** How `text` will look once posted, or a note that there is nothing to show. */
 export function MarkdownPreview({ text, images = true }: { text: string; images?: boolean }) {
@@ -24,7 +25,8 @@ export function MarkdownPreview({ text, images = true }: { text: string; images?
  * to the tabs. Keys pressed anywhere in it (also in the Preview tab) reach `onKeyDown`, so
  * shortcuts like Cmd+Enter work in both. The box stays mounted while previewing, so a `ref` to it
  * can still focus it, which switches back to Write. Pass `images={false}` when a model may have
- * written the text (see `Markdown`). Wrap it in `MarkdownRepo` to link bare "#12" references.
+ * written the text (see `Markdown`). Wrap it in `MarkdownRepo` to link bare "#12" references and to
+ * list that repo's issues and pull requests when "#" is typed.
  */
 export function MarkdownEditor({
   label,
@@ -44,6 +46,7 @@ export function MarkdownEditor({
   ref?: Ref<HTMLTextAreaElement>;
 }) {
   const [preview, setPreview] = useState(false);
+  const slug = useContext(MarkdownRepo);
   const box = useRef<HTMLTextAreaElement | null>(null);
   // once the text is cleared (a comment was posted), the next one starts in Write
   useEffect(() => {
@@ -76,15 +79,16 @@ export function MarkdownEditor({
         ))}
       </div>
       {preview && <MarkdownPreview text={value} images={images} />}
-      <textarea
+      <MentionTextarea
         {...props}
+        slug={slug}
         ref={setBox}
         aria-label={label}
         // hidden from sight and from Tab while previewing, but focusable from code, which goes back to Write
         className={cn(TEXTAREA, className, preview && "sr-only")}
         tabIndex={preview ? -1 : props.tabIndex}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={onChange}
         onFocus={(event) => {
           setPreview(false);
           props.onFocus?.(event);

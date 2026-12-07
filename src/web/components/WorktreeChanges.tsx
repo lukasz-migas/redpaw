@@ -23,6 +23,7 @@ import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl }
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
+import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 
 export const KIND: Record<FileChange["kind"], { letter: string; className: string }> = {
@@ -283,10 +284,13 @@ function ReviewFindings({
 export function WorktreeChanges({
   worktree,
   canPush,
+  slug,
 }: {
   worktree: WorktreeState;
   /** The repo has a remote to push to. */
   canPush: boolean;
+  /** The repo on GitHub, whose issues and pull requests "#" in the description lists. */
+  slug: string | null;
 }) {
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const changes = useChanges(worktree.path, stamp);
@@ -452,10 +456,11 @@ export function WorktreeChanges({
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) save.mutate(false);
             }}
           />
-          <textarea
+          <MentionTextarea
+            slug={slug}
             className={cn(TEXTAREA, "min-h-28")}
             value={body}
-            onChange={(event) => setBody(event.target.value)}
+            onChange={setBody}
             placeholder="Description (optional)"
             aria-label="Commit description"
           />

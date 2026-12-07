@@ -59,7 +59,7 @@ import {
   switchBranch,
   worktreeBlob,
 } from "./gitActions.ts";
-import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
+import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches, listMentions } from "./github.ts";
 import {
   changeAssignees,
   changeLabels,
@@ -897,6 +897,13 @@ export function createApp(
     const slug = trackedSlug(c.req.query("slug"));
     if (!slug) return unknownRepo(c);
     return attempt(c, 502, () => issueOptions(cache, slug));
+  });
+
+  /** Recently updated issues and pull requests of a repo, for the "#" list of a text box. */
+  app.get("/api/mentions", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    return attempt(c, 502, () => listMentions(cache, slug));
   });
 
   app.post("/api/issues", async (c) => {

@@ -21,6 +21,7 @@ import type {
   IssueLookup,
   IssueOptions,
   JobReport,
+  Mention,
   PullDetail,
   PullPlan,
   ReleaseRepo,
@@ -279,6 +280,16 @@ export function useFetchReleases() {
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
+/** Recently updated issues and pull requests of a repo, for the "#" list; asked for only when `enabled`. */
+export function useMentions(slug: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["mentions", slug],
+    queryFn: () => json<Mention[]>(`/api/mentions?slug=${encodeURIComponent(slug ?? "")}`),
+    enabled: slug !== null && enabled,
+    staleTime: 60_000,
+  });
+}
+
 export function useIssueOptions(slug: string | null) {
   return useQuery({
     queryKey: ["issue-options", slug],
