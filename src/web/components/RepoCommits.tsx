@@ -69,16 +69,16 @@ export function lineCounts(additions: number | null, deletions: number | null, p
   }
   return (
     <>
-      <span className="text-emerald-500">+{additions}</span> <span className="text-red-500">-{deletions}</span>
+      <span className="text-ok">+{additions}</span> <span className="text-bad">-{deletions}</span>
     </>
   );
 }
 
 const PULL_STATE = {
-  OPEN: { Icon: GitPullRequest, className: "text-emerald-500", label: "open" },
+  OPEN: { Icon: GitPullRequest, className: "text-ok", label: "open" },
   DRAFT: { Icon: GitPullRequestDraft, className: "text-muted-foreground", label: "draft" },
-  MERGED: { Icon: GitMerge, className: "text-violet-500", label: "merged" },
-  CLOSED: { Icon: GitPullRequestClosed, className: "text-red-500", label: "closed" },
+  MERGED: { Icon: GitMerge, className: "text-merged", label: "merged" },
+  CLOSED: { Icon: GitPullRequestClosed, className: "text-bad", label: "closed" },
 };
 
 /** A link to the in-app page of a pull request, with an icon for its state; `withTitle` adds its title. */
@@ -131,7 +131,7 @@ function Highlight({ text, term }: { text: string; term: string }) {
   for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, from)) {
     parts.push(
       text.slice(from, at),
-      <mark key={at} className="rounded-sm bg-amber-300/40 text-inherit">
+      <mark key={at} className="rounded-sm bg-warn/30 text-inherit">
         {text.slice(at, at + term.length)}
       </mark>,
     );
@@ -479,7 +479,7 @@ export function RepoCommits({
         </div>
       </div>
       {query.problems.map((problem) => (
-        <p key={problem} className="text-xs text-red-500">
+        <p key={problem} className="text-xs text-bad">
           {problem}
         </p>
       ))}
@@ -554,7 +554,7 @@ export function RepoCommits({
                           </Badge>
                         ))}
                         {commit.unpushed && (
-                          <Badge variant="outline" className="shrink-0 text-amber-600 dark:text-amber-400">
+                          <Badge variant="outline" className="shrink-0 text-warn">
                             not pushed
                           </Badge>
                         )}

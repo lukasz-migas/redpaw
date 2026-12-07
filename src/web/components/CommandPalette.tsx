@@ -709,7 +709,7 @@ export function CommandPalette({
             aria-activedescendant={results[active] ? `palette-${active}` : undefined}
             className="h-11 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
-          <kbd className="rounded border px-1.5 text-[10px] text-muted-foreground">esc</kbd>
+          <kbd className="rounded border px-1.5 text-[11px] text-muted-foreground">esc</kbd>
         </div>
         <div
           id="palette-results"
@@ -753,7 +753,7 @@ export function CommandPalette({
                   {item.kind === "repo" ? "" : item.detail}
                 </span>
                 {item.keys && (
-                  <kbd className="shrink-0 rounded border px-1 text-[10px] text-muted-foreground">{item.keys}</kbd>
+                  <kbd className="shrink-0 rounded border px-1 text-[11px] text-muted-foreground">{item.keys}</kbd>
                 )}
               </div>
             );

@@ -40,7 +40,7 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const HELP = "text-xs text-muted-foreground";
-const WARNING = "text-xs text-amber-600 dark:text-amber-400";
+const WARNING = "text-xs text-warn";
 
 export function RemoteDialog({ open, now, onClose }: { open: boolean; now: number; onClose: () => void }) {
   const client = useQueryClient();
@@ -134,7 +134,7 @@ export function RemoteDialog({ open, now, onClose }: { open: boolean; now: numbe
             </Part>
 
             {change.error && (
-              <p role="alert" className="whitespace-pre-wrap break-words text-xs text-red-500">
+              <p role="alert" className="whitespace-pre-wrap break-words text-xs text-bad">
                 <Linked text={change.error.message} />
               </p>
             )}

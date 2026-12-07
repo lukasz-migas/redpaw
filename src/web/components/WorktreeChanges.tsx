@@ -26,12 +26,12 @@ import { ErrorText, TEXTAREA } from "./form.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 
 export const KIND: Record<FileChange["kind"], { letter: string; className: string }> = {
-  modified: { letter: "M", className: "text-amber-500" },
-  added: { letter: "A", className: "text-emerald-500" },
-  deleted: { letter: "D", className: "text-red-500" },
-  renamed: { letter: "R", className: "text-sky-500" },
-  untracked: { letter: "?", className: "text-emerald-500" },
-  conflicted: { letter: "!", className: "text-red-500" },
+  modified: { letter: "M", className: "text-warn" },
+  added: { letter: "A", className: "text-ok" },
+  deleted: { letter: "D", className: "text-bad" },
+  renamed: { letter: "R", className: "text-info" },
+  untracked: { letter: "?", className: "text-ok" },
+  conflicted: { letter: "!", className: "text-bad" },
 };
 
 /** Diffs longer than this wait for a click, so a generated file does not freeze the page. */
@@ -232,10 +232,10 @@ function TextDiffView({
 }
 
 const FINDING_TONE: Record<ReviewFinding["kind"], string> = {
-  bug: "text-red-500",
-  secret: "text-red-500",
-  debug: "text-amber-500",
-  todo: "text-amber-500",
+  bug: "text-bad",
+  secret: "text-bad",
+  debug: "text-warn",
+  todo: "text-warn",
   other: "text-muted-foreground",
 };
 
@@ -441,7 +441,7 @@ export function WorktreeChanges({
         </ul>
         <div className="mt-auto space-y-2 border-t p-2">
           {conflicted && (
-            <p className="text-xs text-red-500">This worktree has conflicts. Resolve them in your editor first.</p>
+            <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
           )}
           <Input
             value={title}

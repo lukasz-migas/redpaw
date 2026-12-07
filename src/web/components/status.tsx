@@ -22,9 +22,9 @@ import { navigate, repoHref, runHref } from "../route.ts";
 export type Tone = "ok" | "bad" | "busy" | "off";
 
 const TONE_CLASS: Record<Tone, string> = {
-  ok: "text-emerald-500",
-  bad: "text-red-500",
-  busy: "text-amber-500",
+  ok: "text-ok",
+  bad: "text-bad",
+  busy: "text-warn",
   off: "text-muted-foreground/60",
 };
 
@@ -117,8 +117,8 @@ function Chip({ title, tone, children }: { title: string; tone?: "warn" | "info"
       title={title}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 font-mono text-[0.7rem] leading-none tabular-nums",
-        tone === "warn" && "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-        tone === "info" && "border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-400",
+        tone === "warn" && "border-warn/30 bg-warn/10 text-warn",
+        tone === "info" && "border-info/30 bg-info/10 text-info",
         !tone && "text-muted-foreground",
       )}
     >
@@ -168,7 +168,7 @@ export function WorkChips({
 export function LocalSummary({ local }: { local: LocalRepo }) {
   const totals = localTotals(local);
   const extraWorktrees = local.worktrees.length - 1;
-  if (local.error) return <span className="text-xs text-red-500">{local.error}</span>;
+  if (local.error) return <span className="text-xs text-bad">{local.error}</span>;
   const clean = totals.busyWorktrees === 0 && totals.behind === 0;
   return (
     <span className="flex flex-wrap items-center gap-1">

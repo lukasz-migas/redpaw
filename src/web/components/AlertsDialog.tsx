@@ -64,7 +64,7 @@ export function AlertsDialog({
           </Button>
         </div>
         {refused && (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
+          <p className="text-xs text-warn">
             The browser did not allow notifications. Allow them for this site in the browser settings and try again.
           </p>
         )}

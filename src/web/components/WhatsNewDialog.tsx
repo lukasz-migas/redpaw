@@ -1,6 +1,6 @@
 /** What's new: one page per change, each with a screenshot or GIF when it has one (see ../whatsNew.ts). */
 
-import { ArrowLeft, ArrowRight, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -54,10 +54,7 @@ export function WhatsNewDialog({
         <div key={step} className="duration-300 animate-in fade-in-0 slide-in-from-bottom-2">
           <Screenshot item={page.item} dark={dark} />
           <div className="px-6 pt-5 pb-5">
-            <p className="flex items-center gap-1.5 text-xs font-medium text-orange-600 dark:text-orange-400">
-              <Sparkles className="size-3.5" />
-              What's new, {releaseDate(page.release)}
-            </p>
+            <p className="text-xs text-muted-foreground">What's new, {releaseDate(page.release)}</p>
             <DialogTitle className="mt-2 text-xl font-semibold tracking-tight">{page.item.title}</DialogTitle>
             <DialogDescription className="mt-1.5 leading-relaxed">{page.item.text}</DialogDescription>
           </div>
@@ -84,23 +81,18 @@ export function WhatsNewDialog({
   );
 }
 
-/** The screenshot or GIF, which opens full size in a new tab; without one, the icon on a warm glow. */
+/** The screenshot or GIF, which opens full size in a new tab; without one, the icon. */
 function Screenshot({ item, dark }: { item: WhatsNewItem; dark: boolean }) {
   const src = (dark && item.imageDark) || item.image;
   return (
-    <div className="relative aspect-16/10 overflow-hidden border-b bg-linear-to-br from-orange-500/20 via-orange-500/5 to-transparent">
+    <div className="relative aspect-16/10 overflow-hidden border-b bg-muted/40">
       {src ? (
         <a href={src} target="_blank" rel="noreferrer" title="Open full size" className="block size-full">
           <img src={src} alt={item.title} className="size-full object-cover object-top" />
         </a>
       ) : (
         <div className="flex size-full items-center justify-center">
-          <div aria-hidden className="absolute size-32 rounded-full bg-orange-500/30 blur-3xl" />
-          <img
-            src={dark ? "/favicon.svg" : "/favicon-light.svg"}
-            alt=""
-            className="relative size-28 drop-shadow-xl motion-safe:animate-[float_6s_ease-in-out_infinite]"
-          />
+          <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="size-28" />
         </div>
       )}
     </div>

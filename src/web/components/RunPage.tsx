@@ -43,7 +43,7 @@ export function TestResults({ report }: { report: TestReport }) {
     <div className="space-y-1">
       <p className="text-sm">
         <span className="font-medium">{report.source}</span>{" "}
-        <span className={report.failed > 0 ? "text-red-500" : "text-muted-foreground"}>{counts.join(", ")}</span>
+        <span className={report.failed > 0 ? "text-bad" : "text-muted-foreground"}>{counts.join(", ")}</span>
       </p>
       {report.failures.length > 0 && (
         <ul className="divide-y rounded-lg border">
@@ -83,7 +83,7 @@ function Highlighted({ text, query }: { text: string; query: string }) {
       {parts.map((part, index) =>
         index % 2 === 1 ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: parts repeat, and the list is never reordered
-          <mark key={index} className="rounded-sm bg-amber-300/70 text-inherit dark:bg-amber-400/40">
+          <mark key={index} className="rounded-sm bg-warn/30 text-inherit">
             {part}
           </mark>
         ) : (
@@ -138,8 +138,8 @@ export function LogTail({
           data-line={index}
           className={cn(
             "px-3",
-            line.error && "bg-red-500/10 text-red-600 dark:text-red-400",
-            index === activeLine && "bg-amber-500/15 ring-1 ring-amber-500/40 ring-inset",
+            line.error && "bg-bad/10 text-bad",
+            index === activeLine && "bg-warn/15 ring-1 ring-warn/40 ring-inset",
           )}
         >
           <Highlighted text={line.text} query={query} />
@@ -378,7 +378,7 @@ function Job({ slug, job }: { slug: string; job: JobSummary }) {
                   <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   {hits > 0 && (
                     <span
-                      className="shrink-0 rounded-full bg-amber-500/20 px-1.5 text-[10px] text-foreground tabular-nums"
+                      className="shrink-0 rounded-full bg-warn/20 px-1.5 text-[11px] text-foreground tabular-nums"
                       title={`${hits} matching line${hits === 1 ? "" : "s"}`}
                     >
                       {hits}

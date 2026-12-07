@@ -103,7 +103,7 @@ export function PinDialog({
               ))}
             </select>
           </Field>
-          {error && <p className="text-sm text-red-500">{error.message}</p>}
+          {error && <p className="text-sm text-bad">{error.message}</p>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>

@@ -164,7 +164,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             <p className="text-sm">
               Created {create.data.slug}#{create.data.number}, but not everything went through:
             </p>
-            <ul className="list-disc space-y-1 pl-5 text-sm text-amber-600 dark:text-amber-400">
+            <ul className="list-disc space-y-1 pl-5 text-sm text-warn">
               {create.data.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
@@ -217,7 +217,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             </div>
 
             {data.existing && (
-              <p className="flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-sm">
+              <p className="flex items-center gap-1.5 rounded-md border border-warn/40 bg-warn/10 px-2 py-1.5 text-sm">
                 <GitPullRequestArrow className="size-4 shrink-0" />
                 {data.head} already has an open pull request:{" "}
                 <a className="font-medium underline" href={pullHref(data.target, data.existing.number)}>
@@ -226,7 +226,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               </p>
             )}
             {pullWarnings(data).map((warning) => (
-              <p key={warning} className="flex items-start gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+              <p key={warning} className="flex items-start gap-1.5 text-xs text-warn">
                 <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> {warning}
               </p>
             ))}

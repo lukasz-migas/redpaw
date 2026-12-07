@@ -584,7 +584,7 @@ function ProviderPicker({
       {choice.provider === "copilot" && effectiveEffort(choice) !== "default" && (
         <p className="text-xs text-muted-foreground">Which levels work depends on the model.</p>
       )}
-      {missing && <p className="text-xs text-amber-600 dark:text-amber-400">{missing}</p>}
+      {missing && <p className="text-xs text-warn">{missing}</p>}
     </>
   );
 }

@@ -128,9 +128,9 @@ function MarkdownSides({ before, after }: { before: string | null; after: string
 
 const ROW_TONE = {
   same: "",
-  changed: "bg-amber-500/10",
-  removed: "bg-red-500/10 text-muted-foreground line-through",
-  added: "bg-emerald-500/10",
+  changed: "bg-warn/10",
+  removed: "bg-bad/10 text-muted-foreground line-through",
+  added: "bg-ok/10",
 } as const;
 const ROW_MARK = { same: "", changed: "~", removed: "-", added: "+" } as const;
 /** Most rows drawn; the rest is counted. */
@@ -186,7 +186,7 @@ function TableDiff({
                   const edited = old !== null && was !== cell;
                   return (
                     // biome-ignore lint/suspicious/noArrayIndexKey: a column is its place
-                    <td key={column} className={cn("max-w-64 truncate px-2 py-1", edited && "bg-amber-500/20")}>
+                    <td key={column} className={cn("max-w-64 truncate px-2 py-1", edited && "bg-warn/20")}>
                       {edited && was !== undefined && (
                         <span className="mr-1 text-muted-foreground line-through">{was}</span>
                       )}
@@ -227,7 +227,7 @@ function Outputs({ outputs }: { outputs: CellOutput[] }) {
             key={index}
             className={cn(
               "max-h-48 overflow-auto rounded bg-muted/50 p-2 text-xs whitespace-pre-wrap",
-              output.error && "text-red-500",
+              output.error && "text-bad",
             )}
           >
             {output.text}
@@ -240,9 +240,9 @@ function Outputs({ outputs }: { outputs: CellOutput[] }) {
 
 const CELL_TONE = {
   same: "border-l-transparent",
-  changed: "border-l-amber-500",
-  removed: "border-l-red-500",
-  added: "border-l-emerald-500",
+  changed: "border-l-warn",
+  removed: "border-l-bad",
+  added: "border-l-ok",
 } as const;
 
 function Cell({ op, details, language }: { op: SequenceOp<NotebookCell>; details: boolean; language: string }) {

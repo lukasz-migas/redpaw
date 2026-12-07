@@ -287,11 +287,11 @@ function Board({
           >
             <Search className="size-3.5" />
             <span className="hidden sm:inline">Search</span>
-            <kbd className="ml-auto hidden rounded border px-1 text-[10px] sm:inline">/</kbd>
+            <kbd className="ml-auto hidden rounded border px-1 text-[11px] sm:inline">/</kbd>
           </button>
           <span className="flex items-center gap-2 text-xs text-muted-foreground">
             {!connected && (
-              <span className="flex items-center gap-1 text-amber-500">
+              <span className="flex items-center gap-1 text-warn">
                 <WifiOff className="size-3.5" /> reconnecting
               </span>
             )}
@@ -350,7 +350,7 @@ function Board({
           >
             <Bell />
             {alerts.length > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-red-500 px-1 text-[10px] leading-4 tabular-nums text-white">
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
                 {alerts.length}
               </span>
             )}
@@ -390,8 +390,8 @@ function Board({
       <BoardSlugs value={boardSlugs}>
         <main className="mx-auto w-full max-w-(--page-width) flex-1 space-y-6 px-4 py-6">
           {snapshot.githubError && (
-            <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
+            <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
               <span>
                 GitHub data is not updating: {snapshot.githubError}
                 {snapshot.remoteAt && ` Showing data from ${ago(snapshot.remoteAt, now)} ago.`}

@@ -215,7 +215,7 @@ export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<
           </ul>
         </section>
       ))}
-      {rows.length === 0 && <p className="p-4 text-sm text-muted-foreground">No repositories match.</p>}
+      {rows.length === 0 && <p className="p-4 text-sm text-muted-foreground">No repositories match</p>}
     </div>
   );
 }

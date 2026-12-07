@@ -161,8 +161,7 @@ function FileDiff({
         {file.status !== "modified" && <Badge variant="outline">{file.status}</Badge>}
         {imageType(file.path) && <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="picture" />}
         <span className="ml-auto shrink-0 font-mono text-xs">
-          <span className="text-emerald-500">+{file.additions}</span>{" "}
-          <span className="text-red-500">-{file.deletions}</span>
+          <span className="text-ok">+{file.additions}</span> <span className="text-bad">-{file.deletions}</span>
         </span>
         <a
           href={file.url}
@@ -411,8 +410,7 @@ export function PullPage({
             <>
               Files changed <span className="text-muted-foreground/60">{pull.changedFiles}</span>{" "}
               <span className="font-mono normal-case tracking-normal">
-                <span className="text-emerald-500">+{pull.additions}</span>{" "}
-                <span className="text-red-500">-{pull.deletions}</span>
+                <span className="text-ok">+{pull.additions}</span> <span className="text-bad">-{pull.deletions}</span>
               </span>
             </>
           }

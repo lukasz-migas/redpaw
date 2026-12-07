@@ -34,7 +34,7 @@ function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemo
 
       <div className="order-3 col-span-2 min-w-0 lg:order-none lg:col-span-1">
         {state.error ? (
-          <p className="text-xs text-red-500">{state.error}</p>
+          <p className="text-xs text-bad">{state.error}</p>
         ) : latest ? (
           <>
             <a
@@ -69,7 +69,7 @@ function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemo
             )}
           </>
         ) : (
-          <p className="text-xs text-muted-foreground">No runs on this branch yet.</p>
+          <p className="text-xs text-muted-foreground">No runs on this branch yet</p>
         )}
       </div>
 

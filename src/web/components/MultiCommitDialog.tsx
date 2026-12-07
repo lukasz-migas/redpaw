@@ -337,9 +337,9 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
             {results.map((result) => (
               <li key={result.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
                 {result.error ? (
-                  <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-red-500" />
+                  <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
                 ) : (
-                  <CircleCheck aria-label="Succeeded" className="mt-0.5 size-4 shrink-0 text-emerald-500" />
+                  <CircleCheck aria-label="Succeeded" className="mt-0.5 size-4 shrink-0 text-ok" />
                 )}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{result.label}</span>

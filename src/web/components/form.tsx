@@ -24,7 +24,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 export function ErrorText({ error, className }: { error: unknown; className?: string }) {
   if (!error) return null;
   return (
-    <p role="alert" className={cn("whitespace-pre-wrap break-words text-xs text-red-500", className)}>
+    <p role="alert" className={cn("whitespace-pre-wrap break-words text-xs text-bad", className)}>
       {error instanceof Error ? error.message : String(error)}
     </p>
   );

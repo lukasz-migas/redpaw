@@ -131,7 +131,7 @@ function pullLink(row: RepoRow, number: number, fallback: string): string {
 /** Failing default branches and the viewer's own pull requests that want something. */
 export function AttentionTab({ attention, now }: { attention: Attention; now: number }) {
   if (attention.failingCi.length + attention.myPulls.length === 0) {
-    return <Empty>Nothing needs you right now.</Empty>;
+    return <Empty>Nothing needs you right now</Empty>;
   }
   return (
     <div className="space-y-4">
@@ -165,7 +165,7 @@ export function AttentionTab({ attention, now }: { attention: Attention; now: nu
 
 /** Repos with work that exists only on this machine, one line per busy worktree. */
 export function LocalTab({ rows, onCommitMany }: { rows: RepoRow[]; onCommitMany?: () => void }) {
-  if (rows.length === 0) return <Empty>Everything is committed and pushed.</Empty>;
+  if (rows.length === 0) return <Empty>Everything is committed and pushed</Empty>;
   const dirty = rows.filter((row) =>
     row.local?.worktrees.some((worktree) => worktree.changed + worktree.untracked > 0),
   );
@@ -216,8 +216,8 @@ export function ReviewsTab({
   now: number;
   signedIn: boolean;
 }) {
-  if (!signedIn) return <Empty>Sign in to GitHub to see review requests.</Empty>;
-  if (reviews.length === 0) return <Empty>No reviews requested from you.</Empty>;
+  if (!signedIn) return <Empty>Sign in to GitHub to see review requests</Empty>;
+  if (reviews.length === 0) return <Empty>No reviews requested from you</Empty>;
   return (
     <List>
       {reviews.map(({ row, pull }) => (
@@ -244,8 +244,8 @@ export function IssuesTab({
   now: number;
   signedIn: boolean;
 }) {
-  if (!signedIn) return <Empty>Sign in to GitHub to see your issues.</Empty>;
-  if (issues.length === 0) return <Empty>No open issues assigned to you.</Empty>;
+  if (!signedIn) return <Empty>Sign in to GitHub to see your issues</Empty>;
+  if (issues.length === 0) return <Empty>No open issues assigned to you</Empty>;
   return (
     <List>
       {issues.map(({ row, issue }) => (

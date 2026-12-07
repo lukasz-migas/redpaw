@@ -8,7 +8,7 @@ export function ShortcutKey({ combo, does }: { combo: string | undefined; does: 
   return (
     <kbd
       title={`Press ${formatCombo(combo)} to ${does}`}
-      className="rounded border bg-muted/50 px-1 font-sans text-[0.625rem] leading-4 font-normal text-muted-foreground"
+      className="rounded border bg-muted/50 px-1 font-sans text-[11px] leading-4 font-normal text-muted-foreground"
     >
       {formatCombo(combo)}
     </kbd>
