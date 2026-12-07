@@ -123,8 +123,8 @@ export function RemoteDialog({ open, now, onClose }: { open: boolean; now: numbe
                 <span>
                   Let devices on the same network connect
                   <span className={`block ${HELP}`}>
-                    Plain HTTP, so use it on networks you trust. Anyone on the network can reach the pairing screen;
-                    only paired devices get further.
+                    Plain HTTP, so a device connected this way can read but not change anything. Use it on networks you
+                    trust: anyone on the network can reach the pairing screen; only paired devices get further.
                   </span>
                 </span>
               </label>

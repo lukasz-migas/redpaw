@@ -33,7 +33,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM0RTY3QkQ5MDg1MTEyN0QKUldSOUVsRUkyWHZteEEwQlU4a3YzZkNHZFV5eC9WcnJRUVpzbzB6aS9rRlBuV3IxM0NySDhJN1cK",
       "endpoints": ["https://github.com/lukasz-migas/redpaw/releases/latest/download/latest.json"]
     }
   }

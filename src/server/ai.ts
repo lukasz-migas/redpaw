@@ -82,20 +82,34 @@ function claude(model: ClaudeModelId, effort: AiEffort): AiProvider {
   };
 }
 
-/** Codex features that give the model a way to act: running code, apps, plugins, browsers and agents. */
+/**
+ * Codex features that give the model a way to act: running code, apps, plugins, skills, browsers and
+ * agents. Codex has no switch for "no tools", so this is a list of what to turn off: check
+ * `codex features list` for new ones when codex is updated. A name codex does not know stops the run
+ * with an error.
+ */
 const CODEX_FEATURES_OFF = [
   "shell_tool",
   "unified_exec",
   "code_mode_host",
   "apps",
   "plugins",
+  "remote_plugin",
   "hooks",
   "multi_agent",
   "browser_use",
+  "browser_use_external",
+  "browser_use_full_cdp_access",
+  "in_app_browser",
+  "in_app_local_automation",
   "computer_use",
   "image_generation",
   "view_image",
   "goals",
+  "sleep_tool",
+  "skill_search",
+  "skill_mcp_dependency_install",
+  "tool_suggest",
 ];
 
 /**

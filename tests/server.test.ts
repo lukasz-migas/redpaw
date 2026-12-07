@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
-import { Cache, loadConfig, normaliseConfig } from "../src/server/config.ts";
+import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
 import { Remote } from "../src/server/remote.ts";
 import {
@@ -100,6 +100,9 @@ describe("normaliseConfig", () => {
     });
     expect(config.roots).toEqual([path.join(os.homedir(), "code")]);
     expect(config.remoteOnly).toEqual(["owner/repo"]);
+    // "." and ".." would send a GitHub request to another path
+    for (const slug of ["../x", "x/..", "./x", "x/.", "../.."]) expect([slug, isSlug(slug)]).toEqual([slug, false]);
+    expect(isSlug(".github/..repo")).toBe(true);
     expect(config.pins).toEqual([
       { id: "owner/repo#7#main", slug: "Owner/Repo", workflowId: 7, workflowName: "CI", branch: "main" },
     ]);
@@ -142,6 +145,16 @@ describe("loadConfig", () => {
       expect(() => loadConfig()).toThrow(path.join(home, "config.json"));
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  it("saves for this user only, keeping the file it replaces as a backup", () => {
+    useHome();
+    const file = path.join(home, "config.json");
+    saveConfig(normaliseConfig({ editor: "zed" }));
+    saveConfig(normaliseConfig({ editor: "cursor" }));
+    expect(loadConfig().editor).toBe("cursor");
+    expect(JSON.parse(readFileSync(`${file}.bak`, "utf8"))).toMatchObject({ editor: "zed" });
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });
 
@@ -780,6 +793,8 @@ describe("request guard", () => {
   const board = { snapshot: { viewer: "me" }, config: {} } as unknown as Board;
   const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
   const get = (headers: Record<string, string>) => app.request("/api/snapshot", { headers }, LOCAL);
+  const refresh = (headers: Record<string, string>) =>
+    app.request("/api/refresh", { method: "POST", headers: { host: "127.0.0.1:4317", ...headers }, body: "{}" }, LOCAL);
 
   it("serves loopback requests", async () => {
     expect((await get({ host: "127.0.0.1:4317" })).status).toBe(200);
@@ -790,6 +805,22 @@ describe("request guard", () => {
     expect((await get({ host: "evil.example:4317" })).status).toBe(403);
     expect((await get({ host: "127.0.0.1:4317", origin: "https://evil.example" })).status).toBe(403);
     expect((await get({})).status).toBe(403);
+  });
+
+  it("refuses pages served from another port of this machine", async () => {
+    expect((await get({ host: "127.0.0.1:4317", origin: "http://localhost:8888" })).status).toBe(403);
+    expect((await get({ host: "127.0.0.1:4317", origin: "http://127.0.0.1:8888" })).status).toBe(403);
+    expect((await get({ host: "127.0.0.1:4317", origin: "null" })).status).toBe(403);
+    expect((await get({ host: "127.0.0.1:4317", "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect((await get({ host: "127.0.0.1:4317", "sec-fetch-site": "same-origin" })).status).toBe(200);
+  });
+
+  it("takes a change only as JSON, which no other page can send unasked", async () => {
+    expect((await refresh({ "content-type": "text/plain" })).status).toBe(415);
+    expect((await refresh({})).status).toBe(415);
+    expect((await refresh({ "content-type": "application/jsonp" })).status).toBe(415);
+    // past the guard: this board has nothing to refresh with, which is not the guard's doing
+    expect((await refresh({ "content-type": "application/json; charset=utf-8" })).status).not.toBe(415);
   });
 });
 
@@ -824,6 +855,19 @@ describe("PUT /api/config", () => {
     expect(response.status).toBe(200);
     expect(saved).toEqual([normaliseConfig({ remoteOnly: ["o/r"] })]);
   });
+
+  it("changes only the settings the body names, so a page with an old copy wipes nothing", async () => {
+    board.config = normaliseConfig({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", editor: "zed" });
+    const response = await put(JSON.stringify({ hidden: ["o/r"] }));
+    expect(await response.json()).toMatchObject({
+      remoteOnly: ["o/r"],
+      pullInstructions: "Keep it short.",
+      editor: "zed",
+      hidden: ["o/r"],
+    });
+    expect(saved.at(-1)).toMatchObject({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", hidden: ["o/r"] });
+    board.config = {} as Config;
+  });
 });
 
 describe("GET /api/events", () => {
@@ -835,6 +879,7 @@ describe("GET /api/events", () => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    setConfig: () => undefined,
   } as unknown as Board;
   const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
   const open = () => app.request("/api/events", { headers: { host: "localhost" } }, LOCAL);
@@ -874,6 +919,24 @@ describe("GET /api/events", () => {
     expect(text).toContain('event: patch\ndata: {"viewer":"new"}');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(listeners.size).toBe(0);
+  });
+
+  it("sends the settings after the snapshot, and again when any page saves them", async () => {
+    const response = await open();
+    const saved = await app.request(
+      "/api/config",
+      {
+        method: "PUT",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify({ editor: "zed" }),
+      },
+      LOCAL,
+    );
+    expect(saved.status).toBe(200);
+    const text = await read(response, '"editor":"zed"');
+    expect(text).toContain("event: snapshot");
+    expect(text).toContain("event: config\ndata: {}"); // the settings as they were when the page connected
+    expect(text).toMatch(/event: config\ndata: \{[^\n]*"editor":"zed"/);
   });
 });
 

@@ -271,7 +271,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
                 <MarkdownRepo value={data.target}>
                   <div className="min-h-24 rounded-lg border px-3 py-2">
                     {shownBody.trim() ? (
-                      <Markdown text={shownBody} />
+                      <Markdown text={shownBody} images={false} />
                     ) : (
                       <p className="text-sm text-muted-foreground">Nothing to preview.</p>
                     )}

@@ -1,6 +1,17 @@
 /** User settings (JSON file) and the response cache (SQLite), both in one home folder. */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -25,17 +36,48 @@ import {
   TERMINALS,
 } from "../shared/types.ts";
 
-const SLUG_PATTERN = /^[\w.-]+\/[\w.-]+$/;
+/** "owner/name"; neither part may be "." or "..", which would change the path of a GitHub request. */
+const SLUG_PATTERN = /^(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}$)[\w.-]+$/;
 /** An Ollama model name such as "llama3.2:3b" or "hf.co/user/model:Q4". */
 const MODEL_PATTERN = /^[\w.:/-]{1,120}$/;
 /** A key combo: optional modifiers, then one character or a key name such as "ArrowUp". */
 const COMBO_PATTERN = /^(?:mod\+)?(?:alt\+)?(?:shift\+)?(?:[^\s+]|[A-Za-z][A-Za-z0-9]{1,19})$/;
 
-/** Folder holding config.json and cache.db. Override with REDPAW_HOME. */
+let madePrivate = false;
+
+/**
+ * Folder holding config.json and cache.db, for this user only: the cache holds what private repos
+ * show. Override with REDPAW_HOME; a folder named that way keeps the permissions it has.
+ */
 export function homeDir(): string {
-  const dir = process.env.REDPAW_HOME ?? path.join(os.homedir(), ".config", APP_NAME);
-  mkdirSync(dir, { recursive: true });
+  const custom = process.env.REDPAW_HOME;
+  const dir = custom ?? path.join(os.homedir(), ".config", APP_NAME);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!custom && !madePrivate) {
+    madePrivate = true;
+    try {
+      chmodSync(dir, 0o700); // a folder made by an earlier version was readable by everyone
+    } catch {
+      // not ours to change; the files in it are still written for this user only
+    }
+  }
   return dir;
+}
+
+/**
+ * Write a file whole, readable by this user only: the text goes to a file next to it that then
+ * takes its place, so a crash in the middle leaves the old file, never half of the new one.
+ */
+export function writePrivate(file: string, text: string): void {
+  const temp = `${file}.tmp`;
+  const handle = openSync(temp, "w", 0o600);
+  try {
+    writeSync(handle, text);
+    fsyncSync(handle);
+  } finally {
+    closeSync(handle);
+  }
+  renameSync(temp, file);
 }
 
 /** True for a plain JSON object, the only shape a config can have. */
@@ -175,8 +217,11 @@ export function loadConfig(): Config {
   return normaliseConfig(parsed);
 }
 
+/** Save the settings, keeping the file they replace as config.json.bak. */
 export function saveConfig(config: Config): void {
-  writeFileSync(path.join(homeDir(), "config.json"), `${JSON.stringify(config, null, 2)}\n`);
+  const file = path.join(homeDir(), "config.json");
+  if (existsSync(file)) copyFileSync(file, `${file}.bak`);
+  writePrivate(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 
 /** Small persistent key-value cache, used for ETag responses and the last GitHub snapshot. */
@@ -185,6 +230,7 @@ export class Cache {
 
   constructor(file: string = path.join(homeDir(), "cache.db")) {
     this.db = new DatabaseSync(file);
+    if (file !== ":memory:") chmodSync(file, 0o600);
     this.db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   }
 

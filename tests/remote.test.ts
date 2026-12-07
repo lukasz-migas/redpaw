@@ -120,11 +120,11 @@ describe("the port for remote devices", () => {
   it("lets an unpaired device see only whether it is paired", async () => {
     expect((await phone("/api/snapshot")).status).toBe(401);
     expect((await phone("/api/events")).status).toBe(401);
-    expect(await (await phone("/api/session")).json()).toEqual({ local: false, paired: false });
+    expect(await (await phone("/api/session")).json()).toEqual({ local: false, paired: false, readOnly: false });
     expect((await phone("/api/remote/pairing", {}, {})).status).toBe(401);
     // a loopback Host header earns nothing: trust comes from the port, not from what a request says
     expect((await app.request("/api/snapshot", { headers: { host: "127.0.0.1:4317" } })).status).toBe(401);
-    expect(await (await onComputer("/api/session")).json()).toEqual({ local: true, paired: false });
+    expect(await (await onComputer("/api/session")).json()).toEqual({ local: true, paired: false, readOnly: false });
   });
 
   it("answers the tray app's health check locally only", async () => {
@@ -146,7 +146,11 @@ describe("the port for remote devices", () => {
 
     const cookie = set.split(";")[0] as string;
     expect((await phone("/api/snapshot", { cookie })).status).toBe(200);
-    expect(await (await phone("/api/session", { cookie })).json()).toEqual({ local: false, paired: true });
+    expect(await (await phone("/api/session", { cookie })).json()).toEqual({
+      local: false,
+      paired: true,
+      readOnly: false,
+    });
     expect(remote.devices).toMatchObject([{ name: "iPhone, Safari" }]);
   });
 
@@ -167,6 +171,32 @@ describe("the port for remote devices", () => {
     expect(remote.lan).toBe(false);
   });
 
+  it("lets a device on an unencrypted connection read but not change anything", async () => {
+    const PLAIN = { plain: true };
+    const plain = (url: string, cookie: string, body?: unknown) =>
+      app.request(
+        url,
+        {
+          method: body === undefined ? "GET" : "POST",
+          headers: { host: HOST, cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        },
+        PLAIN,
+      );
+    // pairing itself still works over the plain connection
+    const paired = await plain("/api/pair", "", { code: await newCode() });
+    expect(paired.status).toBe(200);
+    const cookie = (paired.headers.get("set-cookie") ?? "").split(";")[0] as string;
+
+    expect((await plain("/api/snapshot", cookie)).status).toBe(200);
+    expect(await (await plain("/api/session", cookie)).json()).toEqual({ local: false, paired: true, readOnly: true });
+    const refused = await plain("/api/git/push", cookie, { path: "/anywhere" });
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { error: string }).error).toContain("not encrypted");
+    // the same device through Tailscale Serve, which arrives from loopback, may change things
+    expect((await phone("/api/git/push", { cookie }, { path: "/anywhere" })).status).not.toBe(403);
+  });
+
   it("shows the computer the devices without their secrets, and switches the local network", async () => {
     const status = (await (await onComputer("/api/remote")).json()) as RemoteStatus;
     expect(status.lan).toBe(false);
@@ -182,7 +212,11 @@ describe("the port for remote devices", () => {
     const stream = await phone("/api/events", { cookie });
     expect(stream.status).toBe(200);
     const reader = (stream.body as ReadableStream<Uint8Array>).getReader();
-    expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: snapshot");
+    // the settings follow the snapshot; after them the stream is quiet
+    const decoder = new TextDecoder();
+    let text = "";
+    while (!text.includes("event: config")) text += decoder.decode((await reader.read()).value);
+    expect(text).toContain("event: snapshot");
 
     expect((await onComputer("/api/remote/revoke", { id: device?.id })).status).toBe(200);
     expect((await reader.read()).done).toBe(true);

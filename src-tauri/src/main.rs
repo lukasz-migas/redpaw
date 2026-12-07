@@ -68,6 +68,15 @@ fn main() {
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(on_menu);
+            // macOS: a monochrome template image, tinted by the system to match the menu bar.
+            // Elsewhere, tray areas can be dark or light, so the colored app icon is kept.
+            #[cfg(target_os = "macos")]
+            {
+                tray = tray
+                    .icon(tauri::include_image!("../assets/icon/generated/redpaw-tray.png"))
+                    .icon_as_template(true);
+            }
+            #[cfg(not(target_os = "macos"))]
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }

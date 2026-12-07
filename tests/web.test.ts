@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normaliseConfig } from "../src/server/config.ts";
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
@@ -24,6 +25,7 @@ import {
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
+import { configChanges } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import {
   allItems,
@@ -65,6 +67,15 @@ import {
 import { stepRow } from "../src/web/rowNav.ts";
 import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
 import { currentToasts, dismissToast, MAX_TOASTS, showToast, TOAST_MS, toastWhile } from "../src/web/toast.ts";
+
+describe("configChanges", () => {
+  it("names only the settings that differ, so saving leaves the rest to the server", () => {
+    const known = normaliseConfig({ remoteOnly: ["o/r"], editor: "zed" });
+    expect(configChanges(known, { ...known, hidden: ["o/r"] })).toEqual({ hidden: ["o/r"] });
+    expect(configChanges(known, { ...known })).toEqual({});
+    expect(configChanges(undefined, known)).toEqual(known);
+  });
+});
 
 describe("parsePatch", () => {
   it("numbers both sides across hunks and skips the no-newline marker", () => {
