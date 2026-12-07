@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   linkRepos,
   type Manifest,
+  parseCount,
   parsePyproject,
   parseRequirement,
   readManifest,
@@ -125,6 +126,24 @@ describe("the dependency graph", () => {
     expect(releaseState(3, "FAILURE", ["ready"])).toBe("failing");
     expect(releaseState(3, "PENDING", [])).toBe("pending");
   });
+
+  it("never calls a repo released or ready when its history or its CI could not be read", () => {
+    expect(releaseState(null, "SUCCESS", [])).toBe("unknown");
+    expect(releaseState(3, "UNKNOWN", [])).toBe("unknown");
+    expect(releaseState(3, "UNKNOWN", ["ready"])).toBe("blocked");
+    expect(releaseState(3, "UNKNOWN", ["released"])).toBe("unknown");
+    // nothing to release needs no CI
+    expect(releaseState(0, "UNKNOWN", [])).toBe("released");
+    // and an unknown upstream holds back what needs it
+    expect(releaseState(3, "SUCCESS", ["unknown"])).toBe("blocked");
+  });
+
+  it("reads a commit count, and refuses output that is not one rather than counting nothing", () => {
+    expect(parseCount("12\n")).toBe(12);
+    expect(parseCount("0")).toBe(0);
+    expect(() => parseCount("")).toThrow("did not print a commit count");
+    expect(() => parseCount("fatal: bad revision")).toThrow("did not print a commit count");
+  });
 });
 
 describe("release drafts", () => {
@@ -233,5 +252,31 @@ describe("releaseTrain in real repos", () => {
     const again = await releaseTrain(snapshot, [core.path]);
     expect(again.map((release) => [release.name, release.state])).toEqual([["app", "ready"]]);
     expect((await releaseTrain(snapshot, [])).map((release) => release.state)).toEqual(["ready", "blocked"]);
+  });
+
+  it("does not call a repo ready when GitHub could not be read for its CI, and holds back what needs it", async () => {
+    const lib = { ...clone("lib", '[project]\nname = "lib"\n'), slug: "o/lib" };
+    const user = clone("user", '[project]\nname = "user"\ndependencies = ["lib"]\n');
+    const remote = {
+      slug: "o/lib",
+      url: "https://github.com/o/lib",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: null,
+      defaultBranchChecks: null,
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+      error: "Repository not found",
+    };
+    const snapshot = { local: [lib, user], remote: { "o/lib": remote } } as unknown as Snapshot;
+    const train = await releaseTrain(snapshot, []);
+    expect(train.map((release) => [release.name, release.state])).toEqual([
+      ["lib", "unknown"],
+      ["user", "blocked"],
+    ]);
+    expect(train[0]?.error).toBe("CI is not known: Repository not found");
+    expect(train[1]?.error).toBeUndefined();
   });
 });

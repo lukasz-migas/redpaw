@@ -6,10 +6,10 @@
 
 import type { CreatedPull, NewPull, PullPlan } from "../shared/types.ts";
 import { commitFileDiff, listRefs, mergeBase, rangeLog, rangeMessages } from "./commits.ts";
-import type { Cache } from "./config.ts";
+import { type Cache, isSlug } from "./config.ts";
 import { git, parseSlug, parseStatus } from "./git.ts";
 import { push, pushTo } from "./gitActions.ts";
-import { listBranches, restGet, restSend } from "./github.ts";
+import { type Json, listBranches, restGet, restSend } from "./github.ts";
 import { linkedIssueOf } from "./issues.ts";
 import { COMMIT_DIFF_BUDGET, type CommitFile, commitMaterial } from "./summaries.ts";
 
@@ -25,7 +25,13 @@ const TEMPLATE_PATHS = [
 const TEMPLATE_FOLDER = ".github/PULL_REQUEST_TEMPLATE";
 const MAX_TEMPLATE_BYTES = 64 * 1024;
 
-/** The default branch of a repo on GitHub and, for a fork, its parent. */
+/** A branch name from GitHub, or null when the answer holds none. */
+const branchName = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+
+/**
+ * The default branch of a repo on GitHub and, for a fork, its parent. The parent becomes a repo a
+ * pull request may be opened in, so only an owner/name slug is taken as one.
+ */
 async function repoInfo(
   cache: Cache,
   slug: string,
@@ -33,9 +39,25 @@ async function repoInfo(
   const body = await restGet(cache, `/repos/${slug}`);
   const parent = body?.parent;
   return {
-    defaultBranch: body?.default_branch ?? null,
-    parent: parent?.full_name ? { slug: parent.full_name, defaultBranch: parent.default_branch ?? null } : null,
+    defaultBranch: branchName(body?.default_branch),
+    parent: isSlug(parent?.full_name)
+      ? { slug: parent.full_name, defaultBranch: branchName(parent.default_branch) }
+      : null,
   };
+}
+
+/**
+ * The open pull request GitHub lists for the branch, if any. Creating one is refused while it
+ * exists, so an answer that is not a list cannot be taken as "none".
+ */
+function existingPull(open: unknown): { number: number; url: string } | null {
+  if (!Array.isArray(open)) throw new Error("GitHub did not list the open pull requests of the branch");
+  const first: Json = open[0];
+  if (first === undefined) return null;
+  if (!Number.isSafeInteger(first?.number) || first.number <= 0) {
+    throw new Error("GitHub listed an open pull request of the branch without its number");
+  }
+  return { number: first.number, url: typeof first.html_url === "string" ? first.html_url : "" };
 }
 
 /** A text file of HEAD, or null when it is missing or too large. */
@@ -134,7 +156,7 @@ async function prepare(
     // "Closes #N" names an issue of the target, so only a pull request into the clone's own repo gets it
     target === slug ? linkedIssueOf(slug, state.remoteBranch).catch(() => null) : null,
   ]);
-  const existing = Array.isArray(open) && open[0] ? { number: open[0].number, url: open[0].html_url } : null;
+  const existing = existingPull(open);
   return {
     slug,
     targets,
@@ -211,7 +233,11 @@ export async function createPull(cache: Cache, cwd: string, slug: string, reques
     base: plan.base,
     draft: request.draft,
   });
-  const number: number = created.number;
+  // the reviewers, labels and assignees go to this number, so it must be one
+  const number: unknown = created?.number;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
+    throw new Error("GitHub did not say which pull request it opened; look for it on GitHub before trying again");
+  }
   const warnings: string[] = [];
   const step = async (what: string, pathname: string, body: unknown) => {
     try {

@@ -205,14 +205,29 @@ export function releaseOrder(
 
 /**
  * Nothing since the tag is released. Otherwise failing CI comes first, then an upstream repo that
- * still has something to release, then CI that has not finished; the rest is ready.
+ * still has something to release, then CI that has not finished; the rest is ready. A commit count
+ * that could not be read (null) or CI that could not be read ("UNKNOWN") is never taken as
+ * released or passing: the repo is unknown, and so blocks the repos that need it.
  */
-export function releaseState(commitCount: number, checks: CheckState, upstream: ReleaseState[]): ReleaseState {
+export function releaseState(
+  commitCount: number | null,
+  checks: CheckState | "UNKNOWN",
+  upstream: ReleaseState[],
+): ReleaseState {
+  if (commitCount === null) return "unknown";
   if (commitCount === 0) return "released";
   if (checks === "FAILURE" || checks === "ERROR") return "failing";
   if (upstream.some((state) => state !== "released")) return "blocked";
   if (checks === "PENDING" || checks === "EXPECTED") return "pending";
+  if (checks === "UNKNOWN") return "unknown";
   return "ready";
+}
+
+/** A commit count printed by git, or an error when the output is not one. */
+export function parseCount(output: string): number {
+  const text = output.trim();
+  if (!/^\d+$/.test(text)) throw new Error(`git did not print a commit count: ${text.slice(0, 80)}`);
+  return Number(text);
 }
 
 /** A file of a commit, or null when it is missing or too large. */
@@ -252,7 +267,7 @@ export async function sinceTag(cwd: string, ref: string) {
       const [sha = "", subject = ""] = line.split("\x1f");
       return { sha, subject };
     });
-  return { tag, tagDate, commits, commitCount: Number(count) || 0 };
+  return { tag, tagDate, commits, commitCount: parseCount(count) };
 }
 
 interface Read {
@@ -296,7 +311,10 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
     const upstream = own
       .map((link) => states.get(link.key))
       .filter((state): state is ReleaseState => state !== undefined);
-    const state = releaseState(commitCount, checks, upstream);
+    // a repo GitHub could not be read for has CI that is not known, not CI that passed
+    const remoteError = read.row.remote?.error;
+    const state = releaseState(read.since?.commitCount ?? null, remoteError ? "UNKNOWN" : checks, upstream);
+    const error = read.error ?? (state === "unknown" && remoteError ? `CI is not known: ${remoteError}` : undefined);
     states.set(key, state);
     const neededBy = reads.flatMap((other) =>
       (needs.get(other.row.key) ?? [])
@@ -327,7 +345,7 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
         commits.map((commit) => commit.subject),
         version,
       ),
-      ...(read.error ? { error: read.error } : {}),
+      ...(error ? { error } : {}),
     };
   });
 }

@@ -36,7 +36,9 @@ describe("creating a pull request from a worktree", () => {
   let bare: string;
   let calls: Call[];
   let parent: { full_name: string; default_branch: string } | null;
-  let existing: unknown[];
+  let existing: unknown;
+  /** What GitHub answers to opening a pull request. */
+  let opened: unknown;
   let refuseReviewers: boolean;
   let manyBranches: boolean;
   /** Branches GitHub lists as linked to issue 12. */
@@ -93,6 +95,7 @@ describe("creating a pull request from a worktree", () => {
     calls = [];
     parent = null;
     existing = [];
+    opened = { number: 42, html_url: "https://github.com/x/y/pull/42" };
     refuseReviewers = false;
     manyBranches = false;
     linked = [];
@@ -117,7 +120,7 @@ describe("creating a pull request from a worktree", () => {
       }
       if (method === "GET" && pathname.endsWith("/pulls")) return reply(existing);
       if (method === "POST" && pathname.endsWith("/pulls")) {
-        return reply({ number: 42, html_url: "https://github.com/x/y/pull/42" }, 201);
+        return reply(opened, 201);
       }
       if (pathname.endsWith("/requested_reviewers") && refuseReviewers) {
         return reply({ message: "Reviews may only be requested from collaborators." }, 422);
@@ -280,5 +283,30 @@ describe("creating a pull request from a worktree", () => {
     } finally {
       run(dir, "checkout", "-q", "feature/add-login");
     }
+  });
+
+  it("takes only an owner/name parent of a fork as a repo to open a pull request in", async () => {
+    parent = { full_name: "up/app/../../evil", default_branch: "main" };
+    expect((await planPull(cache, dir, "org/app")).targets).toEqual(["org/app"]);
+    await expect(planPull(cache, dir, "org/app", { target: "up/app/../../evil" })).rejects.toThrow("can go to org/app");
+  });
+
+  it("refuses to open a pull request when GitHub's list of open ones cannot be read", async () => {
+    existing = { message: "Something odd" };
+    await expect(createPull(cache, dir, "org/app", request())).rejects.toThrow(
+      "GitHub did not list the open pull requests of the branch",
+    );
+    existing = [{ html_url: "https://github.com/org/app/pull/7" }];
+    await expect(createPull(cache, dir, "org/app", request())).rejects.toThrow("without its number");
+    expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("asks for nothing more when GitHub does not say which pull request it opened", async () => {
+    opened = { html_url: "https://github.com/x/y/pull/42" };
+    await expect(
+      createPull(cache, dir, "org/app", request({ reviewers: ["ann"], labels: ["bug"], assignees: ["bo"] })),
+    ).rejects.toThrow("GitHub did not say which pull request it opened");
+    const posts = calls.filter((call) => call.method === "POST").map((call) => new URL(call.url).pathname);
+    expect(posts).toEqual(["/repos/org/app/pulls"]);
   });
 });

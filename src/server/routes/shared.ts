@@ -1,0 +1,121 @@
+/**
+ * What the route modules share: the services the app was built with, the lookups that keep every
+ * request to worktrees and repos on the board, and the helpers that read requests and answer them.
+ * The security checks are not here; they run once for every route, in app.ts.
+ */
+
+import type { Context } from "hono";
+import { blobType } from "../../shared/files.ts";
+import type { AiChoice, LocalRepo, WorktreeState } from "../../shared/types.ts";
+import type { AiProvider } from "../ai.ts";
+import type { Board } from "../board.ts";
+import type { CiProvider } from "../ci.ts";
+import { MissingFile } from "../commits.ts";
+import type { Cache } from "../config.ts";
+import { isSlug } from "../config.ts";
+import type { Remote } from "../remote.ts";
+
+/** The services and board lookups every route module receives. */
+export interface RouteContext {
+  board: Board;
+  cache: Cache;
+  ci: CiProvider;
+  remote: Remote;
+  ai: (choice: AiChoice) => AiProvider | null;
+  /** The worktree a request names, if the board knows it. Requests never reach any other folder. */
+  findWorktree: (dir: unknown) => { repo: LocalRepo; worktree: WorktreeState } | null;
+  /** A repo's slug as GitHub spells it, if the repo is on the board. Requests never reach any other repo. */
+  trackedSlug: (slug: unknown) => string | null;
+  /** A repo on the board and a positive number, the shape of every run and job request. */
+  numbered: (slug: unknown, id: unknown) => { slug: string; id: number } | null;
+  /** A repo on the board and a positive number, the shape of every pull request and issue request. */
+  pullTarget: (slug: unknown, number: unknown) => { slug: string; number: number } | null;
+}
+
+/** The context for the route modules of one app. */
+export function routeContext(
+  board: Board,
+  cache: Cache,
+  ci: CiProvider,
+  remote: Remote,
+  ai: (choice: AiChoice) => AiProvider | null,
+): RouteContext {
+  const findWorktree = (dir: unknown): { repo: LocalRepo; worktree: WorktreeState } | null => {
+    for (const repo of board.snapshot.local) {
+      const worktree = repo.worktrees.find((candidate) => candidate.path === dir);
+      if (worktree) return { repo, worktree };
+    }
+    return null;
+  };
+
+  const trackedSlug = (slug: unknown): string | null =>
+    isSlug(slug) ? (board.snapshot.remote[slug.toLowerCase()]?.slug ?? null) : null;
+
+  const numbered = (slug: unknown, id: unknown): { slug: string; id: number } | null => {
+    const tracked = trackedSlug(slug);
+    const parsed = typeof id === "string" ? Number(id) : id;
+    if (!tracked || typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed <= 0) return null;
+    return { slug: tracked, id: parsed };
+  };
+
+  const pullTarget = (slug: unknown, number: unknown): { slug: string; number: number } | null => {
+    const tracked = trackedSlug(slug);
+    const parsed = typeof number === "string" ? Number(number) : number;
+    if (!tracked || typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed <= 0) return null;
+    return { slug: tracked, number: parsed };
+  };
+
+  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget };
+}
+
+/** The text of an error, whatever was thrown. */
+export function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The strings of a value that should be an array of strings; anything else is dropped. */
+export function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+}
+
+/** The JSON object of a request body, or an empty object when the body is not one. */
+export async function readBody(c: Context): Promise<Record<string, unknown>> {
+  const value: unknown = await c.req.json().catch(() => null);
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+export const unknownWorktree = (c: Context) => c.json({ error: "path is not a worktree on the board" }, 400);
+export const unknownRepo = (c: Context) => c.json({ error: "slug is not a repository on the board" }, 400);
+export const unknownNumbered = (c: Context) =>
+  c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
+
+/** Answer with the action's result, or with its error under the given status. */
+export const attempt = async (c: Context, status: 500 | 502, action: () => Promise<unknown>) => {
+  try {
+    return c.json((await action()) ?? { ok: true });
+  } catch (error) {
+    return c.json({ error: message(error) }, status);
+  }
+};
+
+/**
+ * Answer with the bytes of a picture or a rich text file, or 404 when the file does not exist on
+ * that side. An SVG opened on its own cannot run scripts or load anything.
+ */
+export const blob = async (c: Context, file: string, immutable: boolean, read: () => Promise<Buffer>) => {
+  try {
+    const bytes = await read();
+    return c.body(new Uint8Array(bytes), 200, {
+      "Content-Type": blobType(file) ?? "application/octet-stream",
+      "Cache-Control": immutable ? "private, max-age=86400" : "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    });
+  } catch (error) {
+    return c.json({ error: message(error) }, error instanceof MissingFile ? 404 : 500);
+  }
+};
+
+/** The side of a diff a request names, or null. */
+export const sideOf = (value: unknown): "before" | "after" | null =>
+  value === "before" || value === "after" ? value : null;
