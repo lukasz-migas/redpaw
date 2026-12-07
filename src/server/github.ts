@@ -199,7 +199,7 @@ export async function attachmentLocation(url: string): Promise<string | null> {
 
 const REPO_FIELDS = `
   nameWithOwner url isPrivate isArchived
-  defaultBranchRef { name target { ... on Commit { statusCheckRollup { state } } } }
+  defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
     nodes {
@@ -294,6 +294,7 @@ export function mapRepository(node: Json): RemoteRepo {
     isPrivate: node.isPrivate,
     isArchived: node.isArchived,
     defaultBranch: node.defaultBranchRef?.name ?? null,
+    defaultBranchSha: node.defaultBranchRef?.target?.oid ?? null,
     defaultBranchChecks: checkState(node.defaultBranchRef?.target?.statusCheckRollup?.state),
     pulls,
     pullCount: node.pullRequests?.totalCount ?? pulls.length,
@@ -309,6 +310,7 @@ function failedRepo(slug: string, error: string): RemoteRepo {
     isPrivate: false,
     isArchived: false,
     defaultBranch: null,
+    defaultBranchSha: null,
     defaultBranchChecks: null,
     pulls: [],
     pullCount: 0,

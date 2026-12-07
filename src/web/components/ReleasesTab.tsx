@@ -26,7 +26,7 @@ const STATE: Record<ReleaseState, { label: string; variant: "default" | "seconda
   blocked: { label: "blocked by upstream", variant: "secondary" },
   failing: { label: "CI failing", variant: "destructive" },
   released: { label: "released", variant: "outline" },
-  unknown: { label: "not known", variant: "secondary" },
+  unknown: { label: "unknown", variant: "outline" },
 };
 
 /** The states in the order the filter offers them. */
@@ -74,6 +74,8 @@ export function ReleaseCard({
   });
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const state = STATE[release.state];
+  const required = release.needs.filter((link) => !link.optional);
+  const optional = release.needs.filter((link) => link.optional);
   // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
   const fetchTags = useFetchReleases();
   const [awaitingFrom, setAwaitingFrom] = useState<string | null | undefined>(undefined);
@@ -99,8 +101,10 @@ export function ReleaseCard({
         >
           {release.name}
         </a>
-        <Badge variant={state.variant}>{state.label}</Badge>
-        {release.cycle && (
+        <Badge variant={state.variant} title={release.checksNote}>
+          {state.label}
+        </Badge>
+        {release.cycle.length > 0 && (
           <Badge variant="outline" title="These repos depend on each other, so their order is a guess">
             dependency cycle
           </Badge>
@@ -127,11 +131,34 @@ export function ReleaseCard({
           `, ${release.commitCount} commit${release.commitCount === 1 ? "" : "s"} on ${release.defaultBranch ?? "HEAD"} since`}
         {release.packages.map((pkg) => ` - ${pkg.name}${pkg.version ? ` ${pkg.version}` : ""}`).join("")}
       </div>
-      {release.needs.length > 0 && <div className="text-xs text-muted-foreground">Needs {linkList(release.needs)}</div>}
+      <div className="text-xs text-muted-foreground">
+        {release.sha ? (
+          <>
+            Assessing <span className="font-mono">{release.sha.slice(0, 7)}</span>
+          </>
+        ) : (
+          "No commit to assess"
+        )}
+        {release.fetchedAt ? `, last fetched ${ago(release.fetchedAt, now)} ago` : ", never fetched"}
+      </div>
+      {release.checksNote && <div className="text-xs text-muted-foreground">{release.checksNote}</div>}
+      {required.length > 0 && <div className="text-xs text-muted-foreground">Needs {linkList(required)}</div>}
+      {optional.length > 0 && <div className="text-xs text-muted-foreground">Optionally uses {linkList(optional)}</div>}
       {release.neededBy.length > 0 && (
         <div className="text-xs text-muted-foreground">
           Used by{" "}
-          {release.neededBy.map((link) => (link.spec ? `${link.name} (asks ${link.spec})` : link.name)).join(", ")}
+          {release.neededBy
+            .map(
+              (link) =>
+                `${link.spec ? `${link.name} (asks ${link.spec})` : link.name}${link.optional ? " optionally" : ""}`,
+            )
+            .join(", ")}
+        </div>
+      )}
+      {release.cycle.length > 0 && (
+        <div className="text-xs text-muted-foreground">
+          Dependency cycle: {release.cycle.join(" -> ")}. Each needs the next released first, so break the loop by
+          making one link optional or releasing them together.
         </div>
       )}
       {release.error && <p className="text-xs text-destructive">{release.error}</p>}
@@ -237,7 +264,8 @@ export function ReleasesTab({ now }: { now: number }) {
       </div>
       <ErrorText error={fetchAll.error} />
       <p className="text-xs text-muted-foreground">
-        Upstream first, read from each default branch as last fetched. Tags and releases are made on GitHub.
+        Upstream first, read from each default branch as last fetched; CI counts only when GitHub reports it for that
+        same commit. Optional extras do not hold a release back. Tags and releases are made on GitHub.
       </p>
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">

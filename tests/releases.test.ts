@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   linkRepos,
   type Manifest,
+  matchChecks,
   parseCount,
   parsePyproject,
   parseRequirement,
@@ -15,7 +16,7 @@ import {
   releaseTrain,
 } from "../src/server/releases.ts";
 import { changelog, newReleaseUrl, nextTag, parseConventional } from "../src/shared/releases.ts";
-import type { LocalRepo, Snapshot } from "../src/shared/types.ts";
+import type { LocalRepo, RemoteRepo, Snapshot } from "../src/shared/types.ts";
 
 const PYPROJECT = `
 [build-system]
@@ -42,11 +43,12 @@ dependencies = ["not-this-one"]
 `;
 
 describe("reading manifests", () => {
-  it("reads the project name, version and every dependency of a pyproject.toml", () => {
+  it("reads the project name, version, required dependencies and optional extras of a pyproject.toml", () => {
     expect(parsePyproject(PYPROJECT)).toEqual({
       name: "imspy_multi",
       version: "0.4.0",
-      dependencies: ["PySPA>=0.3.1", "numpy", "koyo[extra] (>=1.2) ; python_version > '3.9'", "qtextra>=0.2", "pytest"],
+      dependencies: ["PySPA>=0.3.1", "numpy", "koyo[extra] (>=1.2) ; python_version > '3.9'"],
+      optional: ["qtextra>=0.2", "pytest"],
     });
   });
 
@@ -65,6 +67,9 @@ describe("reading manifests", () => {
         name: "@org/ui",
         version: "1.0.0",
         dependencies: { React: "^19" },
+        peerDependencies: { host: "*", shell: "*" },
+        peerDependenciesMeta: { host: { optional: true } },
+        optionalDependencies: { fsevents: "2" },
         devDependencies: { vitest: "1" },
       }),
     );
@@ -72,23 +77,28 @@ describe("reading manifests", () => {
       { ecosystem: "python", name: "imspy_multi", version: "0.4.0" },
       { ecosystem: "npm", name: "@org/ui", version: "1.0.0" },
     ]);
-    expect(manifest.requires.map((requirement) => requirement.name)).toEqual([
-      "pyspa",
-      "numpy",
-      "koyo",
-      "qtextra",
-      "pytest",
-      "react",
+    expect(manifest.requires.map((requirement) => [requirement.name, requirement.optional])).toEqual([
+      ["pyspa", false],
+      ["numpy", false],
+      ["koyo", false],
+      ["qtextra", true],
+      ["pytest", true],
+      ["react", false],
+      ["host", true],
+      ["shell", false],
+      ["fsevents", true],
     ]);
     expect(readManifest("k", null, "not json").packages).toEqual([]);
   });
 });
 
 describe("the dependency graph", () => {
-  const manifest = (key: string, name: string, requires: string[] = []): Manifest =>
+  const list = (items: string[]) => items.map((item) => `"${item}"`).join(", ");
+  const manifest = (key: string, name: string, requires: string[] = [], extras: string[] = []): Manifest =>
     readManifest(
       key,
-      `[project]\nname = "${name}"\ndependencies = [${requires.map((r) => `"${r}"`).join(", ")}]\n`,
+      `[project]\nname = "${name}"\ndependencies = [${list(requires)}]\n` +
+        `[project.optional-dependencies]\nextra = [${list(extras)}]\n`,
       null,
     );
   const names = (keys: string[]) => new Map(keys.map((key) => [key, key]));
@@ -100,42 +110,136 @@ describe("the dependency graph", () => {
       manifest("app", "app", ["imspy-multi", "py-spa"]),
     ]);
     expect(needs.get("core")).toEqual([]);
-    expect(needs.get("multi")).toEqual([{ key: "core", name: "py-spa", spec: ">=0.3" }]);
+    expect(needs.get("multi")).toEqual([{ key: "core", name: "py-spa", spec: ">=0.3", optional: false }]);
     expect(needs.get("app")?.map((link) => link.key)).toEqual(["multi", "core"]);
   });
 
-  it("orders upstream first, then by name, with cycles last", () => {
+  it("marks a link optional only when every package of it is asked for by an extra", () => {
+    const needs = linkRepos([
+      manifest("core", "core"),
+      manifest("viz", "viz"),
+      manifest("app", "app", ["core"], ["core[gui]", "viz>=1"]),
+    ]);
+    expect(needs.get("app")).toEqual([
+      { key: "core", name: "core", spec: "", optional: false },
+      { key: "viz", name: "viz", spec: ">=1", optional: true },
+    ]);
+  });
+
+  it("orders upstream first, then by name, with cycles last and the repos needing them after", () => {
     const needs = linkRepos([
       manifest("app", "app", ["multi", "core"]),
       manifest("multi", "multi", ["core"]),
       manifest("core", "core"),
       manifest("alone", "alone"),
+      manifest("a", "a", ["y"]),
       manifest("x", "x", ["y"]),
-      manifest("y", "y", ["x"]),
+      manifest("y", "y", ["z"]),
+      manifest("z", "z", ["x"]),
     ]);
-    const { order, cycle } = releaseOrder(names(["app", "multi", "core", "alone", "x", "y"]), needs);
-    expect(order).toEqual(["alone", "core", "multi", "app", "x", "y"]);
-    expect([...cycle]).toEqual(["x", "y"]);
+    const { order, cycles } = releaseOrder(names(["app", "multi", "core", "alone", "a", "x", "y", "z"]), needs);
+    expect(order).toEqual(["alone", "core", "multi", "app", "x", "y", "z", "a"]);
+    expect(Object.fromEntries(cycles)).toEqual({
+      x: ["x", "y", "z", "x"],
+      y: ["y", "z", "x", "y"],
+      z: ["z", "x", "y", "z"],
+    });
+  });
+
+  it("puts a cycle after what it needs outside itself, and other cycles in dependency order", () => {
+    // x <-> y, y needs n, n needs p, p <-> q
+    const chained = linkRepos([
+      manifest("x", "x", ["y"]),
+      manifest("y", "y", ["x", "n"]),
+      manifest("n", "n", ["p"]),
+      manifest("p", "p", ["q"]),
+      manifest("q", "q", ["p"]),
+    ]);
+    const first = releaseOrder(names(["x", "y", "n", "p", "q"]), chained);
+    expect(first.order).toEqual(["p", "q", "n", "x", "y"]);
+    expect(Object.fromEntries(first.cycles)).toEqual({
+      p: ["p", "q", "p"],
+      q: ["q", "p", "q"],
+      x: ["x", "y", "x"],
+      y: ["y", "x", "y"],
+    });
+
+    // a <-> b, c <-> d, c needs a
+    const two = linkRepos([
+      manifest("a", "a", ["b"]),
+      manifest("b", "b", ["a"]),
+      manifest("c", "c", ["d", "a"]),
+      manifest("d", "d", ["c"]),
+    ]);
+    expect(releaseOrder(names(["c", "d", "a", "b"]), two).order).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("ignores links to repos it was not given", () => {
+    const needs = new Map([["a", [{ key: "ghost", name: "ghost", spec: "", optional: false }]]]);
+    expect(releaseOrder(names(["a"]), needs)).toEqual({ order: ["a"], cycles: new Map() });
+  });
+
+  it("orders by required links only, so an optional extra makes no cycle", () => {
+    const needs = linkRepos([manifest("core", "core", [], ["plugin"]), manifest("plugin", "plugin", ["core"])]);
+    const { order, cycles } = releaseOrder(names(["plugin", "core"]), needs);
+    expect(order).toEqual(["core", "plugin"]);
+    expect(cycles.size).toBe(0);
   });
 
   it("is ready with commits and green CI, blocked behind an unreleased upstream, failing first", () => {
-    expect(releaseState(0, "FAILURE", ["ready"])).toBe("released");
-    expect(releaseState(3, "SUCCESS", [])).toBe("ready");
-    expect(releaseState(3, null, ["released"])).toBe("ready");
-    expect(releaseState(3, "SUCCESS", ["released", "ready"])).toBe("blocked");
-    expect(releaseState(3, "FAILURE", ["ready"])).toBe("failing");
-    expect(releaseState(3, "PENDING", [])).toBe("pending");
+    expect(releaseState(0, "FAILURE", true)).toBe("released");
+    expect(releaseState(3, "SUCCESS", false)).toBe("ready");
+    expect(releaseState(3, "SUCCESS", true)).toBe("blocked");
+    expect(releaseState(3, "FAILURE", true)).toBe("failing");
+    expect(releaseState(3, "PENDING", false)).toBe("pending");
+  });
+
+  it("is unknown for a commit GitHub has not reported or a different one, ready without any CI", () => {
+    expect(releaseState(3, null, false, "same")).toBe("ready");
+    expect(releaseState(3, null, false, "unreported")).toBe("unknown");
+    expect(releaseState(0, null, false, "unreported")).toBe("released");
+    expect(releaseState(0, "SUCCESS", false, "stale")).toBe("unknown");
+    expect(releaseState(3, "SUCCESS", true, "unreported")).toBe("blocked");
+  });
+});
+
+describe("matching checks to the commit", () => {
+  const sha = "a".repeat(40);
+  const other = "b".repeat(40);
+
+  it("uses GitHub's checks only for the exact commit the clone is at", () => {
+    expect(matchChecks(sha, { sha, checks: "SUCCESS" })).toEqual({ checks: "SUCCESS", match: "same" });
+    expect(matchChecks(sha, { sha: other, checks: "SUCCESS" })).toEqual({
+      checks: null,
+      match: "stale",
+      note: "The clone is at aaaaaaa, GitHub's default branch at bbbbbbb; fetch to compare",
+    });
+  });
+
+  it("says why the commits differ: a fetch, a GitHub poll, diverged history or HEAD", () => {
+    const remote = { sha: other, checks: "SUCCESS" as const };
+    expect(matchChecks(sha, remote, "ahead").note).toContain("the next poll reports checks for aaaaaaa");
+    expect(matchChecks(sha, remote, "apart").note).toContain("neither contains the other");
+    expect(matchChecks(sha, remote, "head").note).toContain("HEAD (aaaaaaa) is assessed");
+  });
+
+  it("knows no checks without GitHub's commit, and notes a commit with no checks at all", () => {
+    expect(matchChecks(sha, null)).toMatchObject({ checks: null, match: "unreported" });
+    expect(matchChecks(sha, { sha: null, checks: "SUCCESS" })).toMatchObject({ checks: null, match: "unreported" });
+    expect(matchChecks(sha, { sha, checks: null })).toEqual({
+      checks: null,
+      match: "same",
+      note: "No checks reported for aaaaaaa",
+    });
   });
 
   it("never calls a repo released or ready when its history or its CI could not be read", () => {
-    expect(releaseState(null, "SUCCESS", [])).toBe("unknown");
-    expect(releaseState(3, "UNKNOWN", [])).toBe("unknown");
-    expect(releaseState(3, "UNKNOWN", ["ready"])).toBe("blocked");
-    expect(releaseState(3, "UNKNOWN", ["released"])).toBe("unknown");
+    expect(releaseState(null, "SUCCESS", false)).toBe("unknown");
+    expect(releaseState(null, "SUCCESS", true)).toBe("unknown");
+    expect(releaseState(3, null, false, "unreported")).toBe("unknown");
+    expect(releaseState(3, null, true, "unreported")).toBe("blocked");
     // nothing to release needs no CI
-    expect(releaseState(0, "UNKNOWN", [])).toBe("released");
-    // and an unknown upstream holds back what needs it
-    expect(releaseState(3, "SUCCESS", ["unknown"])).toBe("blocked");
+    expect(releaseState(0, null, false, "unreported")).toBe("released");
   });
 
   it("reads a commit count, and refuses output that is not one rather than counting nothing", () => {
@@ -215,8 +319,30 @@ describe("releaseTrain in real repos", () => {
     writeFileSync(path.join(dir, "pyproject.toml"), pyproject);
     run(dir, "add", ".");
     run(dir, "commit", "-qm", "First");
-    return { path: dir, name, origin: null, slug: null, worktrees: [], lastCommit: null };
+    return { path: dir, name, origin: null, slug: `org/${name}`, worktrees: [], lastCommit: null };
   };
+
+  /** Stand in for a GitHub poll that saw green checks on the clone's current commit. */
+  /** Stand in for a fetch: origin's default branch in the clone moves to its HEAD. */
+  const fetched = (repo: LocalRepo) => run(repo.path, "update-ref", "refs/remotes/origin/main", "HEAD");
+  const green = (repo: LocalRepo) => {
+    const slug = `org/${repo.name}`;
+    fetched(repo);
+    remote[slug] = {
+      slug,
+      url: `https://github.com/${slug}`,
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchSha: run(repo.path, "rev-parse", "HEAD"),
+      defaultBranchChecks: "SUCCESS",
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+    };
+  };
+  let remote: Record<string, RemoteRepo>;
 
   beforeAll(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-releases-")));
@@ -232,26 +358,61 @@ describe("releaseTrain in real repos", () => {
     const app = clone("app", '[project]\nname = "app"\ndependencies = ["core>=1.0"]\n');
     run(app.path, "tag", "v0.2.0");
     const plain = clone("docs", "[tool.x]\n");
-    const snapshot = { local: [app, plain, core], remote: {} } as unknown as Snapshot;
+    remote = {};
+    const snapshot = { local: [app, plain, core], remote } as unknown as Snapshot;
 
+    // without GitHub, CI is not known for core's commit
+    const unknown = await releaseTrain(snapshot, []);
+    expect(unknown.map((release) => [release.name, release.state, release.tag, release.commitCount])).toEqual([
+      ["core", "unknown", "v1.0.0", 1],
+      ["app", "released", "v0.2.0", 0],
+    ]);
+    expect(unknown[0]?.sha).toBe(run(core.path, "rev-parse", "HEAD"));
+    expect(unknown[0]?.fetchedAt).toBeNull();
+
+    // green checks on the exact commit make core ready
+    green(core);
+    green(app);
     const train = await releaseTrain(snapshot, []);
     expect(train.map((release) => [release.name, release.state, release.tag, release.commitCount])).toEqual([
       ["core", "ready", "v1.0.0", 1],
       ["app", "released", "v0.2.0", 0],
     ]);
+    expect(train[0]?.checks).toBe("SUCCESS");
     expect(train[0]).toMatchObject({
-      neededBy: [{ key: app.path, name: "app", spec: ">=1.0" }],
+      neededBy: [{ key: "org/app", name: "app", spec: ">=1.0", optional: false }],
       nextTag: "v1.0.1",
       commits: [{ subject: "fix: a bug" }],
     });
 
-    // a commit in app after core moved on: app now waits for core
+    // a commit in app, fetched before GitHub is polled again: its checks are for app's old commit
+    const before = run(app.path, "rev-parse", "HEAD");
     writeFileSync(path.join(app.path, "b.txt"), "y\n");
     run(app.path, "add", ".");
     run(app.path, "commit", "-qm", "feat: use core");
-    const again = await releaseTrain(snapshot, [core.path]);
+    fetched(app);
+    const stale = await releaseTrain(snapshot, ["org/core"]);
+    expect(stale.map((release) => [release.name, release.state, release.checks])).toEqual([["app", "unknown", null]]);
+    expect(stale[0]?.checksNote).toContain(before.slice(0, 7));
+    expect(stale[0]?.checksNote).toContain("next poll");
+
+    // checks on app's new commit: app now waits for core
+    green(app);
+    const again = await releaseTrain(snapshot, ["org/core"]);
     expect(again.map((release) => [release.name, release.state])).toEqual([["app", "ready"]]);
     expect((await releaseTrain(snapshot, [])).map((release) => release.state)).toEqual(["ready", "blocked"]);
+
+    // core tagged, then GitHub moves on past the clone: core is unknown, but holds nothing back
+    run(core.path, "tag", "v1.0.1");
+    const ghost = "c".repeat(40);
+    const coreRemote = remote["org/core"];
+    if (coreRemote) remote["org/core"] = { ...coreRemote, defaultBranchSha: ghost };
+    const behind = await releaseTrain(snapshot, []);
+    expect(behind.map((release) => [release.name, release.state])).toEqual([
+      ["core", "unknown"],
+      ["app", "ready"],
+    ]);
+    expect(behind[0]?.checksNote).toContain("fetch to compare");
   });
 
   it("does not call a repo ready when GitHub could not be read for its CI, and holds back what needs it", async () => {
@@ -276,8 +437,8 @@ describe("releaseTrain in real repos", () => {
       ["lib", "unknown"],
       ["user", "blocked"],
     ]);
-    expect(train[0]?.error).toBe("CI is not known: Repository not found");
-    expect(train[1]?.error).toBeUndefined();
+    expect(train[0]?.checksNote).toBe("CI is not known: Repository not found");
+    expect(train[0]?.error).toBeUndefined();
   });
 
   it("does not call a repo ready on CI kept from an earlier read, or on CI never read", async () => {
@@ -288,6 +449,7 @@ describe("releaseTrain in real repos", () => {
       isPrivate: false,
       isArchived: false,
       defaultBranch: "main",
+      defaultBranchSha: run(lib.path, "rev-parse", "HEAD"),
       defaultBranchChecks: "SUCCESS",
       pulls: [],
       pullCount: 0,
@@ -296,11 +458,11 @@ describe("releaseTrain in real repos", () => {
       stale: "GitHub responded 502 Bad Gateway",
     };
     const stale = await releaseTrain({ local: [lib], remote: { "o/lib2": remote } } as unknown as Snapshot, []);
-    expect(stale.map((release) => [release.state, release.error])).toEqual([
+    expect(stale.map((release) => [release.state, release.checksNote])).toEqual([
       ["unknown", "CI is not known: GitHub responded 502 Bad Gateway"],
     ]);
     const unread = await releaseTrain({ local: [lib], remote: {} } as unknown as Snapshot, []);
-    expect(unread.map((release) => [release.state, release.error])).toEqual([
+    expect(unread.map((release) => [release.state, release.checksNote])).toEqual([
       ["unknown", "CI is not known: GitHub has not been read for this repository"],
     ]);
     const { stale: _, ...fresh } = remote;

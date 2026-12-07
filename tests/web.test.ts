@@ -1201,6 +1201,8 @@ describe("filterReleases", () => {
     needs: [],
     neededBy: [],
     defaultBranch: "main",
+    sha: null,
+    fetchedAt: null,
     tag: null,
     tagDate: null,
     commits: [],
@@ -1208,7 +1210,7 @@ describe("filterReleases", () => {
     checks: null,
     openPulls: 0,
     state,
-    cycle: false,
+    cycle: [],
     nextTag: "v0.1.0",
   });
   const train = [release("core", "ready"), release("io", "failing", "core-io"), release("app", "blocked")];

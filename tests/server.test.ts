@@ -1025,7 +1025,7 @@ describe("release train fetch", () => {
       LOCAL,
     );
     expect(response.status).toBe(200);
-    expect(refreshed).toEqual([`clone ${clone}`]); // only the clone that was fetched
+    expect(refreshed).toEqual([`clone ${clone}`, "remote"]); // only the clone that was fetched, and GitHub
     expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
   });
 });
