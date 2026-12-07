@@ -370,6 +370,7 @@ describe("write routes", () => {
       "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
       "/api/search/commits?q=",
       "/api/mentions?slug=other/repo",
+      "/api/open-issues?slug=other/repo",
       "/api/pull/plan?path=/etc",
       `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
       "/api/commit-info?slug=org/app&shas=HEAD",

@@ -109,14 +109,38 @@ export interface Attention {
   reviewRequested: { row: RepoRow; pull: PullSummary }[];
   /** The viewer's own PRs that are failing, approved or have changes requested. */
   myPulls: { row: RepoRow; pull: PullSummary; reason: "failing" | "approved" | "changes requested" }[];
-  /** Open issues assigned to the viewer. */
-  assignedIssues: { row: RepoRow; issue: IssueSummary }[];
+  /** Open issues of every repo, most recently updated first (each repo's list is capped). */
+  issues: { row: RepoRow; issue: IssueSummary }[];
   /** Repos with uncommitted or unpushed work in any worktree. */
   localWork: RepoRow[];
 }
 
 function isFailing(state: PullSummary["checks"]): boolean {
   return state === "FAILURE" || state === "ERROR";
+}
+
+/** Repos with more open issues than the board polls for, so some of theirs are missing. */
+export function cappedRepos(rows: RepoRow[]): RepoRow[] {
+  return rows.filter((row) => row.remote && row.remote.issueCount > row.remote.issues.length);
+}
+
+/**
+ * `issues` together with the open issues read in full for some repos (`loaded`, by lowercase
+ * slug), most recently updated first. A polled issue wins over a loaded copy, being as new or newer.
+ */
+export function withLoadedIssues(
+  issues: Attention["issues"],
+  rows: RepoRow[],
+  loaded: Map<string, IssueSummary[]>,
+): Attention["issues"] {
+  if (loaded.size === 0) return issues;
+  const polled = new Set(issues.map(({ row, issue }) => `${row.key}#${issue.number}`));
+  const added = rows.flatMap((row) =>
+    (loaded.get(row.remote?.slug.toLowerCase() ?? "") ?? [])
+      .filter((issue) => !polled.has(`${row.key}#${issue.number}`))
+      .map((issue) => ({ row, issue })),
+  );
+  return [...issues, ...added].sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt));
 }
 
 /** Work out what needs the viewer's attention. Rows are expected to be already filtered. */
@@ -126,7 +150,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
     failingCi: [],
     reviewRequested: [],
     myPulls: [],
-    assignedIssues: [],
+    issues: [],
     localWork: [],
   };
   for (const row of rows) {
@@ -134,6 +158,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
     const remote = row.remote;
     if (!remote) continue;
     if (isFailing(remote.defaultBranchChecks)) attention.failingCi.push(row);
+    for (const issue of remote.issues) attention.issues.push({ row, issue });
     if (!me) continue;
     for (const pull of remote.pulls) {
       if (pull.author?.toLowerCase() === me) {
@@ -146,11 +171,8 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
         attention.reviewRequested.push({ row, pull });
       }
     }
-    for (const issue of remote.issues) {
-      if (issue.assignees.some((login) => login.toLowerCase() === me)) {
-        attention.assignedIssues.push({ row, issue });
-      }
-    }
   }
+  // ISO dates sort as text
+  attention.issues.sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt));
   return attention;
 }
