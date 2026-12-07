@@ -1,0 +1,40 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "redpaw",
+  "version": "../package.json",
+  "identifier": "io.github.lukasz-migas.redpaw",
+  "build": {
+    "beforeBuildCommand": "npm run build && npm run build:server && npm run build:sea && node scripts/stage-sidecar.ts"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "nsis", "appimage", "deb"],
+    "category": "DeveloperTool",
+    "shortDescription": "Local-first dashboard for many git repos",
+    "icon": [
+      "../assets/icon/generated/png/redpaw-32.png",
+      "../assets/icon/generated/png/redpaw-128.png",
+      "../assets/icon/generated/png/redpaw-256.png",
+      "../assets/icon/generated/redpaw.icns",
+      "../assets/icon/generated/redpaw.ico"
+    ],
+    "externalBin": ["binaries/redpaw-server"],
+    "createUpdaterArtifacts": false,
+    "macOS": {
+      "entitlements": "Entitlements.plist",
+      "minimumSystemVersion": "12.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": ["https://github.com/lukasz-migas/redpaw/releases/latest/download/latest.json"]
+    }
+  }
+}

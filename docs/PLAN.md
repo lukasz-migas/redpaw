@@ -405,14 +405,23 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [x] PATH from the login shell at startup, in the single executable only. Tried with a Finder-like
       environment: `claude`, `codex` and `copilot` were found
 - [ ] Onboarding lists missing tools (`git`, `gh` required)
-- [ ] Logs to `~/.config/redpaw/logs/server.log`, rotated
-- [ ] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance
-- [ ] Sidecar lifecycle: start with the app, stop on Quit, reuse a redpaw already on the port,
-      restart at most 3 times a minute, error in the tray when the port is taken by something else
-- [ ] First launch opens onboarding; later launches are quiet; launching again opens the browser
-- [ ] Tray menu: Open redpaw, status line, Launch at login, Check for updates, Open config folder,
-      Quit
-- [ ] Tauri updater with a signed `latest.json` on GitHub Releases
+- [x] Logs to `~/.config/redpaw/logs/server.log`, moved to `server.log.1` past 5 MB when the
+      server starts (not while it runs)
+- [x] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance. Built on macOS
+      arm64 (`npm run build:app`, 155 MiB `.app`); `.dmg`, Windows and Linux not built yet
+- [x] Sidecar lifecycle: start with the app, stop on Quit, reuse a redpaw already on the port
+      (`GET /api/health`), restart at most 3 times a minute, error in the tray when the port is
+      taken by something else. Start, restart after a kill and reuse were tried for real; Quit,
+      the port-taken status and the tray menu have not been clicked by hand yet
+- [x] First launch opens the browser (the web app shows onboarding); later launches are quiet;
+      launching again opens the browser
+- [x] Tray menu: Open redpaw, status line (a button to the logs when the server stopped), Launch
+      at login, Check for updates, Open config folder, Quit
+- [ ] Updater key: run `npx tauri signer generate`, put the public key in `tauri.conf.json`, the
+      private key and its password in CI secrets, and turn on `createUpdaterArtifacts`. Until
+      then "Check for updates" says it could not check
+- [ ] Try the tray by hand: every menu item, Launch at login, a second launch, a taken port
+- [ ] A monochrome template icon for the macOS menubar; it uses the app icon for now
 - [ ] Release workflow on `v*` tags: macOS arm64 (signed, notarized, sidecar with hardened runtime
       and JIT entitlements), Windows x64 (NSIS, unsigned), Linux x64 (`.AppImage`, `.deb`, plain
       binary), to a draft release; version only in `package.json`; first release 0.1.0
@@ -421,7 +430,8 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [ ] Later: Homebrew cask and formula, winget, Intel macOS if free, Windows signing
 - [x] Tests: port validation, PATH parsing and a real shell, serving embedded assets
       (`tests/packaging.test.ts`)
-- [ ] Tests for the Tauri side, once it exists
+- [x] Tests for the Tauri side: health check parsing and the port from config.json
+      (`cargo test` in `src-tauri/`)
 
 ## Review findings (2026-12-05)
 

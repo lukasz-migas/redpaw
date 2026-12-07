@@ -1,0 +1,25 @@
+[package]
+name = "redpaw"
+# Not used: the app's version comes from package.json through tauri.conf.json.
+version = "0.0.0"
+description = "Tray app that runs the redpaw server"
+license = "MIT"
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+serde_json = "1"
+tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-plugin-autostart = "2.7"
+tauri-plugin-opener = "2.7"
+tauri-plugin-single-instance = "2.5"
+tauri-plugin-updater = "2.14"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

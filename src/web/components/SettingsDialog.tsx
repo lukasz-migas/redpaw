@@ -960,8 +960,8 @@ export function SettingsDialog({
             </ul>
           </nav>
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1 pb-1">
-            {category === "repositories" && <RepositorySettings config={config} onSave={onSave} rows={rows} />}
             {category === "general" && <GeneralSettings config={config} onSave={onSave} />}
+            {category === "repositories" && <RepositorySettings config={config} onSave={onSave} rows={rows} />}
             {category === "shortcuts" && <ShortcutSettings config={config} onSave={onSave} />}
             {category === "ai" && <AiSettings config={config} onSave={onSave} enabled={open} />}
             {category === "appearance" && <AppearanceSettings />}

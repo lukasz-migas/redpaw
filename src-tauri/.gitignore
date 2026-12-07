@@ -1,0 +1,4 @@
+/target
+/gen
+# staged by scripts/stage-sidecar.ts
+/binaries
