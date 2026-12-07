@@ -147,4 +147,11 @@ describe("readLocalRepos", () => {
     expect(repos).toHaveLength(1);
     expect(repos[0]!.path).toBe(path.join(root, "app"));
   });
+
+  it("leaves out excluded clones, also when reached through a linked worktree", async () => {
+    const app = path.join(root, "app");
+    const linked = path.join(root, "elsewhere", "app-agent");
+    expect((await readLocalRepos([root], [], [app])).map((repo) => repo.name)).toEqual(["plain"]);
+    expect(await readLocalRepos([], [linked], [app])).toEqual([]);
+  });
 });

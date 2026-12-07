@@ -212,20 +212,26 @@ function LogSearch({
 }
 
 function JobDetails({
+  slug,
   job,
   step,
   report,
   query,
   activeLine,
+  now,
 }: {
+  slug: string;
   job: JobSummary;
   /** Number of the step whose log to show; null for the end of the whole log. */
   step: number | null;
   report: JobReport;
   query: string;
   activeLine: number | null;
+  now: number;
 }) {
   const live = job.status !== "completed";
+  const failedStep =
+    !live && step !== null && job.steps.some((entry) => entry.number === step && runTone(entry) === "bad");
   return (
     <>
       {report.tests.map((tests) => (
@@ -250,6 +256,17 @@ function JobDetails({
             </li>
           ))}
         </ul>
+      )}
+      {failedStep && step !== null && (
+        <SummaryPanel
+          key={step}
+          kind="step"
+          slug={slug}
+          id={job.id}
+          step={step}
+          subject={`${job.id}:${step}`}
+          now={now}
+        />
       )}
       {step !== null && report.steps.length > 0 ? (
         <StepLogView
@@ -318,7 +335,7 @@ function StepLogView({
 
 const NO_LINES: LogLine[] = [];
 
-function Job({ slug, job }: { slug: string; job: JobSummary }) {
+function Job({ slug, job, now }: { slug: string; job: JobSummary; now: number }) {
   const tone = runTone(job);
   // failed jobs and jobs in progress are the ones worth watching
   const [open, setOpen] = useState(tone === "bad" || job.status === "in_progress");
@@ -432,6 +449,8 @@ function Job({ slug, job }: { slug: string; job: JobSummary }) {
           )}
           {readable && report && (
             <JobDetails
+              slug={slug}
+              now={now}
               job={job}
               step={step}
               report={report}
@@ -553,7 +572,7 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
       <Section title={`Jobs ${run.jobs.length}`}>
         {run.jobs.length === 0 && <p className="text-sm text-muted-foreground">No jobs yet.</p>}
         {run.jobs.map((job) => (
-          <Job key={job.id} slug={run.slug} job={job} />
+          <Job key={job.id} slug={run.slug} job={job} now={now} />
         ))}
       </Section>
     </article>

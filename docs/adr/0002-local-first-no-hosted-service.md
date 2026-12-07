@@ -16,7 +16,8 @@ web service was dropped during design.
   loses local state, which is the gap no other tool fills, and it means holding other people's
   GitHub tokens.
 - **Desktop app (Electron or Tauri).** Rejected because the same server must also serve a phone
-  (see ADR 0012), which a browser client does for free.
+  (see ADR 0012), which a browser client does for free. Amended by ADR 0015: the app now ships as
+  a tray app that runs the server, with the browser still the client.
 
 ## Consequences
 

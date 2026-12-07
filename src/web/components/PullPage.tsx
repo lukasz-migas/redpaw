@@ -310,7 +310,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Merge pull request #{pull.number}?</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="break-words">
               {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be undone
               from here.
             </DialogDescription>

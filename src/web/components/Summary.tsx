@@ -1,19 +1,28 @@
-/** An AI summary of a pull request or of a failed run, written on request and kept (ADR 0011). */
+/** An AI summary of a pull request, a failed run or a failed step, written on request and kept (ADR 0011). */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { AI_PROVIDERS, type Summary } from "../../shared/types.ts";
+import { AI_PROVIDERS, type Summary, type SummaryKind } from "../../shared/types.ts";
 import { ago, post, summaryQueryKey, useConfig, useSummary } from "../api.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Section } from "./Section.tsx";
 
-const SENT = {
+const SENT: Record<SummaryKind, string> = {
   pull: "the title, description and diff of this pull request",
   run: "the failed steps and the end of the logs of this run",
-} as const;
+  step: "the end of this step's log (at most about 6 thousand tokens), its earlier error lines and the job's test failures",
+};
+
+const TITLE: Record<SummaryKind, string> = { pull: "AI summary", run: "Why it failed", step: "Why this step failed" };
+const ACTION: Record<SummaryKind, string> = { pull: "Summarise", run: "Explain failure", step: "Explain with AI" };
+const NONE: Record<SummaryKind, string> = {
+  pull: "No summary yet.",
+  run: "Not explained yet.",
+  step: "",
+};
 
 /**
  * Shows the summary made earlier for `subject`, and a button to write one. Renders nothing while
@@ -23,14 +32,17 @@ export function SummaryPanel({
   kind,
   slug,
   id,
+  step,
   subject,
   now,
 }: {
-  kind: "pull" | "run";
+  kind: SummaryKind;
   slug: string;
-  /** Pull request number or run id. */
+  /** Pull request number, run id, or job id. */
   id: number;
-  /** What a summary is made from: the head commit, or "runId:attempt". A new one starts empty. */
+  /** The number of the step to explain, for a "step". */
+  step?: number;
+  /** What a summary is made from: the head commit, "runId:attempt" or "jobId:step". A new one starts empty. */
   subject: string;
   now: number;
 }) {
@@ -39,7 +51,7 @@ export function SummaryPanel({
   const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
-    mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id }),
+    mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
     onSuccess: (data) => client.setQueryData(summaryQueryKey(kind, slug, subject), data),
   });
   useShortcut("explainFailure", () => {
@@ -51,7 +63,7 @@ export function SummaryPanel({
   const provider = AI_PROVIDERS[config.summaryAi.provider];
   return (
     <Section
-      title="AI summary"
+      title={TITLE[kind]}
       aside={
         <Button
           variant="ghost"
@@ -60,7 +72,7 @@ export function SummaryPanel({
           title={`Sends ${SENT[kind]} to ${provider}${kind === "run" ? shortcutHint(config.shortcuts.explainFailure) : ""}`}
           onClick={() => write.mutate()}
         >
-          <Sparkles /> {write.isPending ? "Writing" : summary ? "Write again" : "Summarise"}
+          <Sparkles /> {write.isPending ? "Writing" : summary ? "Write again" : ACTION[kind]}
         </Button>
       }
     >
@@ -76,7 +88,7 @@ export function SummaryPanel({
           </p>
         </div>
       ) : (
-        !write.isPending && <p className="text-sm text-muted-foreground">No summary yet.</p>
+        !write.isPending && NONE[kind] && <p className="text-sm text-muted-foreground">{NONE[kind]}</p>
       )}
     </Section>
   );

@@ -4,7 +4,7 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ExternalLink, GitPullRequest, RefreshCw, Search, Sparkles } from "lucide-react";
+import { ExternalLink, GitPullRequest, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,7 @@ import { changelog, newReleaseUrl } from "../../shared/releases.ts";
 import { AI_PROVIDERS, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleases } from "../api.ts";
 import { repoHref } from "../route.ts";
+import { FilterBox, FilterChip } from "./FilterBox.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { ChecksLink } from "./status.tsx";
 
@@ -202,32 +203,19 @@ export function ReleasesTab({ now }: { now: number }) {
   const shown = filterReleases(releases.data, state, needle);
   const count = (name: ReleaseState) => releases.data.filter((release) => release.state === name).length;
   const chip = (name: ReleaseState | "all", label: string, total: number) => (
-    <button
+    <FilterChip
       key={name}
-      type="button"
-      aria-pressed={state === name}
+      pressed={state === name}
       onClick={() => setState(state === name ? "all" : name)}
-      className={cn(
-        "flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs",
-        state === name ? "border-foreground bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
-      )}
+      count={total}
     >
-      {label} <span className="tabular-nums text-muted-foreground">{total}</span>
-    </button>
+      {label}
+    </FilterChip>
   );
   return (
     <section aria-label="Release train" className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-56">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={needle}
-            onChange={(event) => setNeedle(event.target.value)}
-            placeholder="Filter libraries"
-            aria-label="Filter libraries"
-            className="pl-8"
-          />
-        </div>
+        <FilterBox value={needle} onChange={setNeedle} label="Filter libraries" className="sm:w-56" />
         {chip("all", "all", releases.data.length)}
         {STATES.filter((name) => count(name) > 0).map((name) => chip(name, STATE[name].label, count(name)))}
         <Button

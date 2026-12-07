@@ -99,7 +99,13 @@ export function normaliseConfig(input: unknown): Config {
     forgottenKinds: Array.isArray(raw.forgottenKinds)
       ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
       : [...FORGOTTEN_KINDS],
+    // left out when unset, so the file only gains the key when someone writes it
+    ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
+}
+
+function isPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
 function aiChoice(value: unknown): AiChoice {

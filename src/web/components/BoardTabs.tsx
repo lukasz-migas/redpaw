@@ -1,7 +1,7 @@
 /** The tab bar of the board and the list behind each "needs you" tab. */
 
 import { CircleX, GitCommit, GitPullRequest, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,7 @@ import { hasLocalWork } from "../../shared/board.ts";
 import type { ShortcutAction } from "../../shared/types.ts";
 import { ago, useConfig } from "../api.ts";
 import { issueHref, pullHref, repoHref, TABS, type Tab, tabHref } from "../route.ts";
+import { FilterBox } from "./FilterBox.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -36,11 +37,27 @@ export const TAB_SHORTCUT = {
   releases: "goReleases",
 } as const satisfies Record<Tab, ShortcutAction>;
 
+/** Tabs whose count is how many there are rather than how many want something. */
+const TOTAL_TABS = new Set<Tab>(["repos", "pins"]);
+
 /** Links styled as tabs, each with the number of entries behind it when there is one. */
 export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, number>> }) {
   const shortcuts = useConfig()?.shortcuts;
+  const nav = useRef<HTMLElement>(null);
+  // on narrow screens the bar scrolls sideways; keep the current tab in sight, also when coming back
+  // to the board from another page
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tab moves the aria-current link read here
+  useLayoutEffect(() => {
+    const bar = nav.current;
+    const current = bar?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!bar || !current) return;
+    const left = current.getBoundingClientRect().left - bar.getBoundingClientRect().left + bar.scrollLeft;
+    if (left < bar.scrollLeft || left + current.offsetWidth > bar.scrollLeft + bar.clientWidth) {
+      bar.scrollLeft = left - (bar.clientWidth - current.offsetWidth) / 2;
+    }
+  }, [tab]);
   return (
-    <nav aria-label="Board" className="-mx-4 overflow-x-auto px-4">
+    <nav ref={nav} aria-label="Board" className="-mx-4 overflow-x-auto px-4">
       <ul className="flex min-w-max gap-1 border-b">
         {TABS.map((name) => (
           <li key={name}>
@@ -56,12 +73,11 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, 
             >
               {TAB_LABEL[name]}
               {counts[name] !== undefined && (
+                // every count is a pill; one that asks for something (not a plain total) stands out
                 <span
                   className={cn(
-                    "rounded-full px-1.5 text-xs tabular-nums",
-                    (counts[name] ?? 0) > 0 && name !== "repos" && name !== "pins"
-                      ? "bg-muted text-foreground"
-                      : "text-muted-foreground/60",
+                    "rounded-full bg-muted px-1.5 text-xs tabular-nums",
+                    (counts[name] ?? 0) > 0 && !TOTAL_TABS.has(name) ? "text-foreground" : "text-muted-foreground",
                   )}
                 >
                   {counts[name]}
@@ -244,8 +260,30 @@ export function IssuesTab({
   now: number;
   signedIn: boolean;
 }) {
+  const [needle, setNeedle] = useState("");
   if (!signedIn) return <Empty>Sign in to GitHub to see your issues</Empty>;
   if (issues.length === 0) return <Empty>No open issues assigned to you</Empty>;
+  const shown = filterIssues(issues, needle);
+  return (
+    <section aria-label="Issues" className="space-y-2">
+      <FilterBox value={needle} onChange={setNeedle} label="Filter issues" />
+      {shown.length === 0 ? <Empty>No issue matches the filter</Empty> : <IssueList issues={shown} now={now} />}
+    </section>
+  );
+}
+
+/** Issues whose title, repo, number or a label contains `needle`. */
+export function filterIssues(issues: Attention["assignedIssues"], needle: string): Attention["assignedIssues"] {
+  const text = needle.trim().toLowerCase().replace(/^#/, "");
+  if (!text) return issues;
+  return issues.filter(({ row, issue }) =>
+    [issue.title, `${row.owner}/${row.name}`, String(issue.number), ...issue.labels.map((label) => label.name)].some(
+      (value) => value.toLowerCase().includes(text),
+    ),
+  );
+}
+
+function IssueList({ issues, now }: { issues: Attention["assignedIssues"]; now: number }) {
   return (
     <List>
       {issues.map(({ row, issue }) => (

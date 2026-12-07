@@ -45,21 +45,21 @@ export function WhatsNewDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
-        className="overflow-hidden p-0 sm:max-w-2xl"
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl"
         onKeyDown={(event) => {
           if (event.key === "ArrowRight") go(step + 1);
           else if (event.key === "ArrowLeft") go(step - 1);
         }}
       >
-        <div key={step} className="duration-300 animate-in fade-in-0 slide-in-from-bottom-2">
+        <div key={step} className="overflow-y-auto duration-300 animate-in fade-in-0 slide-in-from-bottom-2">
           <Screenshot item={page.item} dark={dark} />
-          <div className="px-6 pt-5 pb-5">
+          <div className="px-4 pt-5 pb-5 sm:px-6">
             <p className="text-xs text-muted-foreground">What's new, {releaseDate(page.release)}</p>
             <DialogTitle className="mt-2 text-xl font-semibold tracking-tight">{page.item.title}</DialogTitle>
             <DialogDescription className="mt-1.5 leading-relaxed">{page.item.text}</DialogDescription>
           </div>
         </div>
-        <div className="flex items-center gap-3 border-t bg-muted/40 px-6 py-3">
+        <div className="flex flex-wrap items-center gap-3 border-t bg-muted/40 px-4 py-3 sm:px-6">
           {pages.length > 1 && <PageDots count={pages.length} current={step} label="What's new pages" onPick={go} />}
           <div className="ml-auto flex gap-2">
             {step > 0 && (

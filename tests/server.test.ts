@@ -26,6 +26,7 @@ describe("normaliseConfig", () => {
       repos: [],
       remoteOnly: [],
       hidden: [],
+      excluded: [],
       pins: [],
       editor: "vscode",
       terminal: "terminal",
@@ -494,6 +495,20 @@ describe("test view and summary routes", () => {
     expect(asked[0]?.material).not.toContain("Job: lint"); // only failed jobs are sent
     expect(await (await get("/api/summary?kind=run&slug=ORG/APP&ref=3:2")).json()).toEqual({ summary });
     expect(await (await get("/api/summary?kind=run&slug=org/app&ref=3:3")).json()).toEqual({ summary: null });
+  });
+
+  it("explains one failed step of a job and keeps it for that job and step", async () => {
+    expect((await post({ kind: "step", slug: "org/app", id: 7 })).status).toBe(400);
+    expect((await post({ kind: "step", slug: "org/app", id: 7, step: "1" })).status).toBe(400);
+    expect((await post({ kind: "step", slug: "org/app", id: 7, step: 9 })).status).toBe(502);
+    const before = asked.length;
+    const response = await post({ kind: "step", slug: "org/app", id: 7, step: 1 });
+    expect(response.status).toBe(200);
+    const { summary } = (await response.json()) as { summary: Summary };
+    expect(asked).toHaveLength(before + 1);
+    expect(asked.at(-1)?.material).toContain("Job: tests\nStep: Run tests (failure)");
+    expect(await (await get("/api/summary?kind=step&slug=org/app&ref=7:1")).json()).toEqual({ summary });
+    asked.length = before; // the next test counts the calls of the run summary only
   });
 
   it("writes nothing while summaries are off", async () => {

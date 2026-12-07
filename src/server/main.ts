@@ -1,20 +1,27 @@
 /** Entry point: start the API on loopback and, when a build exists, serve the web app too. */
 
-import { existsSync } from "node:fs";
 import type { Server } from "node:http";
+import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { serveStatic } from "@hono/node-server/serve-static";
 import { APP_NAME, type Config } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Board } from "./board.ts";
 import { githubActions } from "./ci.ts";
 import { Cache, homeDir, loadConfig } from "./config.ts";
+import { adoptLoginShellPath } from "./loginPath.ts";
 import { Remote } from "./remote.ts";
+import { webApp } from "./webApp.ts";
 
-const port = Number(process.env.REDPAW_PORT ?? 4317);
-const remotePort = Number(process.env.REDPAW_REMOTE_PORT ?? port + 1);
-const dist = fileURLToPath(new URL("../../dist", import.meta.url));
+/** Where `dist/` is relative to this file; set by the bundler, which puts it next to the bundle. */
+declare const __REDPAW_DIST__: string | undefined;
+
+const dist = fileURLToPath(
+  new URL(typeof __REDPAW_DIST__ === "string" ? __REDPAW_DIST__ : "../../dist", import.meta.url),
+);
+
+// the single executable is what the tray app starts, outside any terminal (ADR 0015)
+if (isSea()) adoptLoginShellPath();
 
 let config: Config;
 try {
@@ -25,19 +32,24 @@ try {
   process.exit(1);
 }
 
+// an app started from Finder or the Start menu sees no environment variables, hence the config option
+const port = Number(process.env.REDPAW_PORT ?? config.port ?? 4317);
+const remotePort = Number(process.env.REDPAW_REMOTE_PORT ?? port + 1);
+
 const cache = new Cache();
 const ci = githubActions(cache);
 const board = new Board(config, cache, ci);
 const remote = new Remote(remotePort);
 const app = createApp(board, cache, ci, remote);
 
-if (existsSync(dist)) app.use("*", serveStatic({ root: dist }));
+const web = webApp(dist);
+if (web) app.use("*", web);
 
 // Loopback only, and the only listener whose requests count as local: this process can read every
 // configured repo, so nothing off this machine gets in here.
 serve({ fetch: (request, env) => app.fetch(request, { ...env, local: true }), hostname: "127.0.0.1", port }, () => {
   console.log(`${APP_NAME} listening on http://127.0.0.1:${port} (settings in ${homeDir()})`);
-  if (!existsSync(dist)) console.log("No build found: run `npm run build`, or use `npm run dev`.");
+  if (!web) console.log("No build found: run `npm run build`, or use `npm run dev`.");
 });
 
 // The door for remote devices (ADR 0012): a second port, closed until a way in is switched on.

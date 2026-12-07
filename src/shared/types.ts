@@ -376,6 +376,8 @@ export interface Config {
   forgottenDays: number;
   /** Kinds of forgotten work listed on the attention tab. */
   forgottenKinds: ForgottenKind[];
+  /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
+  port?: number;
 }
 
 export type ActivityKind = "commit" | "pull-opened" | "pull-merged" | "review" | "issue-opened" | "issue-closed";

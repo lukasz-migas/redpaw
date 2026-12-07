@@ -4,7 +4,7 @@ redpaw is a free, MIT-licensed, local-first dashboard for managing many git repo
 The reasons behind the design are in [docs/adr](./adr). This file is the build order and the list of
 what is deliberately left out.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-07.
 
 redpaw is not a replacement for a desktop git client. Local commit handling (branches, discard,
 undo, amend, tags, partial staging, clone) stays in GitHub Desktop or the terminal; redpaw is for
@@ -389,6 +389,40 @@ The bell covers pinned workflows and review requests. Add the issue events that 
 - [ ] A setting to turn each kind off
 - [ ] Tests: mapping notifications to alerts, repos not on the board left out, no repeat alerts
 
+## Step 12 - Installable app
+
+Ship redpaw as a tray app for macOS, Windows and Linux, and as an npm package, from one bundled
+server. Decided 2026-12-07; the reasons are in ADR 0015. New dependencies (Tauri crates and plugins)
+to be confirmed before they are added; esbuild was added as a dev dependency on 2026-12-07.
+
+- [x] Bundle the server with esbuild (`npm run build:server`, into `build/npm/`); serve `dist/`
+      from SEA assets when packaged, from disk otherwise
+- [x] Node SEA build of `redpaw-server` (`npm run build:sea`, into `build/sea/`). Built and run on
+      macOS arm64 only so far; Windows and Linux come with the release workflow
+- [x] npm package (`npx redpaw`, `npm i -g redpaw`) from the same bundle: built and run, not
+      published. Check that the name `redpaw` is free on npm first
+- [x] Optional `port` in `config.json`; `REDPAW_PORT` still wins
+- [x] PATH from the login shell at startup, in the single executable only. Tried with a Finder-like
+      environment: `claude`, `codex` and `copilot` were found
+- [ ] Onboarding lists missing tools (`git`, `gh` required)
+- [ ] Logs to `~/.config/redpaw/logs/server.log`, rotated
+- [ ] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance
+- [ ] Sidecar lifecycle: start with the app, stop on Quit, reuse a redpaw already on the port,
+      restart at most 3 times a minute, error in the tray when the port is taken by something else
+- [ ] First launch opens onboarding; later launches are quiet; launching again opens the browser
+- [ ] Tray menu: Open redpaw, status line, Launch at login, Check for updates, Open config folder,
+      Quit
+- [ ] Tauri updater with a signed `latest.json` on GitHub Releases
+- [ ] Release workflow on `v*` tags: macOS arm64 (signed, notarized, sidecar with hardened runtime
+      and JIT entitlements), Windows x64 (NSIS, unsigned), Linux x64 (`.AppImage`, `.deb`, plain
+      binary), to a draft release; version only in `package.json`; first release 0.1.0
+- [ ] README: install per platform, SmartScreen warning on Windows, GNOME
+      AppIndicator note
+- [ ] Later: Homebrew cask and formula, winget, Intel macOS if free, Windows signing
+- [x] Tests: port validation, PATH parsing and a real shell, serving embedded assets
+      (`tests/packaging.test.ts`)
+- [ ] Tests for the Tauri side, once it exists
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code
@@ -463,7 +497,6 @@ Still to review:
 
 ## Later
 
-- [ ] Publish as one npm package with a single command (needs a server compile step, ADR 0003)
 - [ ] A second CI provider, to prove the interface
 - [x] Codex and Copilot as AI providers
 - [ ] Issue-thread summaries (the cross-repo digest moved to step 7)

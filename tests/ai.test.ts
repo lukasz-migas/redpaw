@@ -8,6 +8,7 @@ import {
   COMMIT_DIFF_BUDGET,
   commitMaterial,
   explainMaterial,
+  fitStepLog,
   parseCommitMessage,
   parseFindings,
   pullMaterial,
@@ -440,5 +441,30 @@ describe("summarise", () => {
     };
     await expect(summarise(cache, "k", provider, "i", "m")).rejects.toThrow("Not logged in");
     expect(cache.get("k")).toBeNull();
+  });
+});
+
+describe("fitStepLog", () => {
+  const line = (text: string, error = false) => ({ text, error });
+
+  it("sends a short log whole", () => {
+    const log = { number: 2, lines: [line("npm test"), line("FAIL a.test.ts", true)], omitted: 0 };
+    expect(fitStepLog(log)).toBe("The whole log:\nnpm test\nFAIL a.test.ts");
+  });
+
+  it("keeps a long log within the budget: its end, a few earlier errors, and long lines cut", () => {
+    const lines = [
+      line("error: first cause", true),
+      ...Array.from({ length: 5000 }, (_, index) => line(`progress ${index}`)),
+      line("x".repeat(5000)),
+      line("Process completed with exit code 1.", true),
+    ];
+    const text = fitStepLog({ number: 1, lines, omitted: 1000 }, 2000);
+    expect(text.length).toBeLessThan(2200);
+    expect(text).toContain("Error lines from earlier in the log:\nerror: first cause");
+    expect(text).toMatch(/End of the log \(\d+ earlier lines left out\)/);
+    expect(text).toContain("[line cut]");
+    expect(text.endsWith("Process completed with exit code 1.")).toBe(true);
+    expect(text).not.toContain("x".repeat(401));
   });
 });
