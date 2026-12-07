@@ -1,6 +1,13 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
-import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  type QueryClient,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import type {
   Activity,
@@ -11,6 +18,7 @@ import type {
   Config,
   FileChange,
   ForgottenRepo,
+  IssueLookup,
   IssueOptions,
   JobReport,
   PullDetail,
@@ -42,6 +50,32 @@ export function post<T = unknown>(url: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * POST a JSON body to an endpoint that answers with JSON lines, calling `onLine` with each line as
+ * it arrives. Rejects with the server's error message when the request is refused.
+ */
+export async function postLines<T>(url: string, body: unknown, onLine: (line: T) => void): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok || !response.body) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.error ?? `${response.status} ${response.statusText}`);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (pending + value).split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) if (line.trim()) onLine(JSON.parse(line) as T);
+  }
+  if (pending.trim()) onLine(JSON.parse(pending) as T);
 }
 
 /**
@@ -262,6 +296,22 @@ export function usePull(slug: string, number: number) {
   });
 }
 
+/** One issue in full, or word that the number is a pull request. Read again after writes and on return to the tab. */
+export function useIssue(slug: string, number: number) {
+  return useQuery({
+    queryKey: issueKey(slug, number),
+    queryFn: () => json<IssueLookup>(`/api/issue?slug=${encodeURIComponent(slug)}&number=${number}`),
+    staleTime: 30_000,
+    // the page does not poll, so coming back to it shows what changed meanwhile
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** The query key of one issue, to read it again after a change. */
+export function issueKey(slug: string, number: number): (string | number)[] {
+  return ["issue", slug.toLowerCase(), number];
+}
+
 /** One workflow run with its jobs, polled while it is in flight. */
 export function useRun(slug: string, runId: number) {
   return useQuery({
@@ -277,11 +327,20 @@ export function repoRunsKey(slug: string): string[] {
   return ["repo-runs", slug.toLowerCase()];
 }
 
+function repoRuns(slug: string): Promise<RepoRun[]> {
+  return json<RepoRun[]>(`/api/runs?slug=${encodeURIComponent(slug)}`);
+}
+
+/** Recent runs of every workflow of a repo, from the cache when they were read moments ago. */
+export function fetchRepoRuns(client: QueryClient, slug: string): Promise<RepoRun[]> {
+  return client.fetchQuery({ queryKey: repoRunsKey(slug), queryFn: () => repoRuns(slug), staleTime: 10_000 });
+}
+
 /** Recent runs of every workflow of a repo, read again more often while one is in flight. */
 export function useRepoRuns(slug: string | null) {
   return useQuery({
     queryKey: repoRunsKey(slug ?? ""),
-    queryFn: () => json<RepoRun[]>(`/api/runs?slug=${encodeURIComponent(slug ?? "")}`),
+    queryFn: () => repoRuns(slug ?? ""),
     enabled: slug !== null,
     staleTime: 10_000,
     refetchInterval: (query) => (query.state.data?.some((run) => run.status !== "completed") ? 10_000 : 60_000),

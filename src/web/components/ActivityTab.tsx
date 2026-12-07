@@ -14,7 +14,7 @@ import {
   MessageSquare,
   Sparkles,
 } from "lucide-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -28,7 +28,8 @@ import {
 } from "../../shared/activity.ts";
 import { type ActivityItem, type ActivityKind, AI_PROVIDERS } from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
-import { pullHref, repoHref } from "../route.ts";
+import { BoardSlugs } from "../boardSlugs.ts";
+import { issueHref, pullHref, repoHref } from "../route.ts";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
 
@@ -41,12 +42,16 @@ const ICON: Record<ActivityKind, LucideIcon> = {
   "issue-closed": Check,
 };
 
-/** In the app for commits of a clone and pull requests, on GitHub for issues. */
-function itemHref(item: ActivityItem): string | null {
+/**
+ * In the app for commits of a clone and pull requests, and for issues of repos on the board
+ * (`slugs`, lower-cased); on GitHub for other issues.
+ */
+function itemHref(item: ActivityItem, slugs: ReadonlySet<string>): string | null {
   if (item.sha && item.key) return repoHref(item.key, { tab: "commits", commit: item.sha });
   if (item.kind.startsWith("pull") || item.kind === "review") {
     return item.number ? pullHref(item.repo, item.number) : item.url;
   }
+  if (item.number && slugs.has(item.repo.toLowerCase())) return issueHref(item.repo, item.number);
   return item.url;
 }
 
@@ -71,6 +76,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 /** The "My activity" tab: your commits, pull requests, reviews and issues by day, with a copy and an AI standup. */
 export function ActivityTab() {
   const config = useConfig();
+  const slugs = useContext(BoardSlugs);
   const [range, setRange] = useState(() => presetRange("today", new Date()));
   const activity = useActivity(range.from, range.to);
   const standup = useMutation({
@@ -176,12 +182,15 @@ export function ActivityTab() {
                   <div className="truncate text-sm font-medium">{repo}</div>
                   {list.map((item) => {
                     const Icon = ICON[item.kind];
-                    const href = itemHref(item);
+                    const href = itemHref(item, slugs);
                     const external = href !== null && !href.startsWith("#");
                     return (
                       <a
                         key={`${item.kind}:${item.sha ?? item.url}`}
                         href={href ?? undefined}
+                        data-row={item.url ?? ""}
+                        // a link without an address takes no focus by itself, which moving to it needs
+                        tabIndex={href ? undefined : -1}
                         className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
                         {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
                       >

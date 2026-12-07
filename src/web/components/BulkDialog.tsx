@@ -2,7 +2,7 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { CircleCheck, CircleX } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -12,8 +12,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { BulkResult } from "../../shared/types.ts";
-import { post } from "../api.ts";
+import { Progress } from "@/components/ui/progress";
+import type { BulkEvent, BulkResult } from "../../shared/types.ts";
+import { postLines } from "../api.ts";
 import { ErrorText } from "./form.tsx";
 
 const TEXT = {
@@ -43,16 +44,33 @@ export function BulkDialog({
   count: number;
   onClose: () => void;
 }) {
+  // outcomes so far, in the order they came, and how many are coming
+  const [progress, setProgress] = useState<BulkResult[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
   const run = useMutation({
-    mutationFn: (name: "fetch" | "pull") => post<BulkResult[]>("/api/git/bulk", { action: name }),
+    mutationFn: async (name: "fetch" | "pull") => {
+      const results: BulkResult[] = [];
+      await postLines<BulkEvent>("/api/git/bulk", { action: name }, (event) => {
+        if ("total" in event) setTotal(event.total);
+        else {
+          results.push(event.result);
+          setProgress([...results]);
+        }
+      });
+      return results;
+    },
   });
   useEffect(() => {
-    if (action) run.reset();
+    if (!action) return;
+    run.reset();
+    setProgress([]);
+    setTotal(null);
   }, [action, run.reset]);
 
   const text = TEXT[action ?? "fetch"];
-  // failures first, since they are what needs reading
-  const results = [...(run.data ?? [])].sort((a, b) => Number(a.ok) - Number(b.ok));
+  // once done, failures first, since they are what needs reading; until then in the order they came,
+  // so rows do not jump while being read
+  const results = run.data ? [...run.data].sort((a, b) => Number(a.ok) - Number(b.ok)) : progress;
   const failed = results.filter((result) => !result.ok).length;
 
   return (
@@ -65,7 +83,15 @@ export function BulkDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {run.data && (
+        {run.isPending && (
+          <div className="space-y-1">
+            <Progress value={progress.length} max={total || 1} aria-label={text.busy} />
+            <p className="text-xs text-muted-foreground tabular-nums">
+              {total === null ? "Starting" : `${progress.length} of ${total}`}
+            </p>
+          </div>
+        )}
+        {results.length > 0 && (
           <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border">
             {results.map((result) => (
               <li key={result.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">

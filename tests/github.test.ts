@@ -3,6 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { attachmentLocation, commitInfo, createIssue, restDownload } from "../src/server/github.ts";
+import {
+  changeAssignees,
+  changeLabels,
+  closeIssue,
+  commentOnIssue,
+  EditConflict,
+  editIssue,
+  mapIssue,
+  mapTimeline,
+  reopenIssue,
+} from "../src/server/issues.ts";
 import { commentOnPull, mapPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
 
 // the token normally comes from `gh auth token`
@@ -113,6 +124,206 @@ describe("GitHub writes", () => {
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "REQUEST_CHANGES", body: "Please rename" } },
       { method: "PUT", url: "/repos/o/r/pulls/5/merge", body: { merge_method: "squash", sha: "abc123" } },
     ]);
+  });
+});
+
+describe("issue writes", () => {
+  let calls: { method: string; url: string; body: unknown }[];
+  let answer: unknown;
+
+  beforeEach(() => {
+    calls = [];
+    answer = {};
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      calls.push({
+        method: init.method ?? "GET",
+        url: url.replace("https://api.github.com", ""),
+        body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      return new Response(JSON.stringify(answer), { status: 200 });
+    });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("comments, closes with a reason and reopens, posting a comment first when there is one", async () => {
+    await commentOnIssue("o/r", 3, "Seen");
+    await closeIssue("o/r", 3, "not_planned", "Won't fix");
+    await closeIssue("o/r", 3, "completed", "  ");
+    await reopenIssue("o/r", 3);
+    await reopenIssue("o/r", 3, "Back");
+    expect(calls).toEqual([
+      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Seen" } },
+      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Won't fix" } },
+      { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "closed", state_reason: "not_planned" } },
+      { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "closed", state_reason: "completed" } },
+      { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "open" } },
+      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Back" } },
+      { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "open" } },
+    ]);
+  });
+
+  it("sends only the labels and assignees that changed", async () => {
+    await changeLabels("o/r", 3, ["bug"], ["needs triage", "wontfix"]);
+    await changeAssignees("o/r", 3, ["ann"], ["bob"]);
+    await changeLabels("o/r", 3, [], []);
+    await changeAssignees("o/r", 3, [], []);
+    expect(calls).toEqual([
+      { method: "POST", url: "/repos/o/r/issues/3/labels", body: { labels: ["bug"] } },
+      { method: "DELETE", url: "/repos/o/r/issues/3/labels/needs%20triage", body: undefined },
+      { method: "DELETE", url: "/repos/o/r/issues/3/labels/wontfix", body: undefined },
+      { method: "POST", url: "/repos/o/r/issues/3/assignees", body: { assignees: ["ann"] } },
+      { method: "DELETE", url: "/repos/o/r/issues/3/assignees", body: { assignees: ["bob"] } },
+    ]);
+  });
+
+  it("edits the title or description only when GitHub still has the text the page showed", async () => {
+    answer = { title: "Old", body: null };
+    await editIssue("o/r", 3, "title", "New", "Old");
+    await editIssue("o/r", 3, "body", "Written", "");
+    expect(calls.filter((call) => call.method === "PATCH")).toEqual([
+      { method: "PATCH", url: "/repos/o/r/issues/3", body: { title: "New" } },
+      { method: "PATCH", url: "/repos/o/r/issues/3", body: { body: "Written" } },
+    ]);
+
+    calls = [];
+    answer = { title: "Renamed elsewhere", body: "line\r\nnext" };
+    await expect(editIssue("o/r", 3, "title", "Mine", "Old")).rejects.toBeInstanceOf(EditConflict);
+    await editIssue("o/r", 3, "body", "Mine", "line\nnext");
+    expect(calls.map((call) => call.method)).toEqual(["GET", "GET", "PATCH"]);
+  });
+});
+
+describe("mapIssue", () => {
+  const link = (type: string, number: number, slug = "o/r") => ({
+    __typename: type,
+    number,
+    title: `Item ${number}`,
+    url: `https://github.com/${slug}/${type === "Issue" ? "issues" : "pull"}/${number}`,
+    state: "OPEN",
+    repository: { nameWithOwner: slug },
+  });
+  const repository = (permission: string, locked = false) => ({
+    viewerPermission: permission,
+    issueOrPullRequest: {
+      __typename: "Issue",
+      number: 3,
+      title: "Crash",
+      url: "https://github.com/o/r/issues/3",
+      body: null,
+      state: "CLOSED",
+      stateReason: "COMPLETED",
+      locked,
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-02T00:00:00Z",
+      viewerCanUpdate: false,
+      viewerCanClose: false,
+      viewerCanReopen: true,
+      author: null,
+      labels: { nodes: [{ name: "bug", color: "d73a4a" }] },
+      assignees: { nodes: [{ login: "ann" }] },
+      closedByPullRequestsReferences: { nodes: [link("PullRequest", 9)] },
+      tail: { nodes: [] },
+      head: {
+        totalCount: 7,
+        nodes: [
+          { __typename: "IssueComment", author: { login: "bob" }, body: "Seen", createdAt: "t1", url: "c1" },
+          {
+            __typename: "LabeledEvent",
+            actor: { login: "ann" },
+            createdAt: "t2",
+            label: { name: "bug", color: "d73a4a" },
+          },
+          { __typename: "AssignedEvent", actor: { login: "ann" }, createdAt: "t3", assignee: { login: "ann" } },
+          {
+            __typename: "CrossReferencedEvent",
+            actor: null,
+            createdAt: "t4",
+            willCloseTarget: true,
+            source: link("PullRequest", 9),
+          },
+          {
+            __typename: "CrossReferencedEvent",
+            actor: { login: "x" },
+            createdAt: "t5",
+            willCloseTarget: false,
+            source: {},
+          },
+          {
+            __typename: "ClosedEvent",
+            actor: { login: "ann" },
+            createdAt: "t6",
+            stateReason: "COMPLETED",
+            closer: link("PullRequest", 9),
+          },
+          { __typename: "ReopenedEvent", actor: { login: "bob" }, createdAt: "t7" },
+        ],
+      },
+    },
+  });
+
+  it("maps the issue, its timeline and linked pull requests, dropping references it cannot see", () => {
+    const issue = mapIssue("o/r", repository("READ"));
+    expect(issue).toMatchObject({ number: 3, body: "", state: "CLOSED", author: null, labels: [{ name: "bug" }] });
+    expect(issue.assignees).toEqual(["ann"]);
+    expect(issue.timelineGap).toBeNull();
+    expect(issue.timeline.map((event) => event.kind)).toEqual([
+      "comment",
+      "labeled",
+      "assigned",
+      "referenced",
+      "closed",
+      "reopened",
+    ]);
+    expect(issue.timeline[0]).toEqual({ kind: "comment", actor: "bob", createdAt: "t1", body: "Seen", url: "c1" });
+    expect(issue.timeline[3]).toMatchObject({ willClose: true, source: { kind: "pull", slug: "o/r", number: 9 } });
+    expect(issue.linkedPulls).toEqual([
+      { kind: "pull", slug: "o/r", number: 9, title: "Item 9", url: "https://github.com/o/r/pull/9", state: "OPEN" },
+    ]);
+  });
+
+  it("joins the first and newest timeline items, dropping their overlap or counting the gap", () => {
+    const comments = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, index) => ({
+        __typename: "IssueComment",
+        author: { login: "a" },
+        body: String(from + index),
+        createdAt: "t",
+        url: `c${from + index}`,
+      }));
+    const bodies = (result: ReturnType<typeof mapTimeline>) =>
+      result.timeline.map((event) => (event.kind === "comment" ? event.body : event.kind));
+
+    // 12 items: the first 10 and the last 9 overlap in 7
+    const short = mapTimeline({ totalCount: 12, nodes: comments(0, 10) }, { nodes: comments(3, 12) });
+    expect(bodies(short)).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]);
+    expect(short.timelineGap).toBeNull();
+
+    // 200 items: the first 10, then 100 not read, then the last 90
+    const long = mapTimeline({ totalCount: 200, nodes: comments(0, 10) }, { nodes: comments(110, 200) });
+    expect(long.timeline).toHaveLength(100);
+    expect(bodies(long).slice(9, 11)).toEqual(["9", "110"]);
+    expect(long.timelineGap).toEqual({ after: 10, count: 100 });
+
+    expect(mapTimeline(undefined, undefined)).toEqual({ timeline: [], timelineGap: null });
+  });
+
+  it("says what the viewer may do from GitHub's permissions", () => {
+    expect(mapIssue("o/r", repository("READ")).can).toEqual({
+      comment: true,
+      edit: false,
+      close: false,
+      reopen: true,
+      label: false,
+      assign: false,
+    });
+    expect(mapIssue("o/r", repository("READ", true)).can.comment).toBe(false);
+    expect(mapIssue("o/r", repository("TRIAGE", true)).can).toMatchObject({
+      comment: false,
+      label: true,
+      assign: true,
+    });
+    expect(mapIssue("o/r", repository("WRITE", true)).can.comment).toBe(true);
   });
 });
 

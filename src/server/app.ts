@@ -5,7 +5,7 @@
 
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
-import { streamSSE } from "hono/streaming";
+import { stream, streamSSE } from "hono/streaming";
 import { commitChoice } from "../shared/ai.ts";
 import { buildRows, localKey } from "../shared/board.ts";
 import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../shared/commitSearch.ts";
@@ -14,6 +14,7 @@ import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
   Activity,
   AiChoice,
+  BulkEvent,
   CommitDraft,
   CommitReview,
   Device,
@@ -44,6 +45,7 @@ import { isRecord, isSlug, normaliseConfig } from "./config.ts";
 import { forgottenWork } from "./forgotten.ts";
 import {
   bulk,
+  bulkSize,
   checkoutPull,
   commit,
   fetchRepo,
@@ -56,6 +58,16 @@ import {
   worktreeBlob,
 } from "./gitActions.ts";
 import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
+import {
+  changeAssignees,
+  changeLabels,
+  closeIssue,
+  commentOnIssue,
+  EditConflict,
+  editIssue,
+  fetchIssue,
+  reopenIssue,
+} from "./issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "./newPull.ts";
 import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "./pulls.ts";
 import { releaseTrain } from "./releases.ts";
@@ -640,7 +652,10 @@ export function createApp(
     });
   });
 
-  /** "Fetch all" and "pull all" across every repo that is not hidden. */
+  /**
+   * "Fetch all" and "pull all" across every repo that is not hidden. The answer is JSON lines (see
+   * BulkEvent), each outcome sent as soon as it is known so the page can show progress.
+   */
   app.post("/api/git/bulk", async (c) => {
     const { action } = await readBody(c);
     if (action !== "fetch" && action !== "pull") {
@@ -648,10 +663,14 @@ export function createApp(
     }
     const hidden = new Set(board.config.hidden);
     const repos = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
-    return attempt(c, 500, async () => {
-      const results = await bulk(action, repos);
-      await board.run("local");
-      return results;
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
+      await send({ total: bulkSize(action, repos) });
+      // the writes queue in order, so an outcome never waits for the next repo
+      await bulk(action, repos, (result) => void send({ result }));
+      // every outcome is sent; a failed refresh of the board only delays what it shows
+      await board.run("local").catch(() => undefined);
     });
   });
 
@@ -967,6 +986,60 @@ export function createApp(
         await run(target.slug, target.number, body);
         if (name !== "checkout") void board.run("remote").catch(() => undefined);
       });
+    });
+  }
+
+  // ---- one issue (ADR 0014) ----
+
+  const unknownIssue = (c: Context) =>
+    c.json({ error: "slug must be a repository on the board and number an issue number" }, 400);
+
+  app.get("/api/issue", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownIssue(c);
+    return attempt(c, 502, () => fetchIssue(target.slug, target.number));
+  });
+
+  type IssueBody = Record<string, unknown>;
+  const text = (value: unknown): string => (typeof value === "string" ? value : "");
+  const issueActions: Record<string, (slug: string, number: number, body: IssueBody) => Promise<void>> = {
+    comment: (slug, number, body) => {
+      if (!text(body.body).trim()) throw new Error("The comment is empty");
+      return commentOnIssue(slug, number, text(body.body));
+    },
+    close: (slug, number, body) => {
+      const reason = body.reason === "not_planned" ? "not_planned" : body.reason === "completed" ? "completed" : null;
+      if (!reason) throw new Error("reason must be completed or not_planned");
+      return closeIssue(slug, number, reason, text(body.body));
+    },
+    reopen: (slug, number, body) => reopenIssue(slug, number, text(body.body)),
+    labels: (slug, number, body) => changeLabels(slug, number, strings(body.add), strings(body.remove)),
+    assignees: (slug, number, body) => changeAssignees(slug, number, strings(body.add), strings(body.remove)),
+    edit: (slug, number, body) => {
+      const field = body.field === "title" || body.field === "body" ? body.field : null;
+      if (!field) throw new Error("field must be title or body");
+      if (field === "title" && !text(body.value).trim()) throw new Error("The issue needs a title");
+      return editIssue(
+        slug,
+        number,
+        field,
+        field === "title" ? text(body.value).trim() : text(body.value),
+        text(body.was),
+      );
+    },
+  };
+  for (const [name, run] of Object.entries(issueActions)) {
+    app.post(`/api/issue/${name}`, async (c) => {
+      const body = await readBody(c);
+      const target = pullTarget(body.slug, body.number);
+      if (!target) return unknownIssue(c);
+      try {
+        await run(target.slug, target.number, body);
+      } catch (error) {
+        return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
+      }
+      void board.run("remote").catch(() => undefined);
+      return c.json({ ok: true });
     });
   }
 

@@ -31,6 +31,18 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-06",
     items: [
       {
+        title: "Commands in the search",
+        text: 'Search (/ or Cmd+K) now runs commands too: type "pull redpaw", "push", "fetch", "failed run" or "open in" followed by a repo name, or the name of any shortcut action. The result shows at the bottom right.',
+      },
+      {
+        title: "More from the keyboard",
+        text: "The search remembers what you chose last. Cmd+Enter opens a result on GitHub and Shift+Enter copies its link. You can copy a repo's path or branch, check out a pull request, and give pull, push, fetch, open and the latest failed run of the repository shown their own keys in the settings.",
+      },
+      {
+        title: "Lists from the keyboard",
+        text: "Press j and k to move down and up the rows of a board tab or a repository tab, Enter to open the row and o to open it on GitHub. The keys can be changed in the settings.",
+      },
+      {
         title: "A welcome tour",
         text: 'A short tour of the board and what you can do from it. Open it again any time from the footer or by searching for "tour".',
       },

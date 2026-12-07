@@ -86,6 +86,7 @@ function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; n
     <li>
       <a
         href={repoHref(row.key)}
+        data-row={row.remote?.url ?? ""}
         className={cn(
           COLUMNS,
           "w-full py-2 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50",

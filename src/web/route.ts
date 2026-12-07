@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 
 export type Route =
   | { page: "pull"; slug: string; number: number }
+  | { page: "issue"; slug: string; number: number }
   | { page: "run"; slug: string; runId: number }
   | ({ page: "repo"; key: string } & RepoParams);
 
@@ -84,6 +85,11 @@ export function pullHref(slug: string, number: number): string {
   return `#/pull/${slug}/${number}`;
 }
 
+/** Link to the in-app page of an issue; one that is a pull request goes on to that page. */
+export function issueHref(slug: string, number: number): string {
+  return `#/issue/${slug}/${number}`;
+}
+
 /** Link to the in-app page of a workflow run. */
 export function runHref(slug: string, runId: number): string {
   return `#/run/${slug}/${runId}`;
@@ -111,11 +117,12 @@ export function parseRoute(hash: string): Route | null {
       return null; // a malformed escape
     }
   }
-  const match = /^#\/(pull|run)\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
+  const match = /^#\/(pull|issue|run)\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
   if (!match) return null;
   const slug = match[2] as string;
   const id = Number(match[3]);
-  return match[1] === "pull" ? { page: "pull", slug, number: id } : { page: "run", slug, runId: id };
+  if (match[1] === "run") return { page: "run", slug, runId: id };
+  return { page: match[1] as "pull" | "issue", slug, number: id };
 }
 
 /** The one-time code in a pairing link (`#/pair/<code>`), or null. */

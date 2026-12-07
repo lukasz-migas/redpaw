@@ -58,13 +58,15 @@ export function shortcutHint(combos: string[]): string {
 }
 
 /**
- * The action bound to a combo, if any. With `page`, only an action that works there ("board" or
- * "repo"); without it, the first action bound to the combo anywhere.
+ * The action bound to a combo, if any. With `page`, only an action that works there ("board",
+ * "repo" or "issue", where board shortcuts work too); without it, the first action bound to the
+ * combo anywhere.
  */
 export function actionFor(shortcuts: Shortcuts, combo: string, page?: Exclude<ShortcutScope, "any">) {
   for (const [action, combos] of Object.entries(shortcuts) as [ShortcutAction, string[]][]) {
     const scope = shortcutScope(action);
-    if (combos.includes(combo) && (!page || scope === "any" || scope === page)) return action;
+    const works = !page || scope === "any" || scope === page || (page === "issue" && scope === "board");
+    if (combos.includes(combo) && works) return action;
   }
   return null;
 }

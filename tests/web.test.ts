@@ -2,7 +2,7 @@ import { parsePatchFiles } from "@pierre/diffs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
@@ -10,6 +10,7 @@ import {
   type Config,
   DEFAULT_SHORTCUTS,
   type FileChange,
+  type IssueDetail,
   type JobReport,
   type JobSummary,
   type LocalRepo,
@@ -19,17 +20,30 @@ import {
   type RemoteRepo,
   type RunDetail,
   type Summary,
+  shortcutsClash,
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
+import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import {
+  allItems,
+  appCommands,
+  checkoutActions,
   commitItems,
   commitSearchOf,
+  latestFailedRun,
+  numberItem,
   type PaletteItem,
+  paletteItems,
   pullActions,
+  recentItems,
+  repoActions,
+  repoShortcutItem,
   searchItems,
+  withRecentId,
 } from "../src/web/components/CommandPalette.tsx";
 import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.tsx";
+import { IssuePage } from "../src/web/components/IssuePage.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { branchTitle, defaultPullTitle, pullWarnings } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
@@ -37,8 +51,20 @@ import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { commitMessage, suggestedTitle } from "../src/web/components/WorktreeChanges.tsx";
-import { parseRoute, parseTab, pullHref, repoHref, runHref, runIdOf, TABS, tabHref } from "../src/web/route.ts";
-import { actionFor, comboOf } from "../src/web/shortcuts.ts";
+import {
+  issueHref,
+  parseRoute,
+  parseTab,
+  pullHref,
+  repoHref,
+  runHref,
+  runIdOf,
+  TABS,
+  tabHref,
+} from "../src/web/route.ts";
+import { stepRow } from "../src/web/rowNav.ts";
+import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
+import { currentToasts, dismissToast, MAX_TOASTS, showToast, TOAST_MS, toastWhile } from "../src/web/toast.ts";
 
 describe("parsePatch", () => {
   it("numbers both sides across hunks and skips the no-newline marker", () => {
@@ -171,6 +197,22 @@ describe("Markdown", () => {
     expect(links(html)).not.toContain("#7 https://github.com/Org/App/issues/7");
     expect(html).toContain("like #7 and");
   });
+
+  it("opens issues of repos on the board in the app, and other links in a new tab", () => {
+    const rendered = renderToString(
+      createElement(
+        BoardSlugs,
+        { value: new Set(["org/app"]) },
+        createElement(
+          MarkdownRepo,
+          { value: "Org/App" },
+          createElement(Markdown, { text: "See #7 and Other/Repo#8." }),
+        ),
+      ),
+    );
+    expect(rendered).toContain('<a href="#/issue/Org/App/7">#7</a>');
+    expect(rendered).toContain('<a href="https://github.com/Other/Repo/issues/8" target="_blank" rel="noreferrer">');
+  });
 });
 
 describe("routes", () => {
@@ -179,6 +221,11 @@ describe("routes", () => {
     expect(parseRoute("")).toBeNull();
     expect(parseRoute("#/pull/Org/app/x")).toBeNull();
     expect(parseRoute("#/pull/Org/app/12/extra")).toBeNull();
+  });
+
+  it("round-trips an issue link", () => {
+    expect(parseRoute(issueHref("Org/my.app", 7))).toEqual({ page: "issue", slug: "Org/my.app", number: 7 });
+    expect(parseRoute("#/issue/Org/app/x")).toBeNull();
   });
 
   it("round-trips repo links for GitHub slugs and local paths", () => {
@@ -565,6 +612,108 @@ describe("PullPage", () => {
   });
 });
 
+describe("IssuePage", () => {
+  const issue: IssueDetail = {
+    slug: "Org/App",
+    number: 7,
+    title: "It crashes",
+    url: "https://github.com/Org/App/issues/7",
+    body: "On start.",
+    state: "OPEN",
+    stateReason: null,
+    author: "ann",
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-02T00:00:00Z",
+    labels: [{ name: "bug", color: "d73a4a" }],
+    assignees: ["bob"],
+    timeline: [
+      { kind: "comment", actor: "bob", createdAt: "2026-01-02T00:00:00Z", body: "Seen it too.", url: "c1" },
+      { kind: "labeled", actor: "ann", createdAt: "2026-01-02T00:00:00Z", label: { name: "bug", color: "d73a4a" } },
+      {
+        kind: "referenced",
+        actor: "cat",
+        createdAt: "2026-01-03T00:00:00Z",
+        willClose: true,
+        source: { kind: "pull", slug: "Org/App", number: 9, title: "Fix", url: "u", state: "OPEN" },
+      },
+    ],
+    timelineGap: { after: 1, count: 4 },
+    linkedPulls: [
+      { kind: "pull", slug: "Elsewhere/Lib", number: 2, title: "Upstream", url: "https://x/2", state: "OPEN" },
+    ],
+    can: { comment: true, edit: true, close: true, reopen: false, label: true, assign: true },
+  };
+
+  const render = (data: IssueDetail): string => {
+    const client = new QueryClient();
+    client.setQueryData(["issue", "org/app", 7], { issue: data });
+    return renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          BoardSlugs,
+          { value: new Set(["org/app"]) },
+          createElement(IssuePage, { slug: "Org/App", number: 7, now: Date.parse("2026-01-04T00:00:00Z") }),
+        ),
+      ),
+    ).replaceAll("<!-- -->", "");
+  };
+
+  it("renders the description, timeline, side panel and actions", () => {
+    const html = render(issue);
+    for (const text of [
+      "It crashes",
+      "On start.",
+      "Seen it too.",
+      "linked a pull request that will close this:",
+      'href="#/pull/Org/App/9"',
+      'href="https://x/2"',
+      "4 older items not shown.",
+      "Close issue",
+      "Leave a comment",
+      'aria-label="Edit title"',
+    ]) {
+      expect([text, html.includes(text)]).toEqual([text, true]);
+    }
+    expect(html.includes("Reopen")).toBe(false);
+    // the gap sits where the unread items belong: after the first entry
+    expect(html.indexOf("Seen it too.")).toBeLessThan(html.indexOf("4 older items"));
+    expect(html.indexOf("4 older items")).toBeLessThan(html.indexOf("linked a pull request"));
+  });
+
+  it("brings back a description and a comment that were being written", () => {
+    const stored = new Map([
+      ["redpaw:draft:issue:org/app#7:body", JSON.stringify({ text: "Half written", was: "On start." })],
+      ["redpaw:draft:issue:org/app#7:comment", JSON.stringify("Not sent yet")],
+      ["redpaw:draft:issue:org/app#7:title", JSON.stringify(42)], // not a draft: ignored
+    ]);
+    vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null });
+    try {
+      const html = render(issue);
+      expect(html).toContain(">Half written</textarea>");
+      expect(html).toContain(">Not sent yet</textarea>");
+      expect(html).toContain('aria-label="Edit title"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hides what the viewer may not do", () => {
+    const html = render({
+      ...issue,
+      state: "CLOSED",
+      stateReason: "NOT_PLANNED",
+      can: { comment: false, edit: false, close: false, reopen: true, label: false, assign: false },
+    });
+    expect(html).toContain("closed as not planned");
+    expect(html).toContain("Reopen issue");
+    for (const text of ["Leave a comment", "Edit title", "Edit</button>", "Close issue"]) {
+      expect([text, html.includes(text)]).toEqual([text, false]);
+    }
+  });
+});
+
 describe("repo table sorting", () => {
   const row = (
     owner: string,
@@ -631,6 +780,16 @@ describe("quick search", () => {
       href: "https://github.com/org/other/issues/9",
     },
   ];
+
+  it("opens any issue or pull request by number, in a repo on the board", () => {
+    const app = { key: "org/app", remote: { slug: "Org/App" } } as unknown as RepoRow;
+    const rows = [app, { key: "/code/local", remote: null } as unknown as RepoRow];
+    expect(numberItem("org/app#120", rows, null)).toMatchObject({ title: "Open #120", href: "#/issue/Org/App/120" });
+    expect(numberItem(" #7 ", rows, app)?.href).toBe("#/issue/Org/App/7");
+    expect(numberItem("#7", rows, null)).toBeNull();
+    expect(numberItem("other/repo#7", rows, app)).toBeNull();
+    expect(numberItem("fix #7", rows, app)).toBeNull();
+  });
 
   it("matches every word in any order, title matches first", () => {
     expect(searchItems(items, "dialog").map((item) => item.id)).toEqual(["2", "3"]);
@@ -752,6 +911,20 @@ describe("shortcut combos", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+e")).toBe("explainFailure");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+c")).toBe("writeCommitMessage");
+    // moving through lists works on every page
+    expect(actionFor(DEFAULT_SHORTCUTS, "j", "repo")).toBe("nextRow");
+    expect(actionFor(DEFAULT_SHORTCUTS, "k", "board")).toBe("previousRow");
+    expect(actionFor(DEFAULT_SHORTCUTS, "o", "issue")).toBe("openRowOnGitHub");
+  });
+
+  it("moves through the rows of a list", () => {
+    expect(stepRow(3, -1, 1)).toBe(0); // nothing chosen yet: the first row, either way
+    expect(stepRow(3, -1, -1)).toBe(0);
+    expect(stepRow(3, 0, 1)).toBe(1);
+    expect(stepRow(3, 1, -1)).toBe(0);
+    expect(stepRow(3, 2, 1)).toBe(2); // no further than the last row
+    expect(stepRow(3, 0, -1)).toBe(0);
+    expect(stepRow(0, -1, 1)).toBe(-1);
   });
 
   it("picks the shortcut that works on the current page", () => {
@@ -760,6 +933,13 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "p", "repo")).toBe("repoPulls");
     expect(actionFor(shortcuts, "w", "board")).toBeNull();
     expect(actionFor(shortcuts, "c", "repo")).toBe("newIssue");
+    // the issue page has its own keys, and the board's work there too
+    expect(actionFor(shortcuts, "a", "issue")).toBe("issueAssignees");
+    expect(actionFor(shortcuts, "a", "repo")).toBe("repoActions");
+    expect(actionFor(shortcuts, "e", "board")).toBeNull();
+    expect(actionFor(shortcuts, "p", "issue")).toBe("goPins");
+    expect(shortcutsClash("goPins", "issueLabels")).toBe(true);
+    expect(shortcutsClash("repoActions", "issueAssignees")).toBe(false);
   });
 });
 
@@ -887,5 +1067,213 @@ describe("filterReleases", () => {
   it("matches repo and package names, ignoring case, together with the state", () => {
     expect(filterReleases(train, "all", " CORE ").map((r) => r.name)).toEqual(["core", "io"]);
     expect(filterReleases(train, "ready", "core").map((r) => r.name)).toEqual(["core"]);
+  });
+});
+
+describe("palette commands", () => {
+  const apps = { editor: "Zed", terminal: "Ghostty" };
+  const worktree = (path: string, extra: Partial<WorktreeState> = {}): WorktreeState => ({
+    path,
+    branch: "main",
+    head: "abc1234",
+    upstream: "origin/main",
+    ahead: 0,
+    behind: 0,
+    changed: 0,
+    untracked: 0,
+    conflicted: 0,
+    isMain: true,
+    ...extra,
+  });
+  const row = (name: string, worktrees: WorktreeState[], github = true): RepoRow =>
+    ({
+      key: `org/${name}`,
+      owner: "org",
+      name,
+      local: { path: `/code/${name}`, origin: "git@github.com:org/x.git", worktrees },
+      remote: github ? { slug: `org/${name}`, defaultBranch: "main", pulls: [], issues: [] } : null,
+    }) as unknown as RepoRow;
+  const titles = (items: PaletteItem[]) => items.map((item) => item.title);
+
+  it("offers pull, push and open for the main worktree, then fetch and the latest failed run", () => {
+    const app = row("app", [
+      worktree("/code/app", { ahead: 2, behind: 1 }),
+      worktree("/code/app-feature", { branch: "feature", isMain: false }),
+    ]);
+    const items = repoActions(app, apps, false);
+    expect(titles(items)).toEqual([
+      "Pull org/app",
+      "Push org/app",
+      "Open org/app in Zed",
+      "Open org/app in Ghostty",
+      "Copy path of org/app",
+      "Copy branch of org/app",
+      "Fetch org/app",
+      "Open latest failed run of org/app",
+    ]);
+    expect(items[0]?.detail).toBe("main, 2 ahead, 1 behind");
+    expect(items[0]?.command).toEqual({ type: "git", operation: "pull", path: "/code/app", name: "org/app" });
+  });
+
+  it("names the branch of every other worktree, and skips pull and push without an upstream", () => {
+    const app = row("app", [
+      worktree("/code/app"),
+      worktree("/code/app-feature", { branch: "feature", isMain: false }),
+      worktree("/code/app-local", { branch: "local", upstream: null, isMain: false }),
+      worktree("/code/app-broken", { error: "gone", isMain: false }),
+    ]);
+    const items = titles(repoActions(app, apps, true));
+    expect(items).toContain("Pull org/app (feature)");
+    expect(items).toContain("Open org/app (local) in Zed");
+    expect(items).not.toContain("Pull org/app (local)");
+    expect(items.some((title) => title.includes("broken"))).toBe(false);
+    expect(repoActions(app, apps, true)[0]?.detail).toBe("main, up to date");
+  });
+
+  it("offers only the failed run for a repo without a clone, and nothing on GitHub without a remote", () => {
+    const remoteOnly = { ...row("cloud", [], true), local: null } as RepoRow;
+    expect(titles(repoActions(remoteOnly, apps, false))).toEqual(["Open latest failed run of org/cloud"]);
+    expect(titles(repoActions(row("solo", [worktree("/code/solo")], false), apps, false))).not.toContain(
+      "Open latest failed run of org/solo",
+    );
+  });
+
+  it("lists shortcut actions with their key, the repo tabs only on a repo page", () => {
+    const board = appCommands(DEFAULT_SHORTCUTS, false);
+    expect(titles(board)).toContain("Go to Release train");
+    expect(titles(board)).toContain("Pull all repositories");
+    expect(titles(board)).not.toContain("Show Commits");
+    for (const hidden of [
+      "Search the board",
+      "Back to the previous page",
+      "Explain a failed run with AI",
+      "Move to the next row of a list",
+    ]) {
+      expect(titles(board)).not.toContain(hidden);
+    }
+    expect(board.find((item) => item.title === "New issue")?.detail).toBe("C");
+    expect(titles(appCommands(DEFAULT_SHORTCUTS, true))).toContain("Show Commits");
+  });
+
+  it("puts the page's repo first, other repos' actions after the app commands", () => {
+    const rows = [row("app", [worktree("/code/app")]), row("lib", [worktree("/code/lib")])];
+    const items = allItems(rows, { current: rows[0] ?? null, onRepoPage: true, pull: null }, DEFAULT_SHORTCUTS, apps);
+    const index = (title: string) => titles(items).indexOf(title);
+    expect(index("Pull org/app")).toBe(0);
+    expect(index("Pull org/app")).toBeLessThan(index("org/app"));
+    expect(index("org/lib")).toBeLessThan(index("Go to Release train"));
+    expect(index("Go to Release train")).toBeLessThan(index("Pull org/lib"));
+    expect(index("Pull org/lib")).toBeLessThan(index("Welcome tour"));
+    expect(titles(searchItems(items, "pull lib"))[0]).toBe("Pull org/lib");
+  });
+
+  it("shows the key of a repo shortcut on the item of the repo shown, and runs that item", () => {
+    const app = row("app", [worktree("/code/app"), worktree("/code/app-b", { branch: "b", isMain: false })]);
+    const shortcuts = { ...DEFAULT_SHORTCUTS, repoPull: ["alt+p"] };
+    const context = { current: app, onRepoPage: true, pull: null };
+    const items = allItems([app], context, shortcuts, apps);
+    expect(items.find((item) => item.title === "Pull org/app")?.keys).toBe(formatCombo("alt+p"));
+    expect(items.find((item) => item.title === "Pull org/app (b)")?.keys).toBeUndefined();
+    // not on a pull request page of the repo, where the shortcut does not work
+    expect(allItems([app], { ...context, onRepoPage: false }, shortcuts, apps)[0]?.keys).toBeUndefined();
+    expect(titles(appCommands(shortcuts, true))).not.toContain("Pull the repository shown");
+
+    expect(repoShortcutItem("repoPull", app, apps)?.command).toMatchObject({ operation: "pull", path: "/code/app" });
+    expect(repoShortcutItem("repoFailedRun", app, apps)?.command).toMatchObject({ type: "failedRun" });
+    expect(repoShortcutItem("repoPull", row("x", [worktree("/code/x", { upstream: null })]), apps)).toBeNull();
+    expect(repoShortcutItem("goPins", app, apps)).toBeNull();
+    expect(repoShortcutItem("repoPull", null, apps)).toBeNull();
+  });
+
+  it("offers to check out each open pull request of a clone, the one on the page first", () => {
+    const app = {
+      ...row("app", [worktree("/code/app")]),
+      remote: {
+        slug: "org/app",
+        defaultBranch: "main",
+        pulls: [
+          { number: 3, title: "Fix it", headRef: "fix", url: "https://github.com/org/app/pull/3" },
+          { number: 7, title: "Add it", headRef: "add", url: "https://github.com/org/app/pull/7" },
+        ],
+        issues: [],
+      },
+    } as unknown as RepoRow;
+    expect(titles(checkoutActions(app, null))).toEqual(["Check out #3 Fix it", "Check out #7 Add it"]);
+    expect(titles(checkoutActions(app, 7))).toEqual(["Check out this pull request", "Check out #3 Fix it"]);
+    expect(checkoutActions(app, 7)[0]?.command).toEqual({ type: "checkout", slug: "org/app", number: 7, name: "#7" });
+    expect(checkoutActions({ ...app, local: null }, 7)).toEqual([]);
+    const allContext = { current: app, onRepoPage: false, pull: 7 };
+    expect(allItems([app], allContext, DEFAULT_SHORTCUTS, apps)[0]?.title).toBe("Check out this pull request");
+  });
+
+  it("links repos, pull requests and issues to GitHub", () => {
+    const app = {
+      ...row("app", [worktree("/code/app")]),
+      remote: {
+        slug: "org/app",
+        pulls: [{ number: 3, title: "Fix", headRef: "fix", url: "https://github.com/org/app/pull/3" }],
+        issues: [{ number: 4, title: "Bug", url: "https://github.com/org/app/issues/4" }],
+      },
+    } as unknown as RepoRow;
+    const local = { ...row("solo", [worktree("/code/solo")], false), local: { path: "/code/solo", slug: null } };
+    expect(paletteItems([app, local as RepoRow]).map((item) => item.url)).toEqual([
+      "https://github.com/org/app",
+      undefined,
+      "https://github.com/org/app/pull/3",
+      "https://github.com/org/app/issues/4",
+    ]);
+  });
+
+  it("remembers the items chosen last, newest first, and skips those that are gone", () => {
+    expect(withRecentId(["b", "a"], "a")).toEqual(["a", "b"]);
+    expect(withRecentId(["1", "2", "3", "4", "5"], "6")).toEqual(["6", "1", "2", "3", "4"]);
+    const items = [
+      { id: "a", kind: "repo", title: "A", detail: "", href: "" },
+      { id: "b", kind: "repo", title: "B", detail: "", href: "" },
+    ] as PaletteItem[];
+    expect(recentItems(items, ["b", "gone", "a"]).map((item) => item.id)).toEqual(["b", "a"]);
+  });
+
+  it("finds the newest failed run", () => {
+    const run = (id: number, conclusion: string | null, createdAt: string) => ({ id, conclusion, createdAt }) as never;
+    const runs = [
+      run(1, "success", "2026-12-06T10:00:00Z"),
+      run(2, "failure", "2026-12-05T10:00:00Z"),
+      run(3, "timed_out", "2026-12-06T09:00:00Z"),
+      run(4, null, "2026-12-06T11:00:00Z"),
+    ];
+    expect(latestFailedRun(runs)?.id).toBe(3);
+    expect(latestFailedRun([run(1, "success", "2026-12-06T10:00:00Z")])).toBeUndefined();
+  });
+});
+
+describe("toasts", () => {
+  afterEach(() => {
+    for (const toast of currentToasts()) dismissToast(toast.id);
+    vi.useRealTimers();
+  });
+
+  it("shows the newest first and keeps only a few", () => {
+    for (let index = 0; index < MAX_TOASTS + 1; index++) showToast("error", `error ${index}`);
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["error 3", "error 2", "error 1"]);
+  });
+
+  it("closes a success by itself, keeps errors and loading", () => {
+    vi.useFakeTimers();
+    showToast("success", "done");
+    showToast("error", "broken");
+    showToast("loading", "busy");
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["busy", "broken"]);
+  });
+
+  it("replaces the loading toast with the outcome", async () => {
+    await expect(toastWhile(() => Promise.resolve(7), "Pulling", "Pulled")).resolves.toBe(7);
+    expect(currentToasts()).toMatchObject([{ kind: "success", message: "Pulled" }]);
+    await expect(
+      toastWhile(() => Promise.reject(new Error("not a fast-forward")), "Pulling", "Pulled"),
+    ).resolves.toBeUndefined();
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "not a fast-forward" });
+    expect(currentToasts()).toHaveLength(2);
   });
 });

@@ -194,34 +194,52 @@ export async function pull(cwd: string): Promise<string> {
   );
 }
 
+/** The repos a bulk action covers: those with a remote that git could read. */
+function bulkRepos(repos: LocalRepo[]): LocalRepo[] {
+  return repos.filter((repo) => repo.origin && !repo.error);
+}
+
+/** How many outcomes `bulk` will report: one per repo for fetch, one per worktree with an upstream for pull. */
+export function bulkSize(action: "fetch" | "pull", repos: LocalRepo[]): number {
+  const covered = bulkRepos(repos);
+  if (action === "fetch") return covered.length;
+  return covered.reduce((sum, repo) => sum + repo.worktrees.filter((worktree) => worktree.upstream).length, 0);
+}
+
 /**
  * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch.
- * One failure never stops the rest; each repo or worktree reports its own outcome.
+ * One failure never stops the rest; each repo or worktree reports its own outcome, also to
+ * `onResult` as soon as it is known, for showing progress.
  */
-export async function bulk(action: "fetch" | "pull", repos: LocalRepo[]): Promise<BulkResult[]> {
+export async function bulk(
+  action: "fetch" | "pull",
+  repos: LocalRepo[],
+  onResult?: (result: BulkResult) => void,
+): Promise<BulkResult[]> {
   const attempt = async (path: string, name: string, run: () => Promise<string>): Promise<BulkResult> => {
+    let result: BulkResult;
     try {
-      return { path, name, ok: true, message: await run() };
+      result = { path, name, ok: true, message: await run() };
     } catch (error) {
-      return { path, name, ok: false, message: error instanceof Error ? error.message : String(error) };
+      result = { path, name, ok: false, message: error instanceof Error ? error.message : String(error) };
     }
+    onResult?.(result);
+    return result;
   };
   const perRepo = await Promise.all(
-    repos
-      .filter((repo) => repo.origin && !repo.error)
-      .map(async (repo): Promise<BulkResult[]> => {
-        if (action === "fetch") {
-          return [await attempt(repo.path, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
-        }
-        const results: BulkResult[] = [];
-        // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
-        for (const worktree of repo.worktrees) {
-          if (!worktree.upstream) continue;
-          const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
-          results.push(await attempt(worktree.path, name, () => pull(worktree.path)));
-        }
-        return results;
-      }),
+    bulkRepos(repos).map(async (repo): Promise<BulkResult[]> => {
+      if (action === "fetch") {
+        return [await attempt(repo.path, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
+      }
+      const results: BulkResult[] = [];
+      // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
+      for (const worktree of repo.worktrees) {
+        if (!worktree.upstream) continue;
+        const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
+        results.push(await attempt(worktree.path, name, () => pull(worktree.path)));
+      }
+      return results;
+    }),
   );
   return perRepo.flat();
 }

@@ -9,7 +9,7 @@ import type { Attention, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { ShortcutAction } from "../../shared/types.ts";
 import { ago, useConfig } from "../api.ts";
-import { pullHref, repoHref, TABS, type Tab, tabHref } from "../route.ts";
+import { issueHref, pullHref, repoHref, TABS, type Tab, tabHref } from "../route.ts";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -94,13 +94,17 @@ function Empty({ children }: { children: ReactNode }) {
   return <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{children}</p>;
 }
 
-/** A list entry that leads to GitHub in a new tab, or to a page of this app in the same one. */
-function Item({ href, children }: { href: string; children: ReactNode }) {
+/**
+ * A list entry that leads to GitHub in a new tab, or to a page of this app in the same one.
+ * `github` is its page there, for the "open on GitHub" shortcut.
+ */
+function Item({ href, github, children }: { href: string; github: string | undefined; children: ReactNode }) {
   const external = !href.startsWith("#");
   return (
     <li>
       <a
         href={href}
+        data-row={github ?? ""}
         className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50"
         {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
       >
@@ -134,7 +138,7 @@ export function AttentionTab({ attention, now }: { attention: Attention; now: nu
       {attention.failingCi.length > 0 && (
         <List icon={CircleX} title="Failing on default branch">
           {attention.failingCi.map((row) => (
-            <Item key={row.key} href={repoHref(row.key)}>
+            <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
               <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
               <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
             </Item>
@@ -144,7 +148,7 @@ export function AttentionTab({ attention, now }: { attention: Attention; now: nu
       {attention.myPulls.length > 0 && (
         <List icon={GitPullRequest} title="Your pull requests">
           {attention.myPulls.map(({ row, pull, reason }) => (
-            <Item key={pull.url} href={pullLink(row, pull.number, pull.url)}>
+            <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
               <CheckIcon state={pull.checks} />
               <Lines
                 title={pull.title}
@@ -177,7 +181,7 @@ export function LocalTab({ rows, onCommitMany }: { rows: RepoRow[]; onCommitMany
       <List>
         {rows.map((row) => (
           <li key={row.key}>
-            <a href={repoHref(row.key)} className="block px-3 py-2 hover:bg-muted/50">
+            <a href={repoHref(row.key)} data-row={row.remote?.url ?? ""} className="block px-3 py-2 hover:bg-muted/50">
               <span className="text-sm">
                 <span className="text-muted-foreground">{row.owner}/</span>
                 {row.name}
@@ -217,7 +221,7 @@ export function ReviewsTab({
   return (
     <List>
       {reviews.map(({ row, pull }) => (
-        <Item key={pull.url} href={pullLink(row, pull.number, pull.url)}>
+        <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
           <CheckIcon state={pull.checks} />
           <Lines
             title={pull.title}
@@ -230,7 +234,7 @@ export function ReviewsTab({
   );
 }
 
-/** Open issues assigned to the viewer; they open on GitHub. */
+/** Open issues assigned to the viewer; each opens its page in the app. */
 export function IssuesTab({
   issues,
   now,
@@ -245,7 +249,11 @@ export function IssuesTab({
   return (
     <List>
       {issues.map(({ row, issue }) => (
-        <Item key={issue.url} href={issue.url}>
+        <Item
+          key={issue.url}
+          href={issueHref(row.remote?.slug ?? `${row.owner}/${row.name}`, issue.number)}
+          github={issue.url}
+        >
           <Lines
             title={issue.title}
             detail={`${row.owner}/${row.name} #${issue.number}, updated ${ago(issue.updatedAt, now)} ago`}

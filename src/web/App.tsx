@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   Bell,
@@ -12,18 +13,34 @@ import {
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
-import { APP_NAME, type Pin, REPO_URL, type ShortcutAction, shortcutScope } from "../shared/types.ts";
+import {
+  APP_NAME,
+  EDITORS,
+  type Pin,
+  REPO_URL,
+  SHORTCUT_ACTIONS,
+  type ShortcutAction,
+  shortcutScope,
+  TERMINALS,
+} from "../shared/types.ts";
 import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
+import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog } from "./components/AlertsDialog.tsx";
 import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TAB_SHORTCUT, TabBar } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
-import { CommandPalette } from "./components/CommandPalette.tsx";
+import {
+  CommandPalette,
+  isRepoCommand,
+  type PaletteContext,
+  repoShortcutItem,
+  runRepoCommand,
+} from "./components/CommandPalette.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
@@ -33,15 +50,19 @@ import { PinsTab } from "./components/PinsTab.tsx";
 import { RemoteDialog } from "./components/RemoteDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { SettingsDialog } from "./components/SettingsDialog.tsx";
+import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
+import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
+import { showToast } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
 const RunPage = lazy(() => import("./components/RunPage.tsx").then((module) => ({ default: module.RunPage })));
+const IssuePage = lazy(() => import("./components/IssuePage.tsx").then((module) => ({ default: module.IssuePage })));
 const RepoPage = lazy(() => import("./components/RepoPage.tsx").then((module) => ({ default: module.RepoPage })));
 // tabs and dialogs most visits never open, kept out of the board's own chunk
 const ActivityTab = lazy(() =>
@@ -131,7 +152,13 @@ function Board({
   /** Row key of the repo the current page is about, if any. */
   const routeKey = route ? (route.page === "repo" ? route.key : route.slug.toLowerCase()) : null;
 
-  const routeId = route ? (route.page === "pull" ? route.number : route.page === "run" ? route.runId : null) : null;
+  const routeId = route
+    ? route.page === "pull" || route.page === "issue"
+      ? route.number
+      : route.page === "run"
+        ? route.runId
+        : null
+    : null;
 
   // a page starts at its top
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page and id are triggers, so a new page scrolls up
@@ -144,35 +171,71 @@ function Board({
     if (!route) rememberTab(tab);
   }, [route, tab]);
 
+  const editor = config?.editor;
+  const terminal = config?.terminal;
+  const openApps = useMemo(
+    () => ({ editor: editor ? EDITORS[editor] : "editor", terminal: terminal ? TERMINALS[terminal] : "terminal" }),
+    [editor, terminal],
+  );
+  const queryClient = useQueryClient();
+
+  /** Do what the shortcut of `action` does, whether its key was pressed or it was chosen in the palette. */
+  const runShortcut = useCallback(
+    (action: ShortcutAction) => {
+      const tab = TAB_ACTIONS[action];
+      if (isRepoCommand(action)) {
+        // pull, push and the like on the repo shown, as its palette item does
+        const item = repoShortcutItem(action, rows.find((row) => row.key === routeKey) ?? null, openApps);
+        if (item?.command) runRepoCommand(item.command, queryClient);
+        else showToast("info", `"${SHORTCUT_ACTIONS[action]}" does not apply to this repository`);
+      } else if (action === "search") setPaletteOpen((open) => !open);
+      else if (action === "back") window.history.back();
+      // these belong to a part of a page, which listens for them (and ignores them when it is not shown)
+      else if (
+        action === "explainFailure" ||
+        action === "writeCommitMessage" ||
+        shortcutScope(action) === "repo" ||
+        shortcutScope(action) === "issue"
+      )
+        emitShortcut(action);
+      else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
+      else if (action === "refresh") refresh();
+      else if (action === "settings") setSettingsOpen(true);
+      else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
+      else if (action === "nextRow") moveRow(1);
+      else if (action === "previousRow") moveRow(-1);
+      else if (action === "openRowOnGitHub") openRowOnGitHub();
+      else if (tab) window.location.hash = tabHref(tab);
+    },
+    [routeKey, refresh, rows, openApps, queryClient],
+  );
+
   // keyboard shortcuts from the settings; by default "c" creates an issue, as on github.com, and "/" and Cmd+K search
   const shortcuts = config?.shortcuts;
-  const onRepoPage = route?.page === "repo";
+  const shortcutPage = route?.page === "repo" ? "repo" : route?.page === "issue" ? "issue" : "board";
   useEffect(() => {
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing) return;
       const combo = comboOf(event);
       // the repo page has its own shortcuts for its tabs, which may share keys with the board's
-      const action = combo ? actionFor(shortcuts, combo, onRepoPage ? "repo" : "board") : null;
+      const action = combo ? actionFor(shortcuts, combo, shortcutPage) : null;
       // a combo with Cmd, Ctrl or Alt works anywhere; a plain key would get in the way of typing
       const modified = /^(mod|alt)\+/.test(combo ?? "");
       if (!combo || !action || (!modified && shortcutsBlocked(event.target))) return;
-      const tab = TAB_ACTIONS[action];
       event.preventDefault();
-      if (action === "search") setPaletteOpen((open) => !open);
-      else if (action === "back") window.history.back();
-      // these belong to a part of a page, which listens for them (and ignores them when it is not shown)
-      else if (action === "explainFailure" || action === "writeCommitMessage" || shortcutScope(action) === "repo")
-        emitShortcut(action);
-      else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
-      else if (action === "refresh") refresh();
-      else if (action === "settings") setSettingsOpen(true);
-      else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
-      else if (tab) window.location.hash = tabHref(tab);
+      runShortcut(action);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [routeKey, onRepoPage, shortcuts, refresh]);
+  }, [shortcutPage, shortcuts, runShortcut]);
+
+  const routeRowForPalette = rows.find((row) => row.key === routeKey) ?? null;
+  const routePull = route?.page === "pull" ? route.number : null;
+  const paletteContext = useMemo<PaletteContext>(
+    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull }),
+    [routeRowForPalette, route?.page, routePull],
+  );
 
   if (!snapshot || !config) {
     return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
@@ -196,6 +259,7 @@ function Board({
   };
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   const onGitHub = rows.filter((row) => row.remote && !row.remote.error);
+  const boardSlugs = new Set(Object.keys(snapshot.remote));
   // the same repos the server's bulk actions cover: every clone with a remote that is not hidden
   const bulkCount = snapshot.local.filter((repo) => repo.origin && !hidden.has(localKey(repo))).length;
 
@@ -323,115 +387,119 @@ function Board({
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-(--page-width) flex-1 space-y-6 px-4 py-6">
-        {snapshot.githubError && (
-          <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
-            <span>
-              GitHub data is not updating: {snapshot.githubError}
-              {snapshot.remoteAt && ` Showing data from ${ago(snapshot.remoteAt, now)} ago.`}
-            </span>
-          </p>
-        )}
-
-        {route ? (
-          <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
-            {route.page === "pull" ? (
-              <PullPage
-                key={`${routeKey}#${route.number}`}
-                slug={route.slug}
-                number={route.number}
-                clonePath={rows.find((row) => row.key === routeKey)?.local?.path ?? null}
-                now={now}
-              />
-            ) : route.page === "run" ? (
-              <RunPage key={`${routeKey}#${route.runId}`} slug={route.slug} runId={route.runId} now={now} />
-            ) : (
-              <RepoPage
-                key={route.key}
-                repoKey={route.key}
-                params={route}
-                row={routeRow}
-                hidden={routeRow !== null && hidden.has(routeRow.key)}
-                now={now}
-                onToggleHidden={() => {
-                  if (!routeRow) return;
-                  const next = hidden.has(routeRow.key)
-                    ? config.hidden.filter((key) => key !== routeRow.key)
-                    : [...config.hidden, routeRow.key];
-                  saveConfig({ ...config, hidden: next });
-                }}
-                onPin={() => setPinDialog({ open: true, key: routeKey })}
-                onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
-                pinnedIds={pinIds}
-                onPinRun={addPin}
-              />
-            )}
-          </Suspense>
-        ) : unconfigured ? (
-          <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">
-            <h2 className="font-medium">Add your repositories</h2>
-            <p className="text-sm text-muted-foreground">
-              Point {APP_NAME} at a folder of clones, or add repositories one by one.
+      <BoardSlugs value={boardSlugs}>
+        <main className="mx-auto w-full max-w-(--page-width) flex-1 space-y-6 px-4 py-6">
+          {snapshot.githubError && (
+            <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-500" />
+              <span>
+                GitHub data is not updating: {snapshot.githubError}
+                {snapshot.remoteAt && ` Showing data from ${ago(snapshot.remoteAt, now)} ago.`}
+              </span>
             </p>
-            <Button onClick={() => setSettingsOpen(true)}>Choose repositories</Button>
-          </section>
-        ) : (
-          <>
-            <TabBar tab={tab} counts={counts} />
+          )}
 
-            {tab === "attention" && (
-              <div className="space-y-4">
-                <AttentionTab attention={attention} now={now} />
-                <ForgottenWork now={now} />
-              </div>
-            )}
-            {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
-            {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
-            {tab === "issues" && <IssuesTab issues={attention.assignedIssues} now={now} signedIn={signedIn} />}
-            {(tab === "activity" || tab === "releases") && (
-              <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
-                {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
-              </Suspense>
-            )}
-            {tab === "repos" && (
-              <section aria-label="Repositories" className="space-y-2">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <div className="relative w-full sm:w-64">
-                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      value={filter}
-                      onChange={(event) => setFilter(event.target.value)}
-                      placeholder="Filter repositories"
-                      aria-label="Filter repositories"
-                      className="pl-8"
-                    />
-                  </div>
-                  {hidden.size > 0 && (
-                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <input
-                        type="checkbox"
-                        checked={showHidden}
-                        onChange={(event) => setShowHidden(event.target.checked)}
-                      />
-                      Show {hidden.size} hidden
-                    </label>
-                  )}
+          {route ? (
+            <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+              {route.page === "pull" ? (
+                <PullPage
+                  key={`${routeKey}#${route.number}`}
+                  slug={route.slug}
+                  number={route.number}
+                  clonePath={rows.find((row) => row.key === routeKey)?.local?.path ?? null}
+                  now={now}
+                />
+              ) : route.page === "issue" ? (
+                <IssuePage key={`${routeKey}#${route.number}`} slug={route.slug} number={route.number} now={now} />
+              ) : route.page === "run" ? (
+                <RunPage key={`${routeKey}#${route.runId}`} slug={route.slug} runId={route.runId} now={now} />
+              ) : (
+                <RepoPage
+                  key={route.key}
+                  repoKey={route.key}
+                  params={route}
+                  row={routeRow}
+                  hidden={routeRow !== null && hidden.has(routeRow.key)}
+                  now={now}
+                  onToggleHidden={() => {
+                    if (!routeRow) return;
+                    const next = hidden.has(routeRow.key)
+                      ? config.hidden.filter((key) => key !== routeRow.key)
+                      : [...config.hidden, routeRow.key];
+                    saveConfig({ ...config, hidden: next });
+                  }}
+                  onPin={() => setPinDialog({ open: true, key: routeKey })}
+                  onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
+                  pinnedIds={pinIds}
+                  onPinRun={addPin}
+                />
+              )}
+            </Suspense>
+          ) : unconfigured ? (
+            <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">
+              <h2 className="font-medium">Add your repositories</h2>
+              <p className="text-sm text-muted-foreground">
+                Point {APP_NAME} at a folder of clones, or add repositories one by one.
+              </p>
+              <Button onClick={() => setSettingsOpen(true)}>Choose repositories</Button>
+            </section>
+          ) : (
+            <>
+              <TabBar tab={tab} counts={counts} />
+
+              {tab === "attention" && (
+                <div className="space-y-4">
+                  <AttentionTab attention={attention} now={now} />
+                  <ForgottenWork now={now} />
                 </div>
-                <RepoTable rows={tableRows} hidden={hidden} now={now} />
-              </section>
-            )}
-            {tab === "pins" && (
-              <PinsTab
-                pins={pins}
-                now={now}
-                onAdd={() => setPinDialog({ open: true, key: null })}
-                onRemove={(id) => saveConfig({ ...config, pins: config.pins.filter((pin) => pin.id !== id) })}
-              />
-            )}
-          </>
-        )}
-      </main>
+              )}
+              {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
+              {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
+              {tab === "issues" && <IssuesTab issues={attention.assignedIssues} now={now} signedIn={signedIn} />}
+              {(tab === "activity" || tab === "releases") && (
+                <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
+                </Suspense>
+              )}
+              {tab === "repos" && (
+                <section aria-label="Repositories" className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <div className="relative w-full sm:w-64">
+                      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        value={filter}
+                        onChange={(event) => setFilter(event.target.value)}
+                        placeholder="Filter repositories"
+                        aria-label="Filter repositories"
+                        className="pl-8"
+                      />
+                    </div>
+                    {hidden.size > 0 && (
+                      <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <input
+                          type="checkbox"
+                          checked={showHidden}
+                          onChange={(event) => setShowHidden(event.target.checked)}
+                        />
+                        Show {hidden.size} hidden
+                      </label>
+                    )}
+                  </div>
+                  <RepoTable rows={tableRows} hidden={hidden} now={now} />
+                </section>
+              )}
+              {tab === "pins" && (
+                <PinsTab
+                  pins={pins}
+                  now={now}
+                  onAdd={() => setPinDialog({ open: true, key: null })}
+                  onRemove={(id) => saveConfig({ ...config, pins: config.pins.filter((pin) => pin.id !== id) })}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </BoardSlugs>
 
       <footer className="mx-auto flex w-full max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-4 text-xs text-muted-foreground">
         <span>
@@ -474,9 +542,13 @@ function Board({
       <CommandPalette
         open={paletteOpen}
         rows={showHidden ? rows : shown}
-        current={route?.page === "repo" ? routeRow : null}
+        context={paletteContext}
+        shortcuts={config.shortcuts}
+        apps={openApps}
         onClose={() => setPaletteOpen(false)}
         onDialog={(id) => (id === "tour" ? setTourOpen(true) : setWhatsNew(WHATS_NEW))}
+        onShortcut={runShortcut}
+        onBulk={setBulk}
       />
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
       <PinDialog
@@ -526,6 +598,7 @@ function Board({
         }}
       />
       {local && <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />}
+      <Toaster />
     </div>
   );
 }

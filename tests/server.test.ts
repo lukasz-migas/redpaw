@@ -350,6 +350,9 @@ describe("write routes", () => {
       ["/api/issues", { slug: "other/repo", title: "t" }],
       ["/api/pull/merge", { slug: "other/repo", number: 1, method: "merge", headSha: "abc" }],
       ["/api/pull/comment", { slug: "org/app", number: "1; drop", body: "hi" }],
+      ["/api/issue/comment", { slug: "other/repo", number: 1, body: "hi" }],
+      ["/api/issue/close", { slug: "other/repo", number: 1, reason: "completed" }],
+      ["/api/issue/edit", { slug: "org/app", number: -1, field: "title", value: "t", was: "" }],
     ] as const) {
       expect([url, (await post(url, body)).status]).toEqual([url, 400]);
     }
@@ -361,6 +364,21 @@ describe("write routes", () => {
     expect((await post("/api/open", { path: "/r/app", target: "sh" })).status).toBe(400);
     expect((await post("/api/runs/cancel", { slug: "org/app", runId: "1" })).status).toBe(400);
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);
+    const issueAnswer = await app.request(
+      "/api/issue?slug=other/repo&number=1",
+      { headers: { host: "localhost" } },
+      LOCAL,
+    );
+    expect(issueAnswer.status).toBe(400);
+    // refused before anything is sent to GitHub
+    for (const [url, body, error] of [
+      ["/api/issue/comment", { slug: "org/app", number: 1, body: " " }, "The comment is empty"],
+      ["/api/issue/close", { slug: "org/app", number: 1, reason: "done" }, "reason must be completed or not_planned"],
+      ["/api/issue/edit", { slug: "org/app", number: 1, field: "author", value: "x" }, "field must be title or body"],
+      ["/api/issue/edit", { slug: "org/app", number: 1, field: "title", value: " " }, "The issue needs a title"],
+    ] as const) {
+      expect([url, await (await post(url, body)).json()]).toEqual([url, { error }]);
+    }
     expect((await post("/api/runs/force-delete", { slug: "org/app", runId: 1 })).status).toBe(404);
     expect((await post("/api/open-file", { path: "/etc", file: "passwd", line: 1 })).status).toBe(400);
     for (const [url, body] of [
@@ -892,5 +910,61 @@ describe("release train fetch", () => {
     expect(response.status).toBe(200);
     expect(refreshed).toEqual(["local"]);
     expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
+  });
+});
+
+describe("bulk actions", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-bulk-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("streams how many outcomes to expect, then each one, as JSON lines", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        { cwd, encoding: "utf8" },
+      ).trim();
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    writeFileSync(path.join(seed, "a.txt"), "one\n");
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "first");
+    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    const clone = path.join(root, "app");
+    const missing = path.join(root, "gone");
+
+    const refreshed: string[] = [];
+    const repo = (dir: string, name: string) => ({ path: dir, name, origin: "upstream", slug: null, worktrees: [] });
+    const board = {
+      snapshot: { local: [repo(clone, "app"), repo(missing, "gone")], remote: {} },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const response = await app.request(
+      "/api/git/bulk",
+      {
+        method: "POST",
+        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+        body: JSON.stringify({ action: "fetch" }),
+      },
+      LOCAL,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+    const events = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(events[0]).toEqual({ total: 2 });
+    const outcomes = Object.fromEntries(
+      events.slice(1).map((event: { result: { name: string; ok: boolean } }) => [event.result.name, event.result.ok]),
+    );
+    expect(outcomes).toEqual({ app: true, gone: false });
+    expect(refreshed).toEqual(["local"]);
   });
 });

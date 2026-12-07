@@ -530,6 +530,7 @@ export function RepoCommits({
                   <button
                     type="button"
                     aria-expanded={isOpen}
+                    data-row={githubSlug ? `https://github.com/${githubSlug}/commit/${commit.sha}` : ""}
                     onClick={() => setOpened(isOpen ? null : commit.sha)}
                     className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left outline-none focus-visible:bg-muted/50"
                   >
