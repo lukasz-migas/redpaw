@@ -324,6 +324,7 @@ describe("write routes", () => {
     },
     config: { hidden: [] },
     run: async (slice: string) => void refreshed.push(slice),
+    refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
   } as unknown as Board;
   const ci: CiProvider = {
     ...noCi,
@@ -1010,6 +1011,7 @@ describe("release train fetch", () => {
       snapshot: { local: [{ path: clone, name: "core", origin: "upstream", slug: null, worktrees: [] }], remote: {} },
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
@@ -1023,7 +1025,7 @@ describe("release train fetch", () => {
       LOCAL,
     );
     expect(response.status).toBe(200);
-    expect(refreshed).toEqual(["local"]);
+    expect(refreshed).toEqual([`clone ${clone}`]); // only the clone that was fetched
     expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
   });
 });
@@ -1058,6 +1060,7 @@ describe("bulk actions", () => {
       snapshot: { local: [repo(clone, "app"), repo(missing, "gone")], remote: {} },
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const response = await app.request(
@@ -1080,6 +1083,6 @@ describe("bulk actions", () => {
       events.slice(1).map((event: { result: { name: string; ok: boolean } }) => [event.result.name, event.result.ok]),
     );
     expect(outcomes).toEqual({ app: true, gone: false });
-    expect(refreshed).toEqual(["local"]);
+    expect(refreshed).toEqual([`clone ${clone},${missing}`]);
   });
 });

@@ -2,7 +2,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { LocalRepo, WorktreeState } from "../shared/types.ts";
 
@@ -148,38 +148,120 @@ export function parseStatus(output: string): ParsedStatus {
   return status;
 }
 
-async function readWorktree(worktreePath: string, isMain: boolean, hasRemote: boolean): Promise<WorktreeState> {
+/** A worktree's state with the full commit id of its HEAD, which the state shortens. */
+interface WorktreeRead {
+  state: WorktreeState;
+  oid: string | null;
+}
+
+async function readWorktree(worktreePath: string, isMain: boolean, hasRemote: boolean): Promise<WorktreeRead> {
   try {
-    const status = parseStatus(await git(worktreePath, ["status", "--porcelain=v2", "--branch"]));
+    const output = await git(worktreePath, ["status", "--porcelain=v2", "--branch"]);
+    const status = parseStatus(output);
     if (!status.upstream && status.head && hasRemote) {
       // No upstream to compare with (typical for agent worktrees): count commits on no remote at all.
       const count = await git(worktreePath, ["rev-list", "--count", "HEAD", "--not", "--remotes"]);
       status.ahead = Number(count.trim()) || 0;
     }
-    return { path: worktreePath, isMain, ...status };
+    const oid = /^# branch\.oid ([0-9a-f]+)$/m.exec(output)?.[1] ?? null;
+    return { state: { path: worktreePath, isMain, ...status }, oid };
   } catch (error) {
-    return {
+    const state: WorktreeState = {
       path: worktreePath,
       isMain,
       ...parseStatus(""),
       error: error instanceof Error ? error.message : String(error),
     };
+    return { state, oid: null };
   }
 }
 
-async function readRepo(mainPath: string, entries: WorktreeEntry[]): Promise<LocalRepo> {
+/** The latest commit on the main worktree's HEAD, with its full id so a moved HEAD can be noticed. */
+async function readLastCommit(mainPath: string): Promise<{ oid: string | null; lastCommit: LocalRepo["lastCommit"] }> {
+  try {
+    const [oid = "", subject = "", date = ""] = (await git(mainPath, ["log", "-1", "--format=%H%x00%s%x00%cI"]))
+      .trim()
+      .split("\0");
+    return { oid: oid || null, lastCommit: date ? { subject, date } : null };
+  } catch {
+    return { oid: null, lastCommit: null };
+  }
+}
+
+/**
+ * The git folder a clone's worktrees share, found from the `.git` folder or file without running
+ * git, or null when it cannot be found.
+ */
+async function commonDir(dir: string): Promise<string | null> {
+  const dotGit = path.join(dir, ".git");
+  try {
+    if ((await stat(dotGit)).isDirectory()) return dotGit;
+    // a linked worktree or a separate git folder: ".git" is a file naming the real one
+    const gitDir = /^gitdir: (.+)$/m.exec(await readFile(dotGit, "utf8"))?.[1]?.trim();
+    if (!gitDir) return null;
+    const resolved = path.resolve(dir, gitDir);
+    const common = await readFile(path.join(resolved, "commondir"), "utf8").catch(() => null);
+    return common ? path.resolve(resolved, common.trim()) : resolved;
+  } catch {
+    return null;
+  }
+}
+
+/** A file stamp this recent may be followed by a change within the same timestamp, so it is not trusted. */
+const RACY_MS = 2_000;
+
+/**
+ * A stamp of the clone's worktree folder and config file. Adding or removing a worktree changes
+ * the folder's modification time, and editing the config (remote, upstreams) changes the file's.
+ * Null means the stamp cannot be trusted, so the clone is read again next time.
+ */
+async function layoutStamp(common: string | null): Promise<string | null> {
+  if (!common) return null;
+  const now = Date.now();
+  const parts: string[] = [];
+  for (const name of ["worktrees", "config"]) {
+    const info = await stat(path.join(common, name)).catch(() => null);
+    if (info && now - info.mtimeMs < RACY_MS) return null;
+    parts.push(info ? `${name}:${info.ino}:${info.mtimeMs}` : `${name}:-`);
+  }
+  return parts.join(" ");
+}
+
+/** A candidate folder resolved to the clone it belongs to. */
+interface CandidateRead {
+  mainPath: string;
+  entries: WorktreeEntry[];
+  common: string | null;
+  stamp: string | null;
+}
+
+async function readCandidate(candidate: string): Promise<CandidateRead> {
+  const common = await commonDir(candidate);
+  // stamped before listing, so a change made while listing shows up next time
+  const stamp = await layoutStamp(common);
+  const entries = parseWorktreeList(await git(candidate, ["worktree", "list", "--porcelain"]));
+  return { mainPath: entries[0]?.path ?? candidate, entries, common, stamp };
+}
+
+/** One clone as last read, with what tells whether its layout or last commit is out of date. */
+interface CloneState {
+  repo: LocalRepo;
+  /** The main entry is a bare repo, so there is no main worktree status to follow HEAD by. */
+  bare: boolean;
+  common: string | null;
+  stamp: string | null;
+  /** Full id of the commit `repo.lastCommit` describes. */
+  lastOid: string | null;
+}
+
+async function readClone(read: CandidateRead): Promise<CloneState> {
+  const { mainPath, entries } = read;
   const origin = await git(mainPath, ["config", "--get", "remote.origin.url"]).then(
     (out) => out.trim() || null,
     () => null,
   );
-  const [lastCommit, worktrees] = await Promise.all([
-    git(mainPath, ["log", "-1", "--format=%s%x00%cI"]).then(
-      (out) => {
-        const [subject = "", date = ""] = out.trim().split("\0");
-        return date ? { subject, date } : null;
-      },
-      () => null,
-    ),
+  const [last, reads] = await Promise.all([
+    readLastCommit(mainPath),
     Promise.all(
       entries
         .filter((entry) => !entry.bare && !entry.prunable)
@@ -187,12 +269,36 @@ async function readRepo(mainPath: string, entries: WorktreeEntry[]): Promise<Loc
     ),
   ]);
   return {
-    path: mainPath,
-    name: path.basename(mainPath),
-    origin,
-    slug: parseSlug(origin),
-    worktrees,
-    lastCommit,
+    repo: {
+      path: mainPath,
+      name: path.basename(mainPath),
+      origin,
+      slug: parseSlug(origin),
+      worktrees: reads.map((read) => read.state),
+      lastCommit: last.lastCommit,
+    },
+    bare: entries[0]?.bare ?? false,
+    common: read.common,
+    stamp: read.stamp,
+    lastOid: last.oid,
+  };
+}
+
+function failedClone(candidate: string, error: unknown): CloneState {
+  return {
+    repo: {
+      path: candidate,
+      name: path.basename(candidate),
+      origin: null,
+      slug: null,
+      worktrees: [],
+      lastCommit: null,
+      error: error instanceof Error ? error.message : String(error),
+    },
+    bare: false,
+    common: null,
+    stamp: null,
+    lastOid: null,
   };
 }
 
@@ -205,41 +311,155 @@ async function scanRoot(root: string): Promise<string[]> {
     .filter((child) => existsSync(path.join(child, ".git")));
 }
 
+/** Every folder to inspect: the git repos directly under the roots plus the listed paths, sorted. */
+async function findCandidates(roots: string[], repos: string[], skip: Set<string>): Promise<string[]> {
+  const candidates = new Set<string>(repos.filter((repo) => !skip.has(repo)));
+  for (const found of await Promise.all(roots.map(scanRoot))) {
+    for (const candidate of found) if (!skip.has(candidate)) candidates.add(candidate);
+  }
+  return [...candidates].sort();
+}
+
+/**
+ * How much a local action may have changed. `worktree`: only the named worktrees (commit, switch).
+ * `clone`: every worktree of the clone, because remote-tracking branches moved (push, pull, fetch).
+ * `layout`: the clone may also have gained or lost a worktree or remote, so it is read from scratch.
+ */
+export type LocalScope = "worktree" | "clone" | "layout";
+
+/**
+ * Reads the local repos and remembers each clone's layout (worktree list, origin, last commit)
+ * apart from its worktrees' status. A scan only reruns `git status` per worktree unless something
+ * shows the layout changed: different settings, a repo appearing or disappearing under a root, a
+ * new stamp on the clone's worktree folder or config file, a worktree folder gone, or a new commit
+ * on the main worktree for the last commit. A full scan reads everything again.
+ */
+export class LocalScanner {
+  private settings: { roots: string[]; repos: string[]; excluded: string[] } | null = null;
+  private candidates: string[] = [];
+  private clones = new Map<string, CloneState>();
+
+  /** Read every repo, from scratch when `full` is set or the settings changed. */
+  async scan(roots: string[], repos: string[], excluded: string[], full = false): Promise<LocalRepo[]> {
+    const skip = new Set(excluded);
+    const candidates = await findCandidates(roots, repos, skip);
+    const settings = { roots, repos, excluded };
+    const same = JSON.stringify(settings) === JSON.stringify(this.settings);
+    if (full || !same || candidates.join("\n") !== this.candidates.join("\n")) {
+      return this.scanAll(settings, candidates, skip);
+    }
+    const kept = await Promise.all([...this.clones.values()].map((clone) => this.update(clone, "clone")));
+    return kept.every(Boolean) ? this.list() : this.scanAll(settings, candidates, skip);
+  }
+
+  /**
+   * Read again only the clones that own the given paths (a clone's main path or any of its
+   * worktrees), as far as `scope` says. Paths not on the board are ignored.
+   */
+  async refresh(paths: string[], scope: LocalScope): Promise<LocalRepo[]> {
+    const wanted = new Set(paths);
+    const jobs: Promise<boolean>[] = [];
+    for (const clone of this.clones.values()) {
+      const named = clone.repo.worktrees
+        .filter((worktree) => wanted.has(worktree.path))
+        .map((worktree) => worktree.path);
+      if (wanted.has(clone.repo.path) || named.length > 0) {
+        // naming the clone by its main path means its main worktree
+        const only = new Set([...named, ...(wanted.has(clone.repo.path) ? [clone.repo.path] : [])]);
+        jobs.push(this.update(clone, scope, only));
+      }
+    }
+    const kept = await Promise.all(jobs);
+    if (kept.every(Boolean) || !this.settings) return this.list();
+    const { roots, repos, excluded } = this.settings;
+    return this.scan(roots, repos, excluded, true);
+  }
+
+  private list(): LocalRepo[] {
+    return [...this.clones.values()].map((clone) => clone.repo).sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  /**
+   * Clones are identified by their main worktree, so a linked worktree never shows up as its own repo.
+   * Clones whose main path is skipped are left out, whichever way they were found.
+   */
+  private async scanAll(
+    settings: { roots: string[]; repos: string[]; excluded: string[] },
+    candidates: string[],
+    skip: Set<string>,
+  ): Promise<LocalRepo[]> {
+    const byMainPath = new Map<string, Promise<CloneState>>();
+    await Promise.all(
+      candidates.map(async (candidate) => {
+        try {
+          const read = await readCandidate(candidate);
+          if (!byMainPath.has(read.mainPath)) byMainPath.set(read.mainPath, readClone(read));
+        } catch (error) {
+          byMainPath.set(candidate, Promise.resolve(failedClone(candidate, error)));
+        }
+      }),
+    );
+    // a linked worktree listed on its own leads to its main clone, which may be the one excluded
+    const clones = (await Promise.all(byMainPath.values())).filter((clone) => !skip.has(clone.repo.path));
+    this.clones = new Map(clones.map((clone) => [clone.repo.path, clone]));
+    this.settings = settings;
+    this.candidates = candidates;
+    return this.list();
+  }
+
+  /**
+   * Bring one clone up to date: read it from scratch when its layout may have changed, otherwise
+   * rerun status for its worktrees (only those in `only` for the `worktree` scope). Answers false
+   * when the folder now belongs to another clone, which only a full scan can sort out.
+   */
+  private async update(clone: CloneState, scope: LocalScope, only: Set<string> = new Set()): Promise<boolean> {
+    const { repo } = clone;
+    const stamp = await layoutStamp(clone.common);
+    const reshaped =
+      scope === "layout" ||
+      repo.error !== undefined ||
+      stamp === null ||
+      stamp !== clone.stamp ||
+      !repo.worktrees.every((worktree) => existsSync(worktree.path));
+    if (reshaped) {
+      try {
+        const read = await readCandidate(repo.path);
+        if (read.mainPath !== repo.path) return false;
+        this.clones.set(repo.path, await readClone(read));
+      } catch (error) {
+        this.clones.set(repo.path, failedClone(repo.path, error));
+      }
+      return true;
+    }
+    const targets = repo.worktrees.filter((worktree) => scope !== "worktree" || only.has(worktree.path));
+    const [reads, last] = await Promise.all([
+      Promise.all(targets.map((worktree) => readWorktree(worktree.path, worktree.isMain, repo.origin !== null))),
+      // a bare main clone has no status to follow its HEAD by, so its last commit is read each time
+      clone.bare && scope !== "worktree" ? readLastCommit(repo.path) : null,
+    ]);
+    const fresh = new Map(reads.map((read) => [read.state.path, read]));
+    const main = fresh.get(repo.path);
+    const moved = main !== undefined && main.oid !== clone.lastOid;
+    const latest = last ?? (moved ? await readLastCommit(repo.path) : null);
+    // new objects throughout: the board compares the new list with the one it holds
+    this.clones.set(repo.path, {
+      ...clone,
+      repo: {
+        ...repo,
+        worktrees: repo.worktrees.map((worktree) => fresh.get(worktree.path)?.state ?? worktree),
+        lastCommit: latest ? latest.lastCommit : repo.lastCommit,
+      },
+      lastOid: latest ? latest.oid : clone.lastOid,
+    });
+    return true;
+  }
+}
+
 /**
  * Find and inspect every repo under the given root folders plus the individually listed paths.
  * Clones are identified by their main worktree, so a linked worktree never shows up as its own repo.
  * Clones whose main path is in `excluded` are left out, whichever way they were found.
  */
 export async function readLocalRepos(roots: string[], repos: string[], excluded: string[] = []): Promise<LocalRepo[]> {
-  const skip = new Set(excluded);
-  const candidates = new Set<string>(repos.filter((repo) => !skip.has(repo)));
-  for (const found of await Promise.all(roots.map(scanRoot))) {
-    for (const candidate of found) if (!skip.has(candidate)) candidates.add(candidate);
-  }
-  const byMainPath = new Map<string, Promise<LocalRepo>>();
-  await Promise.all(
-    [...candidates].map(async (candidate) => {
-      try {
-        const entries = parseWorktreeList(await git(candidate, ["worktree", "list", "--porcelain"]));
-        const mainPath = entries[0]?.path ?? candidate;
-        if (!byMainPath.has(mainPath)) byMainPath.set(mainPath, readRepo(mainPath, entries));
-      } catch (error) {
-        byMainPath.set(
-          candidate,
-          Promise.resolve({
-            path: candidate,
-            name: path.basename(candidate),
-            origin: null,
-            slug: null,
-            worktrees: [],
-            lastCommit: null,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      }
-    }),
-  );
-  // a linked worktree listed on its own leads to its main clone, which may be the one excluded
-  const result = (await Promise.all(byMainPath.values())).filter((repo) => !skip.has(repo.path));
-  return result.sort((a, b) => a.path.localeCompare(b.path));
+  return new LocalScanner().scan(roots, repos, excluded, true);
 }

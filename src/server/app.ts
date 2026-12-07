@@ -483,7 +483,10 @@ export function createApp(
         (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
       );
       const results = await Promise.allSettled(clones.map((row) => fetchRepo(row.local?.path ?? "")));
-      await board.run("local");
+      await board.refreshLocal(
+        clones.map((row) => row.local?.path ?? ""),
+        "clone",
+      );
       const failed = clones.filter((_, index) => results[index]?.status === "rejected").map((row) => row.name);
       if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
     });
@@ -596,7 +599,8 @@ export function createApp(
         await commit(path, strings(body.files), typeof body.message === "string" ? body.message : "");
         if (body.push === true) await push(path);
       } finally {
-        await board.run("local"); // also after a failure: the commit may have landed before the push failed
+        // also after a failure: the commit may have landed before the push failed
+        await board.refreshLocal([path], body.push === true ? "clone" : "worktree");
       }
     });
   });
@@ -694,7 +698,7 @@ export function createApp(
       if (!found) return unknownWorktree(c);
       return attempt(c, 500, async () => {
         await worktreeActions[name](found.worktree.path);
-        await board.run("local");
+        await board.refreshLocal([found.worktree.path], "clone");
       });
     });
   }
@@ -713,7 +717,8 @@ export function createApp(
       try {
         await switchBranch(found.worktree.path, branch, body.create === true);
       } finally {
-        await board.run("local"); // also after a failure: a post-checkout hook may fail after the switch
+        // also after a failure: a post-checkout hook may fail after the switch
+        await board.refreshLocal([found.worktree.path], "worktree");
       }
     });
   });
@@ -724,7 +729,7 @@ export function createApp(
     if (!found) return unknownWorktree(c);
     return attempt(c, 500, async () => {
       await fetchRepo(found.repo.path);
-      await board.run("local");
+      await board.refreshLocal([found.repo.path], "clone");
     });
   });
 
@@ -746,7 +751,12 @@ export function createApp(
       // the writes queue in order, so an outcome never waits for the next repo
       await bulk(action, repos, (result) => void send({ result }));
       // every outcome is sent; a failed refresh of the board only delays what it shows
-      await board.run("local").catch(() => undefined);
+      await board
+        .refreshLocal(
+          repos.map((repo) => repo.path),
+          "clone",
+        )
+        .catch(() => undefined);
     });
   });
 
@@ -1032,7 +1042,7 @@ export function createApp(
         labels: strings(body.labels),
         assignees: strings(body.assignees),
       });
-      void board.run("local").catch(() => undefined);
+      void board.refreshLocal([source.path], "clone").catch(() => undefined);
       void board.run("remote").catch(() => undefined);
       return created;
     });
@@ -1106,7 +1116,7 @@ export function createApp(
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
       await checkoutPull(clone.path, number);
-      await board.run("local");
+      await board.refreshLocal([clone.path], "layout");
     },
   };
   for (const [name, run] of Object.entries(pullActions)) {
@@ -1211,7 +1221,7 @@ export function createApp(
     } catch (error) {
       return c.json({ error: message(error) }, 500);
     } finally {
-      await board.run("local").catch(() => undefined);
+      await board.refreshLocal([clone], "layout").catch(() => undefined);
     }
     const warnings: string[] = [];
     if (body.link === true) {

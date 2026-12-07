@@ -1,0 +1,147 @@
+import * as childProcess from "node:child_process";
+import { existsSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LocalScanner } from "../src/server/git.ts";
+
+// pass every call through, so the test can see which git commands a scan ran
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
+
+/** The git subcommands run since the last call, sorted. */
+function ran(): string[] {
+  const spy = vi.mocked(childProcess.execFile);
+  const commands = spy.mock.calls.map((call) => (call[1] as string[])[1] ?? "");
+  spy.mockClear();
+  return commands.sort();
+}
+
+describe("LocalScanner", () => {
+  let root: string;
+  let app: string;
+  let linked: string;
+  const git = (cwd: string, ...args: string[]) =>
+    childProcess
+      .execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        { cwd, encoding: "utf8", stdio: "pipe" },
+      )
+      .trim();
+  /** Move the clone's layout stamps into the past, as if the last change was long ago. */
+  const settle = () => {
+    const past = new Date(Date.now() - 3_600_000);
+    for (const name of ["worktrees", "config"]) {
+      const file = path.join(app, ".git", name);
+      if (existsSync(file)) utimesSync(file, past, past);
+    }
+  };
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-scan-")));
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "repos/app");
+    app = path.join(root, "repos", "app");
+    writeFileSync(path.join(app, "a.txt"), "one\n");
+    git(app, "add", ".");
+    git(app, "commit", "-qm", "first");
+    git(app, "push", "-q", "-u", "origin", "HEAD:main");
+    linked = path.join(root, "wt", "app-agent");
+    git(app, "worktree", "add", "-q", "-b", "agent", linked, "origin/main");
+    git(linked, "branch", "--unset-upstream");
+    settle();
+    vi.mocked(childProcess.execFile).mockClear();
+  });
+
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("reuses the clone layout and reruns only status when nothing changed", async () => {
+    const scanner = new LocalScanner();
+    const first = await scanner.scan([path.join(root, "repos")], [], []);
+    expect(ran()).toEqual(["config", "log", "rev-list", "status", "status", "worktree"]);
+
+    const again = await scanner.scan([path.join(root, "repos")], [], []);
+    expect(again).toEqual(first);
+    // the agent worktree has no upstream, so its unpushed commits are still counted each time
+    expect(ran()).toEqual(["rev-list", "status", "status"]);
+  });
+
+  it("sees edits and outside commits on the next pass", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    await scanner.scan(roots, [], []);
+    writeFileSync(path.join(linked, "new.txt"), "x\n");
+    git(app, "commit", "-q", "--allow-empty", "-m", "second");
+    ran();
+
+    const [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.worktrees.find((worktree) => worktree.path === linked)?.untracked).toBe(1);
+    expect(repo?.lastCommit?.subject).toBe("second");
+    expect(ran()).toEqual(["log", "rev-list", "status", "status"]); // HEAD moved, so the last commit is read
+  });
+
+  it("notices worktrees added or removed by other git commands", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    await scanner.scan(roots, [], []);
+    const extra = path.join(root, "wt", "app-extra");
+    git(app, "worktree", "add", "-q", "-b", "extra", extra, "origin/main");
+    settle(); // even with a stamp old enough to be trusted, the change is seen
+
+    let [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.worktrees.map((worktree) => worktree.path)).toEqual([app, linked, extra]);
+    expect(ran()).toContain("worktree");
+
+    git(app, "worktree", "remove", extra);
+    settle();
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.worktrees.map((worktree) => worktree.path)).toEqual([app, linked]);
+
+    rmSync(linked, { recursive: true, force: true }); // deleted without telling git
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.worktrees.map((worktree) => worktree.path)).toEqual([app]);
+  });
+
+  it("notices a new remote and a new clone under a root", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    await scanner.scan(roots, [], []);
+    git(app, "remote", "set-url", "origin", "git@github.com:Owner/App.git");
+    settle();
+    let repos = await scanner.scan(roots, [], []);
+    expect(repos[0]?.slug).toBe("Owner/App");
+
+    git(root, "clone", "-q", "upstream.git", "repos/second");
+    repos = await scanner.scan(roots, [], []);
+    expect(repos.map((repo) => repo.name)).toEqual(["app", "second"]);
+  });
+
+  it("refreshes only the worktree, the clone or the layout an action touched", async () => {
+    const scanner = new LocalScanner();
+    git(root, "clone", "-q", "upstream.git", "repos/other");
+    await scanner.scan([path.join(root, "repos")], [], []);
+    ran();
+
+    writeFileSync(path.join(linked, "new.txt"), "x\n");
+    let repos = await scanner.refresh([linked], "worktree");
+    expect(repos[0]?.worktrees.find((worktree) => worktree.path === linked)?.untracked).toBe(1);
+    expect(ran()).toEqual(["rev-list", "status"]);
+
+    await scanner.refresh([app], "clone");
+    expect(ran()).toEqual(["rev-list", "status", "status"]); // not the other clone
+
+    const fresh = path.join(root, "wt", "app-fresh");
+    git(app, "worktree", "add", "-q", "-b", "fresh", fresh, "origin/main");
+    settle();
+    ran();
+    repos = await scanner.refresh([app], "layout");
+    expect(repos[0]?.worktrees.map((worktree) => worktree.path)).toContain(fresh);
+    expect(ran()).toContain("worktree");
+
+    expect(await scanner.refresh(["/not/on/the/board"], "clone")).toEqual(repos);
+    expect(ran()).toEqual([]);
+  });
+});
