@@ -588,6 +588,8 @@ export interface Device {
 export interface Session {
   local: boolean;
   paired: boolean;
+  /** The connection is not encrypted (plain HTTP from the network), so the server refuses changes. */
+  readOnly: boolean;
 }
 
 /** A one-time code a new device trades for its own token. */

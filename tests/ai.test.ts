@@ -225,6 +225,7 @@ describe("codex provider", () => {
     expect(args).toEqual(expect.arrayContaining(["--ephemeral", "--ignore-user-config", "--ignore-rules"]));
     expect(args[args.indexOf("--sandbox") + 1]).toBe("read-only");
     expect(args[args.indexOf("--disable") + 1]).toBe("shell_tool");
+    expect(args).toEqual(expect.arrayContaining(["browser_use_external", "skill_search", "sleep_tool"]));
     expect(args).toContain('web_search="disabled"');
     expect(args).toContain('model_reasoning_effort="high"');
     expect(args[args.indexOf("--model") + 1]).toBe("gpt-6-luna");

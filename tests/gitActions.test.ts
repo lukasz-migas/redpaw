@@ -8,6 +8,7 @@ import { readLocalRepos } from "../src/server/git.ts";
 import {
   bulk,
   bulkSize,
+  checkoutPull,
   commit,
   editorUrl,
   fetchRepo,
@@ -76,6 +77,27 @@ describe("fileDiff", () => {
 
   it("refuses a path that is not a change", async () => {
     await expect(fileDiff(dir, "../etc/passwd")).rejects.toThrow("Not a changed file");
+  });
+});
+
+describe("checkoutPull", () => {
+  let dir: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-checkout-")));
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git("add", "a.txt");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("refuses while tracked files have changes, which would follow to the other branch", async () => {
+    writeFileSync(path.join(dir, "a.txt"), "two\n");
+    await expect(checkoutPull(dir, 1)).rejects.toThrow("uncommitted changes");
+    expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   });
 });
 

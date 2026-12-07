@@ -231,6 +231,8 @@ export async function pullBlob(
 ): Promise<Buffer> {
   const name = side === "before" && from ? from : file;
   if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
+  // "." and ".." would change the path of the request to GitHub
+  if (name.split("/").some((part) => part === "." || part === "..")) throw new Error(`Not a file path: ${name}`);
   const sides = await pullSides(slug, number, head);
   const encoded = name.split("/").map(encodeURIComponent).join("/");
   try {
