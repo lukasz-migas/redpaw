@@ -56,6 +56,7 @@ import {
   openIn,
   pull,
   push,
+  switchBranch,
   worktreeBlob,
 } from "./gitActions.ts";
 import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches } from "./github.ts";
@@ -685,6 +686,25 @@ export function createApp(
       });
     });
   }
+
+  /**
+   * Switch a worktree to one of its repo's branches, or create a branch at HEAD and switch to it.
+   * Uncommitted changes come along (ADR 0016).
+   */
+  app.post("/api/git/switch", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    if (typeof body.branch !== "string" || !body.branch) return c.json({ error: "branch must be a name" }, 400);
+    const branch = body.branch;
+    return attempt(c, 500, async () => {
+      try {
+        await switchBranch(found.worktree.path, branch, body.create === true);
+      } finally {
+        await board.run("local"); // also after a failure: a post-checkout hook may fail after the switch
+      }
+    });
+  });
 
   /** Fetch all remotes of the repo that owns the given worktree. */
   app.post("/api/git/fetch", async (c) => {

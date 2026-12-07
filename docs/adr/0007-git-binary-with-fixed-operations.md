@@ -21,13 +21,16 @@ Merges and every bulk action ask for confirmation.
 
 Creating a pull request pushes the branch with the same push when needed (ADR 0013).
 
+Switching to a branch, or creating one at HEAD, with the uncommitted changes coming along
+(ADR 0016).
+
 ## Considered Options
 
 - **isomorphic-git or libgit2 bindings.** Would bypass credential helpers, signing and hooks, or
   need a native module.
 - **Hunk staging, branch management, rebase, conflict resolution in the UI.** Left to the editor or
-  terminal, reached by an "open in" button. The dashboard's advantage is cross-repo bulk actions,
-  not being a git client.
+  terminal, reached by an "open in" button. Switching and creating branches were taken in later
+  (ADR 0016). The dashboard's advantage is cross-repo bulk actions, not being a git client.
 
 ## Consequences
 

@@ -1,15 +1,17 @@
 /**
- * One worktree on the repo page, with its local actions (push, pull, create a pull request, open
- * in) and its uncommitted changes.
+ * One worktree on the repo page, with its local actions (switch branch, push, pull, create a pull
+ * request, open in) and its uncommitted changes.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Code, GitPullRequestArrow, Terminal } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsUpDown, Code, GitPullRequestArrow, Terminal } from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { LocalRepo, WorktreeState } from "../../shared/types.ts";
 import { post } from "../api.ts";
+import { BranchDialog } from "./BranchDialog.tsx";
 import { ErrorText } from "./form.tsx";
 import { WorkChips } from "./status.tsx";
 import { WorktreeChanges } from "./WorktreeChanges.tsx";
@@ -31,11 +33,25 @@ export function WorktreeRow({
   });
   const running = (url: string) => action.isPending && action.variables?.url === url;
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
+  const [branching, setBranching] = useState(false);
+  const branchLabel = worktree.branch ?? `detached ${worktree.head ?? ""}`;
 
   return (
     <li className="space-y-2 px-3 py-3">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="font-mono text-sm">{worktree.branch ?? `detached ${worktree.head ?? ""}`}</span>
+        {worktree.error ? (
+          <span className="font-mono text-sm">{branchLabel}</span>
+        ) : (
+          <button
+            type="button"
+            title="Switch or create a branch"
+            onClick={() => setBranching(true)}
+            className="inline-flex min-w-0 items-center gap-1 rounded font-mono text-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="truncate">{branchLabel}</span>
+            <ChevronsUpDown className="size-3 shrink-0 text-muted-foreground" />
+          </button>
+        )}
         {worktree.clone ? (
           <Badge variant="outline" title={`Part of the clone in ${worktree.clone}`}>
             other clone
@@ -111,6 +127,7 @@ export function WorktreeRow({
       )}
       <ErrorText error={action.error} />
       {dirty && !worktree.error && <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} />}
+      {branching && <BranchDialog worktree={worktree} onClose={() => setBranching(false)} />}
     </li>
   );
 }

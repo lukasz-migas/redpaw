@@ -1,6 +1,6 @@
 /**
  * The only operations that change a clone: stage whole files and commit, push, fetch,
- * fast-forward pull, and checking out a pull request. Nothing here force-pushes, discards
+ * fast-forward pull, switching or creating a branch, and checking out a pull request. Nothing here force-pushes, discards
  * changes or deletes a branch, and none of it runs a command taken from a request (ADR 0007).
  */
 
@@ -16,7 +16,7 @@ import {
   type LocalRepo,
   type TerminalId,
 } from "../shared/types.ts";
-import { MissingFile, readBlob } from "./commits.ts";
+import { listRefs, MissingFile, readBlob } from "./commits.ts";
 import { git, parseStatus } from "./git.ts";
 
 /** Hooks, signing and network round trips can be slow. */
@@ -176,6 +176,32 @@ export async function push(cwd: string): Promise<void> {
  */
 export async function pushTo(cwd: string, branch: string): Promise<void> {
   await write(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+}
+
+/**
+ * Switch a worktree to `branch`, or with `create`, start a new branch of that name at HEAD and
+ * switch to it. Uncommitted changes come along; git refuses when they would be overwritten, so
+ * nothing is lost. A remote branch (`origin/name`) becomes a local branch of the same name that
+ * tracks it. Never forces and never merges (ADR 0016).
+ */
+export async function switchBranch(cwd: string, branch: string, create: boolean): Promise<void> {
+  const refs = await listRefs(cwd);
+  if (create) {
+    // check-ref-format expands shorthands such as @{-1}; only a name it leaves alone is taken
+    const valid = await git(cwd, ["check-ref-format", "--branch", branch]).then(
+      (output) => output.trim() === branch,
+      () => false,
+    );
+    if (!valid || branch.startsWith("-")) throw new Error(`Not a valid branch name: ${branch}`);
+    if (refs.local.includes(branch)) throw new Error(`A branch named ${branch} already exists`);
+    await write(cwd, ["switch", "--create", branch]);
+  } else if (refs.local.includes(branch)) {
+    await write(cwd, ["switch", "--no-guess", branch]);
+  } else if (refs.remote.includes(branch)) {
+    await write(cwd, ["switch", "--track", branch]);
+  } else {
+    throw new Error(`No such branch: ${branch}`);
+  }
 }
 
 /** Fetch every remote of a repo. */
