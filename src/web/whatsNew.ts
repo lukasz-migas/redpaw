@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-07",
     items: [
       {
+        title: "Pick files from the keyboard",
+        text: "In the changed files of a worktree, the arrow keys move between files and Space or Enter checks or unchecks them. Shift with the arrows or a click, Cmd/Ctrl with a click, or Cmd/Ctrl+A picks several files, which Space, Enter or any of their checkboxes then check or uncheck together.",
+      },
+      {
         title: "Link issues and pull requests with #",
         text: "Type # in a pull request description, a comment, an issue, release notes or a commit description to pick an issue or pull request of the repo. Keep typing to narrow the list by number or title; Enter or Tab puts in the reference.",
       },

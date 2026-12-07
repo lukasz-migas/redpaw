@@ -53,7 +53,13 @@ import { PullPage } from "../src/web/components/PullPage.tsx";
 import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
-import { commitMessage, suggestedTitle } from "../src/web/components/WorktreeChanges.tsx";
+import {
+  commitMessage,
+  pathRange,
+  suggestedTitle,
+  toggleIncluded,
+  WorktreeChanges,
+} from "../src/web/components/WorktreeChanges.tsx";
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
   issueHref,
@@ -894,6 +900,62 @@ describe("suggestedTitle", () => {
     expect(one("conflicted", "a.ts")).toBeNull();
     const file: FileChange = { path: "a.ts", kind: "modified", staged: false };
     expect(suggestedTitle([file, { ...file, path: "b.ts" }])).toBeNull();
+  });
+});
+
+describe("file list picking", () => {
+  const paths = ["a.ts", "b.ts", "c.ts", "d.ts"];
+
+  it("takes every path between the anchor and the target, in either direction", () => {
+    expect(pathRange(paths, "b.ts", "d.ts")).toEqual(["b.ts", "c.ts", "d.ts"]);
+    expect(pathRange(paths, "c.ts", "a.ts")).toEqual(["a.ts", "b.ts", "c.ts"]);
+    expect(pathRange(paths, "b.ts", "b.ts")).toEqual(["b.ts"]);
+  });
+
+  it("takes just the target without an anchor in the list, and nothing for a target not shown", () => {
+    expect(pathRange(paths, null, "c.ts")).toEqual(["c.ts"]);
+    expect(pathRange(paths, "gone.ts", "c.ts")).toEqual(["c.ts"]);
+    expect(pathRange(paths, "a.ts", "gone.ts")).toEqual([]);
+  });
+
+  it("unchecks the picked files when all are checked, and checks them all otherwise", () => {
+    expect([...toggleIncluded(new Set(["d.ts"]), ["a.ts", "b.ts"])].sort()).toEqual(["a.ts", "b.ts", "d.ts"]);
+    expect([...toggleIncluded(new Set(["a.ts", "d.ts"]), ["a.ts", "b.ts"])]).toEqual(["d.ts"]);
+    expect([...toggleIncluded(new Set(["a.ts"]), ["a.ts"])]).toEqual([]);
+    expect([...toggleIncluded(new Set(["a.ts"]), [])]).toEqual(["a.ts"]);
+  });
+
+  it("renders the files as a list that picks several, with the first file shown", () => {
+    const worktree: WorktreeState = {
+      path: "/r/app",
+      branch: "main",
+      head: "abc1234",
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      changed: 2,
+      untracked: 0,
+      conflicted: 0,
+      isMain: true,
+    };
+    const client = new QueryClient();
+    const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
+    client.setQueryData(["changes", worktree.path, stamp], [
+      { path: "a.ts", kind: "modified", staged: false },
+      { path: "b.ts", kind: "added", staged: true },
+    ] satisfies FileChange[]);
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(html).toMatch(/role="listbox"[^>]*aria-multiselectable="true"/);
+    expect(html.match(/role="option"/g)).toHaveLength(2);
+    expect(html).toMatch(/role="option" aria-selected="true"[^>]*>(?:(?!role="option").)*a\.ts/);
+    expect(html).toMatch(/role="option" aria-selected="false"[^>]*>(?:(?!role="option").)*b\.ts/);
+    expect(html).toContain("2 of 2 files to commit");
   });
 });
 

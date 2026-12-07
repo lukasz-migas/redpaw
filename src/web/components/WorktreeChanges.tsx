@@ -5,7 +5,7 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { ScanSearch, Search, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -20,6 +20,7 @@ import {
   type WorktreeState,
 } from "../../shared/types.ts";
 import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
+import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
@@ -43,6 +44,29 @@ export const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
 /** The commit message git expects: the title, then a blank line and the body when there is one. */
 export function commitMessage(title: string, body: string): string {
   return body.trim() ? `${title.trim()}\n\n${body.trim()}` : title.trim();
+}
+
+/** The paths from `from` to `to` in list order, both included; just `to` when `from` is not listed. */
+export function pathRange(paths: string[], from: string | null, to: string): string[] {
+  const start = from === null ? -1 : paths.indexOf(from);
+  const end = paths.indexOf(to);
+  if (end === -1) return [];
+  if (start === -1) return [to];
+  return paths.slice(Math.min(start, end), Math.max(start, end) + 1);
+}
+
+/**
+ * Check or uncheck `paths` together: when every one is included they are all left out, otherwise
+ * they are all included. Returns the new set of left out paths.
+ */
+export function toggleIncluded(excluded: Set<string>, paths: string[]): Set<string> {
+  const next = new Set(excluded);
+  const leaveOut = paths.every((path) => !excluded.has(path));
+  for (const path of paths) {
+    if (leaveOut) next.add(path);
+    else next.delete(path);
+  }
+  return next;
 }
 
 /** The last part of a path; an untracked folder keeps its name. */
@@ -298,6 +322,11 @@ export function WorktreeChanges({
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
+  /** Files picked in the list with Shift or Cmd/Ctrl, which Space and Enter check or uncheck together. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** Where a Shift range starts: the file picked last without Shift. */
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const listId = useId();
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
@@ -311,6 +340,14 @@ export function WorktreeChanges({
   const open = files.find((file) => file.path === focused) ?? visible[0] ?? null;
   const conflicted = files.some((file) => file.kind === "conflicted");
   const allVisibleChosen = visible.length > 0 && visible.every((file) => !excluded.has(file.path));
+  const visiblePaths = visible.map((file) => file.path);
+  const selectedVisible = visible.filter((file) => selected.has(file.path));
+  // what Space, Enter and a checkbox of the selection act on: the selection, or else the file shown
+  const targets = (selectedVisible.length > 0 ? selectedVisible : open ? [open] : [])
+    .filter((file) => file.kind !== "conflicted")
+    .map((file) => file.path);
+  const highlighted = (path: string) => (selectedVisible.length > 0 ? selected.has(path) : open?.path === path);
+  const openIndex = open ? visiblePaths.indexOf(open.path) : -1;
   const hint = suggestedTitle(chosen);
   const effectiveTitle = title.trim() || hint || "";
 
@@ -327,6 +364,8 @@ export function WorktreeChanges({
       setBody("");
       setExcluded(new Set());
       setFocused(null);
+      setSelected(new Set());
+      setAnchor(null);
       review.reset();
     },
     // a failed push after a successful commit leaves fewer files to show
@@ -350,6 +389,52 @@ export function WorktreeChanges({
   const focus = (path: string, at?: number) => {
     setFocused(path);
     setLine(at);
+    setSelected(new Set([path]));
+    setAnchor(path);
+  };
+  /**
+   * Show a file and pick it: alone, added to or taken from the selection (`add`, Cmd/Ctrl), or
+   * with every file from the anchor to it (`range`, Shift).
+   */
+  const pick = (path: string, { range, add }: { range: boolean; add: boolean }) => {
+    setFocused(path);
+    setLine(undefined);
+    if (range) {
+      setSelected(new Set(pathRange(visiblePaths, anchor ?? open?.path ?? null, path)));
+      return;
+    }
+    setAnchor(path);
+    if (!add) {
+      setSelected(new Set([path]));
+      return;
+    }
+    // the file shown counts as picked when nothing is picked yet
+    const next = new Set(
+      selectedVisible.length > 0 ? selectedVisible.map((file) => file.path) : open ? [open.path] : [],
+    );
+    if (!next.delete(path)) next.add(path);
+    setSelected(next);
+  };
+  const rowId = (index: number) => `${listId}-${index}`;
+  const onListKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const mod = event.metaKey || event.ctrlKey;
+    const moveTo = (index: number) => {
+      const path = visiblePaths[index];
+      if (path === undefined) return;
+      pick(path, { range: event.shiftKey, add: false });
+      requestAnimationFrame(() => document.getElementById(rowId(index))?.scrollIntoView({ block: "nearest" }));
+    };
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      moveTo(stepRow(visiblePaths.length, openIndex, event.key === "ArrowDown" ? 1 : -1));
+    } else if (event.key === "Home") moveTo(0);
+    else if (event.key === "End") moveTo(visiblePaths.length - 1);
+    else if ((event.key === " " || event.key === "Enter") && !mod) {
+      setExcluded((old) => toggleIncluded(old, targets));
+    } else if (event.key === "a" && mod) {
+      setSelected(new Set(visiblePaths));
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
   };
   const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending;
   const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending;
@@ -360,12 +445,9 @@ export function WorktreeChanges({
     if (target === form.current && canDraft) draft.mutate();
   });
 
+  // a checkbox of a picked file checks or unchecks every picked file, as Space does
   const toggle = (path: string) =>
-    setExcluded((old) => {
-      const next = new Set(old);
-      if (!next.delete(path)) next.add(path);
-      return next;
-    });
+    setExcluded((old) => toggleIncluded(old, selectedVisible.length > 1 && selected.has(path) ? targets : [path]));
   const toggleVisible = () =>
     setExcluded((old) => {
       const next = new Set(old);
@@ -405,26 +487,48 @@ export function WorktreeChanges({
               disabled={visible.length === 0}
               onChange={toggleVisible}
             />
-            {chosen.length} of {files.length} files selected
+            {chosen.length} of {files.length} files to commit
           </label>
         </div>
-        <ul className="max-h-80 overflow-y-auto py-1">
-          {visible.map((file) => (
-            <li
+        <div
+          role="listbox"
+          aria-label="Changed files"
+          aria-multiselectable
+          aria-activedescendant={openIndex >= 0 ? rowId(openIndex) : undefined}
+          tabIndex={0}
+          title="Arrows move, Shift or Cmd/Ctrl picks several, Space or Enter checks or unchecks the picked files"
+          onKeyDown={onListKey}
+          className="max-h-80 overflow-y-auto py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        >
+          {visible.map((file, index) => (
+            // biome-ignore lint/a11y/useKeyWithClickEvents: keys are handled by the list, which holds the focus
+            <div
               key={file.path}
-              className={cn("flex items-center gap-2 px-2 hover:bg-muted/50", open?.path === file.path && "bg-muted")}
+              id={rowId(index)}
+              role="option"
+              aria-selected={highlighted(file.path)}
+              tabIndex={-1}
+              onClick={(event) => {
+                pick(file.path, { range: event.shiftKey, add: event.metaKey || event.ctrlKey });
+                event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus();
+              }}
+              className={cn(
+                "flex cursor-default items-center gap-2 px-2 select-none hover:bg-muted/50",
+                highlighted(file.path) && "bg-muted",
+                open?.path === file.path && "shadow-[inset_2px_0_0_var(--color-ring)]",
+              )}
             >
               <input
                 type="checkbox"
+                tabIndex={-1}
                 aria-label={`Include ${file.path}`}
                 checked={!excluded.has(file.path)}
                 disabled={file.kind === "conflicted"}
+                onClick={(event) => event.stopPropagation()}
                 onChange={() => toggle(file.path)}
               />
-              <button
-                type="button"
-                onClick={() => focus(file.path)}
-                className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left outline-none focus-visible:underline"
+              <span
+                className="flex min-w-0 flex-1 items-center gap-2 py-1"
                 title={file.from ? `${file.from} to ${file.path}` : file.path}
               >
                 <span
@@ -438,11 +542,11 @@ export function WorktreeChanges({
                   {/* rtl keeps the file name visible and cuts the folders instead */}
                   <bdi>{file.path}</bdi>
                 </span>
-              </button>
-            </li>
+              </span>
+            </div>
           ))}
-          {visible.length === 0 && <li className="px-3 py-2 text-xs text-muted-foreground">No files match.</li>}
-        </ul>
+          {visible.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No files match.</p>}
+        </div>
         <div className="mt-auto space-y-2 border-t p-2">
           {conflicted && (
             <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
