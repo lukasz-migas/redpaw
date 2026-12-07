@@ -20,6 +20,7 @@ These writes to GitHub, all through the REST API with the token of ADR 0005:
   `DELETE` on `/issues/{n}/assignees`). Only the changes are sent, so a label or assignee someone
   else set in the meantime stays
 - edit the title and the description (the same `PATCH` as closing)
+- link a branch to the issue (`createLinkedBranch`), added by ADR 0017
 
 Nothing else: no comment edits or deletes, reactions, milestones, projects, locking, transfers or
 sub-issues. They stay on github.com.

@@ -26,9 +26,11 @@ import {
   parseChanges,
   pull,
   push,
+  startBranch,
   switchBranch,
   worktreeBlob,
 } from "../src/server/gitActions.ts";
+import { worktreeDir } from "../src/shared/board.ts";
 
 describe("parseChanges", () => {
   it("reads every record type, including paths with spaces and renames", () => {
@@ -245,6 +247,92 @@ describe("switchBranch", () => {
     await expect(switchBranch(dir, "nope", false)).rejects.toThrow("No such branch");
     await expect(switchBranch(dir, "--orphan", false)).rejects.toThrow("No such branch");
     expect(branch()).toBe("remote-only");
+  });
+});
+
+describe("startBranch", () => {
+  let root: string;
+  let dir: string;
+  let other: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+  const write = (file: string, text: string) => writeFileSync(path.join(dir, file), text);
+  const branchOf = (cwd: string) => git(cwd, "rev-parse", "--abbrev-ref", "HEAD");
+  const upstreamOf = (cwd: string) => {
+    try {
+      return git(cwd, "rev-parse", "--abbrev-ref", "@{upstream}");
+    } catch {
+      return null;
+    }
+  };
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-start-")));
+    git(root, "init", "--bare", "-q", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    dir = path.join(root, "app");
+    write("a.txt", "one\n");
+    git(dir, "add", ".");
+    git(dir, ...commitAs, "commit", "-qm", "first");
+    git(dir, "push", "-q", "-u", "origin", "HEAD:main");
+    // someone else moves main on and pushes a branch; this clone has not fetched either
+    git(root, "clone", "-q", "upstream.git", "other");
+    other = path.join(root, "other");
+    writeFileSync(path.join(other, "b.txt"), "two\n");
+    git(other, "add", ".");
+    git(other, ...commitAs, "commit", "-qm", "second");
+    git(other, "push", "-q", "origin", "HEAD:main", "HEAD:refs/heads/12-taken");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("names the new worktree after the clone and the branch", () => {
+    expect(worktreeDir("/code/app", "12-crash")).toBe("/code/app-12-crash");
+    expect(worktreeDir("/code/app", "feat/x")).toBe("/code/app-feat-x");
+    expect(worktreeDir("/code/app/", "12-crash")).toBe("/code/app-12-crash");
+  });
+
+  it("starts a branch in a new worktree from the freshly fetched default branch, without an upstream", async () => {
+    const started = await startBranch(dir, null, "12-crash", "main");
+    expect(started.path).toBe(path.join(root, "app-12-crash"));
+    expect(started.sha).toBe(git(other, "rev-parse", "HEAD"));
+    expect(branchOf(started.path)).toBe("12-crash");
+    expect(git(started.path, "rev-parse", "HEAD")).toBe(started.sha);
+    expect(upstreamOf(started.path)).toBeNull();
+    // the main clone stays where it was
+    expect(branchOf(dir)).toBe("main");
+  });
+
+  it("starts a branch in a worktree without changes to tracked files; untracked files come along", async () => {
+    write("notes.txt", "mine\n");
+    const started = await startBranch(dir, dir, "13-in-place", "main");
+    expect(started.path).toBe(dir);
+    expect(branchOf(dir)).toBe("13-in-place");
+    expect(git(dir, "rev-parse", "HEAD")).toBe(git(dir, "rev-parse", "origin/main"));
+    expect(upstreamOf(dir)).toBeNull();
+    expect((await listChanges(dir)).map((change) => change.path)).toEqual(["notes.txt"]);
+  });
+
+  it("refuses a worktree with uncommitted changes, and leaves it alone", async () => {
+    write("a.txt", "changed\n");
+    await expect(startBranch(dir, dir, "14-dirty", "main")).rejects.toThrow("uncommitted changes");
+    expect(branchOf(dir)).toBe("13-in-place");
+    git(dir, "checkout", "-q", "--", "a.txt");
+  });
+
+  it("refuses names that are taken, here or on origin, a folder that exists and bad names", async () => {
+    await expect(startBranch(dir, null, "12-crash", "main")).rejects.toThrow(/already exists/);
+    await expect(startBranch(dir, dir, "main", "main")).rejects.toThrow("A branch named main already exists");
+    await expect(startBranch(dir, dir, "12-taken", "main")).rejects.toThrow(
+      "origin already has a branch named 12-taken",
+    );
+    mkdirSync(path.join(root, "app-15-folder"));
+    await expect(startBranch(dir, null, "15-folder", "main")).rejects.toThrow("already exists");
+    await expect(startBranch(dir, null, "-f", "main")).rejects.toThrow("Not a valid branch name");
+    await expect(startBranch(dir, null, "@{-1}", "main")).rejects.toThrow("Not a valid branch name");
+    await expect(startBranch(dir, dir, "16-nobase", "nope")).rejects.toThrow("origin has no branch nope");
+    expect(git(dir, "branch", "--list", "15-folder", "16-nobase")).toBe("");
+    expect(branchOf(dir)).toBe("13-in-place");
   });
 });
 

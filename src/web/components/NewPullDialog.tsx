@@ -42,6 +42,28 @@ export function defaultPullTitle(plan: PullPlan): string {
   return only ? only.subject : branchTitle(plan.head);
 }
 
+/**
+ * `body` with "Closes #N" in front for the linked issue `closes`, unless it already closes that
+ * issue with one of GitHub's keywords (close, fix, resolve and their forms).
+ */
+export function withCloses(body: string, closes: number | null): string {
+  if (!closes) return body;
+  const keyword = new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+#${closes}\\b`, "i");
+  if (keyword.test(body)) return body;
+  return [`Closes #${closes}`, body].filter(Boolean).join("\n\n");
+}
+
+/** The description a new pull request starts with: "Closes #N" for a linked issue, then the template. */
+export function defaultPullBody(plan: PullPlan): string {
+  return withCloses(plan.template ?? "", plan.closes);
+}
+
+/** Where the starting description came from, for its label: ", from the template" and the like, or "". */
+export function bodySource(plan: PullPlan): string {
+  const parts = [plan.template !== null && "the template", plan.closes && "the linked issue"].filter(Boolean);
+  return parts.length > 0 ? `, from ${parts.join(" and ")}` : "";
+}
+
 /** What the user should know before creating it; none of these stops it, except an existing pull request. */
 export function pullWarnings(plan: PullPlan): string[] {
   const warnings: string[] = [];
@@ -88,7 +110,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   const config = useConfig();
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const shownTitle = title ?? (data ? defaultPullTitle(data) : "");
-  const shownBody = body ?? data?.template ?? "";
+  const shownBody = body ?? (data ? defaultPullBody(data) : "");
 
   const write = useMutation({
     mutationFn: () =>
@@ -99,7 +121,8 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
       }),
     onSuccess: (answer) => {
       setTitle(answer.title);
-      setBody(answer.body);
+      // the draft knows nothing of the linked issue, so its "Closes #N" is kept
+      setBody(withCloses(answer.body, data?.closes ?? null));
     },
   });
   const create = useMutation({
@@ -251,7 +274,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             </Field>
             <MarkdownRepo value={data.target}>
               <MarkdownEditor
-                label={`Description (markdown${data.template !== null && body === null ? ", from the template" : ""})`}
+                label={`Description (markdown${body === null ? bodySource(data) : ""})`}
                 className="min-h-40 font-mono text-xs"
                 value={shownBody}
                 onChange={setBody}

@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-07",
     items: [
       {
+        title: "Start work from an issue",
+        text: "Start work on an open issue's page makes a branch named after the issue from the freshly fetched default branch, in a new worktree next to the clone or in a worktree without uncommitted changes. It can link the branch to the issue on GitHub and open it in your editor. The issue page lists its linked branches, and a pull request from one starts with Closes #N.",
+      },
+      {
         title: "Pick files from the keyboard",
         text: "In the changed files of a worktree, the arrow keys move between files and Space or Enter checks or unchecks them. Shift with the arrows or a click, Cmd/Ctrl with a click, or Cmd/Ctrl+A picks several files, which Space, Enter or any of their checkboxes then check or uncheck together.",
       },

@@ -436,7 +436,13 @@ function Board({
                   now={now}
                 />
               ) : route.page === "issue" ? (
-                <IssuePage key={`${routeKey}#${route.number}`} slug={route.slug} number={route.number} now={now} />
+                <IssuePage
+                  key={`${routeKey}#${route.number}`}
+                  slug={route.slug}
+                  number={route.number}
+                  now={now}
+                  row={rows.find((row) => row.key === routeKey) ?? null}
+                />
               ) : route.page === "run" ? (
                 <RunPage key={`${routeKey}#${route.runId}`} slug={route.slug} runId={route.runId} now={now} />
               ) : (

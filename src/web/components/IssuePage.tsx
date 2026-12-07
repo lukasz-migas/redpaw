@@ -9,6 +9,8 @@ import {
   CircleDot,
   CircleSlash,
   ExternalLink,
+  GitBranch,
+  GitBranchPlus,
   GitPullRequest,
   type LucideIcon,
   MessageSquare,
@@ -22,17 +24,19 @@ import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { RepoRow } from "../../shared/board.ts";
 import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shared/types.ts";
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { isEditDraft, isText, useDraft } from "../drafts.ts";
-import { issueHref, navigate, pullHref } from "../route.ts";
+import { issueHref, navigate, pullHref, repoHref } from "../route.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText, SELECT, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { Section } from "./Section.tsx";
+import { StartWorkDialog } from "./StartWorkDialog.tsx";
 
 type IssueAction = "comment" | "close" | "reopen" | "labels" | "assignees" | "edit";
 
@@ -471,7 +475,63 @@ function Picker({ issue, kind }: { issue: IssueDetail; kind: "labels" | "assigne
   );
 }
 
-export function IssuePage({ slug, number, now }: { slug: string; number: number; now: number }) {
+/**
+ * Branches linked to the issue on GitHub, each with a way to open a pull request when a worktree
+ * here has it checked out, and "Start work" while the issue is open and the repo has a clone.
+ */
+function Development({ issue, row }: { issue: IssueDetail; row: RepoRow | null }) {
+  const [starting, setStarting] = useState(false);
+  const worktrees = row?.local?.worktrees ?? [];
+  const canStart = issue.state === "OPEN" && row?.local && row.remote?.defaultBranch;
+  return (
+    <Section title="Development">
+      {issue.linkedBranches.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No linked branches.</p>
+      ) : (
+        <ul className="space-y-1 text-sm">
+          {issue.linkedBranches.map((branch) => {
+            const worktree = worktrees.find((candidate) => candidate.branch === branch);
+            return (
+              <li key={branch} className="flex items-start gap-1.5">
+                <GitBranch className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 space-x-1.5">
+                  <span className="break-all font-mono text-xs">{branch}</span>
+                  {row && worktree && (
+                    <a
+                      className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                      href={repoHref(row.key, { tab: "worktrees", newPull: worktree.path })}
+                    >
+                      Create pull request
+                    </a>
+                  )}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {canStart && (
+        <Button size="sm" variant="outline" className="mt-2" onClick={() => setStarting(true)}>
+          <GitBranchPlus /> Start work
+        </Button>
+      )}
+      {starting && row && <StartWorkDialog issue={issue} row={row} onClose={() => setStarting(false)} />}
+    </Section>
+  );
+}
+
+export function IssuePage({
+  slug,
+  number,
+  now,
+  row = null,
+}: {
+  slug: string;
+  number: number;
+  now: number;
+  /** The repo's row on the board, for its clones and default branch. */
+  row?: RepoRow | null;
+}) {
   const { data, error, isLoading } = useIssue(slug, number);
   const isPull = data !== undefined && "pullRequest" in data;
   // a number that is a pull request: show its own page, and let back skip this one
@@ -542,6 +602,7 @@ export function IssuePage({ slug, number, now }: { slug: string; number: number;
                 </ul>
               )}
             </Section>
+            <Development issue={issue} row={row} />
           </aside>
         </div>
       </article>

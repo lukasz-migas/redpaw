@@ -365,17 +365,19 @@ sub-issues, issue-thread summaries.
 ## Step 10 - Start work from an issue
 
 From an issue page, create a branch for it in a local clone of its repo and start working, without
-going to the terminal. Needs an ADR for the new git write (create a branch, optionally a worktree).
+going to the terminal. Decided in ADR 0017.
 
-- [ ] "Start work" on the issue page when the repo has a clone on this machine: a branch named
+- [x] "Start work" on the issue page when the repo has a clone on this machine: a branch named
       from the number and title (`12-crash-on-start`), from the default branch after a fetch
-- [ ] Choice of checking it out in the main clone (refused when that has uncommitted changes) or in a
-      new worktree next to it
-- [ ] Link the branch to the issue on GitHub (`createLinkedBranch`), so the issue shows it under
-      Development and a pull request from it closes the issue
-- [ ] Open the worktree in the editor afterwards, if chosen
-- [ ] The issue page lists linked branches; a pull request from one prefills "Closes #12"
-- [ ] Tests: the branch name, the refusals, the git commands run
+- [x] Choice of checking it out in a new worktree next to the clone (the default) or in any
+      worktree of the repo without uncommitted changes to tracked files
+- [x] Link the branch to the issue on GitHub (`createLinkedBranch`), so the issue shows it under
+      Development and a pull request from it closes the issue; a refused link leaves the branch
+      and says why
+- [x] Open the worktree in the editor afterwards, if chosen
+- [x] The issue page lists linked branches; a pull request from one prefills "Closes #12"
+- [x] Tests: the branch name, the refusals, the git commands run
+- [ ] Try it once for real: new worktree, existing worktree, link refused (repo without push access)
 
 ## Step 11 - Issue alerts
 

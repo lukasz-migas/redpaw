@@ -794,6 +794,8 @@ export interface PullPlan {
   uncommitted: number;
   /** An open pull request for this branch, if there is one. */
   existing: { number: number; url: string } | null;
+  /** The issue the branch is linked to on GitHub, for "Closes #N"; only when the target is the clone's repo. */
+  closes: number | null;
 }
 
 export interface NewPull {
@@ -939,8 +941,19 @@ export interface IssueDetail {
   timelineGap: { after: number; count: number } | null;
   /** Pull requests that close or closed it. */
   linkedPulls: IssueLink[];
+  /** Branches linked to it under Development on GitHub, by name. */
+  linkedBranches: string[];
   /** What the viewer may do, as GitHub reports it. */
   can: { comment: boolean; edit: boolean; close: boolean; reopen: boolean; label: boolean; assign: boolean };
+}
+
+/** The answer to starting work on an issue (ADR 0017). */
+export interface StartedWork {
+  /** The worktree the new branch is checked out in. */
+  path: string;
+  branch: string;
+  /** Steps after the branch was made that did not work: linking it on GitHub, opening the editor. */
+  warnings: string[];
 }
 
 /** The answer for an issue number: the issue, or word that the number is a pull request. */

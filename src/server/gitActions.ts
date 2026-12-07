@@ -1,12 +1,15 @@
 /**
  * The only operations that change a clone: stage whole files and commit, push, fetch,
- * fast-forward pull, switching or creating a branch, and checking out a pull request. Nothing here force-pushes, discards
+ * fast-forward pull, switching or creating a branch, starting an issue's branch (in a clean
+ * worktree or a new one), and checking out a pull request. Nothing here force-pushes, discards
  * changes or deletes a branch, and none of it runs a command taken from a request (ADR 0007).
  */
 
 import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
+import { worktreeDir } from "../shared/board.ts";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import {
   type BulkResult,
@@ -187,12 +190,7 @@ export async function pushTo(cwd: string, branch: string): Promise<void> {
 export async function switchBranch(cwd: string, branch: string, create: boolean): Promise<void> {
   const refs = await listRefs(cwd);
   if (create) {
-    // check-ref-format expands shorthands such as @{-1}; only a name it leaves alone is taken
-    const valid = await git(cwd, ["check-ref-format", "--branch", branch]).then(
-      (output) => output.trim() === branch,
-      () => false,
-    );
-    if (!valid || branch.startsWith("-")) throw new Error(`Not a valid branch name: ${branch}`);
+    await checkBranchName(cwd, branch);
     if (refs.local.includes(branch)) throw new Error(`A branch named ${branch} already exists`);
     await write(cwd, ["switch", "--create", branch]);
   } else if (refs.local.includes(branch)) {
@@ -202,6 +200,53 @@ export async function switchBranch(cwd: string, branch: string, create: boolean)
   } else {
     throw new Error(`No such branch: ${branch}`);
   }
+}
+
+/** Refuse a name `git check-ref-format --branch` would change, such as `@{-1}`, or one that reads as a flag. */
+async function checkBranchName(cwd: string, branch: string): Promise<void> {
+  const valid = await git(cwd, ["check-ref-format", "--branch", branch]).then(
+    (output) => output.trim() === branch,
+    () => false,
+  );
+  if (!valid || branch.startsWith("-")) throw new Error(`Not a valid branch name: ${branch}`);
+}
+
+/** Tracked files with changes, ignoring changes inside submodules, which a switch leaves alone. */
+async function hasTrackedChanges(cwd: string): Promise<boolean> {
+  const changed = await git(cwd, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"]);
+  return changed.trim() !== "";
+}
+
+/**
+ * Start `branch` from the default branch `base` of origin, after fetching origin (ADR 0017). It is
+ * checked out in `worktree`, an existing worktree of the clone without changes to tracked files,
+ * or, when that is null, in a new worktree next to the clone (`worktreeDir`). The branch has no
+ * upstream. Refused when the name is taken, locally or on origin, or the new folder exists.
+ * Returns where it is checked out and the commit it starts at.
+ */
+export async function startBranch(
+  clone: string,
+  worktree: string | null,
+  branch: string,
+  base: string,
+): Promise<{ path: string; sha: string }> {
+  await checkBranchName(clone, branch);
+  if (worktree && (await hasTrackedChanges(worktree))) {
+    throw new Error("This worktree has uncommitted changes. Commit or stash them, or start in a new worktree.");
+  }
+  const dir = worktree ?? worktreeDir(clone, branch);
+  if (!worktree && existsSync(dir)) throw new Error(`${dir} already exists`);
+  await write(clone, ["fetch", "origin"]);
+  const refs = await listRefs(clone);
+  if (refs.local.includes(branch)) throw new Error(`A branch named ${branch} already exists`);
+  if (refs.remote.includes(`origin/${branch}`)) throw new Error(`origin already has a branch named ${branch}`);
+  const start = `origin/${base}`;
+  if (!refs.remote.includes(start)) throw new Error(`origin has no branch ${base}`);
+  // --no-track: tracking origin/<base> would make a plain push go to the default branch
+  if (worktree) await write(worktree, ["switch", "--no-track", "--create", branch, start]);
+  else await write(clone, ["worktree", "add", "--no-track", "-b", branch, dir, start]);
+  const sha = (await git(dir, ["rev-parse", "--verify", "HEAD"])).trim();
+  return { path: dir, sha };
 }
 
 /** Fetch every remote of a repo. */
@@ -276,8 +321,7 @@ export async function bulk(
  * Changes inside a submodule do not count, since a checkout leaves them where they are.
  */
 export async function checkoutPull(cwd: string, number: number): Promise<void> {
-  const changed = await git(cwd, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"]);
-  if (changed.trim()) {
+  if (await hasTrackedChanges(cwd)) {
     throw new Error("This clone has uncommitted changes. Commit or stash them first.");
   }
   await new Promise<void>((resolve, reject) => {
