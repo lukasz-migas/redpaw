@@ -470,11 +470,11 @@ describe("RunPage", () => {
   });
 
   it("offers a summary only when a provider is chosen, and never loads a picture from one", () => {
-    expect(render({}).includes("AI summary")).toBe(false);
+    expect(render({}).includes("Why it failed")).toBe(false);
     const asking = render({ summaryAi: CLAUDE_SUMMARY });
-    expect(asking.includes("AI summary") && asking.includes("Summarise") && asking.includes("No summary yet.")).toBe(
-      true,
-    );
+    expect(
+      asking.includes("Why it failed") && asking.includes("Explain failure") && asking.includes("Not explained yet."),
+    ).toBe(true);
     const written = render(
       { summaryAi: CLAUDE_SUMMARY },
       {

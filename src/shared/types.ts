@@ -96,6 +96,7 @@ export const SHORTCUT_ACTIONS = {
   nextRow: "Move to the next row of a list",
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",
+  filter: "Filter the list of the tab shown",
   goAttention: "Go to Needs attention",
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
@@ -134,7 +135,7 @@ export type ShortcutScope = "any" | "board" | "repo" | "issue";
 export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
   if (action.startsWith("issue")) return "issue";
-  if (action.startsWith("go")) return "board";
+  if (action.startsWith("go") || action === "filter") return "board";
   return "any";
 }
 
@@ -162,6 +163,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   nextRow: ["j"],
   previousRow: ["k"],
   openRowOnGitHub: ["o"],
+  filter: ["f"],
   goAttention: [],
   goLocal: [],
   goReviews: [],
@@ -171,7 +173,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goActivity: [],
   goReleases: ["t"],
   repoWorktrees: ["w"],
-  repoCommits: ["h"],
+  repoCommits: ["c"],
   repoPulls: ["p"],
   repoIssues: ["i"],
   repoActions: ["a"],
@@ -347,6 +349,8 @@ export interface Config {
   remoteOnly: string[];
   /** Hidden repos, by slug or (for local-only repos) by path. */
   hidden: string[];
+  /** Paths of clones found in `roots` that are left off the board; the folders stay on disk. */
+  excluded: string[];
   pins: Pin[];
   /** App opened by "open in editor". */
   editor: EditorId;
@@ -372,6 +376,8 @@ export interface Config {
   forgottenDays: number;
   /** Kinds of forgotten work listed on the attention tab. */
   forgottenKinds: ForgottenKind[];
+  /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
+  port?: number;
 }
 
 export type ActivityKind = "commit" | "pull-opened" | "pull-merged" | "review" | "issue-opened" | "issue-closed";
@@ -547,6 +553,9 @@ export interface JobReport {
   annotations: Annotation[];
   tests: TestReport[];
 }
+
+/** What an AI summary is about: a pull request, a failed run, or one failed step of a job. */
+export type SummaryKind = "pull" | "run" | "step";
 
 /** An AI summary of a pull request or of a failed run. */
 export interface Summary {

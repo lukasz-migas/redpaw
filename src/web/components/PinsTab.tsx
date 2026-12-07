@@ -1,13 +1,35 @@
 /** Pinned workflows as a list: the latest run of each with its live jobs, recent runs and actions. */
 
 import { ExternalLink, Plus, X } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PinState } from "../../shared/types.ts";
 import { ago } from "../api.ts";
 import { repoHref, runHref } from "../route.ts";
+import { FilterBox, FilterChip } from "./FilterBox.tsx";
 import { RunButtons } from "./RunButtons.tsx";
-import { RunMark, runLabel, runTone, ToneIcon } from "./status.tsx";
+import { RunMark, runLabel, runTone, type Tone, ToneIcon } from "./status.tsx";
+
+/** The state filter of the tab, by the tone of each pin's latest run. */
+const TONE_LABEL: Record<Tone, string> = { bad: "failed", busy: "running", ok: "passed", off: "other" };
+const TONES: Tone[] = ["bad", "busy", "ok", "off"];
+
+/** The tone of a pin's latest run; "off" when it has none. */
+function pinTone(state: PinState): Tone {
+  return state.runs[0] ? runTone(state.runs[0]) : "off";
+}
+
+/** Pins whose latest run has `tone` ("all" for any) and whose repo, workflow or branch contains `needle`. */
+export function filterPins(pins: PinState[], tone: Tone | "all", needle: string): PinState[] {
+  const text = needle.trim().toLowerCase();
+  return pins.filter(
+    (state) =>
+      (tone === "all" || pinTone(state) === tone) &&
+      (!text ||
+        [state.pin.slug, state.pin.workflowName, state.pin.branch].some((name) => name.toLowerCase().includes(text))),
+  );
+}
 
 // workflow | latest run | recent runs | actions; one grid for the whole list, so every row lines up
 const COLUMNS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto]";
@@ -17,7 +39,7 @@ const ROW = "col-span-full grid grid-cols-subgrid px-3";
 function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemove: () => void }) {
   const { pin, runs } = state;
   const latest = runs[0];
-  const tone = latest ? runTone(latest) : "off";
+  const tone = pinTone(state);
   return (
     <li className={cn(ROW, "items-start gap-y-2 py-2.5")}>
       <div className="min-w-0">
@@ -114,16 +136,43 @@ export function PinsTab({
   onAdd: () => void;
   onRemove: (id: string) => void;
 }) {
+  const [tone, setTone] = useState<Tone | "all">("all");
+  const [needle, setNeedle] = useState("");
+  const shown = filterPins(pins, tone, needle);
+  const count = (name: Tone) => pins.filter((state) => pinTone(state) === name).length;
   return (
     <section aria-label="Pinned workflows" className="space-y-2">
-      <div className="flex justify-end">
-        <Button variant="outline" size="sm" onClick={onAdd}>
+      <div className="flex flex-wrap items-center gap-2">
+        {pins.length > 0 && (
+          <>
+            <FilterBox value={needle} onChange={setNeedle} label="Filter by repository or workflow" />
+            <FilterChip pressed={tone === "all"} onClick={() => setTone("all")} count={pins.length}>
+              all
+            </FilterChip>
+            {TONES.filter((name) => count(name) > 0).map((name) => (
+              <FilterChip
+                key={name}
+                pressed={tone === name}
+                onClick={() => setTone(tone === name ? "all" : name)}
+                count={count(name)}
+              >
+                <ToneIcon tone={name} label={TONE_LABEL[name]} className="size-3" />
+                {TONE_LABEL[name]}
+              </FilterChip>
+            ))}
+          </>
+        )}
+        <Button variant="outline" size="sm" className="ml-auto" onClick={onAdd}>
           <Plus /> Pin workflow
         </Button>
       </div>
       {pins.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           Pin a workflow to watch its runs here. You can also pin one from the Actions list of a repository.
+        </p>
+      ) : shown.length === 0 ? (
+        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+          No pinned workflow matches the filter.
         </p>
       ) : (
         <div className={cn(COLUMNS, "overflow-hidden rounded-lg border bg-card")}>
@@ -134,7 +183,7 @@ export function PinsTab({
             <span className="text-right">Actions</span>
           </div>
           <ul className={cn(ROW, "divide-y px-0")}>
-            {pins.map((state) => (
+            {shown.map((state) => (
               <PinRow key={state.pin.id} state={state} now={now} onRemove={() => onRemove(state.pin.id)} />
             ))}
           </ul>

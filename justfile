@@ -15,6 +15,14 @@ dev:
 build:
     npm run build
 
+# Bundle the server and the web app into build/npm/ (the npm package)
+build-server: build
+    npm run build:server
+
+# Build the single executable build/sea/redpaw-server (set REDPAW_NODE when node is Homebrew's)
+build-sea: build-server
+    npm run build:sea
+
 # Serve the built app on http://127.0.0.1:4317
 start: build
     npm start
@@ -48,4 +56,4 @@ check: lint typecheck test build
 
 # Remove build output
 clean:
-    rm -rf dist
+    rm -rf dist build

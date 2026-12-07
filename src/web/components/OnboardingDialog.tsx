@@ -187,7 +187,7 @@ export function OnboardingDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <DialogContent
-        className="overflow-hidden p-0 sm:max-w-2xl"
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl"
         onKeyDown={(event) => {
           if (event.key === "ArrowRight") go(step + 1);
           else if (event.key === "ArrowLeft") go(step - 1);
@@ -195,11 +195,11 @@ export function OnboardingDialog({
       >
         <div
           key={step}
-          className="relative min-h-[26rem] px-6 pt-8 pb-4 duration-300 animate-in fade-in-0 slide-in-from-bottom-2"
+          className="relative overflow-y-auto px-4 pt-8 pb-4 sm:min-h-[26rem] sm:px-6 duration-300 animate-in fade-in-0 slide-in-from-bottom-2"
         >
           {page ? <Features step={page} /> : <Welcome dark={dark} />}
         </div>
-        <div className="relative flex items-center gap-3 border-t bg-muted/40 px-6 py-3">
+        <div className="relative flex flex-wrap items-center gap-3 border-t bg-muted/40 px-4 py-3 sm:px-6">
           <PageDots count={last + 1} current={step} label="Tour pages" onPick={go} />
           <div className="ml-auto flex gap-2">
             {step === 0 ? (

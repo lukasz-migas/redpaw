@@ -1,16 +1,27 @@
 /**
- * Settings, in four categories: where repos come from and which apps open them, keyboard
- * shortcuts, AI summaries, and the look of the page.
+ * Settings, in five categories: where repos come from and which of them the board shows, which
+ * apps open them and forgotten work, keyboard shortcuts, AI summaries, and the look of the page.
  */
 
-import { FolderGit2, Keyboard, type LucideIcon, Palette, Plus, RotateCcw, Sparkles, X } from "lucide-react";
+import {
+  FolderGit2,
+  Keyboard,
+  type LucideIcon,
+  Palette,
+  Plus,
+  RotateCcw,
+  Settings2,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { commitChoice, effectiveEffort, effortsFor } from "../../shared/ai.ts";
-import { slugFromInput } from "../../shared/board.ts";
+import { type RepoRow, slugFromInput } from "../../shared/board.ts";
 import {
   AI_EFFORTS,
   AI_PROVIDERS,
@@ -18,6 +29,7 @@ import {
   type AiEffort,
   type AiProviderId,
   type AiStatus,
+  APP_NAME,
   CLAUDE_MODELS,
   type ClaudeModelId,
   CODEX_MODELS,
@@ -58,10 +70,11 @@ import {
 } from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
 
-type ListKey = "roots" | "repos" | "remoteOnly" | "hidden";
+type ListKey = "roots" | "repos" | "remoteOnly" | "excluded";
 
 const CATEGORIES = {
-  general: { label: "General", icon: FolderGit2 },
+  repositories: { label: "Repositories", icon: FolderGit2 },
+  general: { label: "General", icon: Settings2 },
   shortcuts: { label: "Shortcuts", icon: Keyboard },
   ai: { label: "AI", icon: Sparkles },
   appearance: { label: "Appearance", icon: Palette },
@@ -91,6 +104,7 @@ function EditableList({
   items,
   parse,
   invalid,
+  removeLabel = "Remove",
   onAdd,
   onRemove,
 }: {
@@ -98,6 +112,8 @@ function EditableList({
   help: string;
   placeholder?: string;
   items: string[];
+  /** What the button next to an item does, for its tooltip and accessible name. */
+  removeLabel?: string;
   /** Turn what was typed into the value to add, or null when it is not valid. */
   parse?: (value: string) => string | null;
   /** Shown when `parse` refuses the input. */
@@ -128,8 +144,14 @@ function EditableList({
               <span className="min-w-0 flex-1 truncate font-mono text-xs" title={item}>
                 {item}
               </span>
-              <Button variant="ghost" size="icon-xs" aria-label={`Remove ${item}`} onClick={() => onRemove(item)}>
-                <X />
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`${removeLabel} ${item}`}
+                title={removeLabel}
+                onClick={() => onRemove(item)}
+              >
+                {removeLabel === "Remove" ? <X /> : <RotateCcw />}
               </Button>
             </li>
           ))}
@@ -230,7 +252,7 @@ const FORGOTTEN_LABEL: Record<ForgottenKind, string> = {
   merged: "Merged branches",
 };
 
-function GeneralSettings({ config, onSave }: CategoryProps) {
+function RepositorySettings({ config, onSave, rows }: CategoryProps & { rows: RepoRow[] }) {
   const add = (key: ListKey) => (value: string) => onSave({ ...config, [key]: [...new Set([...config[key], value])] });
   const remove = (key: ListKey) => (value: string) =>
     onSave({ ...config, [key]: config[key].filter((item) => item !== value) });
@@ -262,14 +284,23 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
         onAdd={add("remoteOnly")}
         onRemove={remove("remoteOnly")}
       />
-      {config.hidden.length > 0 && (
+      <BoardRepos config={config} onSave={onSave} rows={rows} />
+      {config.excluded.length > 0 && (
         <EditableList
-          title="Hidden"
-          help="Hidden repositories stay off the board and out of the attention lists. Remove one to show it again."
-          items={config.hidden}
-          onRemove={remove("hidden")}
+          title="Removed from the board"
+          help="Clones left off the board; their folders are untouched. Bring one back to show it again."
+          items={config.excluded}
+          removeLabel="Bring back"
+          onRemove={remove("excluded")}
         />
       )}
+    </>
+  );
+}
+
+function GeneralSettings({ config, onSave }: CategoryProps) {
+  return (
+    <>
       <Group
         title="Open in"
         help="Apps the editor and terminal buttons of a worktree start, on the machine that runs the server."
@@ -325,6 +356,90 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
         </div>
       </Group>
     </>
+  );
+}
+
+/** Clone paths of a row: its first clone and any other clone of the same repo. */
+function clonePaths(row: RepoRow): string[] {
+  if (!row.local) return [];
+  return [...new Set([row.local.path, ...row.local.worktrees.flatMap((worktree) => worktree.clone ?? [])])];
+}
+
+/**
+ * Every repo on the board, with a switch to show or hide it and a button to take it off the board.
+ * Hiding keeps it in the Repositories tab behind "Show hidden"; removing leaves out its clones (or
+ * stops tracking a GitHub-only repo), without touching anything on disk.
+ */
+function BoardRepos({ config, onSave, rows }: CategoryProps & { rows: RepoRow[] }) {
+  const [needle, setNeedle] = useState("");
+  const hidden = new Set(config.hidden);
+  const text = needle.trim().toLowerCase();
+  const shown = rows.filter(
+    (row) => !text || `${row.owner}/${row.name} ${row.local?.path ?? ""}`.toLowerCase().includes(text),
+  );
+  const setHidden = (row: RepoRow, hide: boolean) =>
+    onSave({
+      ...config,
+      hidden: hide ? [...new Set([...config.hidden, row.key])] : config.hidden.filter((key) => key !== row.key),
+    });
+  const removeRow = (row: RepoRow) => {
+    const slug = row.remote?.slug.toLowerCase();
+    onSave({
+      ...config,
+      excluded: [...new Set([...config.excluded, ...clonePaths(row)])],
+      remoteOnly: config.remoteOnly.filter((item) => item.toLowerCase() !== slug),
+      hidden: config.hidden.filter((key) => key !== row.key),
+    });
+  };
+  return (
+    <Group
+      title={`On the board ${rows.length}`}
+      help="Untick a repository to hide it from the board and the attention lists. Remove takes it off the board; its folder stays on disk."
+    >
+      {rows.length > 8 && (
+        <Input
+          value={needle}
+          onChange={(event) => setNeedle(event.target.value)}
+          placeholder="Filter repositories"
+          aria-label="Filter repositories on the board"
+        />
+      )}
+      {rows.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No repositories yet. Add a folder or a repository above.</p>
+      ) : (
+        <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border">
+          {shown.map((row) => (
+            <li key={row.key} className="flex items-center gap-2 py-1 pl-3 pr-1">
+              <label className="flex min-w-0 flex-1 items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={!hidden.has(row.key)}
+                  onChange={(event) => setHidden(row, !event.target.checked)}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className={cn("block truncate text-sm", hidden.has(row.key) && "text-muted-foreground")}>
+                    {row.owner}/{row.name}
+                  </span>
+                  <span className="block truncate font-mono text-xs text-muted-foreground" title={row.local?.path}>
+                    {row.local?.path ?? "GitHub only"}
+                  </span>
+                </span>
+              </label>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Remove ${row.owner}/${row.name} from the board`}
+                title="Remove from the board (the folder stays on disk)"
+                onClick={() => removeRow(row)}
+              >
+                <Trash2 />
+              </Button>
+            </li>
+          ))}
+          {shown.length === 0 && <li className="px-3 py-2 text-xs text-muted-foreground">No repository matches</li>}
+        </ul>
+      )}
+    </Group>
   );
 }
 
@@ -492,6 +607,58 @@ function InstructionsField({
   );
 }
 
+/** A shell command to copy, in a code box. */
+function Command({ children }: { children: string }) {
+  return <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">{children}</code>;
+}
+
+/**
+ * How to install Ollama, start it and download a model. `open` shows the steps without a click,
+ * for when Ollama is chosen but not running or has no models yet.
+ */
+function OllamaHelp({ open = false }: { open?: boolean }) {
+  const link = "text-foreground underline underline-offset-2 hover:text-primary";
+  return (
+    <details open={open} className="rounded-lg border px-3 py-2 text-xs text-muted-foreground">
+      <summary className="cursor-pointer font-medium text-foreground">Setting up Ollama</summary>
+      <ol className="mt-2 list-decimal space-y-1.5 pl-4">
+        <li>
+          Install it from{" "}
+          <a href="https://ollama.com/download" target="_blank" rel="noreferrer" className={link}>
+            ollama.com/download
+          </a>{" "}
+          (macOS, Windows and Linux), or on a Mac with <Command>brew install ollama</Command>.
+        </li>
+        <li>
+          Start it: open the Ollama app, or run <Command>ollama serve</Command> in a terminal. It listens on
+          127.0.0.1:11434 of the machine that runs {APP_NAME}.
+        </li>
+        <li>
+          Download a model from the{" "}
+          <a href="https://ollama.com/search" target="_blank" rel="noreferrer" className={link}>
+            model library
+          </a>
+          , for example <Command>ollama pull llama3.2</Command> for a small, fast one or{" "}
+          <Command>ollama pull qwen3:14b</Command> for better answers on a machine with 16 GB of memory or more.
+        </li>
+        <li>Come back here and choose the model; the list fills in once Ollama is running.</li>
+      </ol>
+      <p className="mt-2">
+        Everything stays on this machine. See the{" "}
+        <a
+          href="https://github.com/ollama/ollama/blob/main/README.md"
+          target="_blank"
+          rel="noreferrer"
+          className={link}
+        >
+          Ollama documentation
+        </a>{" "}
+        for more.
+      </p>
+    </details>
+  );
+}
+
 /** Provider and model for one AI feature. A model chosen earlier stays selectable while Ollama is not running. */
 function ProviderPicker({
   choice,
@@ -585,6 +752,7 @@ function ProviderPicker({
         <p className="text-xs text-muted-foreground">Which levels work depends on the model.</p>
       )}
       {missing && <p className="text-xs text-warn">{missing}</p>}
+      {provider === "ollama" && status && (!status.ollama || status.ollamaModels.length === 0) && <OllamaHelp open />}
     </>
   );
 }
@@ -601,6 +769,7 @@ function AiSettings({ config, onSave, enabled }: CategoryProps & { enabled: bool
         Claude uses the claude CLI and its login, and sends what it is asked about to Anthropic. Ollama runs a model on
         this machine. Your instructions are added to the built-in ones, for example the language to answer in.
       </p>
+      <OllamaHelp />
       <Group
         title="Summaries"
         help="Of pull requests, commits and failed runs, and standups and release notes, written when you ask for one. A summary written earlier stays until you write it again."
@@ -738,15 +907,18 @@ function AppearanceSettings() {
 export function SettingsDialog({
   open,
   config,
+  rows,
   onClose,
   onSave,
 }: {
   open: boolean;
   config: Config;
+  /** Every repo on the board, hidden ones included. */
+  rows: RepoRow[];
   onClose: () => void;
   onSave: (config: Config) => void;
 }) {
-  const [category, setCategory] = useState<Category>("general");
+  const [category, setCategory] = useState<Category>("repositories");
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
@@ -788,6 +960,7 @@ export function SettingsDialog({
             </ul>
           </nav>
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1 pb-1">
+            {category === "repositories" && <RepositorySettings config={config} onSave={onSave} rows={rows} />}
             {category === "general" && <GeneralSettings config={config} onSave={onSave} />}
             {category === "shortcuts" && <ShortcutSettings config={config} onSave={onSave} />}
             {category === "ai" && <AiSettings config={config} onSave={onSave} enabled={open} />}

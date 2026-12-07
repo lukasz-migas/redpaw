@@ -61,6 +61,7 @@ export function normaliseConfig(input: unknown): Config {
     repos: [...new Set(strings(raw.repos).map((dir) => path.resolve(expandHome(dir))))],
     remoteOnly: [...new Set(strings(raw.remoteOnly).filter(isSlug))],
     hidden: [...new Set(strings(raw.hidden))],
+    excluded: [...new Set(strings(raw.excluded).map((dir) => path.resolve(expandHome(dir))))],
     pins: pins.flatMap((pin) => {
       const p = (pin && typeof pin === "object" ? pin : {}) as Record<string, unknown>;
       if (!isSlug(p.slug) || typeof p.workflowId !== "number" || typeof p.branch !== "string") {
@@ -98,7 +99,13 @@ export function normaliseConfig(input: unknown): Config {
     forgottenKinds: Array.isArray(raw.forgottenKinds)
       ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
       : [...FORGOTTEN_KINDS],
+    // left out when unset, so the file only gains the key when someone writes it
+    ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
+}
+
+function isPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 
 function aiChoice(value: unknown): AiChoice {

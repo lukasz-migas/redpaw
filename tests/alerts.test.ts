@@ -44,12 +44,18 @@ describe("diffAlerts", () => {
     const failed = { pins: pins(run(2, "completed", "failure")), reviews: null };
 
     expect(diffAlerts(passed, queued)).toEqual([
-      { id: "run:org/app#7#main:2:running", title: "CI started", body: "Org/App on main", href: "#/run/Org/App/2" },
+      {
+        id: "run:org/app#7#main:2:running",
+        mark: "busy",
+        title: "CI started",
+        body: "Org/App on main",
+        href: "#/run/Org/App/2",
+      },
     ]);
     expect(diffAlerts(queued, running)).toEqual([]); // queued and in progress are both "running"
-    expect(diffAlerts(running, failed)).toMatchObject([{ title: "CI failed", href: "#/run/Org/App/2" }]);
+    expect(diffAlerts(running, failed)).toMatchObject([{ mark: "bad", title: "CI failed", href: "#/run/Org/App/2" }]);
     expect(diffAlerts(failed, { pins: pins(run(2, "completed", "cancelled")), reviews: null })).toMatchObject([
-      { title: "CI cancelled" },
+      { mark: "off", title: "CI cancelled" },
     ]);
   });
 
@@ -69,7 +75,13 @@ describe("diffAlerts", () => {
   it("tells about a review that was newly requested", () => {
     const before = { pins: null, reviews: [review(4)] };
     expect(diffAlerts(before, { pins: null, reviews: [review(4), review(9)] })).toEqual([
-      { id: "review:org/app#9", title: "Review requested", body: "Org/App #9: Change 9", href: "#/pull/Org/App/9" },
+      {
+        id: "review:org/app#9",
+        mark: "review",
+        title: "Review requested",
+        body: "Org/App #9: Change 9",
+        href: "#/pull/Org/App/9",
+      },
     ]);
     expect(diffAlerts(before, { pins: null, reviews: [] })).toEqual([]);
   });

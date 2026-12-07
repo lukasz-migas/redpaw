@@ -62,7 +62,7 @@ http://localhost:5173.
 | What | Where |
 | --- | --- |
 | Config and cache | `~/.config/redpaw/`, or the folder in `REDPAW_HOME` |
-| Port | `REDPAW_PORT`, default 4317 |
+| Port | `REDPAW_PORT`, else `"port"` in `config.json`, default 4317 |
 | Port for remote devices | `REDPAW_REMOTE_PORT`, default the port above plus one; closed until remote access is turned on |
 | Remote access | the phone button in the header, on the computer that runs the server |
 | Editor and terminal for "open in" | settings dialog; a fixed list of apps |

@@ -147,7 +147,7 @@ export class Board {
   }
 
   private async local(): Promise<Partial<Snapshot>> {
-    const local = await readLocalRepos(this.config.roots, this.config.repos);
+    const local = await readLocalRepos(this.config.roots, this.config.repos, this.config.excluded);
     return { local, localAt: new Date().toISOString() };
   }
 
