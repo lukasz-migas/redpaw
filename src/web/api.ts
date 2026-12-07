@@ -3,6 +3,7 @@
 import {
   keepPreviousData,
   type QueryClient,
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -18,8 +19,10 @@ import type {
   Config,
   FileChange,
   ForgottenRepo,
+  IssueFilters,
   IssueLookup,
   IssueOptions,
+  IssueSearchPage,
   JobReport,
   Mention,
   PullDetail,
@@ -280,6 +283,36 @@ export function useFetchReleases() {
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
+/**
+ * The issue browser: pages of issues matching `filters` from GitHub search, the next one read on
+ * `fetchNextPage`. Asked for only when `enabled` and there is a repo to search.
+ */
+export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ["issue-search", filters],
+    queryFn: ({ pageParam }) => {
+      const query = new URLSearchParams({
+        state: filters.state,
+        q: filters.text,
+        label: filters.label,
+        assignee: filters.assignee,
+        author: filters.author,
+        page: String(pageParam),
+      });
+      for (const slug of filters.repos) query.append("repo", slug);
+      return json<IssueSearchPage>(`/api/issues/search?${query}`);
+    },
+    initialPageParam: 1,
+    getNextPageParam: (last, pages) => (last.hasMore ? pages.length + 1 : undefined),
+    enabled: enabled && filters.repos.length > 0,
+    // GitHub allows 30 searches a minute, and reading a stale search again reads every page loaded;
+    // a search is read again only once the cache has let go of it (5 minutes after the tab closed)
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnMount: false,
+    placeholderData: keepPreviousData,
+  });
+}
+
 /** Recently updated issues and pull requests of a repo, for the "#" list; asked for only when `enabled`. */
 export function useMentions(slug: string | null, enabled: boolean) {
   return useQuery({

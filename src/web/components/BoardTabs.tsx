@@ -1,16 +1,35 @@
 /** The tab bar of the board and the list behind each "needs you" tab. */
 
-import { CircleX, GitCommit, GitPullRequest, type LucideIcon } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { CircleCheck, CircleDot, CircleX, GitCommit, GitPullRequest, type LucideIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { Attention, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork } from "../../shared/board.ts";
-import type { ShortcutAction } from "../../shared/types.ts";
-import { ago, useConfig } from "../api.ts";
-import { issueHref, pullHref, repoHref, TABS, type Tab, tabHref } from "../route.ts";
+import {
+  type FoundIssue,
+  ISSUE_PAGE_SIZE,
+  type IssueFilters,
+  LOGIN_FILTER,
+  SCOPE_QUALIFIER,
+  type ShortcutAction,
+} from "../../shared/types.ts";
+import { ago, useConfig, useIssueSearch } from "../api.ts";
+import {
+  issueHref,
+  issuesHref,
+  navigate,
+  pullHref,
+  repoHref,
+  TABS,
+  type Tab,
+  tabHref,
+  useIssuesRepo,
+} from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
+import { ErrorText, SELECT } from "./form.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -250,51 +269,271 @@ export function ReviewsTab({
   );
 }
 
-/** Open issues assigned to the viewer; each opens its page in the app. */
-export function IssuesTab({
-  issues,
-  now,
-  signedIn,
-}: {
-  issues: Attention["assignedIssues"];
-  now: number;
-  signedIn: boolean;
-}) {
-  const [needle, setNeedle] = useState("");
-  if (!signedIn) return <Empty>Sign in to GitHub to see your issues</Empty>;
-  if (issues.length === 0) return <Empty>No open issues assigned to you</Empty>;
-  const shown = filterIssues(issues, needle);
+export type IssueScope = "all" | "assigned" | "created";
+
+/** The issues of a scope: all of them, those assigned to `viewer`, or those `viewer` opened. */
+export function scopeIssues(
+  issues: Attention["issues"],
+  scope: IssueScope,
+  viewer: string | null,
+): Attention["issues"] {
+  if (scope === "all") return issues;
+  const me = viewer?.toLowerCase();
+  if (!me) return [];
+  return issues.filter(({ issue }) =>
+    scope === "assigned"
+      ? issue.assignees.some((login) => login.toLowerCase() === me)
+      : issue.author?.toLowerCase() === me,
+  );
+}
+
+/** The issue browser's filters apart from the repos, as typed. */
+type IssueFields = Omit<IssueFilters, "repos">;
+
+const STATE_LABEL: Record<IssueFilters["state"], string> = { open: "Open", closed: "Closed", all: "All" };
+
+const FIRST_FIELDS: IssueFields = { state: "open", text: "", label: "", assignee: "", author: "" };
+
+/**
+ * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
+ * ready, such as a half-typed filter) keeps the last settled one.
+ */
+function useSettled(value: string | null, ms: number): string | null {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    if (value === null) return;
+    const timer = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
+}
+
+/** The slug of the repo `repo` names (in any case) among `rows`, or null when it is not on the board. */
+function chosenRepo(repo: string | null, rows: RepoRow[]): string | null {
+  const wanted = repo?.toLowerCase();
+  return rows.find((row) => wanted && row.remote?.slug.toLowerCase() === wanted)?.remote?.slug ?? null;
+}
+
+/**
+ * The search GitHub runs for the browser: the repo `repo` when it is on the board, otherwise
+ * every repo of `rows` that is on GitHub.
+ */
+export function issueFilters(fields: IssueFields, repo: string | null, rows: RepoRow[]): IssueFilters {
+  const chosen = chosenRepo(repo, rows);
+  return { ...fields, repos: chosen ? [chosen] : rows.flatMap((row) => (row.remote ? [row.remote.slug] : [])) };
+}
+
+/** Why the filters cannot be searched as typed, or null when they can. */
+export function issueFieldsProblem(fields: IssueFields): string | null {
+  if (SCOPE_QUALIFIER.test(fields.text)) return "Choose repositories with the repository filter, not repo: or org:";
+  for (const [name, value] of [
+    ["Assignee", fields.assignee],
+    ["Author", fields.author],
+  ] as const) {
+    if (value.trim() && !LOGIN_FILTER.test(value.trim())) return `${name} is not a GitHub login or @me yet`;
+  }
+  return null;
+}
+
+/**
+ * Issues of the repos on the board, open or closed, from GitHub search: text, repo, label,
+ * assignee and author filters, read a page at a time. Each opens its page in the app. The repo
+ * lives in the address, so back, reload and links from a repo page pick it.
+ */
+export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
+  const [fields, setFields] = useState<IssueFields>(FIRST_FIELDS);
+  const repo = chosenRepo(useIssuesRepo(), rows);
+  const problem = issueFieldsProblem(fields);
+  // a half-typed filter is not searched for; the last search stays up meanwhile
+  const settled = useSettled(problem ? null : JSON.stringify(fields), 300);
+  const filters = useMemo(
+    () => issueFilters(settled ? (JSON.parse(settled) as IssueFields) : FIRST_FIELDS, repo, rows),
+    [settled, repo, rows],
+  );
+  const search = useIssueSearch(filters, signedIn);
+  // suggestions from the open issues the board polls
+  const suggest = useMemo(() => {
+    const labels = new Set<string>();
+    const people = new Set<string>();
+    for (const row of rows) {
+      for (const issue of row.remote?.issues ?? []) {
+        for (const label of issue.labels) labels.add(label.name);
+        for (const login of [issue.author, ...issue.assignees]) if (login) people.add(login);
+      }
+    }
+    return { labels: [...labels].sort(), people: [...people].sort() };
+  }, [rows]);
+
+  if (!signedIn) return <Empty>Sign in to GitHub to see issues</Empty>;
+  if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
+
+  const set = (change: Partial<IssueFields>) => setFields((current) => ({ ...current, ...change }));
+  const chooseRepo = (slug: string) => navigate(slug ? issuesHref(slug) : tabHref("issues"), true);
+  const toggleMe = (field: "assignee" | "author") => set({ [field]: fields[field] === "@me" ? "" : "@me" });
+
+  const pages = search.data?.pages ?? [];
+  // an issue updated between two pages moves and can come back on the next one
+  const seen = new Set<string>();
+  const issues = pages.flatMap((page) => page.items).filter((issue) => !seen.has(issue.url) && seen.add(issue.url));
+  const last = pages.at(-1);
+  const total = pages[0]?.total ?? 0;
   return (
     <section aria-label="Issues" className="space-y-2">
-      <FilterBox value={needle} onChange={setNeedle} label="Filter issues" />
-      {shown.length === 0 ? <Empty>No issue matches the filter</Empty> : <IssueList issues={shown} now={now} />}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <FilterBox value={fields.text} onChange={(text) => set({ text })} label="Search issues or #number" />
+        <fieldset className="flex gap-1">
+          <legend className="sr-only">State</legend>
+          {(Object.keys(STATE_LABEL) as IssueFilters["state"][]).map((state) => (
+            <Button
+              key={state}
+              type="button"
+              size="xs"
+              variant={state === fields.state ? "secondary" : "ghost"}
+              aria-pressed={state === fields.state}
+              onClick={() => set({ state })}
+            >
+              {STATE_LABEL[state]}
+            </Button>
+          ))}
+        </fieldset>
+        <fieldset className="flex gap-1">
+          <legend className="sr-only">Mine</legend>
+          <Button
+            type="button"
+            size="xs"
+            variant={fields.assignee === "@me" ? "secondary" : "ghost"}
+            aria-pressed={fields.assignee === "@me"}
+            onClick={() => toggleMe("assignee")}
+          >
+            Assigned to me
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={fields.author === "@me" ? "secondary" : "ghost"}
+            aria-pressed={fields.author === "@me"}
+            onClick={() => toggleMe("author")}
+          >
+            Created by me
+          </Button>
+        </fieldset>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          className={cn(SELECT, "w-full sm:w-56")}
+          aria-label="Repository"
+          value={repo ?? ""}
+          onChange={(event) => chooseRepo(event.target.value)}
+        >
+          <option value="">All repositories</option>
+          {rows.flatMap((row) =>
+            row.remote ? (
+              <option key={row.key} value={row.remote.slug}>
+                {row.owner}/{row.name}
+              </option>
+            ) : (
+              []
+            ),
+          )}
+        </select>
+        <FilterInput label="Label" value={fields.label} onChange={(label) => set({ label })} options={suggest.labels} />
+        <FilterInput
+          label="Assignee"
+          value={fields.assignee}
+          onChange={(assignee) => set({ assignee })}
+          options={suggest.people}
+        />
+        <FilterInput
+          label="Author"
+          value={fields.author}
+          onChange={(author) => set({ author })}
+          options={suggest.people}
+        />
+      </div>
+      {problem && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {problem}
+        </p>
+      )}
+      {search.isPending ? (
+        <Empty>Searching issues</Empty>
+      ) : issues.length === 0 && !search.error ? (
+        <Empty>No issue matches the search</Empty>
+      ) : (
+        issues.length > 0 && <IssueList issues={issues} now={now} />
+      )}
+      {last && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <p aria-live="polite">
+            {issues.length} of {total} {total === 1 ? "issue" : "issues"}
+            {total > 1000 && ". GitHub search hands out the first 1000; narrow the search to see the others"}
+            {last.incomplete && ". GitHub ran out of time, so some issues may be missing"}
+          </p>
+          {search.hasNextPage && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={search.isFetchingNextPage}
+              onClick={() => search.fetchNextPage()}
+            >
+              {search.isFetchingNextPage
+                ? "Loading issues"
+                : `Load ${Math.min(ISSUE_PAGE_SIZE, Math.min(total, 1000) - pages.length * ISSUE_PAGE_SIZE)} more`}
+            </Button>
+          )}
+        </div>
+      )}
+      <ErrorText error={search.error} />
     </section>
   );
 }
 
-/** Issues whose title, repo, number or a label contains `needle`. */
-export function filterIssues(issues: Attention["assignedIssues"], needle: string): Attention["assignedIssues"] {
-  const text = needle.trim().toLowerCase().replace(/^#/, "");
-  if (!text) return issues;
-  return issues.filter(({ row, issue }) =>
-    [issue.title, `${row.owner}/${row.name}`, String(issue.number), ...issue.labels.map((label) => label.name)].some(
-      (value) => value.toLowerCase().includes(text),
-    ),
+/** A small text box with suggestions, for one filter of the issue browser. */
+function FilterInput({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: string[];
+}) {
+  const id = useId();
+  return (
+    <>
+      <Input
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={label}
+        aria-label={label}
+        list={id}
+        className="h-8 w-full sm:w-36"
+      />
+      <datalist id={id}>
+        {options.map((option) => (
+          <option key={option} value={option} />
+        ))}
+      </datalist>
+    </>
   );
 }
 
-function IssueList({ issues, now }: { issues: Attention["assignedIssues"]; now: number }) {
+function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
   return (
     <List>
-      {issues.map(({ row, issue }) => (
-        <Item
-          key={issue.url}
-          href={issueHref(row.remote?.slug ?? `${row.owner}/${row.name}`, issue.number)}
-          github={issue.url}
-        >
+      {issues.map((issue) => (
+        <Item key={issue.url} href={issueHref(issue.slug, issue.number)} github={issue.url}>
+          {issue.state === "open" ? (
+            <CircleDot className="size-4 shrink-0 text-green-600" aria-label="Open" />
+          ) : (
+            <CircleCheck className="size-4 shrink-0 text-purple-600" aria-label="Closed" />
+          )}
           <Lines
             title={issue.title}
-            detail={`${row.owner}/${row.name} #${issue.number}, updated ${ago(issue.updatedAt, now)} ago`}
+            detail={`${issue.slug} #${issue.number} by ${issue.author ?? "unknown"}, updated ${ago(issue.updatedAt, now)} ago`}
           />
           <span className="hidden shrink-0 gap-1 sm:flex">
             {issue.labels.map((label) => (

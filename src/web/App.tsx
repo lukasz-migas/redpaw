@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
@@ -31,7 +31,15 @@ import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
 import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
-import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TAB_SHORTCUT, TabBar } from "./components/BoardTabs.tsx";
+import {
+  AttentionTab,
+  IssuesTab,
+  LocalTab,
+  ReviewsTab,
+  scopeIssues,
+  TAB_SHORTCUT,
+  TabBar,
+} from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import {
   CommandPalette,
@@ -42,14 +50,11 @@ import {
 } from "./components/CommandPalette.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
-import { IssueDialog } from "./components/IssueDialog.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
-import { RemoteDialog } from "./components/RemoteDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
-import { SettingsDialog } from "./components/SettingsDialog.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
@@ -74,6 +79,68 @@ const ReleasesTab = lazy(() =>
 const MultiCommitDialog = lazy(() =>
   import("./components/MultiCommitDialog.tsx").then((module) => ({ default: module.MultiCommitDialog })),
 );
+
+/** Stands in for a dialog whose chunk failed to load: each time it opens, says so and closes again. */
+function LoadFailed({ open, name, onClose }: { open: boolean; name: string; onClose: () => void }) {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: onClose is recreated every render; only opening should act
+  useEffect(() => {
+    if (!open) return;
+    showToast("error", `Could not load ${name}. Reload the page to try again.`);
+    onClose();
+  }, [open]);
+  return null;
+}
+
+/**
+ * A dialog whose chunk loads on first use. When the chunk cannot load (the server was updated since
+ * the page opened, or the connection dropped), the dialog closes again with a toast rather than
+ * taking the board down. `preload` fetches the chunk ahead of time and never throws.
+ */
+function lazyDialog<P extends { open: boolean; onClose: () => void }>(
+  load: () => Promise<ComponentType<P>>,
+  name: string,
+) {
+  return {
+    Dialog: lazy(() =>
+      load().then(
+        (Dialog) => ({ default: Dialog }),
+        () => ({ default: (props: P) => <LoadFailed open={props.open} name={name} onClose={props.onClose} /> }),
+      ),
+    ),
+    preload: () => void load().catch(() => {}),
+  };
+}
+
+// settings, issue creation (with its markdown editor) and pairing (with its QR code) open on demand
+const settings = lazyDialog(() => import("./components/SettingsDialog.tsx").then((m) => m.SettingsDialog), "settings");
+const newIssue = lazyDialog(() => import("./components/IssueDialog.tsx").then((m) => m.IssueDialog), "the issue form");
+const remote = lazyDialog(() => import("./components/RemoteDialog.tsx").then((m) => m.RemoteDialog), "remote access");
+const SettingsDialog = settings.Dialog;
+const IssueDialog = newIssue.Dialog;
+const RemoteDialog = remote.Dialog;
+/** How long after the board shows that the dialogs' chunks start loading in the background. */
+const PRELOAD_DIALOGS_MS = 2_000;
+
+/** Shown while a dialog's chunk loads; its role keeps single-key shortcuts quiet meanwhile. */
+function DialogLoading() {
+  return (
+    <div
+      role="dialog"
+      aria-busy="true"
+      aria-label="Loading"
+      className="fixed inset-0 z-50 grid place-items-center bg-black/10 text-sm text-muted-foreground"
+    >
+      Loading
+    </div>
+  );
+}
+
+/** True from the first time `open` is true, so a lazy dialog loads on first use and then stays mounted to animate its closing. */
+function useOpenedOnce(open: boolean): boolean {
+  const [opened, setOpened] = useState(open);
+  if (open && !opened) setOpened(true);
+  return opened;
+}
 
 /** The board tab each "go to" shortcut opens. */
 const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = Object.fromEntries(
@@ -135,6 +202,18 @@ function Board({
   });
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
+  const settingsLoaded = useOpenedOnce(settingsOpen);
+  const issueLoaded = useOpenedOnce(issueDialog.open);
+  const remoteLoaded = useOpenedOnce(remoteOpen);
+  // fetched once the board is up, so the first open rarely waits on the network
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      settings.preload();
+      newIssue.preload();
+      if (local) remote.preload();
+    }, PRELOAD_DIALOGS_MS);
+    return () => clearTimeout(timer);
+  }, [local]);
 
   const rows = useMemo(() => (snapshot ? buildRows(snapshot) : []), [snapshot]);
   const hidden = useMemo(() => new Set(config?.hidden ?? []), [config]);
@@ -176,10 +255,11 @@ function Board({
     if (routeKey) window.scrollTo(0, 0);
   }, [routeKey, route?.page, routeId]);
 
-  // the "Board" link of a page leads back to the tab the user came from
+  // the "Board" link of a page leads back to the tab the user came from; after every render, since
+  // the address can change without the tab changing (the repo of the Issues tab)
   useEffect(() => {
     if (!route) rememberTab(tab);
-  }, [route, tab]);
+  });
 
   const editor = config?.editor;
   const terminal = config?.terminal;
@@ -261,7 +341,7 @@ function Board({
     attention: attention.failingCi.length + attention.myPulls.length,
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
-    issues: attention.assignedIssues.length,
+    issues: scopeIssues(attention.issues, "assigned", snapshot.viewer).length,
     repos: shown.length,
     pins: pins.length,
   };
@@ -487,7 +567,7 @@ function Board({
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
-              {tab === "issues" && <IssuesTab issues={attention.assignedIssues} now={now} signedIn={signedIn} />}
+              {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
                   {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
@@ -573,13 +653,17 @@ function Board({
         onShortcut={runShortcut}
         onBulk={setBulk}
       />
-      <SettingsDialog
-        open={settingsOpen}
-        config={config}
-        rows={rows}
-        onClose={() => setSettingsOpen(false)}
-        onSave={saveConfig}
-      />
+      {settingsLoaded && (
+        <Suspense fallback={<DialogLoading />}>
+          <SettingsDialog
+            open={settingsOpen}
+            config={config}
+            rows={rows}
+            onClose={() => setSettingsOpen(false)}
+            onSave={saveConfig}
+          />
+        </Suspense>
+      )}
       <PinDialog
         open={pinDialog.open}
         rows={onGitHub}
@@ -587,12 +671,16 @@ function Board({
         onClose={() => setPinDialog((state) => ({ ...state, open: false }))}
         onPin={(pin) => addPin({ ...pin, id: pinId(pin.slug, pin.workflowId, pin.branch) })}
       />
-      <IssueDialog
-        open={issueDialog.open}
-        rows={onGitHub}
-        initialKey={issueDialog.key}
-        onClose={() => setIssueDialog((state) => ({ ...state, open: false }))}
-      />
+      {issueLoaded && (
+        <Suspense fallback={<DialogLoading />}>
+          <IssueDialog
+            open={issueDialog.open}
+            rows={onGitHub}
+            initialKey={issueDialog.key}
+            onClose={() => setIssueDialog((state) => ({ ...state, open: false }))}
+          />
+        </Suspense>
+      )}
       <BulkDialog action={bulk} count={bulkCount} onClose={() => setBulk(null)} />
       {commitMany && (
         <Suspense fallback={null}>
@@ -626,7 +714,11 @@ function Board({
           markWhatsNewSeen();
         }}
       />
-      {local && <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />}
+      {local && remoteLoaded && (
+        <Suspense fallback={<DialogLoading />}>
+          <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />
+        </Suspense>
+      )}
       <Toaster />
       <AlertToasts toasts={alertToasts} onDismiss={dismissAlertToast} />
     </div>

@@ -35,20 +35,40 @@ export function tabHref(tab: Tab): string {
 
 /** The tab a hash points at; anything that is not a tab shows the first one. */
 export function parseTab(hash: string): Tab {
-  const name = /^#\/(\w+)$/.exec(hash)?.[1];
+  const name = /^#\/(\w+)(?:\?.*)?$/.exec(hash)?.[1];
   return TABS.find((tab) => tab === name) ?? "attention";
 }
 
-let lastTab: Tab = "attention";
+/** Link to the Issues tab of the board, showing only the issues of the repo `slug`. */
+export function issuesHref(slug: string): string {
+  return `#/issues?${new URLSearchParams({ repo: slug })}`;
+}
 
-/** Remember the tab the board shows, for the "Board" links of other pages. */
+/** The repo slug an Issues tab address asks for, or null for all repos. */
+export function issuesRepo(hash: string): string | null {
+  const query = /^#\/issues\?(.*)$/.exec(hash)?.[1];
+  return query ? new URLSearchParams(query).get("repo") : null;
+}
+
+let lastBoard = tabHref("attention");
+
+/**
+ * Remember the tab the board shows, for the "Board" links of other pages, together with what its
+ * address adds, such as the repo of the Issues tab.
+ */
 export function rememberTab(tab: Tab): void {
-  lastTab = tab;
+  const hash = window.location.hash;
+  lastBoard = hash && parseTab(hash) === tab ? hash : tabHref(tab);
 }
 
 /** Link back to the board, on the tab it showed last. */
 export function boardHref(): string {
-  return tabHref(lastTab);
+  return lastBoard;
+}
+
+/** The repo slug the Issues tab address asks for, or null; re-renders when the hash changes. */
+export function useIssuesRepo(): string | null {
+  return issuesRepo(useSyncExternalStore(subscribe, currentHash));
 }
 
 /**

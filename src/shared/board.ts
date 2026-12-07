@@ -117,8 +117,8 @@ export interface Attention {
   reviewRequested: { row: RepoRow; pull: PullSummary }[];
   /** The viewer's own PRs that are failing, approved or have changes requested. */
   myPulls: { row: RepoRow; pull: PullSummary; reason: "failing" | "approved" | "changes requested" }[];
-  /** Open issues assigned to the viewer. */
-  assignedIssues: { row: RepoRow; issue: IssueSummary }[];
+  /** Open issues of every repo, most recently updated first (each repo's list is capped). */
+  issues: { row: RepoRow; issue: IssueSummary }[];
   /** Repos with uncommitted or unpushed work in any worktree. */
   localWork: RepoRow[];
 }
@@ -134,7 +134,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
     failingCi: [],
     reviewRequested: [],
     myPulls: [],
-    assignedIssues: [],
+    issues: [],
     localWork: [],
   };
   for (const row of rows) {
@@ -142,6 +142,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
     const remote = row.remote;
     if (!remote) continue;
     if (isFailing(remote.defaultBranchChecks)) attention.failingCi.push(row);
+    for (const issue of remote.issues) attention.issues.push({ row, issue });
     if (!me) continue;
     for (const pull of remote.pulls) {
       if (pull.author?.toLowerCase() === me) {
@@ -154,11 +155,8 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
         attention.reviewRequested.push({ row, pull });
       }
     }
-    for (const issue of remote.issues) {
-      if (issue.assignees.some((login) => login.toLowerCase() === me)) {
-        attention.assignedIssues.push({ row, issue });
-      }
-    }
   }
+  // ISO dates sort as text
+  attention.issues.sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt));
   return attention;
 }

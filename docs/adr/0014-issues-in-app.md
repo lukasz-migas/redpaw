@@ -51,4 +51,14 @@ sub-issues. They stay on github.com.
   so leaving the page does not lose it; it is removed once sent or cancelled. An edit draft keeps
   the text it replaces as it was when editing began, so the conflict check above still holds after
   the page has read the issue again.
-- A full issue browser per repo (closed issues, filters, search, paging) is left for later.
+- The issue browser on the board's Issues tab (open and closed, filters, search, paging) reads
+  GitHub search with `is:issue`, so pull requests never take room in a page, and works out
+  further pages from GitHub's count. Search allows 30 queries a minute and hands out the first
+  1000 results of a query; the tab says when a search has more than that. A search is not read
+  again while the tab keeps it, so loaded pages do not use up the limit, and results are not
+  stored in the cache.
+- The browser reads only repos on the board: the server refuses `repo:`, `org:`, `user:` and
+  `owner:` in the free text and drops any result from another repo. `#12` (or `12`) reads issue
+  12 of each repo searched, since GitHub search does not match numbers. One search names every
+  board repo; GitHub skips repos it cannot see, and a board too large for one request address
+  (some 250 repos) is asked to pick a repository.

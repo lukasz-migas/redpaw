@@ -169,7 +169,7 @@ describe("buildAttention", () => {
       [3, "changes requested"],
     ]);
     expect(attention.reviewRequested.map((item) => item.pull.number)).toEqual([6]);
-    expect(attention.assignedIssues.map((item) => item.issue.number)).toEqual([9]);
+    expect(attention.issues.map((item) => item.issue.number)).toEqual([9, 10]);
   });
 
   it("still reports CI and local work before the viewer is known", () => {
@@ -177,5 +177,26 @@ describe("buildAttention", () => {
     expect(attention.failingCi).toHaveLength(1);
     expect(attention.localWork).toHaveLength(1);
     expect(attention.myPulls).toHaveLength(0);
+  });
+
+  it("lists every open issue, whoever it belongs to, newest first across repos", () => {
+    const issue = (number: number, updatedAt: string) => ({
+      number,
+      title: "t",
+      url: `u${number}`,
+      updatedAt,
+      author: "someone",
+      assignees: [],
+      labels: [],
+    });
+    const two = buildRows(
+      snapshot({
+        remote: {
+          "org/app": remote({ issues: [issue(1, "2026-12-03T00:00:00Z"), issue(2, "2026-12-01T00:00:00Z")] }),
+          "org/lib": remote({ slug: "Org/Lib", issues: [issue(3, "2026-12-02T00:00:00Z")] }),
+        },
+      }),
+    );
+    expect(buildAttention(two, null).issues.map((item) => item.issue.number)).toEqual([1, 3, 2]);
   });
 });
