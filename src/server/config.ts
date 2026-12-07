@@ -3,12 +3,12 @@
 import {
   chmodSync,
   closeSync,
-  copyFileSync,
   existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeSync,
 } from "node:fs";
@@ -66,10 +66,12 @@ export function homeDir(): string {
 
 /**
  * Write a file whole, readable by this user only: the text goes to a file next to it that then
- * takes its place, so a crash in the middle leaves the old file, never half of the new one.
+ * takes its place, so a crash in the middle leaves the old file, never half of the new one. A link
+ * is followed: the file it points at is replaced, and the link stays.
  */
 export function writePrivate(file: string, text: string): void {
-  const temp = `${file}.tmp`;
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const temp = `${target}.tmp`;
   const handle = openSync(temp, "w", 0o600);
   try {
     writeSync(handle, text);
@@ -77,7 +79,7 @@ export function writePrivate(file: string, text: string): void {
   } finally {
     closeSync(handle);
   }
-  renameSync(temp, file);
+  renameSync(temp, target);
 }
 
 /** True for a plain JSON object, the only shape a config can have. */
@@ -220,7 +222,11 @@ export function loadConfig(): Config {
 /** Save the settings, keeping the file they replace as config.json.bak. */
 export function saveConfig(config: Config): void {
   const file = path.join(homeDir(), "config.json");
-  if (existsSync(file)) copyFileSync(file, `${file}.bak`);
+  try {
+    if (existsSync(file)) writePrivate(`${file}.bak`, readFileSync(file, "utf8"));
+  } catch {
+    // no backup this time; the save itself must still go through
+  }
   writePrivate(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 
@@ -230,7 +236,11 @@ export class Cache {
 
   constructor(file: string = path.join(homeDir(), "cache.db")) {
     this.db = new DatabaseSync(file);
-    if (file !== ":memory:") chmodSync(file, 0o600);
+    try {
+      if (file !== ":memory:") chmodSync(file, 0o600);
+    } catch {
+      // a file system without permissions, or a file of another user: left as it is
+    }
     this.db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   }
 

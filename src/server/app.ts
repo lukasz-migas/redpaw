@@ -211,9 +211,12 @@ export function createApp(
     const local = c.env?.local === true;
     // On the local port the Host must be loopback, which blocks DNS rebinding.
     if (local && !isLocalHost(host)) return c.json({ error: "Only local requests are allowed" }, 403);
-    // Only this app's own pages may call: a page served from anywhere else, another port of this
-    // machine included, has another Origin (the device cookie is SameSite=Strict as well).
-    if (c.req.header("sec-fetch-site") === "cross-site" || (origin && hostOf(origin) !== host)) {
+    // Only this app's own pages may call. A page served from anywhere else, another port of this
+    // machine included, has another Origin, and a browser that says where a request comes from
+    // (Sec-Fetch-Site) says "same-origin", or "none" for an address the user typed. The device
+    // cookie is SameSite=Strict as well.
+    const site = c.req.header("sec-fetch-site");
+    if ((site && site !== "same-origin" && site !== "none") || (origin && hostOf(origin) !== host)) {
       return c.json({ error: "Cross-site requests are not allowed" }, 403);
     }
     // A change must be sent as JSON, which a browser lets no other page send without asking first.
@@ -295,13 +298,14 @@ export function createApp(
   app.post("/api/remote/tailscale", async (c) => {
     const on = (await readBody(c)).on === true;
     return attempt(c, 500, async () => {
-      const status = await tailscaleStatus(remote.port);
       if (!on) {
-        remote.setAccess({ tailscale: false });
-        // only what redpaw set up is taken down: port 443 may serve something else by now
-        if (status.serving) await tailscaleUnserve();
+        remote.setAccess({ tailscale: false }); // first, so the door closes whatever Tailscale answers
+        // Serve is left alone only when port 443 is known to serve something else by now. When
+        // Tailscale cannot say, it is taken down: better than staying reachable while shown as off.
+        if (!(await tailscaleStatus(remote.port)).busy) await tailscaleUnserve();
         return;
       }
+      const status = await tailscaleStatus(remote.port);
       if (status.busy) throw new Error("Tailscale Serve already uses port 443 on this machine for something else");
       remote.setAccess({ tailscale: true }); // opens the port Serve forwards to
       try {

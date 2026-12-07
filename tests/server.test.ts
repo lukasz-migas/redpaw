@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -155,6 +164,19 @@ describe("loadConfig", () => {
     expect(loadConfig().editor).toBe("cursor");
     expect(JSON.parse(readFileSync(`${file}.bak`, "utf8"))).toMatchObject({ editor: "zed" });
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the backup private, and a link to the settings a link", () => {
+    useHome();
+    const file = path.join(home, "config.json");
+    const real = path.join(home, "dotfiles.json");
+    writeFileSync(real, JSON.stringify({ editor: "zed" }), { mode: 0o644 });
+    symlinkSync(real, file);
+    saveConfig(normaliseConfig({ editor: "cursor" }));
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(real, "utf8"))).toMatchObject({ editor: "cursor" });
+    expect(JSON.parse(readFileSync(`${file}.bak`, "utf8"))).toMatchObject({ editor: "zed" });
+    expect(statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
   });
 });
 
@@ -812,7 +834,12 @@ describe("request guard", () => {
     expect((await get({ host: "127.0.0.1:4317", origin: "http://127.0.0.1:8888" })).status).toBe(403);
     expect((await get({ host: "127.0.0.1:4317", origin: "null" })).status).toBe(403);
     expect((await get({ host: "127.0.0.1:4317", "sec-fetch-site": "cross-site" })).status).toBe(403);
+    // a picture or script tag on such a page sends no Origin, only where it comes from
+    expect((await get({ host: "127.0.0.1:4317", "sec-fetch-site": "same-site" })).status).toBe(403);
     expect((await get({ host: "127.0.0.1:4317", "sec-fetch-site": "same-origin" })).status).toBe(200);
+    expect((await get({ host: "127.0.0.1:4317", "sec-fetch-site": "none" })).status).toBe(200);
+    // the dev page: Vite passes its own Host on, so it matches the Origin
+    expect((await get({ host: "localhost:5173", origin: "http://localhost:5173" })).status).toBe(200);
   });
 
   it("takes a change only as JSON, which no other page can send unasked", async () => {

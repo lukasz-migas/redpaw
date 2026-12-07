@@ -917,7 +917,7 @@ describe("shortcut combos", () => {
 
   it("finds the action a combo is bound to", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "mod+k")).toBe("search");
-    expect(actionFor(DEFAULT_SHORTCUTS, "c")).toBe("newIssue");
+    expect(actionFor(DEFAULT_SHORTCUTS, "n")).toBe("newIssue");
     expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBeNull();
     expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+e")).toBe("explainFailure");
@@ -943,7 +943,8 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "p", "board")).toBe("goPins");
     expect(actionFor(shortcuts, "p", "repo")).toBe("repoPulls");
     expect(actionFor(shortcuts, "w", "board")).toBeNull();
-    expect(actionFor(shortcuts, "c", "repo")).toBe("newIssue");
+    expect(actionFor(shortcuts, "n", "repo")).toBe("newIssue");
+    expect(actionFor(shortcuts, "c", "repo")).toBe("repoCommits");
     // the issue page has its own keys, and the board's work there too
     expect(actionFor(shortcuts, "a", "issue")).toBe("issueAssignees");
     expect(actionFor(shortcuts, "a", "repo")).toBe("repoActions");
@@ -1162,7 +1163,7 @@ describe("palette commands", () => {
     ]) {
       expect(titles(board)).not.toContain(hidden);
     }
-    expect(board.find((item) => item.title === "New issue")?.detail).toBe("C");
+    expect(board.find((item) => item.title === "New issue")?.detail).toBe("N");
     expect(titles(appCommands(DEFAULT_SHORTCUTS, true))).toContain("Show Commits");
   });
 

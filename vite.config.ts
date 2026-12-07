@@ -14,6 +14,7 @@ export default defineConfig({
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src/web", import.meta.url)) },
   },
-  server: { proxy: { "/api": apiTarget } },
+  // the Host stays the page's own, which the server compares with the Origin of a request
+  server: { proxy: { "/api": { target: apiTarget, changeOrigin: false } } },
   test: { include: ["tests/**/*.test.ts"] },
 });

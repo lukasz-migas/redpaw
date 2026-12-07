@@ -221,7 +221,7 @@ function Board({
     [routeKey, refresh, rows, openApps, queryClient],
   );
 
-  // keyboard shortcuts from the settings; by default "c" creates an issue, as on github.com, and "/" and Cmd+K search
+  // keyboard shortcuts from the settings; by default "n" creates an issue, and "/" and Cmd+K search
   const shortcuts = config?.shortcuts;
   const shortcutPage = route?.page === "repo" ? "repo" : route?.page === "issue" ? "issue" : "board";
   useEffect(() => {

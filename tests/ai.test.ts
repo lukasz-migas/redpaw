@@ -232,6 +232,18 @@ describe("codex provider", () => {
     expect(args).not.toContain("the --model x diff");
   });
 
+  it("leaves out the features an older codex does not know, which would stop it", async () => {
+    const listing = "shell_tool stable true\nbrowser_use stable true\nold_thing removed false";
+    fakeCli(
+      "codex",
+      `if [ "$1" = features ]; then echo "${listing}"; else for arg in "$@"; do echo "arg:$arg"; done; fi`,
+    );
+    const codex = aiProvider(choiceOf({ provider: "codex", codexModel: "gpt-6-luna" })) as AiProvider;
+    const args = (await codex.complete("Summarise this.", "diff")).split("\n").map((line) => line.slice(4));
+    const off = args.filter((_, index) => args[index - 1] === "--disable");
+    expect(off).toEqual(["shell_tool", "browser_use"]);
+  });
+
   it("leaves the effort to codex by default", async () => {
     fakeCli("codex", 'for arg in "$@"; do echo "$arg"; done; cat > /dev/null');
     const args = (await (aiProvider(choiceOf({ provider: "codex" })) as AiProvider).complete("i", "m")).split("\n");

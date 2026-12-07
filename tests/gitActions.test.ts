@@ -1,8 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MissingFile } from "../src/server/commits.ts";
 import { readLocalRepos } from "../src/server/git.ts";
 import {
@@ -93,6 +102,25 @@ describe("checkoutPull", () => {
   });
 
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("goes ahead with new files inside a submodule, which a checkout leaves alone", async () => {
+    const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", dir, "vendor");
+    git(...commitAs, "commit", "-qm", "add a submodule");
+    writeFileSync(path.join(dir, "vendor", "a.txt"), "built\n");
+    writeFileSync(path.join(dir, "vendor", "build.log"), "output\n");
+    // a stand-in for gh, first on the PATH, so that nothing is asked of GitHub
+    const bin = path.join(dir, ".git", "fake-bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n");
+    chmodSync(path.join(bin, "gh"), 0o755);
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    try {
+      await expect(checkoutPull(dir, 1)).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("refuses while tracked files have changes, which would follow to the other branch", async () => {
     writeFileSync(path.join(dir, "a.txt"), "two\n");
