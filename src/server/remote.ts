@@ -4,11 +4,11 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Device, Pairing } from "../shared/types.ts";
-import { homeDir } from "./config.ts";
+import { homeDir, writePrivate } from "./config.ts";
 
 /** Name of the cookie that carries a device token. */
 export const DEVICE_COOKIE = "redpaw_device";
@@ -92,7 +92,7 @@ export class Remote {
   }
 
   private save(): void {
-    if (this.file) writeFileSync(this.file, `${JSON.stringify(this.stored, null, 2)}\n`, { mode: 0o600 });
+    if (this.file) writePrivate(this.file, `${JSON.stringify(this.stored, null, 2)}\n`);
   }
 
   /** Call `listener` when a way in is switched or a device is revoked. Returns how to stop. */

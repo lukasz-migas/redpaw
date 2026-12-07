@@ -58,6 +58,11 @@ serve({ fetch: (request, env) => app.fetch(request, { ...env, local: true }), ho
 let door: Server | null = null;
 let doorHost: string | null = null;
 
+/** True for the address of a connection made from this machine. An unknown address is not. */
+function isLoopback(address: string | undefined): boolean {
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
 function syncDoor(): void {
   const host = remote.lan ? "0.0.0.0" : remote.tailscale ? "127.0.0.1" : null;
   if (host === doorHost) return;
@@ -67,7 +72,13 @@ function syncDoor(): void {
   doorHost = host;
   remote.doorError = null;
   if (!host) return;
-  door = serve({ fetch: app.fetch, hostname: host, port: remotePort }) as Server;
+  door = serve({
+    // Tailscale Serve forwards from loopback, encrypted up to this machine; anything else on this
+    // port came over the network as plain HTTP and may only read
+    fetch: (request, env) => app.fetch(request, { ...env, plain: !isLoopback(env.incoming.socket.remoteAddress) }),
+    hostname: host,
+    port: remotePort,
+  }) as Server;
   door.on("error", (error) => {
     remote.doorError = error.message;
     console.error(`Could not open port ${remotePort} for remote devices: ${error.message}`);

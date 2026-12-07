@@ -56,10 +56,11 @@ out its account-based relay, which is the one part that cannot be free to run.
   server.
 - **Requests from other pages** are refused on both ports. An Origin header must name the same
   host and port as the Host header, so a page served from another port of the same machine does
-  not count as the app. A request the browser marks as cross-site is refused. A change must be
-  sent as `application/json`, which a browser lets another site send only after asking the server,
-  and the server never says yes. This stops web pages; it does not stop another program running
-  as the same user, which is trusted (there is no local secret).
+  not count as the app. When the browser says where a request comes from (Sec-Fetch-Site), only
+  the app's own page and an address the user typed are let in. A change must be sent as
+  `application/json`, which a browser lets another site send only after asking the server, and
+  the server never says yes. This stops web pages; it does not stop another program running as
+  the same user, which is trusted (there is no local secret).
 - **Alerts** are worked out in the browser by comparing two looks at the board: the latest run of
   a pinned workflow started or finished, or a review was newly requested. They show as a count on
   the bell and in the page title, and as browser notifications when the user turns those on.

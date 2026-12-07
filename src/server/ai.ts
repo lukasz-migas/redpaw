@@ -82,21 +82,53 @@ function claude(model: ClaudeModelId, effort: AiEffort): AiProvider {
   };
 }
 
-/** Codex features that give the model a way to act: running code, apps, plugins, browsers and agents. */
+/**
+ * Codex features that give the model a way to act: running code, apps, plugins, skills, browsers and
+ * agents. Codex has no switch for "no tools", so this is a list of what to turn off: check
+ * `codex features list` for new ones when codex is updated.
+ */
 const CODEX_FEATURES_OFF = [
   "shell_tool",
   "unified_exec",
   "code_mode_host",
   "apps",
   "plugins",
+  "remote_plugin",
   "hooks",
   "multi_agent",
   "browser_use",
+  "browser_use_external",
+  "browser_use_full_cdp_access",
+  "in_app_browser",
+  "in_app_local_automation",
   "computer_use",
   "image_generation",
   "view_image",
   "goals",
+  "sleep_tool",
+  "skill_search",
+  "skill_mcp_dependency_install",
+  "tool_suggest",
 ];
+
+/**
+ * The features to turn off that the installed codex knows: it stops at a name it does not know, and
+ * a codex too old to know a feature does not have it. Asked before each run, since codex may be
+ * updated while the server runs. All of them when codex cannot say, so that nothing is left on.
+ */
+function codexFeaturesOff(): Promise<string[]> {
+  return new Promise((resolve) => {
+    const options = { cwd: os.tmpdir(), timeout: 10_000 };
+    const child = execFile("codex", ["features", "list"], options, (error, stdout) => {
+      const known = new Set(stdout.split("\n").map((line) => line.split(/\s+/)[0]));
+      // an answer that does not name the shell tool is not a list of features
+      const listed = !error && known.has("shell_tool");
+      resolve(listed ? CODEX_FEATURES_OFF.filter((feature) => known.has(feature)) : CODEX_FEATURES_OFF);
+    });
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(); // nothing to read, so nothing waits for it
+  });
+}
 
 /**
  * The codex CLI, run once per summary with the user's own login. The user's config (and with it
@@ -107,7 +139,7 @@ const CODEX_FEATURES_OFF = [
 function codex(model: CodexModelId, effort: AiEffort): AiProvider {
   return {
     label: `Codex ${CODEX_MODELS[model]}${effortLabel(effort)}`,
-    complete: (instructions, material) =>
+    complete: async (instructions, material) =>
       runCli(
         "Codex",
         "codex",
@@ -119,7 +151,7 @@ function codex(model: CodexModelId, effort: AiEffort): AiProvider {
           "--ignore-rules",
           ...["--sandbox", "read-only"],
           ...["--color", "never"],
-          ...CODEX_FEATURES_OFF.flatMap((feature) => ["--disable", feature]),
+          ...(await codexFeaturesOff()).flatMap((feature) => ["--disable", feature]),
           ...["-c", 'web_search="disabled"'],
           ...["-c", "project_doc_max_bytes=0"],
           ...["--model", model],

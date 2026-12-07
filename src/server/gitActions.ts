@@ -244,9 +244,17 @@ export async function bulk(
   return perRepo.flat();
 }
 
-/** Check out a pull request in a clone with `gh pr checkout`, which also handles forks. */
-export function checkoutPull(cwd: string, number: number): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+/**
+ * Check out a pull request in a clone with `gh pr checkout`, which also handles forks. Refused
+ * while tracked files have changes: they would be carried over to the pull request's branch.
+ * Changes inside a submodule do not count, since a checkout leaves them where they are.
+ */
+export async function checkoutPull(cwd: string, number: number): Promise<void> {
+  const changed = await git(cwd, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"]);
+  if (changed.trim()) {
+    throw new Error("This clone has uncommitted changes. Commit or stash them first.");
+  }
+  await new Promise<void>((resolve, reject) => {
     execFile(
       "gh",
       ["pr", "checkout", String(number)],

@@ -94,14 +94,17 @@ export function App() {
   const session = useSession();
   if (!session) return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
   if (!session.local && !session.paired) return <PairPage code={pairCode(window.location.hash)} />;
-  return <Board local={session.local} />;
+  return <Board local={session.local} readOnly={session.readOnly} />;
 }
 
 function Board({
   local,
+  readOnly,
 }: {
   /** The browser runs on the server's machine, where remote access is managed. */
   local: boolean;
+  /** The server refuses changes from this browser, because its connection is not encrypted. */
+  readOnly: boolean;
 }) {
   const { snapshot, connected } = useSnapshot();
   const config = useConfig();
@@ -218,7 +221,7 @@ function Board({
     [routeKey, refresh, rows, openApps, queryClient],
   );
 
-  // keyboard shortcuts from the settings; by default "c" creates an issue, as on github.com, and "/" and Cmd+K search
+  // keyboard shortcuts from the settings; by default "n" creates an issue, and "/" and Cmd+K search
   const shortcuts = config?.shortcuts;
   const shortcutPage = route?.page === "repo" ? "repo" : route?.page === "issue" ? "issue" : "board";
   useEffect(() => {
@@ -403,6 +406,15 @@ function Board({
 
       <BoardSlugs value={boardSlugs}>
         <main className="mx-auto w-full max-w-(--page-width) flex-1 space-y-6 px-4 py-6">
+          {readOnly && (
+            <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
+              <span>
+                Read-only: this connection is not encrypted, so nothing can be changed from here. Connect through
+                Tailscale to commit, push, merge or comment.
+              </span>
+            </p>
+          )}
           {snapshot.githubError && (
             <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />

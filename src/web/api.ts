@@ -450,6 +450,10 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
         const patch = JSON.parse(event.data) as Partial<Snapshot>;
         client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, ...patch } : old));
       });
+      // the settings as saved from any page, so this one never works from an old copy
+      events.addEventListener("config", (event) => {
+        client.setQueryData(["config"], JSON.parse(event.data));
+      });
     };
     connect();
     return () => {
@@ -465,24 +469,41 @@ export function useConfig(): Config | undefined {
   return useQuery({ queryKey: ["config"], queryFn: () => json<Config>("/api/config") }).data;
 }
 
-/** Save the whole config. The server answers with the normalised version. */
+/** The settings of `next` that differ from `known`; all of them when nothing is known. */
+export function configChanges(known: Config | undefined, next: Config): Partial<Config> {
+  const changed = (Object.keys(next) as (keyof Config)[]).filter(
+    (key) => JSON.stringify(next[key]) !== JSON.stringify(known?.[key]),
+  );
+  return Object.fromEntries(changed.map((key) => [key, next[key]]));
+}
+
+/**
+ * Save the config. Only the settings that changed are sent, so the server keeps what another page
+ * changed in the rest. The server answers with the whole config, normalised.
+ */
 export function useSaveConfig(): (config: Config) => void {
   const client = useQueryClient();
-  return useMutation({
-    mutationFn: (config: Config) =>
+  const { mutate } = useMutation({
+    mutationFn: (changes: Partial<Config>) =>
       json<Config>("/api/config", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
+        body: JSON.stringify(changes),
       }),
-    onMutate: (config) => client.setQueryData(["config"], config),
     onSuccess: (config) => client.setQueryData(["config"], config),
     onError: () => client.invalidateQueries({ queryKey: ["config"] }),
-  }).mutate;
+  });
+  return useCallback(
+    (config: Config) => {
+      mutate(configChanges(client.getQueryData<Config>(["config"]), config));
+      client.setQueryData(["config"], config); // shown at once; the answer or an error corrects it
+    },
+    [client, mutate],
+  );
 }
 
 export function useRefresh(): { refresh: () => void; refreshing: boolean } {
-  const { mutate, isPending } = useMutation({ mutationFn: () => json("/api/refresh", { method: "POST" }) });
+  const { mutate, isPending } = useMutation({ mutationFn: () => post("/api/refresh", {}) });
   // stable, so a keyboard shortcut can hold on to it
   const refresh = useCallback(() => mutate(), [mutate]);
   return { refresh, refreshing: isPending };

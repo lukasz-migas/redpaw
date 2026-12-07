@@ -387,6 +387,14 @@ describe("pullBlob", () => {
     expect(second.toString()).toBe(`bytes at ${"2".repeat(40)}`);
     expect(refs).toEqual(["1".repeat(40), "2".repeat(40)]);
   });
+
+  it("refuses a path that would lead a GitHub request elsewhere, before asking GitHub", async () => {
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    await expect(pullBlob("org/repo", 5, "../../../user/a.png", null, "after")).rejects.toThrow("Not a file path");
+    await expect(pullBlob("org/repo", 5, "a.png", "docs/./../b.png", "before")).rejects.toThrow("Not a file path");
+    expect(fetched).not.toHaveBeenCalled();
+  });
 });
 
 describe("mapPull", () => {

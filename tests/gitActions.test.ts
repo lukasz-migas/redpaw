@@ -1,13 +1,23 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MissingFile } from "../src/server/commits.ts";
 import { readLocalRepos } from "../src/server/git.ts";
 import {
   bulk,
   bulkSize,
+  checkoutPull,
   commit,
   editorUrl,
   fetchRepo,
@@ -76,6 +86,46 @@ describe("fileDiff", () => {
 
   it("refuses a path that is not a change", async () => {
     await expect(fileDiff(dir, "../etc/passwd")).rejects.toThrow("Not a changed file");
+  });
+});
+
+describe("checkoutPull", () => {
+  let dir: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" }).toString().trim();
+
+  beforeAll(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-checkout-")));
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git("add", "a.txt");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("goes ahead with new files inside a submodule, which a checkout leaves alone", async () => {
+    const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+    git("-c", "protocol.file.allow=always", "submodule", "add", "-q", dir, "vendor");
+    git(...commitAs, "commit", "-qm", "add a submodule");
+    writeFileSync(path.join(dir, "vendor", "a.txt"), "built\n");
+    writeFileSync(path.join(dir, "vendor", "build.log"), "output\n");
+    // a stand-in for gh, first on the PATH, so that nothing is asked of GitHub
+    const bin = path.join(dir, ".git", "fake-bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n");
+    chmodSync(path.join(bin, "gh"), 0o755);
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    try {
+      await expect(checkoutPull(dir, 1)).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("refuses while tracked files have changes, which would follow to the other branch", async () => {
+    writeFileSync(path.join(dir, "a.txt"), "two\n");
+    await expect(checkoutPull(dir, 1)).rejects.toThrow("uncommitted changes");
+    expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   });
 });
 

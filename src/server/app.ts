@@ -17,6 +17,7 @@ import type {
   BulkEvent,
   CommitDraft,
   CommitReview,
+  Config,
   Device,
   LocalRepo,
   MergeMethod,
@@ -101,19 +102,22 @@ import { jobReport, runReports } from "./testview.ts";
 
 /**
  * `local` is set by the listener on loopback and by nothing else, so a request is trusted because
- * of the port it came in on, never because of a header.
+ * of the port it came in on, never because of a header. `plain` is set by the listener for remote
+ * devices when the connection came straight from the network, unencrypted, and not through
+ * Tailscale Serve: such a request may read but not change anything, since its token can be overheard.
  */
-export type AppEnv = { Bindings: { local?: boolean }; Variables: { device?: Device } };
+export type AppEnv = { Bindings: { local?: boolean; plain?: boolean }; Variables: { device?: Device } };
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 /** Commits per repo in a search across every repo. */
 const SEARCH_PER_REPO = 5;
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 
-function isLocal(value: string | undefined, isUrl: boolean): boolean {
-  if (!value) return false;
+/** True for a Host header that names this machine. */
+function isLocalHost(host: string | undefined): boolean {
+  if (!host) return false;
   try {
-    return LOCAL_HOSTS.has(new URL(isUrl ? value : `http://${value}`).hostname);
+    return LOCAL_HOSTS.has(new URL(`http://${host}`).hostname);
   } catch {
     return false;
   }
@@ -204,20 +208,35 @@ export function createApp(
   app.use("/api/*", async (c, next) => {
     const host = c.req.header("host");
     const origin = c.req.header("origin");
-    if (c.env?.local === true) {
-      // Host must be loopback (blocks DNS rebinding); a cross-site Origin is refused (blocks CSRF).
-      if (!isLocal(host, false) || (origin && !isLocal(origin, true))) {
-        return c.json({ error: "Only local requests are allowed" }, 403);
-      }
-      return next();
+    const local = c.env?.local === true;
+    // On the local port the Host must be loopback, which blocks DNS rebinding.
+    if (local && !isLocalHost(host)) return c.json({ error: "Only local requests are allowed" }, 403);
+    // Only this app's own pages may call. A page served from anywhere else, another port of this
+    // machine included, has another Origin, and a browser that says where a request comes from
+    // (Sec-Fetch-Site) says "same-origin", or "none" for an address the user typed. The device
+    // cookie is SameSite=Strict as well.
+    const site = c.req.header("sec-fetch-site");
+    if ((site && site !== "same-origin" && site !== "none") || (origin && hostOf(origin) !== host)) {
+      return c.json({ error: "Cross-site requests are not allowed" }, 403);
     }
-    // A remote device. Only this app's own pages may call (the cookie is SameSite=Strict as well).
-    if (origin && hostOf(origin) !== host) return c.json({ error: "Cross-site requests are not allowed" }, 403);
+    // A change must be sent as JSON, which a browser lets no other page send without asking first.
+    const changes = c.req.method !== "GET" && c.req.method !== "HEAD";
+    if (changes && !/^application\/json(?:;|$)/i.test(c.req.header("content-type") ?? "")) {
+      return c.json({ error: "The body must be sent as application/json" }, 415);
+    }
+    if (local) return next();
+    // A remote device.
     if (c.req.path === "/api/session" || c.req.path === "/api/pair") return next();
     const device = remote.verify(getCookie(c, DEVICE_COOKIE));
     if (!device) return c.json({ error: "This device is not paired" }, 401);
     if (c.req.path === "/api/remote" || c.req.path.startsWith("/api/remote/")) {
       return c.json({ error: "Remote access is managed on the computer that runs the server" }, 403);
+    }
+    if (changes && c.env?.plain === true) {
+      return c.json(
+        { error: "This connection is not encrypted, so it can only read. Use Tailscale to make changes." },
+        403,
+      );
     }
     c.set("device", device);
     await next();
@@ -234,7 +253,11 @@ export function createApp(
   /** Tells the web app whether to show the board or the pairing screen. */
   app.get("/api/session", (c) => {
     const local = c.env?.local === true;
-    const session: Session = { local, paired: !local && remote.verify(getCookie(c, DEVICE_COOKIE)) !== null };
+    const session: Session = {
+      local,
+      paired: !local && remote.verify(getCookie(c, DEVICE_COOKIE)) !== null,
+      readOnly: c.env?.plain === true,
+    };
     return c.json(session);
   });
 
@@ -276,8 +299,10 @@ export function createApp(
     const on = (await readBody(c)).on === true;
     return attempt(c, 500, async () => {
       if (!on) {
-        remote.setAccess({ tailscale: false });
-        await tailscaleUnserve();
+        remote.setAccess({ tailscale: false }); // first, so the door closes whatever Tailscale answers
+        // Serve is left alone only when port 443 is known to serve something else by now. When
+        // Tailscale cannot say, it is taken down: better than staying reachable while shown as off.
+        if (!(await tailscaleStatus(remote.port)).busy) await tailscaleUnserve();
         return;
       }
       const status = await tailscaleStatus(remote.port);
@@ -302,6 +327,9 @@ export function createApp(
 
   // ---- board ----
 
+  /** Open event streams, told when the settings change. */
+  const configWatchers = new Set<(config: Config) => void>();
+
   app.get("/api/snapshot", (c) => c.json(board.snapshot));
 
   app.get("/api/events", (c) =>
@@ -318,24 +346,33 @@ export function createApp(
       const unsubscribe = board.subscribe((patch) => {
         void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
       });
+      const sendConfig = (config: Config) => void stream.writeSSE({ event: "config", data: JSON.stringify(config) });
+      configWatchers.add(sendConfig);
       try {
         await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
+        // also on every reconnect, so a page that slept never keeps settings older than the server's
+        sendConfig(board.config);
         await closed;
       } finally {
         unwatch?.();
         unsubscribe();
+        configWatchers.delete(sendConfig);
       }
     }),
   );
 
   app.get("/api/config", (c) => c.json(board.config));
 
+  /**
+   * Change the settings the body names and keep the rest, so a page with an old copy of the
+   * settings cannot undo what was changed elsewhere since. Every open page hears the result.
+   */
   app.put("/api/config", async (c) => {
     const body: unknown = await c.req.json().catch(() => null);
-    // an empty or broken body would otherwise be saved as an empty config, wiping the settings
     if (!isRecord(body)) return c.json({ error: "The body must be a JSON object" }, 400);
-    const config = normaliseConfig(body);
+    const config = normaliseConfig({ ...board.config, ...body });
     board.setConfig(config);
+    for (const watcher of configWatchers) watcher(config);
     return c.json(config);
   });
 
