@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Board } from "../src/server/board.ts";
+import { Board, pinInterval } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import type { LocalRepo } from "../src/shared/types.ts";
+import type { LocalRepo, Pin, RunSummary } from "../src/shared/types.ts";
 
 const git = vi.hoisted(() => ({ readLocalRepos: vi.fn() }));
 const github = vi.hoisted(() => ({ fetchRepos: vi.fn() }));
@@ -59,7 +59,7 @@ describe("Board polling", () => {
 
     scan.resolve([clone]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(github.fetchRepos.mock.calls).toEqual([[["Org/App"]]]);
+    expect(github.fetchRepos.mock.calls).toEqual([[["Org/App"], {}]]);
     stop();
   });
 
@@ -68,7 +68,7 @@ describe("Board polling", () => {
     const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), new Cache(":memory:"), ci);
     const stop = board.subscribe(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
-    expect(github.fetchRepos.mock.calls).toEqual([[["o/r"]]]);
+    expect(github.fetchRepos.mock.calls).toEqual([[["o/r"], {}]]);
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("disk gone"));
     stop();
   });
@@ -84,5 +84,66 @@ describe("Board polling", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(github.fetchRepos).toHaveBeenCalledOnce(); // remote ran although local failed
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("disk gone"));
+  });
+});
+
+describe("pin polling", () => {
+  const run = (status: string, minutesAgo: number, now = Date.now()): RunSummary =>
+    ({ id: 1, status, updatedAt: new Date(now - minutesAgo * 60_000).toISOString() }) as RunSummary;
+
+  it("reads active and recently changed pins every 20 seconds and backs off for idle ones", () => {
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    expect(pinInterval([run("in_progress", 600, now)], now)).toBe(20_000);
+    expect(pinInterval([run("queued", 600, now), run("completed", 600, now)], now)).toBe(20_000);
+    expect(pinInterval([run("completed", 5, now)], now)).toBe(20_000);
+    expect(pinInterval([run("completed", 30, now)], now)).toBe(60_000);
+    expect(pinInterval([run("completed", 120, now)], now)).toBe(180_000);
+    expect(pinInterval([], now)).toBe(180_000);
+  });
+
+  describe("on the board", () => {
+    const previousHome = process.env.REDPAW_HOME;
+    let home = "";
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      home = mkdtempSync(path.join(os.tmpdir(), "redpaw-pins-"));
+      process.env.REDPAW_HOME = home;
+      git.readLocalRepos.mockReset().mockResolvedValue([]);
+      github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      if (previousHome === undefined) delete process.env.REDPAW_HOME;
+      else process.env.REDPAW_HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    it("polls an active pin every 20 seconds, an idle one every 3 minutes, and all when asked", async () => {
+      const pin = (id: string): Pin => ({ id, slug: "o/r", workflowId: 1, workflowName: id, branch: "main" });
+      const reads: string[] = [];
+      const listRuns = vi.fn(async (_slug: string, _workflow: number, branch: string) => {
+        reads.push(branch);
+        return branch === "busy" ? [run("in_progress", 1)] : [run("completed", 120)];
+      });
+      const pins = [
+        { ...pin("busy"), branch: "busy" },
+        { ...pin("idle"), branch: "idle" },
+      ];
+      const board = new Board(normaliseConfig({ pins }), new Cache(":memory:"), { listRuns } as unknown as CiProvider);
+      const stop = board.subscribe(() => undefined);
+      const count = (branch: string) => reads.filter((read) => read === branch).length;
+
+      await vi.advanceTimersByTimeAsync(170_000);
+      expect([count("busy"), count("idle")]).toEqual([9, 1]); // at 0, 20, ... 160 seconds
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([count("busy"), count("idle")]).toEqual([10, 2]); // 180 seconds: the idle pin is due
+
+      await board.run("pins"); // asked for, as after a rerun: every pin at once
+      expect([count("busy"), count("idle")]).toEqual([11, 3]);
+      expect(board.snapshot.pins.map((state) => state.runs[0]?.status)).toEqual(["in_progress", "completed"]);
+      stop();
+    });
   });
 });

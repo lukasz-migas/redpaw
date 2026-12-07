@@ -1,0 +1,186 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fetchRepos, graphql, RateLimitError, restGet, restSend } from "../src/server/github.ts";
+import type { RemoteRepo } from "../src/shared/types.ts";
+
+// the token normally comes from `gh auth token`
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: (_file: string, _args: string[], _options: unknown, done: (e: null, out: string, err: string) => void) =>
+    done(null, "test-token\n", ""),
+}));
+
+type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
+type Handler = (url: string, init: RequestInit) => Answer | Promise<Answer>;
+
+let calls: { method: string; url: string; body: string }[];
+let handler: Handler;
+
+/** Let pending promises and queued requests move on. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+// rate limit pauses live in the module and last an hour at most, so every test starts two hours later
+let clock = Date.UTC(2026, 0, 1);
+
+beforeEach(() => {
+  clock += 2 * 3_600_000;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(clock);
+  calls = [];
+  handler = () => ({ body: {} });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    calls.push({ method: init.method ?? "GET", url, body: String(init.body ?? "") });
+    const answer = await handler(url, init);
+    return new Response(JSON.stringify(answer.body ?? {}), { status: answer.status ?? 200, headers: answer.headers });
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("GitHub request limits", () => {
+  it("sends at most six requests at once and starts the next as one finishes", async () => {
+    const waiting: (() => void)[] = [];
+    handler = () => new Promise((resolve) => waiting.push(() => resolve({ body: [] })));
+    const all = Promise.all(Array.from({ length: 10 }, (_, i) => restGet(null, `/repos/o/r${i}`)));
+    await settle();
+    expect(calls).toHaveLength(6);
+    waiting.shift()?.();
+    await settle();
+    expect(calls).toHaveLength(7);
+    while (waiting.length) {
+      waiting.shift()?.();
+      await settle();
+    }
+    expect(await all).toHaveLength(10);
+    expect(calls).toHaveLength(10);
+  });
+
+  it("shares an identical read in flight and asks again once it has finished", async () => {
+    handler = () => ({ body: { n: calls.length } });
+    const [a, b] = await Promise.all([restGet(null, "/repos/o/r/runs"), restGet(null, "/repos/o/r/runs")]);
+    expect(calls).toHaveLength(1);
+    expect(a).toBe(b);
+    await restGet(null, "/repos/o/r/runs");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("shares identical GraphQL queries but never mutations or REST writes", async () => {
+    handler = () => ({ body: { data: { ok: true } } });
+    await Promise.all([graphql("query { a }", { x: 1 }), graphql("query { a }", { x: 1 })]);
+    expect(calls).toHaveLength(1);
+    await Promise.all([graphql("query { a }", { x: 1 }), graphql("query { a }", { x: 2 })]);
+    expect(calls).toHaveLength(3);
+    await Promise.all([graphql("mutation { b }"), graphql("mutation { b }")]);
+    expect(calls).toHaveLength(5);
+    await Promise.all([
+      restSend("POST", "/repos/o/r/issues", { t: 1 }),
+      restSend("POST", "/repos/o/r/issues", { t: 1 }),
+    ]);
+    expect(calls).toHaveLength(7);
+  });
+});
+
+describe("GitHub rate limits", () => {
+  const inSeconds = (seconds: number) => String(Math.floor(clock / 1000) + seconds);
+
+  it("stops sending requests of a used-up limit until it resets, and says why", async () => {
+    handler = () => ({
+      status: 403,
+      body: { message: "API rate limit exceeded" },
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": inSeconds(600), "x-ratelimit-resource": "core" },
+    });
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow(/rate limit reached/);
+    handler = () => ({ body: { data: { ok: true } } });
+    const refused = await restGet(null, "/repos/o/r").catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(RateLimitError);
+    expect((refused as RateLimitError).until).toBe(clock + 600_000);
+    await expect(restSend("POST", "/repos/o/r/issues", {})).rejects.toThrow(RateLimitError);
+    expect(calls).toHaveLength(1); // neither reached GitHub
+    await graphql("query { a }"); // GraphQL has its own limit
+    expect(calls).toHaveLength(2);
+
+    vi.setSystemTime(clock + 600_000);
+    await restGet(null, "/repos/o/r");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("holds every request back for the retry-after of a secondary limit", async () => {
+    handler = () => ({ status: 429, headers: { "retry-after": "30" } });
+    await expect(graphql("query { a }")).rejects.toThrow(RateLimitError);
+    handler = () => ({ body: [] });
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow(RateLimitError);
+    expect(calls).toHaveLength(1);
+    vi.setSystemTime(clock + 30_000);
+    await restGet(null, "/repos/o/r");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("waits a minute after a secondary limit that names no time", async () => {
+    handler = () => ({ status: 403, body: { message: "You have exceeded a secondary rate limit." } });
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow(RateLimitError);
+    vi.setSystemTime(clock + 59_000);
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow(RateLimitError);
+    vi.setSystemTime(clock + 60_000);
+    handler = () => ({ body: [] });
+    await restGet(null, "/repos/o/r");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("uses the last answer a limit allows, then pauses", async () => {
+    handler = () => ({
+      body: { id: 1 },
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": inSeconds(60) },
+    });
+    expect(await restGet(null, "/repos/o/r")).toEqual({ id: 1 });
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow(RateLimitError);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not take a refusal for lack of access as a rate limit", async () => {
+    handler = () => ({ status: 403, body: { message: "Resource not accessible by integration" } });
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow("GitHub responded 403");
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow("GitHub responded 403");
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("fetchRepos", () => {
+  const slugs = Array.from({ length: 9 }, (_, i) => `o/r${i}`); // two queries: eight repos and one
+  const node = (slug: string) => ({ nameWithOwner: slug, url: `https://github.com/${slug}`, isPrivate: false });
+  /** Answers the query of the first eight repos and fails the other. */
+  const firstQueryOnly: Handler = (_url, init) => {
+    const { query } = JSON.parse(String(init.body)) as { query: string };
+    if (query.includes('"r8"')) return { status: 502 };
+    const data: Record<string, unknown> = { viewer: { login: "me" } };
+    slugs.slice(0, 8).forEach((slug, i) => {
+      data[`r${i}`] = node(slug);
+    });
+    return { body: { data } };
+  };
+
+  it("keeps the last good data of the repos of a failed query, marked stale", async () => {
+    handler = firstQueryOnly;
+    const previous = {
+      "o/r8": { slug: "o/r8", url: "u", pullCount: 3, issueCount: 1, pulls: [], issues: [] } as unknown as RemoteRepo,
+    };
+    const { viewer, repos } = await fetchRepos(slugs, previous);
+    expect(viewer).toBe("me");
+    expect(repos["o/r0"]?.slug).toBe("o/r0");
+    expect(repos["o/r0"]?.stale).toBeUndefined();
+    expect(repos["o/r8"]).toMatchObject({ pullCount: 3, stale: "GitHub responded 502 " });
+    expect(repos["o/r8"]?.error).toBeUndefined();
+  });
+
+  it("reports a repo of a failed query with no earlier data as failed", async () => {
+    handler = firstQueryOnly;
+    const { repos } = await fetchRepos(slugs);
+    expect(repos["o/r8"]).toMatchObject({ slug: "o/r8", error: "GitHub responded 502 ", pulls: [] });
+  });
+
+  it("fails as a whole only when no query got through", async () => {
+    handler = () => ({ status: 502 });
+    await expect(fetchRepos(slugs)).rejects.toThrow("GitHub responded 502");
+  });
+});
