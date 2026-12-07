@@ -1292,7 +1292,6 @@ describe("toasts", () => {
   });
 });
 
-<<<<<<< Updated upstream
 describe("MarkdownEditor", () => {
   it("starts in Write with the box labelled and both tabs offered", () => {
     const html = renderToString(
@@ -1314,7 +1313,9 @@ describe("MarkdownEditor", () => {
     const text = "![shot](https://example.com/shot.png)";
     expect(renderToString(createElement(MarkdownPreview, { text }))).toContain("<img");
     expect(renderToString(createElement(MarkdownPreview, { text, images: false }))).not.toContain("<img");
-=======
+  });
+});
+
 describe("WorktreeRow", () => {
   const worktree: WorktreeState = {
     path: "/r/app",
@@ -1353,6 +1354,5 @@ describe("WorktreeRow", () => {
     const html = render({ ...worktree, error: "not a git repository" });
     expect(html).not.toContain("Switch or create a branch");
     expect(html).toContain("main");
->>>>>>> Stashed changes
   });
 });
