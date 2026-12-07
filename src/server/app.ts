@@ -19,6 +19,7 @@ import type {
   CommitReview,
   Config,
   Device,
+  IssueFilters,
   LocalRepo,
   MergeMethod,
   RemoteStatus,
@@ -27,7 +28,7 @@ import type {
   Summary,
   WorktreeState,
 } from "../shared/types.ts";
-import { APP_NAME, MAX_COMMITS, type RepoCommitMatches } from "../shared/types.ts";
+import { APP_NAME, LOGIN_FILTER, MAX_COMMITS, type RepoCommitMatches, SCOPE_QUALIFIER } from "../shared/types.ts";
 import { allMyCommits, byDate, myGitHubActivity, standupMaterial, validRange } from "./activity.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
@@ -66,7 +67,7 @@ import {
   issueOptions,
   listBranches,
   listMentions,
-  listOpenIssues,
+  searchIssues,
 } from "./github.ts";
 import {
   changeAssignees,
@@ -907,11 +908,38 @@ export function createApp(
     return attempt(c, 502, () => issueOptions(cache, slug));
   });
 
-  /** Every open issue of a repo, for the board's Issues tab when the polled few are not all. */
-  app.get("/api/open-issues", async (c) => {
-    const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
-    return attempt(c, 502, () => listOpenIssues(cache, slug));
+  /**
+   * A page of the issue browser: issues of the given repos (`repo`, repeated) matching the filters,
+   * from GitHub search.
+   */
+  app.get("/api/issues/search", async (c) => {
+    const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
+    if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c);
+    const state = c.req.query("state") ?? "open";
+    if (state !== "open" && state !== "closed" && state !== "all") {
+      return c.json({ error: "state must be open, closed or all" }, 400);
+    }
+    const assignee = c.req.query("assignee")?.trim() ?? "";
+    const author = c.req.query("author")?.trim() ?? "";
+    for (const login of [assignee, author]) {
+      if (login && !LOGIN_FILTER.test(login)) return c.json({ error: `${login} is not a GitHub login` }, 400);
+    }
+    const text = c.req.query("q") ?? "";
+    // the repos on the board are all a search may read; the repository filter picks among them
+    if (SCOPE_QUALIFIER.test(text)) {
+      return c.json({ error: "repo:, org:, user: and owner: are not allowed; use the repository filter" }, 400);
+    }
+    const page = Number(c.req.query("page") ?? 1);
+    if (!Number.isInteger(page) || page < 1) return c.json({ error: "page must be a whole number from 1" }, 400);
+    const filters: IssueFilters = {
+      repos: slugs as string[],
+      state,
+      text,
+      label: c.req.query("label") ?? "",
+      assignee,
+      author,
+    };
+    return attempt(c, 502, () => searchIssues(filters, page));
   });
 
   /** Recently updated issues and pull requests of a repo, for the "#" list of a text box. */

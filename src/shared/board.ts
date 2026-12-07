@@ -119,30 +119,6 @@ function isFailing(state: PullSummary["checks"]): boolean {
   return state === "FAILURE" || state === "ERROR";
 }
 
-/** Repos with more open issues than the board polls for, so some of theirs are missing. */
-export function cappedRepos(rows: RepoRow[]): RepoRow[] {
-  return rows.filter((row) => row.remote && row.remote.issueCount > row.remote.issues.length);
-}
-
-/**
- * `issues` together with the open issues read in full for some repos (`loaded`, by lowercase
- * slug), most recently updated first. A polled issue wins over a loaded copy, being as new or newer.
- */
-export function withLoadedIssues(
-  issues: Attention["issues"],
-  rows: RepoRow[],
-  loaded: Map<string, IssueSummary[]>,
-): Attention["issues"] {
-  if (loaded.size === 0) return issues;
-  const polled = new Set(issues.map(({ row, issue }) => `${row.key}#${issue.number}`));
-  const added = rows.flatMap((row) =>
-    (loaded.get(row.remote?.slug.toLowerCase() ?? "") ?? [])
-      .filter((issue) => !polled.has(`${row.key}#${issue.number}`))
-      .map((issue) => ({ row, issue })),
-  );
-  return [...issues, ...added].sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt));
-}
-
 /** Work out what needs the viewer's attention. Rows are expected to be already filtered. */
 export function buildAttention(rows: RepoRow[], viewer: string | null): Attention {
   const me = viewer?.toLowerCase() ?? null;

@@ -63,6 +63,8 @@ import {
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
   issueHref,
+  issuesHref,
+  issuesRepo,
   parseRoute,
   parseTab,
   pullHref,
@@ -277,6 +279,15 @@ describe("routes", () => {
     }
     expect(parseTab("")).toBe("attention");
     expect(parseTab("#/pull/Org/app/1")).toBe("attention");
+  });
+
+  it("keeps the repo of the Issues tab in its address", () => {
+    const href = issuesHref("Org/my.app");
+    expect(parseTab(href)).toBe("issues");
+    expect(parseRoute(href)).toBe(null);
+    expect(issuesRepo(href)).toBe("Org/my.app");
+    expect(issuesRepo("#/issues")).toBe(null);
+    expect(issuesRepo("#/repos?repo=Org/app")).toBe(null);
   });
 
   it("round-trips a run link, and finds the run in a GitHub address", () => {

@@ -3,6 +3,7 @@
 import {
   keepPreviousData,
   type QueryClient,
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -18,9 +19,10 @@ import type {
   Config,
   FileChange,
   ForgottenRepo,
+  IssueFilters,
   IssueLookup,
   IssueOptions,
-  IssueSummary,
+  IssueSearchPage,
   JobReport,
   Mention,
   PullDetail,
@@ -282,29 +284,32 @@ export function useFetchReleases() {
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
 /**
- * Every open issue of each repo in `slugs`, read only once `enabled`. `issues` holds those read so
- * far by lowercase slug.
+ * The issue browser: pages of issues matching `filters` from GitHub search, the next one read on
+ * `fetchNextPage`. Asked for only when `enabled` and there is a repo to search.
  */
-export function useOpenIssues(slugs: string[], enabled: boolean) {
-  return useQueries({
-    queries: slugs.map((slug) => ({
-      queryKey: ["open-issues", slug.toLowerCase()],
-      queryFn: () => json<IssueSummary[]>(`/api/open-issues?slug=${encodeURIComponent(slug)}`),
-      enabled,
-      staleTime: 60_000,
-    })),
-    combine: (results) => {
-      const issues = new Map<string, IssueSummary[]>();
-      results.forEach((result, index) => {
-        const slug = slugs[index];
-        if (result.data && slug) issues.set(slug.toLowerCase(), result.data);
+export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ["issue-search", filters],
+    queryFn: ({ pageParam }) => {
+      const query = new URLSearchParams({
+        state: filters.state,
+        q: filters.text,
+        label: filters.label,
+        assignee: filters.assignee,
+        author: filters.author,
+        page: String(pageParam),
       });
-      return {
-        issues,
-        loading: results.some((result) => result.isFetching),
-        error: results.find((result) => result.error)?.error ?? null,
-      };
+      for (const slug of filters.repos) query.append("repo", slug);
+      return json<IssueSearchPage>(`/api/issues/search?${query}`);
     },
+    initialPageParam: 1,
+    getNextPageParam: (last, pages) => (last.hasMore ? pages.length + 1 : undefined),
+    enabled: enabled && filters.repos.length > 0,
+    // GitHub allows 30 searches a minute, and reading a stale search again reads every page loaded;
+    // a search is read again only once the cache has let go of it (5 minutes after the tab closed)
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnMount: false,
+    placeholderData: keepPreviousData,
   });
 }
 

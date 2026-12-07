@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
-import { issueHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
+import { issueHref, issuesHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
@@ -289,7 +289,9 @@ export function RepoPage({
             title={`Open issues ${remote.issueCount}`}
             aside={
               <div className="flex items-center gap-3">
-                <AllOnGitHub href={`${remote.url}/issues`} shown={remote.issues.length} total={remote.issueCount} />
+                <a className="text-xs text-muted-foreground hover:underline" href={issuesHref(remote.slug)}>
+                  search all issues
+                </a>
                 <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
                   <CirclePlus /> New issue
                 </Button>

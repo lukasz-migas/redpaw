@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildAttention,
-  buildRows,
-  cappedRepos,
-  localTotals,
-  slugFromInput,
-  withLoadedIssues,
-} from "../src/shared/board.ts";
+import { buildAttention, buildRows, localTotals, slugFromInput } from "../src/shared/board.ts";
 import type { LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
 
 const worktree = (over: Partial<WorktreeState> = {}): WorktreeState => ({
@@ -205,50 +198,5 @@ describe("buildAttention", () => {
       }),
     );
     expect(buildAttention(two, null).issues.map((item) => item.issue.number)).toEqual([1, 3, 2]);
-  });
-});
-
-describe("issues beyond the polled few", () => {
-  const issue = (number: number, updatedAt: string, title = "t") => ({
-    number,
-    title,
-    url: `u${number}`,
-    updatedAt,
-    author: "someone",
-    assignees: [],
-    labels: [],
-  });
-  const rows = buildRows(
-    snapshot({
-      remote: {
-        "org/app": remote({ issues: [issue(5, "2026-12-05T00:00:00Z", "polled")], issueCount: 3 }),
-        "org/lib": remote({ slug: "Org/Lib", issues: [issue(1, "2026-12-01T00:00:00Z")], issueCount: 1 }),
-      },
-    }),
-  );
-  const polled = buildAttention(rows, null).issues;
-
-  it("names the repos with more open issues than were polled", () => {
-    expect(cappedRepos(rows).map((row) => row.name)).toEqual(["App"]);
-  });
-
-  it("adds the loaded issues of a repo, keeps the polled copy of one read twice, and sorts by update", () => {
-    const loaded = new Map([
-      [
-        "org/app",
-        [
-          issue(5, "2026-12-04T00:00:00Z", "loaded"),
-          issue(4, "2026-12-02T00:00:00Z"),
-          issue(3, "2026-11-30T00:00:00Z"),
-        ],
-      ],
-    ]);
-    const merged = withLoadedIssues(polled, rows, loaded);
-    expect(merged.map(({ row, issue }) => `${row.name}#${issue.number}`)).toEqual(["App#5", "App#4", "Lib#1", "App#3"]);
-    expect(merged[0]?.issue.title).toBe("polled");
-  });
-
-  it("leaves the polled issues alone when nothing was loaded", () => {
-    expect(withLoadedIssues(polled, rows, new Map())).toBe(polled);
   });
 });

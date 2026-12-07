@@ -5,14 +5,17 @@ import { isAttachmentUrl } from "../shared/markdown.ts";
 import type {
   CheckState,
   CommitRemote,
+  FoundIssue,
+  IssueFilters,
   IssueOptions,
+  IssueSearchPage,
   IssueSummary,
   Mention,
   NewIssue,
   PullSummary,
   RemoteRepo,
 } from "../shared/types.ts";
-import { APP_NAME } from "../shared/types.ts";
+import { APP_NAME, ISSUE_PAGE_SIZE } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
 import { isSlug } from "./config.ts";
 
@@ -351,35 +354,90 @@ export async function issueOptions(cache: Cache, slug: string): Promise<IssueOpt
   };
 }
 
-/** Pages of 100 open issues and pull requests read when every open issue is asked for. */
-const OPEN_ISSUE_PAGES = 10;
+/** GitHub search hands out the first 1000 results of a search and no more. */
+const SEARCH_LIMIT = 1000;
 
 /**
- * Every open issue of a repo, most recently updated first, beyond the few the board polls for.
- * GitHub lists pull requests among issues, so the thousand items read may hold fewer issues.
+ * GitHub refuses a request address longer than about 8 KB, which a board of some 250 repos
+ * reaches. A search stops short of that with an error that says what to do.
  */
-export async function listOpenIssues(cache: Cache, slug: string): Promise<IssueSummary[]> {
-  const issues: IssueSummary[] = [];
-  for (let page = 1; page <= OPEN_ISSUE_PAGES; page += 1) {
-    const body = (await restGet(
-      cache,
-      `/repos/${slug}/issues?state=open&sort=updated&direction=desc&per_page=100&page=${page}`,
-    )) as Json[];
-    for (const item of body) {
-      if (item.pull_request) continue;
-      issues.push({
-        number: item.number,
-        title: item.title,
-        url: item.html_url,
-        updatedAt: item.updated_at,
-        author: item.user?.login ?? null,
-        assignees: (item.assignees ?? []).map((user: Json) => user.login),
-        labels: (item.labels ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
-      });
-    }
-    if (body.length < 100) break;
+const MAX_SEARCH_PATH = 7000;
+
+/** Free text that asks for one issue by number: `12` or `#12`. */
+const ISSUE_NUMBER = /^#?(\d{1,9})$/;
+
+/**
+ * The GitHub search query behind the issue browser. `is:issue` keeps pull requests out on GitHub's
+ * side, so they take no room in a page. Logins are expected to match LOGIN_FILTER and the text not
+ * to hold SCOPE_QUALIFIER.
+ */
+export function issueSearchQuery(filters: IssueFilters): string {
+  const parts = ["is:issue", ...filters.repos.map((slug) => `repo:${slug}`)];
+  if (filters.state !== "all") parts.push(`state:${filters.state}`);
+  const label = filters.label.trim().replaceAll('"', "");
+  if (label) parts.push(`label:"${label}"`);
+  if (filters.assignee.trim()) parts.push(`assignee:${filters.assignee.trim()}`);
+  if (filters.author.trim()) parts.push(`author:${filters.author.trim()}`);
+  if (filters.text.trim()) parts.push(filters.text.trim());
+  return parts.join(" ");
+}
+
+/** A REST issue (from search or read by number) as the browser lists it. */
+function foundIssue(item: Json): FoundIssue {
+  return {
+    slug: String(item.repository_url).replace(/^https:\/\/api\.github\.com\/repos\//, ""),
+    number: item.number,
+    title: item.title,
+    url: item.html_url,
+    updatedAt: item.updated_at,
+    state: item.state === "closed" ? "closed" : "open",
+    author: item.user?.login ?? null,
+    assignees: (item.assignees ?? []).map((user: Json) => user.login),
+    labels: (item.labels ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
+  };
+}
+
+/**
+ * One page (from 1) of the issues matching `filters`, most recently updated first. Text that is
+ * an issue number reads that issue of each repo instead, whatever the other filters say, since
+ * GitHub search does not match numbers. Search results are not cached: nearly every search is a
+ * new address, so they would only fill the cache.
+ */
+export async function searchIssues(filters: IssueFilters, page: number): Promise<IssueSearchPage> {
+  const number = ISSUE_NUMBER.exec(filters.text.trim())?.[1];
+  if (number) {
+    if (page > 1) return { total: 0, items: [], hasMore: false, incomplete: false };
+    const found = await Promise.all(filters.repos.map((slug) => issueByNumber(slug, Number(number))));
+    const items = found.filter((issue): issue is FoundIssue => issue !== null);
+    return { total: items.length, items, hasMore: false, incomplete: false };
   }
-  return issues;
+  const q = encodeURIComponent(issueSearchQuery(filters));
+  const path = `/search/issues?q=${q}&sort=updated&order=desc&per_page=${ISSUE_PAGE_SIZE}&page=${page}`;
+  if (path.length > MAX_SEARCH_PATH) throw new Error("Too many repositories for one search; pick a repository");
+  const body = await restGet(null, path);
+  const asked = new Set(filters.repos.map((slug) => slug.toLowerCase()));
+  const items = ((body.items ?? []) as Json[])
+    .filter((item) => !item.pull_request)
+    .map(foundIssue)
+    // whatever the text holds, only issues of the repos asked for are handed out
+    .filter((issue) => asked.has(issue.slug.toLowerCase()));
+  const total: number = body.total_count ?? 0;
+  return {
+    total,
+    items,
+    // counted from what GitHub matched, so items left out above never hide a page
+    hasMore: page * ISSUE_PAGE_SIZE < Math.min(total, SEARCH_LIMIT),
+    incomplete: Boolean(body.incomplete_results),
+  };
+}
+
+/** Issue `number` of the repo `slug`, or null when there is none or it is a pull request. */
+async function issueByNumber(slug: string, number: number): Promise<FoundIssue | null> {
+  const response = await request(`${API}/repos/${slug}/issues/${number}`);
+  if (response.status === 404 || response.status === 410) return null;
+  if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+  const item = (await response.json()) as Json;
+  return item.pull_request ? null : foundIssue(item);
 }
 
 /** Pages of 100 issues and pull requests read for "#" mentions: the newest 300 at most. */
