@@ -7,6 +7,7 @@ import type {
   CommitRemote,
   IssueOptions,
   IssueSummary,
+  Mention,
   NewIssue,
   PullSummary,
   RemoteRepo,
@@ -348,6 +349,34 @@ export async function issueOptions(cache: Cache, slug: string): Promise<IssueOpt
     labels: (labels as Json[]).map((label) => ({ name: label.name, color: label.color })),
     assignees: (assignees as Json[]).map((user) => user.login),
   };
+}
+
+/** Pages of 100 issues and pull requests read for "#" mentions: the newest 300 at most. */
+const MENTION_PAGES = 3;
+
+/**
+ * The most recently updated issues and pull requests of a repo, open or closed, newest first, for
+ * the "#" list of a text box. Pages are revalidated by ETag, so asking again is cheap.
+ */
+export async function listMentions(cache: Cache, slug: string): Promise<Mention[]> {
+  const mentions: Mention[] = [];
+  for (let page = 1; page <= MENTION_PAGES; page += 1) {
+    const body = (await restGet(
+      cache,
+      `/repos/${slug}/issues?state=all&sort=updated&direction=desc&per_page=100&page=${page}`,
+    )) as Json[];
+    for (const item of body) {
+      const pull = item.pull_request;
+      mentions.push({
+        number: item.number,
+        title: item.title,
+        kind: pull ? "pull" : "issue",
+        state: pull?.merged_at ? "merged" : item.state === "open" ? "open" : "closed",
+      });
+    }
+    if (body.length < 100) break;
+  }
+  return mentions;
 }
 
 /** Create an issue and return where it lives. */

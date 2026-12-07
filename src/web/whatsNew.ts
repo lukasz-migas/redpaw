@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-07",
     items: [
       {
+        title: "Link issues and pull requests with #",
+        text: "Type # in a pull request description, a comment, an issue, release notes or a commit description to pick an issue or pull request of the repo. Keep typing to narrow the list by number or title; Enter or Tab puts in the reference.",
+      },
+      {
         title: "Switch and create branches",
         text: "Click a worktree's branch name on the repo page to switch to another branch or create a new one. Uncommitted changes come along, so work started on main can be committed to the branch it belongs on.",
       },
