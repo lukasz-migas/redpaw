@@ -26,6 +26,7 @@ import {
   parseChanges,
   pull,
   push,
+  switchBranch,
   worktreeBlob,
 } from "../src/server/gitActions.ts";
 
@@ -165,6 +166,85 @@ describe("worktreeBlob", () => {
     await expect(worktreeBlob(dir, "link.png", "after")).rejects.toThrow("not a file on disk");
     await expect(worktreeBlob(dir, "../x.png", "after")).rejects.toThrow("Not a changed file");
     await expect(worktreeBlob(dir, "notes.txt", "after")).rejects.toThrow("Not a file the diff can show");
+  });
+});
+
+describe("switchBranch", () => {
+  let root: string;
+  let dir: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+  const write = (file: string, text: string) => writeFileSync(path.join(dir, file), text);
+  const branch = () => git(dir, "rev-parse", "--abbrev-ref", "HEAD");
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-switch-")));
+    git(root, "init", "--bare", "-q", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    dir = path.join(root, "app");
+    write("a.txt", "one\n");
+    write("b.txt", "one\n");
+    git(dir, "add", ".");
+    git(dir, ...commitAs, "commit", "-qm", "first");
+    git(dir, "push", "-q", "-u", "origin", "HEAD:main");
+    // a branch that exists only on the remote
+    git(dir, "switch", "-q", "-c", "remote-only");
+    write("b.txt", "remote\n");
+    git(dir, ...commitAs, "commit", "-qam", "on the remote");
+    git(dir, "push", "-q", "origin", "remote-only");
+    git(dir, "switch", "-q", "main");
+    git(dir, "branch", "-q", "-D", "remote-only");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("creates a branch at HEAD and brings uncommitted changes along", async () => {
+    write("a.txt", "changed on main\n");
+    write("new.txt", "new\n");
+    const head = git(dir, "rev-parse", "HEAD");
+
+    await switchBranch(dir, "feat/feature-x", true);
+
+    expect(branch()).toBe("feat/feature-x");
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+    expect((await listChanges(dir)).map((change) => change.path)).toEqual(["a.txt", "new.txt"]);
+  });
+
+  it("switches to an existing branch, changes and all", async () => {
+    await switchBranch(dir, "main", false);
+    expect(branch()).toBe("main");
+    expect((await listChanges(dir)).map((change) => change.path)).toEqual(["a.txt", "new.txt"]);
+  });
+
+  it("refuses when the changes would be overwritten, and leaves them where they are", async () => {
+    write("b.txt", "clashes with remote-only\n");
+    await expect(switchBranch(dir, "origin/remote-only", false)).rejects.toThrow();
+    expect(branch()).toBe("main");
+    expect((await listChanges(dir)).map((change) => change.path)).toEqual(["a.txt", "b.txt", "new.txt"]);
+    git(dir, "checkout", "-q", "--", "b.txt");
+  });
+
+  it("checks out a remote branch as a local branch that tracks it", async () => {
+    await switchBranch(dir, "origin/remote-only", false);
+    expect(branch()).toBe("remote-only");
+    expect(git(dir, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/remote-only");
+  });
+
+  it("refuses bad names, a name that is taken and branches the repo does not have", async () => {
+    const names = ["-f", "bad name", "@{-1}", "a..b", "HEAD"];
+    const answers = await Promise.all(
+      names.map((name) =>
+        switchBranch(dir, name, true).then(
+          () => "switched",
+          (error: Error) => error.message,
+        ),
+      ),
+    );
+    expect(answers).toEqual(names.map((name) => `Not a valid branch name: ${name}`));
+    await expect(switchBranch(dir, "main", true)).rejects.toThrow("already exists");
+    await expect(switchBranch(dir, "nope", false)).rejects.toThrow("No such branch");
+    await expect(switchBranch(dir, "--orphan", false)).rejects.toThrow("No such branch");
+    expect(branch()).toBe("remote-only");
   });
 });
 

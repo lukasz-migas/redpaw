@@ -532,9 +532,10 @@ Both need a hosted component, which ADR 0002 rules out for now.
 - Native iOS and Android apps
 - Forges other than GitHub
 - Writing line comments on pull requests
-- Local commit handling, left to GitHub Desktop or the terminal (decided 2026-12-06): creating,
-  switching or deleting branches, discarding changes, undoing or amending commits, staging part of
-  a file, tags, cloning, rebase, conflict resolution
+- Local commit handling, left to GitHub Desktop or the terminal (decided 2026-12-06): deleting
+  branches, discarding changes, undoing or amending commits, staging part of a file, tags, cloning,
+  rebase, conflict resolution. Switching and creating branches came back in on 2026-12-07
+  (ADR 0016)
 - Force-push
 - Creating releases or tags on GitHub; the release train in step 7 links to GitHub's own page
 - Running tests from the dashboard

@@ -28,6 +28,15 @@ export interface WhatsNewRelease {
 /** Newest first. */
 export const WHATS_NEW: WhatsNewRelease[] = [
   {
+    id: "2026-12-07",
+    items: [
+      {
+        title: "Switch and create branches",
+        text: "Click a worktree's branch name on the repo page to switch to another branch or create a new one. Uncommitted changes come along, so work started on main can be committed to the branch it belongs on.",
+      },
+    ],
+  },
+  {
     id: "2026-12-06",
     items: [
       {

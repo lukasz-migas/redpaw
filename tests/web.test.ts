@@ -54,6 +54,7 @@ import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { commitMessage, suggestedTitle } from "../src/web/components/WorktreeChanges.tsx";
+import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
   issueHref,
   parseRoute,
@@ -1312,5 +1313,46 @@ describe("MarkdownEditor", () => {
     const text = "![shot](https://example.com/shot.png)";
     expect(renderToString(createElement(MarkdownPreview, { text }))).toContain("<img");
     expect(renderToString(createElement(MarkdownPreview, { text, images: false }))).not.toContain("<img");
+  });
+});
+
+describe("WorktreeRow", () => {
+  const worktree: WorktreeState = {
+    path: "/r/app",
+    branch: "main",
+    head: "abc1234",
+    upstream: "origin/main",
+    ahead: 0,
+    behind: 0,
+    changed: 0,
+    untracked: 0,
+    conflicted: 0,
+    isMain: true,
+  };
+  const repo: LocalRepo = {
+    path: "/r/app",
+    name: "app",
+    origin: "git@github.com:Org/App.git",
+    slug: "Org/App",
+    worktrees: [worktree],
+    lastCommit: null,
+  };
+  const render = (state: WorktreeState) =>
+    renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement("ul", null, createElement(WorktreeRow, { repo, worktree: state })),
+      ),
+    );
+
+  it("offers to switch or create a branch from the branch name", () => {
+    expect(render(worktree)).toContain('title="Switch or create a branch"');
+  });
+
+  it("shows the branch as plain text when git could not read the worktree", () => {
+    const html = render({ ...worktree, error: "not a git repository" });
+    expect(html).not.toContain("Switch or create a branch");
+    expect(html).toContain("main");
   });
 });
