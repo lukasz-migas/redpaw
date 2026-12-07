@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Build every app icon from the SVG sources in assets/icon/.
 #
-#   assets/icon/redpaw.svg        dark icon, the main one
-#   assets/icon/redpaw-light.svg  light icon
+#   assets/icon/redpaw.svg          dark icon, the main one
+#   assets/icon/redpaw-light.svg    light icon
+#   assets/icon/redpaw-favicon.svg  head only, for small sizes (browser tabs)
+#   assets/icon/redpaw-tray.svg     monochrome glyph for the macOS menu bar
 #
 # Web (public/, copied into dist/ by Vite):
-#   favicon.svg, favicon-light.svg   tab icons, picked by the browser's color scheme
+#   favicon.svg, favicon-light.svg   full logos used inside the app, picked by color scheme
+#   favicon-tab.svg                  tab icon, outlined so it reads on light and dark tabs
 #   favicon.ico                      16/32/48 fallback for older browsers
 #   apple-touch-icon.png             180px, square: iOS rounds the corners itself
 #   icon-192.png, icon-512.png       web app manifest icons
@@ -15,6 +18,7 @@
 #   redpaw[-light].icns              macOS, drawn on Apple's icon grid (824px art on a 1024px canvas)
 #   redpaw[-light].ico               Windows, 16 to 256px
 #   png/redpaw[-light]-<size>.png    16 to 1024px, for Linux or app packagers
+#   redpaw-tray.png                  44px (22pt @2x) macOS menu bar template image
 #
 # Needs rsvg-convert (brew install librsvg). The .icns needs macOS iconutil and the .ico files
 # need ImageMagick (brew install imagemagick); each is skipped with a warning when missing.
@@ -76,13 +80,16 @@ mkdir -p "$WEB" "$OUT/png"
 square "$SRC/redpaw.svg" "$TMP/square.svg"
 cp "$SRC/redpaw.svg" "$WEB/favicon.svg"
 cp "$SRC/redpaw-light.svg" "$WEB/favicon-light.svg"
+cp "$SRC/redpaw-favicon.svg" "$WEB/favicon-tab.svg"
 render "$TMP/square.svg" 180 "$WEB/apple-touch-icon.png"
 render "$SRC/redpaw.svg" 192 "$WEB/icon-192.png"
 render "$SRC/redpaw.svg" 512 "$WEB/icon-512.png"
 render "$TMP/square.svg" 512 "$WEB/icon-maskable-512.png"
-[[ $HAS_MAGICK == 0 ]] || ico "$SRC/redpaw.svg" "$WEB/favicon.ico" 16 32 48
+[[ $HAS_MAGICK == 0 ]] || ico "$SRC/redpaw-favicon.svg" "$WEB/favicon.ico" 16 32 48
 
 # --- desktop ---
+render "$SRC/redpaw-tray.svg" 44 "$OUT/redpaw-tray.png"
+
 for variant in "" "-light"; do
   svg="$SRC/redpaw$variant.svg"
   name="redpaw$variant"
