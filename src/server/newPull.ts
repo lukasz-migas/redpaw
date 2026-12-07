@@ -10,6 +10,7 @@ import type { Cache } from "./config.ts";
 import { git, parseSlug, parseStatus } from "./git.ts";
 import { push, pushTo } from "./gitActions.ts";
 import { listBranches, restGet, restSend } from "./github.ts";
+import { linkedIssueOf } from "./issues.ts";
 import { COMMIT_DIFF_BUDGET, type CommitFile, commitMaterial } from "./summaries.ts";
 
 /** Where GitHub looks for a pull request template, in the order it looks. */
@@ -123,13 +124,15 @@ async function prepare(
   const headRef = target === slug ? state.remoteBranch : `${owner}:${state.remoteBranch}`;
   const ref = await localBase(cwd, slug, target, base);
   const since = ref ? await mergeBase(cwd, ref, state.headSha) : null;
-  const [log, behind, template, open] = await Promise.all([
+  const [log, behind, template, open, closes] = await Promise.all([
     since ? rangeLog(cwd, since, state.headSha) : { commits: [], more: false, files: [] },
     ref
       ? git(cwd, ["rev-list", "--count", "--end-of-options", `${state.headSha}..${ref}`]).then(Number)
       : Promise.resolve(0),
     pullTemplate(cwd),
     restGet(cache, `/repos/${target}/pulls?state=open&head=${encodeURIComponent(`${owner}:${state.remoteBranch}`)}`),
+    // "Closes #N" names an issue of the target, so only a pull request into the clone's own repo gets it
+    target === slug ? linkedIssueOf(slug, state.remoteBranch).catch(() => null) : null,
   ]);
   const existing = Array.isArray(open) && open[0] ? { number: open[0].number, url: open[0].html_url } : null;
   return {
@@ -151,6 +154,7 @@ async function prepare(
     behind: Number.isFinite(behind) ? behind : 0,
     uncommitted: state.uncommitted,
     existing,
+    closes,
   };
 }
 

@@ -39,6 +39,8 @@ describe("creating a pull request from a worktree", () => {
   let existing: unknown[];
   let refuseReviewers: boolean;
   let manyBranches: boolean;
+  /** Branches GitHub lists as linked to issue 12. */
+  let linked: string[];
   const cache = new Cache(":memory:");
   const commit = (message: string) =>
     run(dir, "-c", "user.name=T", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qam", message);
@@ -93,11 +95,16 @@ describe("creating a pull request from a worktree", () => {
     existing = [];
     refuseReviewers = false;
     manyBranches = false;
+    linked = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? "GET";
       calls.push({ method, url, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
       const { pathname } = new URL(url);
       const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      if (pathname === "/graphql") {
+        const nodes = linked.map((name) => ({ ref: { name } }));
+        return reply({ data: { repository: { id: "R", issue: { id: "I", linkedBranches: { nodes } } } } });
+      }
       if (method === "GET" && /^\/repos\/[^/]+\/[^/]+$/.test(pathname)) {
         return reply({ default_branch: "main", fork: parent !== null, parent });
       }
@@ -133,6 +140,7 @@ describe("creating a pull request from a worktree", () => {
       behind: 1,
       uncommitted: 1,
       existing: null,
+      closes: null,
       moreCommits: false,
     });
     expect(plan.commits.map((entry) => entry.subject)).toEqual(["Second", "First on branch"]);
@@ -257,6 +265,18 @@ describe("creating a pull request from a worktree", () => {
       await createPull(cache, dir, "org/app", request());
       expect(run(bare, "rev-parse", "fix-123")).toBe(run(dir, "rev-parse", "HEAD"));
       expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ head: "fix-123", base: "main" });
+    } finally {
+      run(dir, "checkout", "-q", "feature/add-login");
+    }
+  });
+  it("closes the issue a branch is linked to, only into the clone's own repo", async () => {
+    run(dir, "checkout", "-q", "-b", "12-fix-login");
+    try {
+      expect((await planPull(cache, dir, "org/app")).closes).toBeNull();
+      linked = ["12-fix-login"];
+      expect((await planPull(cache, dir, "org/app")).closes).toBe(12);
+      parent = { full_name: "up/app", default_branch: "main" };
+      expect((await planPull(cache, dir, "org/app", { target: "up/app" })).closes).toBeNull();
     } finally {
       run(dir, "checkout", "-q", "feature/add-login");
     }

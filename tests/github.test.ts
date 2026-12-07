@@ -18,6 +18,8 @@ import {
   commentOnIssue,
   EditConflict,
   editIssue,
+  linkBranch,
+  linkedIssueOf,
   mapIssue,
   mapTimeline,
   reopenIssue,
@@ -136,6 +138,57 @@ describe("GitHub writes", () => {
   });
 });
 
+describe("linked branches", () => {
+  let bodies: { query: string; variables: Record<string, unknown> }[];
+  let linked: string[];
+  let mutation: unknown;
+
+  beforeEach(() => {
+    bodies = [];
+    linked = [];
+    mutation = { data: { createLinkedBranch: { linkedBranch: { id: "LB1" } } } };
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit = {}) => {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      const answer = body.query.includes("createLinkedBranch")
+        ? mutation
+        : {
+            data: {
+              repository: {
+                id: "R1",
+                issue: { id: "I12", linkedBranches: { nodes: linked.map((name) => ({ ref: { name } })) } },
+              },
+            },
+          };
+      return new Response(JSON.stringify(answer), { status: 200 });
+    });
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("links a branch to the issue at the commit it starts from", async () => {
+    await linkBranch("o/r", 12, "12-crash", "a".repeat(40));
+    expect(bodies[0]?.variables).toEqual({ owner: "o", name: "r", number: 12 });
+    expect(bodies[1]?.variables).toEqual({ issueId: "I12", repositoryId: "R1", oid: "a".repeat(40), name: "12-crash" });
+  });
+
+  it("reports a link GitHub refused, even when it answers with data", async () => {
+    mutation = { data: { createLinkedBranch: null }, errors: [{ message: "Name already exists" }] };
+    await expect(linkBranch("o/r", 12, "12-crash", "a".repeat(40))).rejects.toThrow("Name already exists");
+  });
+
+  it("finds the issue of a branch only when its number starts the name and the issue lists it", async () => {
+    linked = ["12-crash"];
+    expect(await linkedIssueOf("o/r", "12-crash")).toBe(12);
+    expect(await linkedIssueOf("o/r", "12-other")).toBeNull();
+    const asked = bodies.length;
+    expect(await linkedIssueOf("o/r", "feature/12-crash")).toBeNull();
+    expect(await linkedIssueOf("o/r", "0-zero")).toBeNull();
+    // no number, no question to GitHub
+    expect(bodies.length).toBe(asked);
+  });
+});
+
 describe("issue writes", () => {
   let calls: { method: string; url: string; body: unknown }[];
   let answer: unknown;
@@ -232,6 +285,8 @@ describe("mapIssue", () => {
       labels: { nodes: [{ name: "bug", color: "d73a4a" }] },
       assignees: { nodes: [{ login: "ann" }] },
       closedByPullRequestsReferences: { nodes: [link("PullRequest", 9)] },
+      // the second branch was deleted after it was linked
+      linkedBranches: { nodes: [{ ref: { name: "3-crash" } }, { ref: null }] },
       tail: { nodes: [] },
       head: {
         totalCount: 7,
@@ -289,6 +344,7 @@ describe("mapIssue", () => {
     expect(issue.linkedPulls).toEqual([
       { kind: "pull", slug: "o/r", number: 9, title: "Item 9", url: "https://github.com/o/r/pull/9", state: "OPEN" },
     ]);
+    expect(issue.linkedBranches).toEqual(["3-crash"]);
   });
 
   it("joins the first and newest timeline items, dropping their overlap or counting the gap", () => {

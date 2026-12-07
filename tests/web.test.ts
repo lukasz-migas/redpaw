@@ -48,11 +48,19 @@ import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.t
 import { IssuePage } from "../src/web/components/IssuePage.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
 import { MarkdownEditor, MarkdownPreview } from "../src/web/components/MarkdownEditor.tsx";
-import { branchTitle, defaultPullTitle, pullWarnings } from "../src/web/components/NewPullDialog.tsx";
+import {
+  bodySource,
+  branchTitle,
+  defaultPullBody,
+  defaultPullTitle,
+  pullWarnings,
+  withCloses,
+} from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
+import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
 import {
   commitMessage,
   pathRange,
@@ -671,10 +679,11 @@ describe("IssuePage", () => {
     linkedPulls: [
       { kind: "pull", slug: "Elsewhere/Lib", number: 2, title: "Upstream", url: "https://x/2", state: "OPEN" },
     ],
+    linkedBranches: ["7-it-crashes", "7-elsewhere"],
     can: { comment: true, edit: true, close: true, reopen: false, label: true, assign: true },
   };
 
-  const render = (data: IssueDetail): string => {
+  const render = (data: IssueDetail, row: RepoRow | null = null): string => {
     const client = new QueryClient();
     client.setQueryData(["issue", "org/app", 7], { issue: data });
     return renderToString(
@@ -684,7 +693,7 @@ describe("IssuePage", () => {
         createElement(
           BoardSlugs,
           { value: new Set(["org/app"]) },
-          createElement(IssuePage, { slug: "Org/App", number: 7, now: Date.parse("2026-01-04T00:00:00Z") }),
+          createElement(IssuePage, { slug: "Org/App", number: 7, now: Date.parse("2026-01-04T00:00:00Z"), row }),
         ),
       ),
     ).replaceAll("<!-- -->", "");
@@ -727,6 +736,43 @@ describe("IssuePage", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("lists linked branches, and offers to start work while open with a clone here", () => {
+    const worktree = { path: "/code/app-7-it-crashes", branch: "7-it-crashes" } as WorktreeState;
+    const row = {
+      key: "org/app",
+      name: "App",
+      owner: "Org",
+      local: { path: "/code/app", worktrees: [worktree] },
+      remote: { defaultBranch: "main" },
+    } as RepoRow;
+    const html = render(issue, row);
+    expect(html).toContain("7-elsewhere");
+    expect(html).toContain(
+      `href="${repoHref("org/app", { tab: "worktrees", newPull: worktree.path }).replaceAll("&", "&amp;")}"`,
+    );
+    // one branch is checked out here, the other is not
+    expect(html.split("Create pull request").length - 1).toBe(1);
+    expect(html).toContain("Start work");
+    // no clone, or a closed issue: nothing to start
+    expect(render(issue).includes("Start work")).toBe(false);
+    expect(render({ ...issue, state: "CLOSED" }, row).includes("Start work")).toBe(false);
+    expect(render({ ...issue, linkedBranches: [] }).includes("No linked branches.")).toBe(true);
+  });
+
+  it("names a branch for an issue as GitHub does, and says which worktrees cannot take it", () => {
+    expect(issueBranchName(12, "Crash on start!")).toBe("12-crash-on-start");
+    expect(issueBranchName(3, "Café: naïve résumé")).toBe("3-cafe-naive-resume");
+    expect(issueBranchName(4, "???")).toBe("4");
+    const long = issueBranchName(5, "a very long title that keeps on going well past what fits in a branch");
+    expect(long.length).toBeLessThanOrEqual(50);
+    expect(long).toBe("5-a-very-long-title-that-keeps-on-going-well-past");
+    const clean = { changed: 0, conflicted: 0, untracked: 3 } as WorktreeState;
+    expect(worktreeBlocker(clean)).toBeNull();
+    expect(worktreeBlocker({ ...clean, changed: 1 })).toBe("has uncommitted changes");
+    expect(worktreeBlocker({ ...clean, conflicted: 1 })).toBe("has uncommitted changes");
+    expect(worktreeBlocker({ ...clean, error: "boom" })).toBe("cannot be read");
   });
 
   it("hides what the viewer may not do", () => {
@@ -1088,6 +1134,28 @@ describe("new pull requests", () => {
     const plan = { head: "feat/new-thing", commits: [{ subject: "Add the thing" }] } as PullPlan;
     expect(defaultPullTitle(plan)).toBe("Add the thing");
     expect(defaultPullTitle({ ...plan, commits: [...plan.commits, ...plan.commits] })).toBe("New thing");
+  });
+
+  it("starts the description with Closes for a linked issue, then the template", () => {
+    const plan = { closes: 12, template: "## What" } as PullPlan;
+    expect(defaultPullBody(plan)).toBe("Closes #12\n\n## What");
+    expect(defaultPullBody({ ...plan, template: null })).toBe("Closes #12");
+    expect(defaultPullBody({ ...plan, closes: null })).toBe("## What");
+    expect(defaultPullBody({ ...plan, closes: null, template: null })).toBe("");
+    expect(bodySource(plan)).toBe(", from the template and the linked issue");
+    expect(bodySource({ ...plan, closes: null })).toBe(", from the template");
+    expect(bodySource({ ...plan, template: null })).toBe(", from the linked issue");
+    expect(bodySource({ ...plan, closes: null, template: null })).toBe("");
+  });
+
+  it("keeps Closes in an AI draft unless the draft already closes that issue", () => {
+    expect(withCloses("Fixes the parser.", 12)).toBe("Closes #12\n\nFixes the parser.");
+    expect(withCloses("Fixes #12 by rewriting it.", 12)).toBe("Fixes #12 by rewriting it.");
+    expect(withCloses("Resolved: #12", 12)).toBe("Resolved: #12");
+    // another issue, or a longer number, does not count
+    expect(withCloses("Closes #123", 12)).toBe("Closes #12\n\nCloses #123");
+    expect(withCloses("Closes #4", 12)).toBe("Closes #12\n\nCloses #4");
+    expect(withCloses("Text", null)).toBe("Text");
   });
 
   it("warns without blocking", () => {

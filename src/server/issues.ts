@@ -1,4 +1,4 @@
-/** One issue in full, and the writes of its page (ADR 0014). */
+/** One issue in full, and the writes of its page (ADR 0014), including linking a branch to it (ADR 0017). */
 
 import type { CloseReason, IssueDetail, IssueEvent, IssueLink, IssueLookup } from "../shared/types.ts";
 import { graphql, type Json, restGet, restSend } from "./github.ts";
@@ -50,6 +50,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         labels(first: 100) { nodes { name color } }
         assignees(first: 100) { nodes { login } }
         closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { ${LINK_FIELDS} } }
+        linkedBranches(first: 100) { nodes { ref { name } } }
         head: timelineItems(first: ${TIMELINE_HEAD}, ${TIMELINE_TYPES}) {
           totalCount
           nodes { ${TIMELINE_NODES} }
@@ -155,6 +156,10 @@ export function mapIssue(slug: string, repository: Json): IssueDetail {
     linkedPulls: (issue.closedByPullRequestsReferences?.nodes ?? []).map((node: Json) =>
       mapLink({ ...node, __typename: "PullRequest" }),
     ),
+    // a branch deleted since it was linked has no ref
+    linkedBranches: (issue.linkedBranches?.nodes ?? [])
+      .map((node: Json) => node.ref?.name)
+      .filter((name: unknown): name is string => typeof name === "string"),
     can: {
       comment: !issue.locked || WRITE.has(permission),
       edit: Boolean(issue.viewerCanUpdate),
@@ -238,4 +243,54 @@ export async function editIssue(
 /** Text as compared for a conflict: GitHub stores an empty description as null and may keep \r\n. */
 function normalise(text: unknown): string {
   return typeof text === "string" ? text.replaceAll("\r\n", "\n") : "";
+}
+
+const LINKED_BRANCHES_QUERY = `
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    id
+    issue(number: $number) { id linkedBranches(first: 100) { nodes { ref { name } } } }
+  }
+}`;
+
+const LINK_BRANCH_MUTATION = `
+mutation($issueId: ID!, $repositoryId: ID!, $oid: GitObjectID!, $name: String!) {
+  createLinkedBranch(input: { issueId: $issueId, repositoryId: $repositoryId, oid: $oid, name: $name }) {
+    linkedBranch { id }
+  }
+}`;
+
+/**
+ * Link `branch` to an issue under its Development section, so a pull request from it closes the
+ * issue. GitHub creates the branch on the repo at `sha` as it links it (ADR 0017).
+ */
+export async function linkBranch(slug: string, number: number, branch: string, sha: string): Promise<void> {
+  const [owner, name] = slug.split("/");
+  const found = (await graphql(LINKED_BRANCHES_QUERY, { owner, name, number })).data.repository;
+  if (!found?.issue) throw new Error(`No issue #${number} in ${slug}`);
+  const payload = await graphql(LINK_BRANCH_MUTATION, {
+    issueId: found.issue.id,
+    repositoryId: found.id,
+    oid: sha,
+    name: branch,
+  });
+  // a refused mutation can still answer with data, holding null
+  if (payload.errors?.length || !payload.data.createLinkedBranch?.linkedBranch) {
+    throw new Error(payload.errors?.[0]?.message ?? "GitHub did not link the branch");
+  }
+}
+
+/**
+ * The issue a branch was started for, when its name begins with an issue number (`12-...`, as
+ * redpaw and GitHub name them) and that issue lists the branch as linked; otherwise null.
+ */
+export async function linkedIssueOf(slug: string, branch: string): Promise<number | null> {
+  const number = Number(/^(\d+)-/.exec(branch)?.[1]);
+  if (!Number.isSafeInteger(number) || number <= 0) return null;
+  const [owner, name] = slug.split("/");
+  const payload = await graphql(LINKED_BRANCHES_QUERY, { owner, name, number });
+  const names: string[] = (payload.data.repository?.issue?.linkedBranches?.nodes ?? []).map(
+    (node: Json) => node.ref?.name,
+  );
+  return names.includes(branch) ? number : null;
 }

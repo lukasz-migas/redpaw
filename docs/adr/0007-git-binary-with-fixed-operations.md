@@ -24,6 +24,9 @@ Creating a pull request pushes the branch with the same push when needed (ADR 00
 Switching to a branch, or creating one at HEAD, with the uncommitted changes coming along
 (ADR 0016).
 
+Starting a branch for an issue from origin's default branch, in a worktree without changes to
+tracked files or in a new worktree next to the clone (ADR 0017).
+
 ## Considered Options
 
 - **isomorphic-git or libgit2 bindings.** Would bypass credential helpers, signing and hooks, or

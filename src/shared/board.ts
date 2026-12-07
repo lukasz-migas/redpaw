@@ -67,6 +67,14 @@ export function buildRows(snapshot: Snapshot): RepoRow[] {
   return [...rows.values()].sort((a, b) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name));
 }
 
+/**
+ * Where a new worktree for `branch` goes: a folder next to the main clone, `<clone>-<branch>`, with
+ * a `/` of the branch turned into `-` (ADR 0017). Shared so the page shows the folder the server makes.
+ */
+export function worktreeDir(clone: string, branch: string): string {
+  return `${clone.replace(/[/\\]+$/, "")}-${branch.replaceAll("/", "-")}`;
+}
+
 /** True when a worktree holds work that exists nowhere else. */
 export function hasLocalWork(worktree: WorktreeState): boolean {
   return worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0;
