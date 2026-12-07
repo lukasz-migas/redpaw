@@ -1,0 +1,551 @@
+/**
+ * One issue on one page: description, timeline and the common writes (comment, close, reopen,
+ * labels, assignees, title and description), so triage does not need github.com (ADR 0014).
+ */
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  CircleCheck,
+  CircleDot,
+  CircleSlash,
+  ExternalLink,
+  GitPullRequest,
+  type LucideIcon,
+  MessageSquare,
+  Pencil,
+  RotateCcw,
+  Tag,
+  UserMinus,
+  UserPlus,
+} from "lucide-react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shared/types.ts";
+import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
+import { BoardSlugs } from "../boardSlugs.ts";
+import { isEditDraft, isText, useDraft } from "../drafts.ts";
+import { issueHref, navigate, pullHref } from "../route.ts";
+import { useShortcut } from "../shortcuts.ts";
+import { Breadcrumbs } from "./Breadcrumbs.tsx";
+import { ErrorText, SELECT, TEXTAREA, Toggles, toggled } from "./form.tsx";
+import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { Section } from "./Section.tsx";
+
+type IssueAction = "comment" | "close" | "reopen" | "labels" | "assignees" | "edit";
+
+const REASON: Record<string, string> = {
+  COMPLETED: "completed",
+  NOT_PLANNED: "not planned",
+  DUPLICATE: "duplicate",
+};
+
+/** Where a draft of one part of an issue is kept in the browser. */
+function draftKey(issue: IssueDetail, part: "title" | "body" | "comment"): string {
+  return `issue:${issue.slug.toLowerCase()}#${issue.number}:${part}`;
+}
+
+/** A write to the issue; the page reads the issue again once it is done. */
+function useIssueWrite(issue: IssueDetail) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ action, ...body }: { action: IssueAction } & Record<string, unknown>) =>
+      post(`/api/issue/${action}`, { slug: issue.slug, number: issue.number, ...body }),
+    onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
+  });
+}
+
+function LabelBadge({ label }: { label: { name: string; color: string } }) {
+  return (
+    <Badge variant="outline">
+      <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
+      {label.name}
+    </Badge>
+  );
+}
+
+/** A linked issue or pull request: its page in the app when its repo is on the board, else GitHub. */
+function LinkTo({ link, children }: { link: IssueLink; children?: ReactNode }) {
+  const slugs = useContext(BoardSlugs);
+  const inApp = slugs.has(link.slug.toLowerCase());
+  const text = children ?? (
+    <>
+      {link.title} <span className="text-muted-foreground">{`${link.slug}#${link.number}`}</span>
+    </>
+  );
+  if (!inApp) {
+    return (
+      <a href={link.url} target="_blank" rel="noreferrer" className="hover:underline">
+        {text}
+      </a>
+    );
+  }
+  return (
+    <a href={(link.kind === "pull" ? pullHref : issueHref)(link.slug, link.number)} className="hover:underline">
+      {text}
+    </a>
+  );
+}
+
+function StateBadge({ issue }: { issue: IssueDetail }) {
+  if (issue.state === "OPEN") return <Badge>open</Badge>;
+  const reason = issue.stateReason ? REASON[issue.stateReason] : null;
+  return <Badge variant="outline">closed{reason ? ` as ${reason}` : ""}</Badge>;
+}
+
+/** The title, with an in-place editor when the viewer may change it. */
+function Title({ issue }: { issue: IssueDetail }) {
+  const write = useIssueWrite(issue);
+  const client = useQueryClient();
+  // the title as it was when editing began, so a change made on GitHub meanwhile is not overwritten
+  const [draft, setDraft] = useDraft(draftKey(issue, "title"), isEditDraft);
+  const save = () => {
+    if (draft === null || !draft.text.trim()) return;
+    if (draft.text.trim() === issue.title) return setDraft(null);
+    write.mutate(
+      { action: "edit", field: "title", value: draft.text, was: draft.was },
+      { onSuccess: () => setDraft(null) },
+    );
+  };
+  if (draft === null) {
+    return (
+      <h1 className="flex items-start gap-2 text-lg font-semibold leading-snug">
+        <span className="min-w-0 flex-1">
+          {issue.title} <span className="font-normal text-muted-foreground">#{issue.number}</span>
+        </span>
+        {issue.can.edit && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Edit title"
+            onClick={() => setDraft({ text: issue.title, was: issue.title })}
+          >
+            <Pencil />
+          </Button>
+        )}
+      </h1>
+    );
+  }
+  return (
+    <div className="space-y-1">
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          save();
+        }}
+      >
+        <Input
+          className="min-w-0 flex-1"
+          value={draft.text}
+          onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+          onKeyDown={(event) => event.key === "Escape" && setDraft(null)}
+          aria-label="Title"
+          autoFocus
+        />
+        <Button type="submit" size="sm" disabled={write.isPending || !draft.text.trim()}>
+          {write.isPending ? "Saving" : "Save"}
+        </Button>
+        <Button type="button" variant="outline" size="sm" disabled={write.isPending} onClick={() => setDraft(null)}>
+          Cancel
+        </Button>
+      </form>
+      <EditError
+        error={write.error}
+        onReload={() => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) })}
+      />
+    </div>
+  );
+}
+
+/** Why an edit failed; a reload shows what changed on GitHub while the draft stays. */
+function EditError({ error, onReload }: { error: unknown; onReload: () => void }) {
+  if (!error) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <ErrorText error={error} />
+      <Button variant="outline" size="xs" onClick={onReload}>
+        Reload issue
+      </Button>
+    </div>
+  );
+}
+
+/** The description, with an in-place editor when the viewer may change it. */
+function Description({ issue }: { issue: IssueDetail }) {
+  const write = useIssueWrite(issue);
+  const client = useQueryClient();
+  const [draft, setDraft] = useDraft(draftKey(issue, "body"), isEditDraft);
+  const start = () => setDraft({ text: issue.body, was: issue.body });
+  useShortcut("issueEdit", () => issue.can.edit && draft === null && start());
+  const edit = issue.can.edit && (
+    <Button variant="ghost" size="xs" onClick={start}>
+      <Pencil /> Edit
+    </Button>
+  );
+  if (draft === null) {
+    return (
+      <Section title="Description" aside={edit}>
+        {issue.body.trim() ? (
+          <Markdown text={issue.body} className="rounded-lg border bg-card px-3 py-2" />
+        ) : (
+          <p className="text-sm text-muted-foreground">No description.</p>
+        )}
+      </Section>
+    );
+  }
+  return (
+    <Section title="Description">
+      <textarea
+        className={`${TEXTAREA} min-h-48`}
+        value={draft.text}
+        onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+        onKeyDown={(event) => event.key === "Escape" && !write.isPending && setDraft(null)}
+        aria-label="Description"
+        // biome-ignore lint/a11y/noAutofocus: the user just asked to edit this text
+        autoFocus
+      />
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          disabled={write.isPending}
+          onClick={() =>
+            draft.text === draft.was
+              ? setDraft(null)
+              : write.mutate(
+                  { action: "edit", field: "body", value: draft.text, was: draft.was },
+                  { onSuccess: () => setDraft(null) },
+                )
+          }
+        >
+          {write.isPending ? "Saving" : "Save"}
+        </Button>
+        <Button variant="outline" size="sm" disabled={write.isPending} onClick={() => setDraft(null)}>
+          Cancel
+        </Button>
+      </div>
+      <EditError
+        error={write.error}
+        onReload={() => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) })}
+      />
+    </Section>
+  );
+}
+
+/** One line of the timeline for an event that is not a comment. */
+function EventLine({ event, now }: { event: Exclude<IssueEvent, { kind: "comment" }>; now: number }) {
+  let icon: LucideIcon;
+  let what: ReactNode;
+  switch (event.kind) {
+    case "closed":
+      icon = event.reason === "NOT_PLANNED" ? CircleSlash : CircleCheck;
+      what = (
+        <>
+          closed this{event.reason && REASON[event.reason] ? ` as ${REASON[event.reason]}` : ""}
+          {event.closer && (
+            <>
+              {" "}
+              in <LinkTo link={event.closer}>{`${event.closer.slug}#${event.closer.number}`}</LinkTo>
+            </>
+          )}
+        </>
+      );
+      break;
+    case "reopened":
+      icon = RotateCcw;
+      what = "reopened this";
+      break;
+    case "labeled":
+    case "unlabeled":
+      icon = Tag;
+      what = (
+        <>
+          {event.kind === "labeled" ? "added" : "removed"} <LabelBadge label={event.label} />
+        </>
+      );
+      break;
+    case "assigned":
+    case "unassigned":
+      icon = event.kind === "assigned" ? UserPlus : UserMinus;
+      what =
+        event.actor === event.assignee
+          ? `${event.kind === "assigned" ? "self-assigned" : "unassigned themselves from"} this`
+          : `${event.kind} ${event.assignee}`;
+      break;
+    case "referenced":
+      icon = event.source.kind === "pull" ? GitPullRequest : CircleDot;
+      what = (
+        <>
+          {event.willClose ? "linked a pull request that will close this:" : "mentioned this in"}{" "}
+          <LinkTo link={event.source} />
+        </>
+      );
+      break;
+  }
+  const Icon = icon;
+  return (
+    <li className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 text-xs text-muted-foreground">
+      <Icon className="size-3.5 shrink-0" />
+      <span className="font-medium text-foreground">{event.actor ?? "unknown"}</span> {what}
+      <span>, {ago(event.createdAt, now)} ago</span>
+    </li>
+  );
+}
+
+function Timeline({ issue, now }: { issue: IssueDetail; now: number }) {
+  if (issue.timeline.length === 0) return <p className="text-sm text-muted-foreground">No comments yet.</p>;
+  const gap = issue.timelineGap && (
+    <li key="gap" className="rounded-lg border border-dashed px-3 py-2 text-center text-xs text-muted-foreground">
+      {issue.timelineGap.count} older {issue.timelineGap.count === 1 ? "item" : "items"} not shown.{" "}
+      <a href={issue.url} target="_blank" rel="noreferrer" className="underline">
+        See them on GitHub
+      </a>
+    </li>
+  );
+  return (
+    <ul className="space-y-2">
+      {issue.timelineGap?.after === 0 && gap}
+      {issue.timeline.flatMap((event, index) => [
+        event.kind === "comment" ? (
+          <li key={event.url} className="space-y-1 rounded-lg border bg-card px-3 py-2">
+            <p className="text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{event.actor ?? "unknown"}</span> commented,{" "}
+              <a href={event.url} target="_blank" rel="noreferrer" className="hover:underline">
+                {ago(event.createdAt, now)} ago
+              </a>
+            </p>
+            {event.body.trim() && <Markdown text={event.body} />}
+          </li>
+        ) : (
+          // events have no id of their own; the list only changes by being read again
+          // biome-ignore lint/suspicious/noArrayIndexKey: see the comment above
+          <EventLine key={`${event.kind}:${index}`} event={event} now={now} />
+        ),
+        index + 1 === issue.timelineGap?.after ? gap : null,
+      ])}
+    </ul>
+  );
+}
+
+/** The comment box with close or reopen, as on GitHub. */
+function Actions({ issue }: { issue: IssueDetail }) {
+  const write = useIssueWrite(issue);
+  const [stored, setStored] = useDraft(draftKey(issue, "comment"), isText);
+  const text = stored ?? "";
+  const setText = (value: string) => setStored(value === "" ? null : value);
+  const [reason, setReason] = useState<CloseReason>("completed");
+  const box = useRef<HTMLTextAreaElement>(null);
+  useShortcut("issueComment", () => box.current?.focus());
+  const busy = write.isPending;
+  const hasText = text.trim() !== "";
+  const open = issue.state === "OPEN";
+  const run = (action: IssueAction, extra: Record<string, unknown> = {}) =>
+    write.mutate({ action, body: text, ...extra }, { onSuccess: () => setText("") });
+  if (!issue.can.comment && !(open ? issue.can.close : issue.can.reopen)) return null;
+  return (
+    <div className="space-y-3 rounded-lg border bg-card p-3">
+      {issue.can.comment && (
+        <textarea
+          ref={box}
+          className={TEXTAREA}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && hasText && !busy) run("comment");
+          }}
+          placeholder="Leave a comment (markdown)"
+          aria-label="Comment"
+        />
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {issue.can.comment && (
+          <Button size="sm" disabled={busy || !hasText} title="Ctrl or Cmd + Enter" onClick={() => run("comment")}>
+            <MessageSquare /> Comment
+          </Button>
+        )}
+        {open && issue.can.close && (
+          <>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => run("close", { reason })}>
+              {reason === "not_planned" ? <CircleSlash /> : <CircleCheck />}
+              {hasText ? "Close with comment" : "Close issue"}
+            </Button>
+            <select
+              className={`${SELECT} h-7 w-auto text-xs`}
+              aria-label="Close as"
+              value={reason}
+              onChange={(event) => setReason(event.target.value as CloseReason)}
+            >
+              <option value="completed">as completed</option>
+              <option value="not_planned">as not planned</option>
+            </select>
+          </>
+        )}
+        {!open && issue.can.reopen && (
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => run("reopen")}>
+            <RotateCcw /> {hasText ? "Reopen with comment" : "Reopen issue"}
+          </Button>
+        )}
+      </div>
+      <ErrorText error={write.error} />
+    </div>
+  );
+}
+
+/**
+ * Labels or assignees in the side panel. Edit shows the repo's choices as toggles; the changes
+ * are sent once, on Done.
+ */
+function Picker({ issue, kind }: { issue: IssueDetail; kind: "labels" | "assignees" }) {
+  const write = useIssueWrite(issue);
+  const [draft, setDraft] = useState<Set<string> | null>(null);
+  const options = useIssueOptions(draft ? issue.slug : null);
+  const current = kind === "labels" ? issue.labels.map((label) => label.name) : issue.assignees;
+  const allowed = kind === "labels" ? issue.can.label : issue.can.assign;
+  const title = kind === "labels" ? "Labels" : "Assignees";
+  useShortcut(kind === "labels" ? "issueLabels" : "issueAssignees", () => {
+    if (allowed && !draft) setDraft(new Set(current));
+  });
+
+  const choices: { name: string; mark?: ReactNode }[] =
+    kind === "labels"
+      ? [...(options.data?.labels ?? []), ...issue.labels].map((label) => ({
+          name: label.name,
+          mark: <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />,
+        }))
+      : [...(options.data?.assignees ?? []), ...issue.assignees].map((name) => ({ name }));
+  // the repo's list is capped, so what the issue already has is added to it to stay removable
+  const unique = choices.filter((choice, index) => choices.findIndex((other) => other.name === choice.name) === index);
+
+  const done = () => {
+    if (!draft) return;
+    const add = [...draft].filter((name) => !current.includes(name));
+    const remove = current.filter((name) => !draft.has(name));
+    if (add.length + remove.length === 0) return setDraft(null);
+    write.mutate({ action: kind, add, remove }, { onSuccess: () => setDraft(null) });
+  };
+
+  return (
+    <Section
+      title={title}
+      aside={
+        allowed &&
+        !draft && (
+          <Button variant="ghost" size="xs" onClick={() => setDraft(new Set(current))}>
+            <Pencil /> Edit
+          </Button>
+        )
+      }
+    >
+      {draft ? (
+        <div className="space-y-2">
+          {options.isLoading && <p className="text-xs text-muted-foreground">Loading choices</p>}
+          <Toggles
+            label={title}
+            options={unique}
+            chosen={draft}
+            onToggle={(name) => setDraft((old) => (old ? toggled(old, name) : old))}
+          />
+          <div className="flex gap-2">
+            <Button size="xs" disabled={write.isPending} onClick={done}>
+              {write.isPending ? "Saving" : "Done"}
+            </Button>
+            <Button variant="outline" size="xs" disabled={write.isPending} onClick={() => setDraft(null)}>
+              Cancel
+            </Button>
+          </div>
+          <ErrorText error={options.error} />
+          <ErrorText error={write.error} />
+        </div>
+      ) : current.length === 0 ? (
+        <p className="text-sm text-muted-foreground">None.</p>
+      ) : kind === "labels" ? (
+        <div className="flex flex-wrap gap-1">
+          {issue.labels.map((label) => (
+            <LabelBadge key={label.name} label={label} />
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm">{issue.assignees.join(", ")}</p>
+      )}
+    </Section>
+  );
+}
+
+export function IssuePage({ slug, number, now }: { slug: string; number: number; now: number }) {
+  const { data, error, isLoading } = useIssue(slug, number);
+  const isPull = data !== undefined && "pullRequest" in data;
+  // a number that is a pull request: show its own page, and let back skip this one
+  useEffect(() => {
+    if (isPull) navigate(pullHref(slug, number), true);
+  }, [isPull, slug, number]);
+
+  const back = <Breadcrumbs slug={slug} repoTab="issues" />;
+  if (!data || !("issue" in data)) {
+    return (
+      <div className="space-y-3">
+        {back}
+        {(isLoading || isPull) && <p className="text-sm text-muted-foreground">Loading issue</p>}
+        <ErrorText error={error} className="text-sm" />
+      </div>
+    );
+  }
+
+  const { issue } = data;
+  return (
+    <MarkdownRepo value={issue.slug}>
+      <article className="space-y-6">
+        <header className="space-y-2">
+          {back}
+          <Title issue={issue} />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <StateBadge issue={issue} />
+            <span>
+              {issue.slug}: opened by {issue.author ?? "unknown"} {ago(issue.createdAt, now)} ago, updated{" "}
+              {ago(issue.updatedAt, now)} ago
+            </span>
+            <a
+              href={issue.url}
+              target="_blank"
+              rel="noreferrer"
+              className="ml-auto flex items-center gap-1 hover:text-foreground"
+            >
+              <ExternalLink className="size-3.5" /> GitHub
+            </a>
+          </div>
+        </header>
+
+        <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
+          <div className="space-y-6">
+            <Description issue={issue} />
+            <Section title="Conversation">
+              <Timeline issue={issue} now={now} />
+              <Actions issue={issue} />
+            </Section>
+          </div>
+          <aside className="space-y-6">
+            <Picker issue={issue} kind="assignees" />
+            <Picker issue={issue} kind="labels" />
+            <Section title="Linked pull requests">
+              {issue.linkedPulls.length === 0 ? (
+                <p className="text-sm text-muted-foreground">None.</p>
+              ) : (
+                <ul className="space-y-1 text-sm">
+                  {issue.linkedPulls.map((pull) => (
+                    <li key={pull.url} className="flex items-start gap-1.5">
+                      <GitPullRequest className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0">
+                        <LinkTo link={pull} />{" "}
+                        <span className="text-xs text-muted-foreground">{pull.state.toLowerCase()}</span>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+          </aside>
+        </div>
+      </article>
+    </MarkdownRepo>
+  );
+}

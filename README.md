@@ -17,6 +17,8 @@ All four planned steps are built. On top of the board it can:
 - open a worktree in your editor or terminal
 - rerun or cancel the latest run of a pinned workflow
 - create an issue in any repo (press `c`)
+- show an issue on one page, with its timeline and linked pull requests, and comment on it, close or
+  reopen it, set its labels and assignees, and edit its title and description
 - show a pull request on one page, with its checks, conversation and a syntax-highlighted diff
   (unified or side by side), and comment on it, approve it, request changes, merge it or check it
   out locally

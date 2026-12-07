@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
 import { post, useIssueOptions } from "../api.ts";
+import { issueHref, navigate } from "../route.ts";
 import { ErrorText, Field, SELECT, TEXTAREA, Toggles, toggled } from "./form.tsx";
 
 export function IssueDialog({
@@ -87,7 +88,7 @@ export function IssueDialog({
           <>
             <p className="text-sm">
               Created{" "}
-              <a className="font-medium underline" href={create.data.url} target="_blank" rel="noreferrer">
+              <a className="font-medium underline" href={issueHref(slug ?? "", create.data.number)} onClick={onClose}>
                 {slug}#{create.data.number}
               </a>
               .
@@ -96,7 +97,18 @@ export function IssueDialog({
               <Button variant="outline" onClick={clear}>
                 Create another
               </Button>
-              <Button onClick={onClose}>Close</Button>
+              <Button variant="outline" onClick={onClose}>
+                Close
+              </Button>
+              <Button
+                autoFocus
+                onClick={() => {
+                  if (create.data && slug) navigate(issueHref(slug, create.data.number));
+                  onClose();
+                }}
+              >
+                Open issue
+              </Button>
             </DialogFooter>
           </>
         ) : (

@@ -308,7 +308,11 @@ export async function restDownload(
 }
 
 /** REST call that changes something. A failure carries GitHub's own explanation. */
-export async function restSend(method: "POST" | "PUT", pathname: string, body?: unknown): Promise<Json> {
+export async function restSend(
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  pathname: string,
+  body?: unknown,
+): Promise<Json> {
   const response = await request(`${API}${pathname}`, {
     method,
     body: body === undefined ? undefined : JSON.stringify(body),

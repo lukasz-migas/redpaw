@@ -1,0 +1,17 @@
+#!/bin/sh
+# Block pushes that update main or master on any remote. Changes must land through PRs.
+set -eu
+
+remote="$1"
+input="$(cat)"
+
+echo "$input" | while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$remote_ref" in
+        refs/heads/main|refs/heads/master)
+            echo "pre-push: pushing to '${remote_ref#refs/heads/}' on '$remote' is not allowed. Open a PR instead." >&2
+            exit 1
+            ;;
+    esac
+done
+
+echo "$input" | . "$(dirname "$0")/_run-global" pre-push "$@"

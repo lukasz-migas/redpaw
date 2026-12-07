@@ -93,6 +93,9 @@ export const SHORTCUT_ACTIONS = {
   refresh: "Refresh",
   settings: "Open settings",
   toggleTheme: "Switch light and dark",
+  nextRow: "Move to the next row of a list",
+  previousRow: "Move to the previous row of a list",
+  openRowOnGitHub: "Open the row moved to on GitHub",
   goAttention: "Go to Needs attention",
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
@@ -107,18 +110,30 @@ export const SHORTCUT_ACTIONS = {
   repoIssues: "Show Issues",
   repoActions: "Show Actions",
   repoRelease: "Show Release",
+  repoPull: "Pull the repository shown",
+  repoPush: "Push the repository shown",
+  repoFetch: "Fetch the repository shown",
+  repoFailedRun: "Open the latest failed run of the repository shown",
+  repoOpenEditor: "Open the repository shown in the editor",
+  repoOpenTerminal: "Open the repository shown in the terminal",
+  issueEdit: "Edit the issue description",
+  issueLabels: "Edit the issue labels",
+  issueAssignees: "Edit the issue assignees",
+  issueComment: "Write a comment on the issue",
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
 
 /**
- * Where a shortcut works: "any" everywhere, "repo" only on a repository page and "board" everywhere
- * else. A board and a repo shortcut can share a key, since only one of them is ever in use.
+ * Where a shortcut works: "any" everywhere, "repo" only on a repository page, "issue" only on an
+ * issue page, and "board" everywhere but a repository page. A repo shortcut can share a key with a
+ * board or an issue one, since only one of them is ever in use.
  */
-export type ShortcutScope = "any" | "board" | "repo";
+export type ShortcutScope = "any" | "board" | "repo" | "issue";
 
 /** Where the shortcut of `action` works. */
 export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
+  if (action.startsWith("issue")) return "issue";
   if (action.startsWith("go")) return "board";
   return "any";
 }
@@ -126,7 +141,9 @@ export function shortcutScope(action: ShortcutAction): ShortcutScope {
 /** Whether two actions would both answer the same key on some page, so they cannot share one. */
 export function shortcutsClash(a: ShortcutAction, b: ShortcutAction): boolean {
   const [scopeA, scopeB] = [shortcutScope(a), shortcutScope(b)];
-  return scopeA === "any" || scopeB === "any" || scopeA === scopeB;
+  if (scopeA === "any" || scopeB === "any" || scopeA === scopeB) return true;
+  // board shortcuts work on an issue page too
+  return (scopeA === "board" && scopeB === "issue") || (scopeA === "issue" && scopeB === "board");
 }
 /**
  * Keys bound to each action, as combos such as "mod+k" or "c" (see src/web/shortcuts.ts). An
@@ -142,6 +159,9 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   refresh: [],
   settings: [],
   toggleTheme: [],
+  nextRow: ["j"],
+  previousRow: ["k"],
+  openRowOnGitHub: ["o"],
   goAttention: [],
   goLocal: [],
   goReviews: [],
@@ -156,6 +176,16 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   repoIssues: ["i"],
   repoActions: ["a"],
   repoRelease: ["t"],
+  repoPull: [],
+  repoPush: [],
+  repoFetch: [],
+  repoFailedRun: [],
+  repoOpenEditor: [],
+  repoOpenTerminal: [],
+  issueEdit: ["e"],
+  issueLabels: ["l"],
+  issueAssignees: ["a"],
+  issueComment: ["r"],
 };
 
 /** State of one git worktree (the main clone is also a worktree). */
@@ -688,6 +718,12 @@ export interface BulkResult {
   message: string;
 }
 
+/**
+ * One line of the answer to a bulk action, which is streamed as JSON lines: first how many
+ * outcomes to expect, then each outcome as soon as it is known.
+ */
+export type BulkEvent = { total: number } | { result: BulkResult };
+
 export type RunAction = "rerun" | "rerun-failed" | "cancel";
 
 /** Labels and people that can be put on a new issue. */
@@ -838,6 +874,58 @@ export interface PullDetail {
   /** Merge methods the repo allows, the default one first. */
   mergeMethods: MergeMethod[];
 }
+
+/** An issue or pull request named on an issue page: a linked pull request or a reference. */
+export interface IssueLink {
+  kind: "issue" | "pull";
+  /** Its repo, as owner/name. */
+  slug: string;
+  number: number;
+  title: string;
+  url: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+}
+
+/** Why an issue was closed: done or not planned. */
+export type CloseReason = "completed" | "not_planned";
+
+/** One entry of an issue's timeline: a comment, or a one-line event. */
+export type IssueEvent = { actor: string | null; createdAt: string } & (
+  | { kind: "comment"; body: string; url: string }
+  | { kind: "closed"; reason: string | null; closer: IssueLink | null }
+  | { kind: "reopened" }
+  | { kind: "labeled" | "unlabeled"; label: { name: string; color: string } }
+  | { kind: "assigned" | "unassigned"; assignee: string }
+  | { kind: "referenced"; source: IssueLink; willClose: boolean }
+);
+
+/** Everything the issue page shows. */
+export interface IssueDetail {
+  slug: string;
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  state: "OPEN" | "CLOSED";
+  /** COMPLETED, NOT_PLANNED, DUPLICATE or REOPENED, as GitHub says it. */
+  stateReason: string | null;
+  author: string | null;
+  createdAt: string;
+  updatedAt: string;
+  labels: { name: string; color: string }[];
+  assignees: string[];
+  /** The first and the newest items of the timeline, oldest first. */
+  timeline: IssueEvent[];
+  /** Items between the first and the newest ones, not read: how many, and after which entry. */
+  timelineGap: { after: number; count: number } | null;
+  /** Pull requests that close or closed it. */
+  linkedPulls: IssueLink[];
+  /** What the viewer may do, as GitHub reports it. */
+  can: { comment: boolean; edit: boolean; close: boolean; reopen: boolean; label: boolean; assign: boolean };
+}
+
+/** The answer for an issue number: the issue, or word that the number is a pull request. */
+export type IssueLookup = { issue: IssueDetail } | { pullRequest: true };
 
 /** Everything the board shows, pushed to the browser whenever a part changes. */
 export interface Snapshot {

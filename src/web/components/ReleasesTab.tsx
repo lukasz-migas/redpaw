@@ -88,7 +88,11 @@ export function ReleaseCard({
   return (
     <li className="space-y-1.5 px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
-        <a href={repoHref(release.key)} className="font-medium hover:underline">
+        <a
+          href={repoHref(release.key)}
+          data-row={release.slug ? `https://github.com/${release.slug}` : ""}
+          className="font-medium hover:underline"
+        >
           {release.name}
         </a>
         <Badge variant={state.variant}>{state.label}</Badge>

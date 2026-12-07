@@ -34,7 +34,7 @@ function RunRow({
   const took = run.status === "completed" ? `, took ${ago(run.createdAt, Date.parse(run.updatedAt))}` : "";
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-muted/30">
-      <a href={runHref(slug, run.id)} className="flex min-w-0 flex-1 items-center gap-3">
+      <a href={runHref(slug, run.id)} data-row={run.url} className="flex min-w-0 flex-1 items-center gap-3">
         <ToneIcon tone={tone} label={runLabel(run)} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm">{run.title}</span>

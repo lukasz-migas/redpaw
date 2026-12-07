@@ -40,4 +40,4 @@ and github.com already does it well.
   300 files are loaded per pull request.
 - Merging sends the head commit the page was showing, so GitHub refuses the merge if the branch
   moved in the meantime.
-- Issues on the board still link to GitHub; only creating one happens in the app.
+- Issues on the board link to GitHub. Superseded by ADR 0014: issues now open on their own page in the app.

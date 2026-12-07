@@ -37,7 +37,11 @@ function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemo
           <p className="text-xs text-red-500">{state.error}</p>
         ) : latest ? (
           <>
-            <a href={runHref(pin.slug, latest.id)} className="flex items-center gap-1.5 text-sm hover:underline">
+            <a
+              href={runHref(pin.slug, latest.id)}
+              data-row={latest.url}
+              className="flex items-center gap-1.5 text-sm hover:underline"
+            >
               <ToneIcon tone={tone} label={runLabel(latest)} className="size-3.5" />
               <span className="capitalize">{runLabel(latest)}</span>
               <span className="truncate text-muted-foreground">{latest.title}</span>

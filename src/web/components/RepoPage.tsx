@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
-import { navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
+import { issueHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
@@ -262,6 +262,7 @@ export function RepoPage({
                   <li key={pull.number}>
                     <a
                       href={pullHref(remote.slug, pull.number)}
+                      data-row={pull.url}
                       className="block space-y-0.5 px-3 py-2 hover:bg-muted/50"
                     >
                       <div className="flex items-center gap-2 text-sm">
@@ -302,9 +303,8 @@ export function RepoPage({
                 {remote.issues.map((issue) => (
                   <li key={issue.number}>
                     <a
-                      href={issue.url}
-                      target="_blank"
-                      rel="noreferrer"
+                      href={issueHref(remote.slug, issue.number)}
+                      data-row={issue.url}
                       className="block space-y-0.5 px-3 py-2 hover:bg-muted/50"
                     >
                       <div className="flex items-center gap-2 text-sm">

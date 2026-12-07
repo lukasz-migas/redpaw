@@ -1,0 +1,4 @@
+#!/bin/sh
+# Forward to the global prepare-commit-msg hook (e.g. co-author stripping).
+set -eu
+. "$(dirname "$0")/_run-global" prepare-commit-msg "$@"

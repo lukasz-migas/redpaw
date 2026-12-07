@@ -1,0 +1,241 @@
+/** One issue in full, and the writes of its page (ADR 0014). */
+
+import type { CloseReason, IssueDetail, IssueEvent, IssueLink, IssueLookup } from "../shared/types.ts";
+import { graphql, type Json, restGet, restSend } from "./github.ts";
+
+/**
+ * Timeline items read per issue: the first few, for how it started, and the newest ones, for where
+ * it stands. Anything between is left to GitHub.
+ */
+const TIMELINE_HEAD = 10;
+const TIMELINE_TAIL = 90;
+
+const LINK_FIELDS = "number title url state repository { nameWithOwner }";
+
+const TIMELINE_TYPES = `itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT,
+                      ASSIGNED_EVENT, UNASSIGNED_EVENT, CROSS_REFERENCED_EVENT]`;
+
+const TIMELINE_NODES = `
+  __typename
+  ... on IssueComment { author { login } body createdAt url }
+  ... on ClosedEvent {
+    actor { login } createdAt stateReason
+    closer { __typename ... on PullRequest { ${LINK_FIELDS} } }
+  }
+  ... on ReopenedEvent { actor { login } createdAt }
+  ... on LabeledEvent { actor { login } createdAt label { name color } }
+  ... on UnlabeledEvent { actor { login } createdAt label { name color } }
+  ... on AssignedEvent { actor { login } createdAt assignee { ... on Actor { login } } }
+  ... on UnassignedEvent { actor { login } createdAt assignee { ... on Actor { login } } }
+  ... on CrossReferencedEvent {
+    actor { login } createdAt willCloseTarget
+    source { __typename ... on Issue { ${LINK_FIELDS} } ... on PullRequest { ${LINK_FIELDS} } }
+  }`;
+
+/** Repo permissions that may set labels and assignees. */
+const TRIAGE = new Set(["TRIAGE", "WRITE", "MAINTAIN", "ADMIN"]);
+/** Repo permissions that may still comment on a locked issue. */
+const WRITE = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
+const ISSUE_QUERY = `
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    viewerPermission
+    issueOrPullRequest(number: $number) {
+      __typename
+      ... on Issue {
+        number title url body state stateReason locked createdAt updatedAt
+        viewerCanUpdate viewerCanClose viewerCanReopen
+        author { login }
+        labels(first: 100) { nodes { name color } }
+        assignees(first: 100) { nodes { login } }
+        closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { ${LINK_FIELDS} } }
+        head: timelineItems(first: ${TIMELINE_HEAD}, ${TIMELINE_TYPES}) {
+          totalCount
+          nodes { ${TIMELINE_NODES} }
+        }
+        tail: timelineItems(last: ${TIMELINE_TAIL}, ${TIMELINE_TYPES}) {
+          nodes { ${TIMELINE_NODES} }
+        }
+      }
+    }
+  }
+}`;
+
+function mapLink(node: Json): IssueLink {
+  return {
+    kind: node.__typename === "PullRequest" ? "pull" : "issue",
+    slug: node.repository?.nameWithOwner ?? "",
+    number: node.number,
+    title: node.title,
+    url: node.url,
+    state: node.state,
+  };
+}
+
+/** One timeline node as an event, or null for one the page does not show. */
+function mapEvent(node: Json): IssueEvent | null {
+  const base = { actor: node.actor?.login ?? node.author?.login ?? null, createdAt: node.createdAt ?? "" };
+  switch (node.__typename) {
+    case "IssueComment":
+      return { ...base, kind: "comment", body: node.body ?? "", url: node.url };
+    case "ClosedEvent":
+      return {
+        ...base,
+        kind: "closed",
+        reason: node.stateReason ?? null,
+        closer: node.closer?.__typename === "PullRequest" ? mapLink(node.closer) : null,
+      };
+    case "ReopenedEvent":
+      return { ...base, kind: "reopened" };
+    case "LabeledEvent":
+    case "UnlabeledEvent":
+      if (!node.label) return null;
+      return {
+        ...base,
+        kind: node.__typename === "LabeledEvent" ? "labeled" : "unlabeled",
+        label: { name: node.label.name, color: node.label.color },
+      };
+    case "AssignedEvent":
+    case "UnassignedEvent":
+      if (!node.assignee?.login) return null;
+      return {
+        ...base,
+        kind: node.__typename === "AssignedEvent" ? "assigned" : "unassigned",
+        assignee: node.assignee.login,
+      };
+    case "CrossReferencedEvent":
+      // a source the token cannot see comes back empty
+      if (!node.source?.number) return null;
+      return { ...base, kind: "referenced", source: mapLink(node.source), willClose: Boolean(node.willCloseTarget) };
+    default:
+      return null;
+  }
+}
+
+function mapEvents(nodes: Json[]): IssueEvent[] {
+  return nodes.map(mapEvent).filter((event): event is IssueEvent => event !== null);
+}
+
+/**
+ * Join the first and the newest timeline items into one list. On a short timeline the two overlap
+ * and the overlap is dropped; on a long one the items between are counted, with where they belong.
+ */
+export function mapTimeline(head: Json, tail: Json): Pick<IssueDetail, "timeline" | "timelineGap"> {
+  const total: number = head?.totalCount ?? 0;
+  const first: Json[] = head?.nodes ?? [];
+  const last: Json[] = tail?.nodes ?? [];
+  const overlap = Math.max(0, first.length + last.length - total);
+  const hidden = Math.max(0, total - first.length - last.length);
+  const before = mapEvents(first);
+  return {
+    timeline: [...before, ...mapEvents(last.slice(overlap))],
+    timelineGap: hidden > 0 ? { after: before.length, count: hidden } : null,
+  };
+}
+
+/** Convert the GraphQL answer for one issue (the repository node) into an IssueDetail. */
+export function mapIssue(slug: string, repository: Json): IssueDetail {
+  const issue = repository.issueOrPullRequest;
+  const permission = String(repository.viewerPermission ?? "");
+  return {
+    slug,
+    number: issue.number,
+    title: issue.title,
+    url: issue.url,
+    body: issue.body ?? "",
+    state: issue.state,
+    stateReason: issue.stateReason ?? null,
+    author: issue.author?.login ?? null,
+    createdAt: issue.createdAt,
+    updatedAt: issue.updatedAt,
+    labels: (issue.labels?.nodes ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
+    assignees: (issue.assignees?.nodes ?? []).map((user: Json) => user.login),
+    ...mapTimeline(issue.head, issue.tail),
+    linkedPulls: (issue.closedByPullRequestsReferences?.nodes ?? []).map((node: Json) =>
+      mapLink({ ...node, __typename: "PullRequest" }),
+    ),
+    can: {
+      comment: !issue.locked || WRITE.has(permission),
+      edit: Boolean(issue.viewerCanUpdate),
+      close: Boolean(issue.viewerCanClose),
+      reopen: Boolean(issue.viewerCanReopen),
+      label: TRIAGE.has(permission),
+      assign: TRIAGE.has(permission),
+    },
+  };
+}
+
+/** Fetch everything the issue page shows, or word that the number belongs to a pull request. */
+export async function fetchIssue(slug: string, number: number): Promise<IssueLookup> {
+  const [owner, name] = slug.split("/");
+  const payload = await graphql(ISSUE_QUERY, { owner, name, number });
+  const repository = payload.data.repository;
+  const found = repository?.issueOrPullRequest;
+  if (found?.__typename === "PullRequest") return { pullRequest: true };
+  if (!found) throw new Error(payload.errors?.[0]?.message ?? "Issue not found");
+  return { issue: mapIssue(slug, repository) };
+}
+
+/** Add a comment to an issue. */
+export async function commentOnIssue(slug: string, number: number, body: string): Promise<void> {
+  await restSend("POST", `/repos/${slug}/issues/${number}/comments`, { body });
+}
+
+/** Close an issue as completed or not planned, after posting `comment` first when there is one. */
+export async function closeIssue(slug: string, number: number, reason: CloseReason, comment = ""): Promise<void> {
+  if (comment.trim()) await commentOnIssue(slug, number, comment);
+  await restSend("PATCH", `/repos/${slug}/issues/${number}`, { state: "closed", state_reason: reason });
+}
+
+/** Reopen a closed issue, after posting `comment` first when there is one. */
+export async function reopenIssue(slug: string, number: number, comment = ""): Promise<void> {
+  if (comment.trim()) await commentOnIssue(slug, number, comment);
+  await restSend("PATCH", `/repos/${slug}/issues/${number}`, { state: "open" });
+}
+
+/**
+ * Add and remove labels. Only the changes are sent, so a label someone else set in the meantime
+ * stays.
+ */
+export async function changeLabels(slug: string, number: number, add: string[], remove: string[]): Promise<void> {
+  if (add.length > 0) await restSend("POST", `/repos/${slug}/issues/${number}/labels`, { labels: add });
+  for (const label of remove) {
+    await restSend("DELETE", `/repos/${slug}/issues/${number}/labels/${encodeURIComponent(label)}`);
+  }
+}
+
+/** Add and remove assignees; like labels, only the changes are sent. */
+export async function changeAssignees(slug: string, number: number, add: string[], remove: string[]): Promise<void> {
+  if (add.length > 0) await restSend("POST", `/repos/${slug}/issues/${number}/assignees`, { assignees: add });
+  if (remove.length > 0) await restSend("DELETE", `/repos/${slug}/issues/${number}/assignees`, { assignees: remove });
+}
+
+/** The title or the description of an issue were changed on GitHub since the page read them. */
+export class EditConflict extends Error {}
+
+/**
+ * Change the title or the description of an issue. GitHub keeps no version to check against, so
+ * the issue is read again first and the edit refused when the field no longer holds `was`, the
+ * text the page showed; otherwise the edit would silently overwrite someone else's.
+ */
+export async function editIssue(
+  slug: string,
+  number: number,
+  field: "title" | "body",
+  value: string,
+  was: string,
+): Promise<void> {
+  const current = await restGet(null, `/repos/${slug}/issues/${number}`);
+  if (normalise(current[field]) !== normalise(was)) {
+    throw new EditConflict(
+      `The ${field === "title" ? "title" : "description"} was changed on GitHub since you opened it`,
+    );
+  }
+  await restSend("PATCH", `/repos/${slug}/issues/${number}`, { [field]: value });
+}
+
+/** Text as compared for a conflict: GitHub stores an empty description as null and may keep \r\n. */
+function normalise(text: unknown): string {
+  return typeof text === "string" ? text.replaceAll("\r\n", "\n") : "";
+}

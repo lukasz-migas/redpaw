@@ -1,0 +1,10 @@
+#!/bin/sh
+# Sourced by repo hooks: run the matching hook from the global core.hooksPath, if any.
+# Needed because a repo-local core.hooksPath replaces the global one.
+_hook="$1"
+shift
+_global_dir="$(git config --global --get core.hooksPath || true)"
+case "$_global_dir" in "~/"*) _global_dir="$HOME/${_global_dir#\~/}" ;; esac
+if [ -n "$_global_dir" ] && [ -x "$_global_dir/$_hook" ]; then
+    "$_global_dir/$_hook" "$@" || exit $?
+fi

@@ -372,11 +372,12 @@ function ComboRecorder({ label, onRecord }: { label: string; onRecord: (combo: s
   );
 }
 
-const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo"];
+const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo", "issue"];
 const SCOPE_LABEL: Record<ShortcutScope, string> = {
   any: "Everywhere",
   board: "Everywhere except a repository page",
   repo: "Repository page",
+  issue: "Issue page",
 };
 
 function ShortcutSettings({ config, onSave }: CategoryProps) {

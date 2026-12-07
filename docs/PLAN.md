@@ -326,6 +326,69 @@ Notes: the review uses the commit message provider (it reads the same diff) and 
 list; findings about files that were not sent, or without a message, are dropped. Explanations use
 the summary provider and are kept under `summary:commit:<sha>`, so every clone of a repo shares one.
 
+## Step 9 - Issues in the app
+
+Read and work on an issue without going to github.com, on its own page like a pull request.
+Decided 2026-12-06; see ADR 0014.
+
+- [x] Issue page at `#/issue/<owner>/<repo>/<number>`: title, state, author, labels, assignees,
+      description, and a timeline of comments with one-line events (closed or reopened with the
+      reason, labeled or unlabeled, assigned or unassigned, referenced). The first 100 timeline
+      items, with a note and a GitHub link past that. Linked pull requests listed, each opening
+      the pull request page. Any issue of a repo on the board, open or closed, read live
+- [x] A number that is a pull request goes to the pull request page instead
+- [x] Actions: comment; close as completed or not planned (with a comment when there is text);
+      reopen; labels and assignees from the same lists as the issue dialog, sent once when the
+      picker is done (only the changes are sent); edit the title and the description in place. No confirmation
+- [x] Before saving a title or description, read the issue again and refuse if either changed on
+      GitHub since the page loaded; the user's text is kept
+- [x] Controls the viewer may not use are hidden, from GitHub's `viewerCan...` fields
+- [x] After each change the page reads the issue again and the board refreshes that repo
+- [x] Links that open the page: board Issues tab, repo page Issues tab, command palette, activity,
+      the issue dialog after creating one, and `#12` / `owner/repo#12` in markdown when the repo is
+      on the board (other repos still go to GitHub)
+- [x] Tests: each write against a stub, the edit conflict check, the timeline mapping, routes
+- [x] Timeline: the first 10 items and the newest 90, with the number not read marked between them
+- [x] Command palette: `owner/repo#12`, or `#12` on a repo page, opens that issue or pull
+      request, closed ones too
+- [x] The issue is read again when its tab is shown again (30 seconds after the last read)
+- [x] Drafts of a comment, the title and the description are kept in the browser until sent or
+      cancelled
+- [x] Shortcuts on the issue page: `e` edits the description, `l` the labels, `a` the assignees, `r`
+      goes to the comment box (changeable in the settings, under "Issue page")
+- [ ] Try each issue write once for real: comment, close (both reasons), reopen, labels, assignees,
+      title, description, and the conflict refusal
+
+Left out: editing or deleting comments, reactions, milestones, projects, locking, transferring,
+sub-issues, issue-thread summaries.
+
+## Step 10 - Start work from an issue
+
+From an issue page, create a branch for it in a local clone of its repo and start working, without
+going to the terminal. Needs an ADR for the new git write (create a branch, optionally a worktree).
+
+- [ ] "Start work" on the issue page when the repo has a clone on this machine: a branch named
+      from the number and title (`12-crash-on-start`), from the default branch after a fetch
+- [ ] Choice of checking it out in the main clone (refused when that has uncommitted changes) or in a
+      new worktree next to it
+- [ ] Link the branch to the issue on GitHub (`createLinkedBranch`), so the issue shows it under
+      Development and a pull request from it closes the issue
+- [ ] Open the worktree in the editor afterwards, if chosen
+- [ ] The issue page lists linked branches; a pull request from one prefills "Closes #12"
+- [ ] Tests: the branch name, the refusals, the git commands run
+
+## Step 11 - Issue alerts
+
+The bell covers pinned workflows and review requests. Add the issue events that need the user.
+
+- [ ] Alert when an issue is assigned to the user, and when the user is mentioned in an issue or
+      one of its comments, in a repo on the board
+- [ ] From the notifications API (`/notifications`, reasons `assign` and `mention`), polled with
+      the rest of the GitHub data; read state stays on GitHub
+- [ ] Each alert opens the issue page; browser notifications as for the existing alerts
+- [ ] A setting to turn each kind off
+- [ ] Tests: mapping notifications to alerts, repos not on the board left out, no repeat alerts
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code
@@ -404,6 +467,8 @@ Still to review:
 - [ ] A second CI provider, to prove the interface
 - [x] Codex and Copilot as AI providers
 - [ ] Issue-thread summaries (the cross-repo digest moved to step 7)
+- [ ] Full issue browser per repo (step 9 follow-up): open and closed, filters by label, assignee and
+      author, search, paging
 - [ ] Manually triggering workflows with inputs
 - [ ] Issue templates in quick-create
 - [ ] Multiple GitHub accounts

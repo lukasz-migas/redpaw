@@ -7,6 +7,7 @@ import { MissingFile } from "../src/server/commits.ts";
 import { readLocalRepos } from "../src/server/git.ts";
 import {
   bulk,
+  bulkSize,
   commit,
   editorUrl,
   fetchRepo,
@@ -265,14 +266,19 @@ describe("write actions on real repos", () => {
     renameSync(path.join(root, "fresh"), path.join(root, "zz-fresh")); // no origin: skipped
 
     const repos = await readLocalRepos([root], []);
-    const fetched = await bulk("fetch", repos);
+    const reported: string[] = [];
+    const fetched = await bulk("fetch", repos, (result) => reported.push(result.name));
+    expect(bulkSize("fetch", repos)).toBe(3);
+    expect(reported.sort()).toEqual(["app", "behind", "other"]);
     expect(fetched.map((result) => [result.name, result.ok])).toEqual([
       ["app", true],
       ["behind", true],
       ["other", true],
     ]);
 
-    const pulled = await bulk("pull", await readLocalRepos([root], []));
+    const again = await readLocalRepos([root], []);
+    const pulled = await bulk("pull", again);
+    expect(bulkSize("pull", again)).toBe(pulled.length);
     const byName = Object.fromEntries(pulled.map((result) => [result.name, result]));
     expect(byName.behind?.ok).toBe(true);
     expect(git(behind, "log", "-1", "--format=%s")).toBe("third from other");

@@ -17,6 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { CreatedPull, NewPull } from "../../shared/types.ts";
 import { post, useChanges } from "../api.ts";
@@ -330,6 +331,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
           </ul>
         )}
 
+        {run.isPending && <Progress value={results.length} max={Math.max(steps.length, 1)} aria-label="Committing" />}
         {!run.isIdle && (
           <ul className="divide-y rounded-lg border">
             {results.map((result) => (

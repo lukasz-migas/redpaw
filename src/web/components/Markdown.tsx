@@ -1,16 +1,33 @@
 /** GitHub-flavoured markdown, for pull request descriptions and comments. */
 
-import { createContext, useContext, useMemo } from "react";
+import { type ComponentProps, createContext, useContext, useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 import { githubMarkdown, isAttachmentUrl, type MarkdownNode } from "../../shared/markdown.ts";
+import { BoardSlugs } from "../boardSlugs.ts";
+import { issueHref } from "../route.ts";
 
 /** The repo ("owner/name") that a bare "#12" in the markdown below it refers to. */
 export const MarkdownRepo = createContext<string | null>(null);
 
+const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/;
+
+/**
+ * A link: an issue of a repo on the board (as "#12" references become) opens its page in the app,
+ * anything else opens in a new tab.
+ */
+function Link({ node: _node, href, ...props }: ComponentProps<"a"> & { node?: unknown }) {
+  const slugs = useContext(BoardSlugs);
+  const issue = typeof href === "string" ? ISSUE_URL.exec(href) : null;
+  if (issue && slugs.has((issue[1] as string).toLowerCase())) {
+    return <a {...props} href={issueHref(issue[1] as string, Number(issue[2]))} />;
+  }
+  return <a {...props} href={href} target="_blank" rel="noreferrer" />;
+}
+
 const COMPONENTS: Components = {
-  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+  a: Link,
   img: ({ node: _node, src, alt, ...props }) =>
     typeof src === "string" ? (
       <img

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Block commits made directly on main or master. Work on a branch and open a PR.
+set -eu
+
+branch="$(git symbolic-ref --short -q HEAD || true)"
+case "$branch" in
+    main|master)
+        echo "pre-commit: direct commits to '$branch' are not allowed." >&2
+        echo "Create a branch first: git switch -c <branch-name>" >&2
+        exit 1
+        ;;
+esac
+
+. "$(dirname "$0")/_run-global" pre-commit "$@"
