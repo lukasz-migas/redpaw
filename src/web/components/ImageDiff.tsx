@@ -265,7 +265,7 @@ function Difference({ before, after }: { before: LoadedImage; after: LoadedImage
   }, [before.url, after.url, width, height, tooLarge]);
   if (tooLarge)
     return <p className="text-xs text-muted-foreground">These pictures are too large to compare pixel by pixel.</p>;
-  if (error) return <p className="text-xs text-red-500">{error}</p>;
+  if (error) return <p className="text-xs text-bad">{error}</p>;
   return (
     <div className="space-y-1">
       <canvas
@@ -313,7 +313,7 @@ export function ImageDiff({ before, after }: { before: string | null; after: str
       {mode === "swipe" && (
         <>
           <Stack {...both} beforeStyle={{ clipPath: `inset(0 ${100 - position}% 0 0)` }}>
-            <div className="absolute inset-y-0 w-px bg-red-500" style={{ left: `${position}%` }} />
+            <div className="absolute inset-y-0 w-px bg-bad" style={{ left: `${position}%` }} />
           </Stack>
           <Slider value={position} onChange={setPosition} left="After" right="Before" />
         </>

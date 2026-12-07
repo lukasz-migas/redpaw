@@ -13,8 +13,8 @@ const ICON: Record<ToastKind, LucideIcon> = {
 
 const ICON_CLASS: Record<ToastKind, string> = {
   loading: "animate-spin text-muted-foreground",
-  success: "text-emerald-500",
-  error: "text-red-500",
+  success: "text-ok",
+  error: "text-bad",
   info: "text-muted-foreground",
 };
 

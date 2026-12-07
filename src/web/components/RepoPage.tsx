@@ -171,7 +171,7 @@ export function RepoPage({
           </Button>
         </div>
         <ErrorText error={fetchRemotes.error} />
-        {remote?.error && <p className="text-sm text-red-500">GitHub: {remote.error}</p>}
+        {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
       </header>
 
       {tabs.length > 0 && (
@@ -205,7 +205,7 @@ export function RepoPage({
 
       {shown === "worktrees" && local && (
         <div role="tabpanel" className="space-y-2">
-          {local.error && <p className="text-sm text-red-500">{local.error}</p>}
+          {local.error && <p className="text-sm text-bad">{local.error}</p>}
           <ul className="divide-y rounded-lg border">
             {local.worktrees.map((worktree) => (
               <WorktreeRow

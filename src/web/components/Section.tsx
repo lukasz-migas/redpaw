@@ -5,7 +5,7 @@ export function Section({ title, aside, children }: { title: ReactNode; aside?: 
   return (
     <section className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</h2>
+        <h2 className="text-sm font-medium text-muted-foreground">{title}</h2>
         {aside}
       </div>
       {children}

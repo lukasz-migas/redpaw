@@ -48,8 +48,6 @@ interface Feature {
   icon: LucideIcon;
   title: string;
   text: string;
-  /** Tailwind classes for the icon tile. */
-  tone: string;
 }
 
 interface Step {
@@ -57,11 +55,6 @@ interface Step {
   lead: string;
   features: Feature[];
 }
-
-const ORANGE = "bg-orange-500/12 text-orange-600 dark:text-orange-400";
-const TEAL = "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400";
-const AMBER = "bg-amber-500/12 text-amber-600 dark:text-amber-400";
-const SKY = "bg-sky-500/12 text-sky-600 dark:text-sky-400";
 
 /** The pages after the welcome page. */
 export const STEPS: Step[] = [
@@ -73,25 +66,21 @@ export const STEPS: Step[] = [
         icon: CircleAlert,
         title: "Needs attention",
         text: "Failing CI and your open pull requests, with forgotten work surfaced below.",
-        tone: ORANGE,
       },
       {
         icon: GitCommitHorizontal,
         title: "Uncommitted or unpushed",
         text: "Every clone and worktree with changes that have not left your machine yet.",
-        tone: AMBER,
       },
       {
         icon: TrainFront,
         title: "Release train",
         text: "What has landed since the last release of each repo, ready to ship.",
-        tone: TEAL,
       },
       {
         icon: Pin,
         title: "Pinned workflows",
         text: "Keep an eye on the GitHub Actions you care about, and rerun or cancel them.",
-        tone: SKY,
       },
     ],
   },
@@ -103,25 +92,21 @@ export const STEPS: Step[] = [
         icon: GitPullRequest,
         title: "Review pull requests",
         text: "Checks, conversation and a rich diff on one page. Comment, approve or merge.",
-        tone: TEAL,
       },
       {
         icon: GitPullRequestCreate,
         title: "Open pull requests",
         text: "Create a pull request straight from a worktree, with a suggested title.",
-        tone: ORANGE,
       },
       {
         icon: FlaskConical,
         title: "Failed tests, not logs",
         text: "Workflow runs show the tests that failed, read from pytest, cargo, vitest and jest output.",
-        tone: AMBER,
       },
       {
         icon: HardDrive,
         title: "Commit, push and pull",
         text: "In any worktree, or fetch and pull every repo at once from the header.",
-        tone: SKY,
       },
     ],
   },
@@ -133,25 +118,21 @@ export const STEPS: Step[] = [
         icon: Search,
         title: "Search everything",
         text: "Press / or Cmd+K to jump to any repo, pull request or commit. Shortcuts are yours to change.",
-        tone: SKY,
       },
       {
         icon: Sparkles,
         title: "AI when you ask",
         text: "Summaries of pull requests and failed runs, commit messages and reviews, with Claude or Ollama.",
-        tone: ORANGE,
       },
       {
         icon: Bell,
         title: "Alerts",
         text: "Know when a pinned workflow finishes or a review is requested from you.",
-        tone: AMBER,
       },
       {
         icon: Smartphone,
         title: "On your phone",
         text: "Pair a phone with a QR code and check in over the local network or Tailscale.",
-        tone: TEAL,
       },
     ],
   },
@@ -212,11 +193,6 @@ export function OnboardingDialog({
           else if (event.key === "ArrowLeft") go(step - 1);
         }}
       >
-        {/* a warm glow in the colours of the icon */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 top-0 h-48 bg-linear-to-b from-orange-500/15 via-orange-500/5 to-transparent"
-        />
         <div
           key={step}
           className="relative min-h-[26rem] px-6 pt-8 pb-4 duration-300 animate-in fade-in-0 slide-in-from-bottom-2"
@@ -249,7 +225,7 @@ export function OnboardingDialog({
   );
 }
 
-/** One dot per page, the current one long and orange; a dot jumps to its page. */
+/** One dot per page, the current one long and in the orange of the icon; a dot jumps to its page. */
 export function PageDots({
   count,
   current,
@@ -273,8 +249,8 @@ export function PageDots({
           aria-label={`Page ${index + 1} of ${count}`}
           onClick={() => onPick(index)}
           className={cn(
-            "h-1.5 rounded-full transition-all",
-            index === current ? "w-6 bg-orange-500" : "w-1.5 bg-foreground/20 hover:bg-foreground/40",
+            "h-1.5 rounded-full transition-colors",
+            index === current ? "w-6 bg-brand" : "w-1.5 bg-foreground/20 hover:bg-foreground/40",
           )}
         />
       ))}
@@ -285,26 +261,16 @@ export function PageDots({
 function Welcome({ dark }: { dark: boolean }) {
   return (
     <div className="flex flex-col items-center text-center">
-      <div className="relative mb-6">
-        <div aria-hidden className="absolute inset-2 rounded-full bg-orange-500/40 blur-2xl" />
-        <img
-          src={dark ? "/favicon.svg" : "/favicon-light.svg"}
-          alt=""
-          className="relative size-32 drop-shadow-xl motion-safe:animate-[float_6s_ease-in-out_infinite]"
-        />
-      </div>
-      <DialogTitle className="text-2xl font-semibold tracking-tight">Welcome to {APP_NAME}</DialogTitle>
+      <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="mb-6 size-32" />
+      <DialogTitle className="text-2xl font-semibold tracking-tight">All your repos on one local board</DialogTitle>
       <DialogDescription className="mt-3 max-w-md text-balance">
-        A local-first dashboard for many git repos at once. Every clone, worktree, pull request, issue and CI run you
-        care about, in one calm view.
+        {APP_NAME} is a local-first dashboard for many git repos at once. Every clone, worktree, pull request, issue and
+        CI run you care about, in one calm view.
       </DialogDescription>
-      <ul className="mt-6 flex flex-wrap justify-center gap-2">
+      <ul className="mt-6 flex flex-wrap justify-center gap-x-6 gap-y-2">
         {PROMISES.map(({ icon: Icon, text }) => (
-          <li
-            key={text}
-            className="flex items-center gap-1.5 rounded-full border bg-background/60 px-3 py-1 text-xs text-muted-foreground"
-          >
-            <Icon className="size-3.5 text-orange-500" />
+          <li key={text} className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Icon className="size-3.5" />
             {text}
           </li>
         ))}
@@ -319,10 +285,10 @@ function Features({ step }: { step: Step }) {
       <DialogTitle className="text-xl font-semibold tracking-tight">{step.title}</DialogTitle>
       <DialogDescription className="mt-1.5">{step.lead}</DialogDescription>
       <ul className="mt-5 grid gap-3 sm:grid-cols-2">
-        {step.features.map(({ icon: Icon, title, text, tone }) => (
-          <li key={title} className="flex gap-3 rounded-xl border bg-card/60 p-3 transition-colors hover:bg-card">
-            <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-lg", tone)}>
-              <Icon className="size-4.5" />
+        {step.features.map(({ icon: Icon, title, text }) => (
+          <li key={title} className="flex gap-3 rounded-xl border bg-card/60 p-3">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+              <Icon className="size-4" />
             </span>
             <span>
               <span className="block text-sm font-medium">{title}</span>

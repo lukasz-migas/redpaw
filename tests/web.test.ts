@@ -291,8 +291,8 @@ describe("log search", () => {
     const html = renderToString(createElement(LogTail, { lines, query: "collected", activeLine: 2 }));
     expect(html.match(/<mark[^>]*>/g)).toHaveLength(2);
     expect(html).toMatch(/<mark[^>]*>Collected<\/mark> 3 items/);
-    expect(html).toMatch(/<div data-line="2" class="[^"]*bg-amber[^"]*">/);
-    expect(html).not.toMatch(/<div data-line="0" class="[^"]*bg-amber/);
+    expect(html).toMatch(/<div data-line="2" class="[^"]*bg-warn[^"]*">/);
+    expect(html).not.toMatch(/<div data-line="0" class="[^"]*bg-warn/);
   });
 });
 
@@ -429,7 +429,7 @@ describe("RunPage", () => {
     expect(html.includes("Run ruff")).toBe(false);
     // the failed step's log is open, the others wait for a click
     expect(html.includes("Current runner version")).toBe(false);
-    expect(html).toMatch(/<div data-line="1" class="[^"]*text-red[^"]*">E {3}AssertionError: boom<\/div>/);
+    expect(html).toMatch(/<div data-line="1" class="[^"]*text-bad[^"]*">E {3}AssertionError: boom<\/div>/);
   });
 
   it("opens a running job on its running step, with clickable steps and the log so far", () => {
