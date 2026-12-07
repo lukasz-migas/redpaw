@@ -15,7 +15,9 @@ import { AI_PROVIDERS, type ReleaseRepo, type ReleaseState } from "../../shared/
 import { ago, post, useConfig, useFetchReleases, useReleases } from "../api.ts";
 import { repoHref } from "../route.ts";
 import { FilterBox, FilterChip } from "./FilterBox.tsx";
-import { ErrorText, TEXTAREA } from "./form.tsx";
+import { ErrorText } from "./form.tsx";
+import { MarkdownRepo } from "./Markdown.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { ChecksLink } from "./status.tsx";
 
 const STATE: Record<ReleaseState, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
@@ -171,12 +173,15 @@ export function ReleaseCard({
                 )}
               </div>
               <ErrorText error={rewrite.error ?? fetchTags.error} />
-              <textarea
-                aria-label="Release notes"
-                className={`${TEXTAREA} min-h-40 font-mono text-xs`}
-                value={notes}
-                onChange={(event) => setNotes(event.target.value)}
-              />
+              <MarkdownRepo value={release.slug}>
+                <MarkdownEditor
+                  label="Release notes"
+                  className="min-h-40 font-mono text-xs"
+                  value={notes}
+                  onChange={setNotes}
+                  images={false}
+                />
+              </MarkdownRepo>
             </div>
           )}
         </div>

@@ -23,8 +23,9 @@ import { ago, post, pullBlobUrl, usePull } from "../api.ts";
 import { runHref, runIdOf } from "../route.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
-import { ErrorText, SELECT, TEXTAREA } from "./form.tsx";
+import { ErrorText, SELECT } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -240,13 +241,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
 
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
-      <textarea
-        className={TEXTAREA}
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        placeholder="Leave a comment (markdown)"
-        aria-label="Comment"
-      />
+      <MarkdownEditor label="Comment" value={text} onChange={setText} placeholder="Leave a comment (markdown)" />
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" disabled={busy || !text.trim()} onClick={() => act.mutate("comment")}>
           Comment

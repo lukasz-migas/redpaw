@@ -15,7 +15,9 @@ import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
 import { post, useIssueOptions } from "../api.ts";
 import { issueHref, navigate } from "../route.ts";
-import { ErrorText, Field, SELECT, TEXTAREA, Toggles, toggled } from "./form.tsx";
+import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
+import { MarkdownRepo } from "./Markdown.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 
 export function IssueDialog({
   open,
@@ -135,9 +137,9 @@ export function IssueDialog({
             <Field label="Title">
               <Input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus />
             </Field>
-            <Field label="Description (markdown)">
-              <textarea className={TEXTAREA} value={body} onChange={(event) => setBody(event.target.value)} />
-            </Field>
+            <MarkdownRepo value={slug ?? null}>
+              <MarkdownEditor label="Description (markdown)" value={body} onChange={setBody} />
+            </MarkdownRepo>
             <Toggles
               label="Labels"
               options={(options.data?.labels ?? []).map((label) => ({

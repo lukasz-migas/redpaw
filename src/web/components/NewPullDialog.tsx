@@ -21,8 +21,9 @@ import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
 import { navigate, pullHref } from "../route.ts";
-import { ErrorText, Field, SELECT, TEXTAREA, Toggles, toggled } from "./form.tsx";
-import { Markdown, MarkdownRepo } from "./Markdown.tsx";
+import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
+import { MarkdownRepo } from "./Markdown.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { CommitFileDiff, lineCounts } from "./RepoCommits.tsx";
 import { KIND } from "./WorktreeChanges.tsx";
 
@@ -77,7 +78,6 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   // null until typed or drafted: until then they follow the plan
   const [title, setTitle] = useState<string | null>(null);
   const [body, setBody] = useState<string | null>(null);
-  const [preview, setPreview] = useState(false);
   const [draft, setDraft] = useState(false);
   const [reviewers, setReviewers] = useState<Set<string>>(new Set());
   const [labels, setLabels] = useState<Set<string>>(new Set());
@@ -249,43 +249,15 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
                 )}
               </div>
             </Field>
-            <div className="space-y-1">
-              <div className="flex items-center gap-1">
-                <span className="mr-auto text-xs font-medium text-muted-foreground">
-                  Description (markdown{data.template !== null && body === null ? ", from the template" : ""})
-                </span>
-                {(["Write", "Preview"] as const).map((name) => (
-                  <Button
-                    key={name}
-                    type="button"
-                    size="xs"
-                    variant={(name === "Preview") === preview ? "secondary" : "ghost"}
-                    aria-pressed={(name === "Preview") === preview}
-                    onClick={() => setPreview(name === "Preview")}
-                  >
-                    {name}
-                  </Button>
-                ))}
-              </div>
-              {preview ? (
-                <MarkdownRepo value={data.target}>
-                  <div className="min-h-24 rounded-lg border px-3 py-2">
-                    {shownBody.trim() ? (
-                      <Markdown text={shownBody} images={false} />
-                    ) : (
-                      <p className="text-sm text-muted-foreground">Nothing to preview.</p>
-                    )}
-                  </div>
-                </MarkdownRepo>
-              ) : (
-                <textarea
-                  aria-label="Description"
-                  className={cn(TEXTAREA, "min-h-40 font-mono text-xs")}
-                  value={shownBody}
-                  onChange={(event) => setBody(event.target.value)}
-                />
-              )}
-            </div>
+            <MarkdownRepo value={data.target}>
+              <MarkdownEditor
+                label={`Description (markdown${data.template !== null && body === null ? ", from the template" : ""})`}
+                className="min-h-40 font-mono text-xs"
+                value={shownBody}
+                onChange={setBody}
+                images={false}
+              />
+            </MarkdownRepo>
             <label className="flex items-center gap-1.5 text-sm">
               <input type="checkbox" checked={draft} onChange={(event) => setDraft(event.target.checked)} />
               Draft (not ready for review yet)
