@@ -11,6 +11,7 @@ import type { ShortcutAction } from "../../shared/types.ts";
 import { ago, useConfig } from "../api.ts";
 import { issueHref, pullHref, repoHref, TABS, type Tab, tabHref } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
+import { ErrorText } from "./form.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -250,30 +251,117 @@ export function ReviewsTab({
   );
 }
 
-/** Open issues assigned to the viewer; each opens its page in the app. */
+export type IssueScope = "all" | "assigned" | "created";
+
+const SCOPE_LABEL: Record<IssueScope, string> = {
+  all: "All",
+  assigned: "Assigned to me",
+  created: "Created by me",
+};
+
+const SCOPE_EMPTY: Record<IssueScope, string> = {
+  all: "No open issues in the repositories on the board",
+  assigned: "No open issues assigned to you",
+  created: "No open issues created by you",
+};
+
+/** The issues of a scope: all of them, those assigned to `viewer`, or those `viewer` opened. */
+export function scopeIssues(
+  issues: Attention["issues"],
+  scope: IssueScope,
+  viewer: string | null,
+): Attention["issues"] {
+  if (scope === "all") return issues;
+  const me = viewer?.toLowerCase();
+  if (!me) return [];
+  return issues.filter(({ issue }) =>
+    scope === "assigned"
+      ? issue.assignees.some((login) => login.toLowerCase() === me)
+      : issue.author?.toLowerCase() === me,
+  );
+}
+
+/** Open issues of the repos on the board, newest first; each opens its page in the app. */
 export function IssuesTab({
   issues,
+  viewer,
   now,
   signedIn,
+  capped,
+  loading,
+  error,
+  onLoadAll,
 }: {
-  issues: Attention["assignedIssues"];
+  issues: Attention["issues"];
+  viewer: string | null;
   now: number;
   signedIn: boolean;
+  /** Repos with open issues that are not in `issues` yet. */
+  capped: RepoRow[];
+  /** Every open issue of the capped repos is being read. */
+  loading: boolean;
+  error: unknown;
+  /** Read every open issue of the capped repos. */
+  onLoadAll: () => void;
 }) {
   const [needle, setNeedle] = useState("");
-  if (!signedIn) return <Empty>Sign in to GitHub to see your issues</Empty>;
-  if (issues.length === 0) return <Empty>No open issues assigned to you</Empty>;
-  const shown = filterIssues(issues, needle);
+  const [scope, setScope] = useState<IssueScope>("all");
+  if (!signedIn) return <Empty>Sign in to GitHub to see issues</Empty>;
+  const inScope = scopeIssues(issues, scope, viewer);
+  const shown = filterIssues(inScope, needle);
   return (
     <section aria-label="Issues" className="space-y-2">
-      <FilterBox value={needle} onChange={setNeedle} label="Filter issues" />
-      {shown.length === 0 ? <Empty>No issue matches the filter</Empty> : <IssueList issues={shown} now={now} />}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <FilterBox value={needle} onChange={setNeedle} label="Filter issues" />
+        <fieldset className="flex gap-1">
+          <legend className="sr-only">Show</legend>
+          {(Object.keys(SCOPE_LABEL) as IssueScope[]).map((name) => (
+            <Button
+              key={name}
+              type="button"
+              size="xs"
+              variant={name === scope ? "secondary" : "ghost"}
+              aria-pressed={name === scope}
+              onClick={() => setScope(name)}
+            >
+              {SCOPE_LABEL[name]}
+            </Button>
+          ))}
+        </fieldset>
+      </div>
+      {inScope.length === 0 ? (
+        <Empty>{SCOPE_EMPTY[scope]}</Empty>
+      ) : shown.length === 0 ? (
+        <Empty>No issue matches the filter</Empty>
+      ) : (
+        <IssueList issues={shown} now={now} />
+      )}
+      {capped.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <p>
+            Only the most recently updated open issues of each repository are listed. Some are missing from{" "}
+            {capped.map((row, index) => (
+              <span key={row.key}>
+                {index > 0 && ", "}
+                <a className="hover:underline" href={`${row.remote?.url}/issues`} target="_blank" rel="noreferrer">
+                  {row.owner}/{row.name} ({row.remote?.issueCount})
+                </a>
+              </span>
+            ))}
+            .
+          </p>
+          <Button type="button" variant="outline" size="xs" disabled={loading} onClick={onLoadAll}>
+            {loading ? "Loading issues" : "Load all"}
+          </Button>
+        </div>
+      )}
+      <ErrorText error={error} />
     </section>
   );
 }
 
 /** Issues whose title, repo, number or a label contains `needle`. */
-export function filterIssues(issues: Attention["assignedIssues"], needle: string): Attention["assignedIssues"] {
+export function filterIssues(issues: Attention["issues"], needle: string): Attention["issues"] {
   const text = needle.trim().toLowerCase().replace(/^#/, "");
   if (!text) return issues;
   return issues.filter(({ row, issue }) =>
@@ -283,7 +371,7 @@ export function filterIssues(issues: Attention["assignedIssues"], needle: string
   );
 }
 
-function IssueList({ issues, now }: { issues: Attention["assignedIssues"]; now: number }) {
+function IssueList({ issues, now }: { issues: Attention["issues"]; now: number }) {
   return (
     <List>
       {issues.map(({ row, issue }) => (

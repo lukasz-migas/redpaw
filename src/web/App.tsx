@@ -16,7 +16,7 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
+import { buildAttention, buildRows, cappedRepos, localKey, pinId, withLoadedIssues } from "../shared/board.ts";
 import {
   APP_NAME,
   EDITORS,
@@ -28,10 +28,18 @@ import {
   TERMINALS,
 } from "../shared/types.ts";
 import { useAlerts } from "./alerts.ts";
-import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
+import { ago, useConfig, useNow, useOpenIssues, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
 import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
-import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TAB_SHORTCUT, TabBar } from "./components/BoardTabs.tsx";
+import {
+  AttentionTab,
+  IssuesTab,
+  LocalTab,
+  ReviewsTab,
+  scopeIssues,
+  TAB_SHORTCUT,
+  TabBar,
+} from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import {
   CommandPalette,
@@ -140,6 +148,14 @@ function Board({
   const hidden = useMemo(() => new Set(config?.hidden ?? []), [config]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
   const attention = useMemo(() => buildAttention(shown, snapshot?.viewer ?? null), [shown, snapshot?.viewer]);
+  // the board polls the newest few open issues of each repo; the rest are read when asked for
+  const [loadAllIssues, setLoadAllIssues] = useState(false);
+  const capped = useMemo(() => cappedRepos(shown), [shown]);
+  const allIssues = useOpenIssues(
+    capped.flatMap((row) => (row.remote ? [row.remote.slug] : [])),
+    loadAllIssues,
+  );
+  const issues = withLoadedIssues(attention.issues, shown, allIssues.issues);
   const tableRows = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     return (showHidden ? rows : shown).filter(
@@ -261,7 +277,7 @@ function Board({
     attention: attention.failingCi.length + attention.myPulls.length,
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
-    issues: attention.assignedIssues.length,
+    issues: scopeIssues(issues, "assigned", snapshot.viewer).length,
     repos: shown.length,
     pins: pins.length,
   };
@@ -481,7 +497,18 @@ function Board({
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
-              {tab === "issues" && <IssuesTab issues={attention.assignedIssues} now={now} signedIn={signedIn} />}
+              {tab === "issues" && (
+                <IssuesTab
+                  issues={issues}
+                  viewer={snapshot.viewer}
+                  now={now}
+                  signedIn={signedIn}
+                  capped={capped.filter((row) => !allIssues.issues.has(row.remote?.slug.toLowerCase() ?? ""))}
+                  loading={allIssues.loading}
+                  error={allIssues.error}
+                  onLoadAll={() => setLoadAllIssues(true)}
+                />
+              )}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
                   {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}

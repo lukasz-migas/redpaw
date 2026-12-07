@@ -59,7 +59,15 @@ import {
   switchBranch,
   worktreeBlob,
 } from "./gitActions.ts";
-import { attachmentLocation, commitInfo, createIssue, issueOptions, listBranches, listMentions } from "./github.ts";
+import {
+  attachmentLocation,
+  commitInfo,
+  createIssue,
+  issueOptions,
+  listBranches,
+  listMentions,
+  listOpenIssues,
+} from "./github.ts";
 import {
   changeAssignees,
   changeLabels,
@@ -897,6 +905,13 @@ export function createApp(
     const slug = trackedSlug(c.req.query("slug"));
     if (!slug) return unknownRepo(c);
     return attempt(c, 502, () => issueOptions(cache, slug));
+  });
+
+  /** Every open issue of a repo, for the board's Issues tab when the polled few are not all. */
+  app.get("/api/open-issues", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    return attempt(c, 502, () => listOpenIssues(cache, slug));
   });
 
   /** Recently updated issues and pull requests of a repo, for the "#" list of a text box. */

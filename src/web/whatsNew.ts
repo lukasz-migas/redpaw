@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-07",
     items: [
       {
+        title: "Every open issue in the Issues tab",
+        text: "The Issues tab of the board now lists the open issues of all repositories on the board, newest first, not only those assigned to you. Switch to Assigned to me or Created by me to narrow it down. The board reads the newest 20 of each repository; Load all reads the rest. The number on the tab still counts the issues assigned to you.",
+      },
+      {
         title: "Pick files from the keyboard",
         text: "In the changed files of a worktree, the arrow keys move between files and Space or Enter checks or unchecks them. Shift with the arrows or a click, Cmd/Ctrl with a click, or Cmd/Ctrl+A picks several files, which Space, Enter or any of their checkboxes then check or uncheck together.",
       },

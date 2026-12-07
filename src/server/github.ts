@@ -351,6 +351,37 @@ export async function issueOptions(cache: Cache, slug: string): Promise<IssueOpt
   };
 }
 
+/** Pages of 100 open issues and pull requests read when every open issue is asked for. */
+const OPEN_ISSUE_PAGES = 10;
+
+/**
+ * Every open issue of a repo, most recently updated first, beyond the few the board polls for.
+ * GitHub lists pull requests among issues, so the thousand items read may hold fewer issues.
+ */
+export async function listOpenIssues(cache: Cache, slug: string): Promise<IssueSummary[]> {
+  const issues: IssueSummary[] = [];
+  for (let page = 1; page <= OPEN_ISSUE_PAGES; page += 1) {
+    const body = (await restGet(
+      cache,
+      `/repos/${slug}/issues?state=open&sort=updated&direction=desc&per_page=100&page=${page}`,
+    )) as Json[];
+    for (const item of body) {
+      if (item.pull_request) continue;
+      issues.push({
+        number: item.number,
+        title: item.title,
+        url: item.html_url,
+        updatedAt: item.updated_at,
+        author: item.user?.login ?? null,
+        assignees: (item.assignees ?? []).map((user: Json) => user.login),
+        labels: (item.labels ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
+      });
+    }
+    if (body.length < 100) break;
+  }
+  return issues;
+}
+
 /** Pages of 100 issues and pull requests read for "#" mentions: the newest 300 at most. */
 const MENTION_PAGES = 3;
 

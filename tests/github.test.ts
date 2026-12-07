@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
-import { attachmentLocation, commitInfo, createIssue, listMentions, restDownload } from "../src/server/github.ts";
+import {
+  attachmentLocation,
+  commitInfo,
+  createIssue,
+  listMentions,
+  listOpenIssues,
+  restDownload,
+} from "../src/server/github.ts";
 import {
   changeAssignees,
   changeLabels,
@@ -697,5 +704,44 @@ describe("listMentions", () => {
       { number: 197, title: "Issue 3", kind: "issue", state: "open" },
     ]);
     expect(mentions.at(-1)).toEqual({ number: 3, title: "Old bug", kind: "issue", state: "closed" });
+  });
+});
+
+describe("listOpenIssues", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads open issues page by page, leaving out pull requests", async () => {
+    const urls: string[] = [];
+    const item = (number: number, pull = false) => ({
+      number,
+      title: `Item ${number}`,
+      html_url: `https://github.com/o/r/issues/${number}`,
+      updated_at: "2026-12-01T00:00:00Z",
+      user: { login: "me" },
+      assignees: [{ login: "you" }],
+      labels: [{ name: "bug", color: "d73a4a" }],
+      ...(pull ? { pull_request: { merged_at: null } } : {}),
+    });
+    const first = Array.from({ length: 100 }, (_, index) => item(300 - index, index % 2 === 1));
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify(url.endsWith("page=1") ? first : [item(7)]));
+    });
+
+    const issues = await listOpenIssues(new Cache(":memory:"), "o/r");
+
+    expect(urls).toHaveLength(2);
+    expect(new URL(urls[0] as string).searchParams.get("state")).toBe("open");
+    expect(issues).toHaveLength(51);
+    expect(issues[0]).toEqual({
+      number: 300,
+      title: "Item 300",
+      url: "https://github.com/o/r/issues/300",
+      updatedAt: "2026-12-01T00:00:00Z",
+      author: "me",
+      assignees: ["you"],
+      labels: [{ name: "bug", color: "d73a4a" }],
+    });
+    expect(issues.at(-1)?.number).toBe(7);
   });
 });

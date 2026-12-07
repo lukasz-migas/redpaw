@@ -20,6 +20,7 @@ import type {
   ForgottenRepo,
   IssueLookup,
   IssueOptions,
+  IssueSummary,
   JobReport,
   Mention,
   PullDetail,
@@ -280,6 +281,33 @@ export function useFetchReleases() {
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
+/**
+ * Every open issue of each repo in `slugs`, read only once `enabled`. `issues` holds those read so
+ * far by lowercase slug.
+ */
+export function useOpenIssues(slugs: string[], enabled: boolean) {
+  return useQueries({
+    queries: slugs.map((slug) => ({
+      queryKey: ["open-issues", slug.toLowerCase()],
+      queryFn: () => json<IssueSummary[]>(`/api/open-issues?slug=${encodeURIComponent(slug)}`),
+      enabled,
+      staleTime: 60_000,
+    })),
+    combine: (results) => {
+      const issues = new Map<string, IssueSummary[]>();
+      results.forEach((result, index) => {
+        const slug = slugs[index];
+        if (result.data && slug) issues.set(slug.toLowerCase(), result.data);
+      });
+      return {
+        issues,
+        loading: results.some((result) => result.isFetching),
+        error: results.find((result) => result.error)?.error ?? null,
+      };
+    },
+  });
+}
+
 /** Recently updated issues and pull requests of a repo, for the "#" list; asked for only when `enabled`. */
 export function useMentions(slug: string | null, enabled: boolean) {
   return useQuery({
