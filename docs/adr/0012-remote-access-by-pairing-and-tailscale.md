@@ -39,17 +39,27 @@ out its account-based relay, which is the one part that cannot be free to run.
 - **Ways in.** The local network switch opens the second port on every interface, as plain HTTP.
   The Tailscale button opens it on loopback only and runs
   `tailscale serve --bg --https=443 http://127.0.0.1:4318`; turning it off runs
-  `tailscale serve --https=443 off`. If Serve already uses port 443 for something else, redpaw
-  leaves it alone and says so. Whatever the CLI prints when Serve or HTTPS is not enabled for the
-  tailnet is shown as it is, link included.
+  `tailscale serve --https=443 off`, and only when Serve on port 443 points at redpaw. If Serve
+  already uses port 443 for something else, redpaw leaves it alone and says so. Whatever the CLI
+  prints when Serve or HTTPS is not enabled for the tailnet is shown as it is, link included.
 - **Pairing.** The computer shows a QR code of `<address>/#/pair/<code>`. The code is random
   (128 bits), works once and for ten minutes, and is kept in memory only. The phone trades it for a
   random token (256 bits) in a cookie that scripts cannot read (HttpOnly, SameSite=Strict, Secure
   behind Tailscale). Only the SHA-256 of a token is stored, in `remote.json` in the config folder.
 - **Revoking** a device takes effect at once, an open event stream included.
-- **What a paired device may do.** Everything the board offers, writes included. Remote access
+- **What a paired device may do.** Through Tailscale, everything the board offers, writes
+  included. Over the local network the connection is plain HTTP, where anyone on the network can
+  read the device token, so such a device can only read: every change is refused, and the page
+  says so in a banner. Which of the two a request is comes from the socket, as with the ports:
+  Tailscale Serve connects from loopback, a device on the local network does not. Remote access
   itself (the switches, pairing, revoking) can only be changed from the machine that runs the
-  server. Cross-site requests are refused on both ports.
+  server.
+- **Requests from other pages** are refused on both ports. An Origin header must name the same
+  host and port as the Host header, so a page served from another port of the same machine does
+  not count as the app. A request the browser marks as cross-site is refused. A change must be
+  sent as `application/json`, which a browser lets another site send only after asking the server,
+  and the server never says yes. This stops web pages; it does not stop another program running
+  as the same user, which is trusted (there is no local secret).
 - **Alerts** are worked out in the browser by comparing two looks at the board: the latest run of
   a pinned workflow started or finished, or a review was newly requested. They show as a count on
   the bell and in the page title, and as browser notifications when the user turns those on.
