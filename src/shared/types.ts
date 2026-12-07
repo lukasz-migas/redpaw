@@ -173,7 +173,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goActivity: [],
   goReleases: ["t"],
   repoWorktrees: ["w"],
-  repoCommits: ["h"],
+  repoCommits: ["c"],
   repoPulls: ["p"],
   repoIssues: ["i"],
   repoActions: ["a"],
