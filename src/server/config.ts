@@ -61,6 +61,7 @@ export function normaliseConfig(input: unknown): Config {
     repos: [...new Set(strings(raw.repos).map((dir) => path.resolve(expandHome(dir))))],
     remoteOnly: [...new Set(strings(raw.remoteOnly).filter(isSlug))],
     hidden: [...new Set(strings(raw.hidden))],
+    excluded: [...new Set(strings(raw.excluded).map((dir) => path.resolve(expandHome(dir))))],
     pins: pins.flatMap((pin) => {
       const p = (pin && typeof pin === "object" ? pin : {}) as Record<string, unknown>;
       if (!isSlug(p.slug) || typeof p.workflowId !== "number" || typeof p.branch !== "string") {

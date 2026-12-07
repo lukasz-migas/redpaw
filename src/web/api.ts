@@ -32,6 +32,7 @@ import type {
   Session,
   Snapshot,
   Summary,
+  SummaryKind,
   TestReport,
   Workflow,
 } from "../shared/types.ts";
@@ -383,12 +384,12 @@ export function useAiStatus(enabled: boolean) {
 }
 
 /** The key under which a summary is kept in the query cache. */
-export function summaryQueryKey(kind: "pull" | "run", slug: string, ref: string): string[] {
+export function summaryQueryKey(kind: SummaryKind, slug: string, ref: string): string[] {
   return ["summary", kind, slug.toLowerCase(), ref];
 }
 
-/** The AI summary already written for a commit ("pull") or a run attempt ("run"), if any. */
-export function useSummary(kind: "pull" | "run", slug: string, ref: string, enabled: boolean) {
+/** The AI summary already written for a commit ("pull"), a run attempt ("run") or a job step ("step"), if any. */
+export function useSummary(kind: SummaryKind, slug: string, ref: string, enabled: boolean) {
   const query = `kind=${kind}&slug=${encodeURIComponent(slug)}&ref=${encodeURIComponent(ref)}`;
   return useQuery({
     queryKey: summaryQueryKey(kind, slug, ref),

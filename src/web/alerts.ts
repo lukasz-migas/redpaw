@@ -3,19 +3,29 @@
  * browser from two looks at the board, so nothing is sent while the page is closed.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attention } from "../shared/board.ts";
 import { APP_NAME, type PinState, type RunSummary } from "../shared/types.ts";
+import { runTone, type Tone } from "./components/status.tsx";
 import { pullHref, runHref } from "./route.ts";
+
+/** What an alert is about, for its icon: the state of a run, or a review request. */
+export type AlertMark = Tone | "review";
 
 export interface Alert {
   /** Also stops the browser from showing the same notification twice. */
   id: string;
+  mark: AlertMark;
   title: string;
   body: string;
   /** The page of this app that shows what happened. */
   href: string;
 }
+
+/** Alerts shown as toasts at once; the oldest goes when another comes. */
+export const MAX_ALERT_TOASTS = 3;
+/** How long an alert stays as a toast; it stays in the list behind the bell. */
+export const ALERT_TOAST_MS = 8_000;
 
 /** The parts of the board that are watched; null while a part has not loaded yet. */
 export interface Watched {
@@ -46,6 +56,7 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
       if (was && was.id === run.id && runState(was) === state) continue;
       alerts.push({
         id: `run:${pin.id}:${run.id}:${state}`,
+        mark: runTone(run),
         title: `${pin.workflowName} ${OUTCOMES[state] ?? state}`,
         body: `${pin.slug} on ${pin.branch}`,
         href: runHref(pin.slug, run.id),
@@ -58,6 +69,7 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
       if (known.has(`${row.key}#${pull.number}`) || !row.remote) continue;
       alerts.push({
         id: `review:${row.key}#${pull.number}`,
+        mark: "review",
         title: "Review requested",
         body: `${row.remote.slug} #${pull.number}: ${pull.title}`,
         href: pullHref(row.remote.slug, pull.number),
@@ -101,23 +113,51 @@ function show(alert: Alert): void {
  */
 export function useAlerts(watched: Watched): {
   alerts: Alert[];
+  /** The newest alerts, shown as toasts for a few seconds. */
+  toasts: Alert[];
+  dismissToast: (id: string) => void;
   clear: () => void;
   notify: boolean;
   /** Turn notifications on or off; resolves to false when the browser refused permission. */
   setNotify: (on: boolean) => Promise<boolean>;
 } {
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [toasts, setToasts] = useState<Alert[]>([]);
   const [notify, setNotifyState] = useState(wantsNotifications);
   const previous = useRef<Watched>({ pins: null, reviews: null });
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const { pins, reviews } = watched;
+
+  const dismissToast = useCallback((id: string) => {
+    clearTimeout(timers.current.get(id));
+    timers.current.delete(id);
+    setToasts((old) => old.filter((toast) => toast.id !== id));
+  }, []);
 
   useEffect(() => {
     const fresh = diffAlerts(previous.current, { pins, reviews });
     previous.current = { pins, reviews };
     if (fresh.length === 0) return;
     setAlerts((old) => [...fresh, ...old].slice(0, 50));
+    setToasts((old) =>
+      [...fresh, ...old.filter((toast) => !fresh.some((other) => other.id === toast.id))].slice(0, MAX_ALERT_TOASTS),
+    );
+    for (const alert of fresh) {
+      clearTimeout(timers.current.get(alert.id));
+      timers.current.set(
+        alert.id,
+        setTimeout(() => dismissToast(alert.id), ALERT_TOAST_MS),
+      );
+    }
     if (notify) fresh.forEach(show);
-  }, [pins, reviews, notify]);
+  }, [pins, reviews, notify, dismissToast]);
+
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending.values()) clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
     document.title = alerts.length > 0 ? `(${alerts.length}) ${APP_NAME}` : APP_NAME;
@@ -134,5 +174,5 @@ export function useAlerts(watched: Watched): {
     return granted || !on;
   };
 
-  return { alerts, clear: () => setAlerts([]), notify, setNotify };
+  return { alerts, toasts, dismissToast, clear: () => setAlerts([]), notify, setNotify };
 }

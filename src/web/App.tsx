@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
 import {
@@ -31,7 +30,7 @@ import {
 import { useAlerts } from "./alerts.ts";
 import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
 import { BoardSlugs } from "./boardSlugs.ts";
-import { AlertsDialog } from "./components/AlertsDialog.tsx";
+import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
 import { AttentionTab, IssuesTab, LocalTab, ReviewsTab, TAB_SHORTCUT, TabBar } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import {
@@ -41,6 +40,7 @@ import {
   repoShortcutItem,
   runRepoCommand,
 } from "./components/CommandPalette.tsx";
+import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { IssueDialog } from "./components/IssueDialog.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
@@ -144,7 +144,14 @@ function Board({
     );
   }, [rows, shown, showHidden, filter]);
 
-  const { alerts, clear, notify, setNotify } = useAlerts({
+  const {
+    alerts,
+    toasts: alertToasts,
+    dismissToast: dismissAlertToast,
+    clear,
+    notify,
+    setNotify,
+  } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
   });
@@ -194,6 +201,7 @@ function Board({
       else if (
         action === "explainFailure" ||
         action === "writeCommitMessage" ||
+        action === "filter" ||
         shortcutScope(action) === "repo" ||
         shortcutScope(action) === "issue"
       )
@@ -266,124 +274,130 @@ function Board({
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-10 border-b bg-background/85 backdrop-blur">
-        <div className="mx-auto flex max-w-(--page-width) items-center gap-3 px-4 py-2">
-          <h1 className="shrink-0 text-sm font-semibold tracking-tight">
-            <a href="#/" className="flex items-center gap-2">
-              {/* the icon of the theme the page shows, which can differ from the system's */}
-              <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="size-6" />
-              {APP_NAME}
-            </a>
-          </h1>
-          <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-            {shown.length} repositories
-            {snapshot.viewer && `, signed in as ${snapshot.viewer}`}
-          </span>
+        {/* from md up three columns, so the search sits in the middle; a side that needs more room pushes it over */}
+        <div className="mx-auto flex max-w-(--page-width) items-center gap-2 px-4 py-2 sm:gap-3 md:grid md:grid-cols-[1fr_auto_1fr]">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <h1 className="shrink-0 text-sm font-semibold tracking-tight">
+              <a href="#/" className="flex items-center gap-2">
+                {/* the icon of the theme the page shows, which can differ from the system's */}
+                <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="size-6" />
+                {/* on phones the icon alone, so the buttons fit */}
+                <span className="sr-only sm:not-sr-only">{APP_NAME}</span>
+              </a>
+            </h1>
+            <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+              {shown.length} repositories
+              {snapshot.viewer && `, signed in as ${snapshot.viewer}`}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="ml-auto flex h-7 items-center gap-2 rounded-lg border bg-muted/40 px-2 text-xs text-muted-foreground hover:text-foreground sm:w-56"
+            className="ml-auto flex h-8 items-center gap-2 rounded-lg border bg-muted/40 px-2.5 text-sm text-muted-foreground hover:text-foreground sm:w-56 md:ml-0 md:w-[clamp(14rem,34vw,32rem)]"
             aria-label="Search"
             title="Search (/ or Cmd+K)"
           >
-            <Search className="size-3.5" />
-            <span className="hidden sm:inline">Search</span>
+            <Search className="size-4" />
+            <span className="hidden truncate sm:inline">Search repositories, pull requests, issues</span>
             <kbd className="ml-auto hidden rounded border px-1 text-[11px] sm:inline">/</kbd>
           </button>
-          <span className="flex items-center gap-2 text-xs text-muted-foreground">
-            {!connected && (
-              <span className="flex items-center gap-1 text-warn">
-                <WifiOff className="size-3.5" /> reconnecting
+          <div className="flex min-w-0 items-center justify-end gap-0.5 sm:gap-1.5">
+            <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              {!connected && (
+                <span className="flex items-center gap-1 text-warn">
+                  <WifiOff className="size-3.5" /> reconnecting
+                </span>
+              )}
+              <span className="hidden truncate xl:inline" title="Time since the last successful update">
+                GitHub {ago(snapshot.remoteAt, now)}, local {ago(snapshot.localAt, now)}
               </span>
-            )}
-            <span className="hidden lg:inline" title="Time since the last successful update">
-              GitHub {ago(snapshot.remoteAt, now)}, local {ago(snapshot.localAt, now)}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="-ml-1"
+                aria-label="Refresh now"
+                title="Refresh now"
+                disabled={refreshing}
+                onClick={refresh}
+              >
+                <RefreshCw className={cn(refreshing && "animate-spin")} />
+              </Button>
             </span>
             <Button
               variant="ghost"
               size="icon-sm"
-              className="-ml-1"
-              aria-label="Refresh now"
-              title="Refresh now"
-              disabled={refreshing}
-              onClick={refresh}
+              aria-label="New issue"
+              title="New issue (c)"
+              disabled={onGitHub.length === 0}
+              onClick={() => setIssueDialog({ open: true, key: routeKey })}
             >
-              <RefreshCw className={cn(refreshing && "animate-spin")} />
+              <CirclePlus />
             </Button>
-          </span>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="New issue"
-            title="New issue (c)"
-            disabled={onGitHub.length === 0}
-            onClick={() => setIssueDialog({ open: true, key: routeKey })}
-          >
-            <CirclePlus />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Fetch all repositories"
-            title="Fetch all repositories"
-            disabled={bulkCount === 0}
-            onClick={() => setBulk("fetch")}
-          >
-            <CloudDownload />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Pull all repositories"
-            title="Pull all repositories"
-            disabled={bulkCount === 0}
-            onClick={() => setBulk("pull")}
-          >
-            <ArrowDownToLine />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="relative"
-            aria-label={alerts.length > 0 ? `Alerts, ${alerts.length} new` : "Alerts"}
-            title="Alerts"
-            onClick={() => setAlertsOpen(true)}
-          >
-            <Bell />
-            {alerts.length > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
-                {alerts.length}
-              </span>
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
-            title={dark ? "Switch to light theme" : "Switch to dark theme"}
-            onClick={() => setDark(!dark)}
-          >
-            {dark ? <Sun /> : <Moon />}
-          </Button>
-          {local && (
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Remote access"
-              title="Remote access"
-              onClick={() => setRemoteOpen(true)}
+              aria-label="Fetch all repositories"
+              title="Fetch all repositories"
+              disabled={bulkCount === 0}
+              onClick={() => setBulk("fetch")}
             >
-              <Smartphone />
+              <CloudDownload />
             </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Settings"
-            title="Settings"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings />
-          </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Pull all repositories"
+              title="Pull all repositories"
+              disabled={bulkCount === 0}
+              onClick={() => setBulk("pull")}
+            >
+              <ArrowDownToLine />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="relative"
+              aria-label={alerts.length > 0 ? `Alerts, ${alerts.length} new` : "Alerts"}
+              title="Alerts"
+              onClick={() => setAlertsOpen(true)}
+            >
+              <Bell />
+              {alerts.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
+                  {alerts.length}
+                </span>
+              )}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+              title={dark ? "Switch to light theme" : "Switch to dark theme"}
+              onClick={() => setDark(!dark)}
+            >
+              {dark ? <Sun /> : <Moon />}
+            </Button>
+            {local && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Remote access"
+                title="Remote access"
+                onClick={() => setRemoteOpen(true)}
+              >
+                <Smartphone />
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <Settings />
+            </Button>
+          </div>
         </div>
       </header>
 
@@ -464,16 +478,7 @@ function Board({
               {tab === "repos" && (
                 <section aria-label="Repositories" className="space-y-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <div className="relative w-full sm:w-64">
-                      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                      <Input
-                        value={filter}
-                        onChange={(event) => setFilter(event.target.value)}
-                        placeholder="Filter repositories"
-                        aria-label="Filter repositories"
-                        className="pl-8"
-                      />
-                    </div>
+                    <FilterBox value={filter} onChange={setFilter} label="Filter repositories" />
                     {hidden.size > 0 && (
                       <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <input
@@ -550,7 +555,13 @@ function Board({
         onShortcut={runShortcut}
         onBulk={setBulk}
       />
-      <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
+      <SettingsDialog
+        open={settingsOpen}
+        config={config}
+        rows={rows}
+        onClose={() => setSettingsOpen(false)}
+        onSave={saveConfig}
+      />
       <PinDialog
         open={pinDialog.open}
         rows={onGitHub}
@@ -599,6 +610,7 @@ function Board({
       />
       {local && <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />}
       <Toaster />
+      <AlertToasts toasts={alertToasts} onDismiss={dismissAlertToast} />
     </div>
   );
 }

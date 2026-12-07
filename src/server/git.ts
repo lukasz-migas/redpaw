@@ -208,11 +208,13 @@ async function scanRoot(root: string): Promise<string[]> {
 /**
  * Find and inspect every repo under the given root folders plus the individually listed paths.
  * Clones are identified by their main worktree, so a linked worktree never shows up as its own repo.
+ * Clones whose main path is in `excluded` are left out, whichever way they were found.
  */
-export async function readLocalRepos(roots: string[], repos: string[]): Promise<LocalRepo[]> {
-  const candidates = new Set<string>(repos);
+export async function readLocalRepos(roots: string[], repos: string[], excluded: string[] = []): Promise<LocalRepo[]> {
+  const skip = new Set(excluded);
+  const candidates = new Set<string>(repos.filter((repo) => !skip.has(repo)));
   for (const found of await Promise.all(roots.map(scanRoot))) {
-    for (const candidate of found) candidates.add(candidate);
+    for (const candidate of found) if (!skip.has(candidate)) candidates.add(candidate);
   }
   const byMainPath = new Map<string, Promise<LocalRepo>>();
   await Promise.all(
@@ -237,6 +239,7 @@ export async function readLocalRepos(roots: string[], repos: string[]): Promise<
       }
     }),
   );
-  const result = await Promise.all(byMainPath.values());
+  // a linked worktree listed on its own leads to its main clone, which may be the one excluded
+  const result = (await Promise.all(byMainPath.values())).filter((repo) => !skip.has(repo.path));
   return result.sort((a, b) => a.path.localeCompare(b.path));
 }
