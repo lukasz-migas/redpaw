@@ -510,8 +510,8 @@ Still to review:
 - [ ] A second CI provider, to prove the interface
 - [x] Codex and Copilot as AI providers
 - [ ] Issue-thread summaries (the cross-repo digest moved to step 7)
-- [ ] Full issue browser per repo (step 9 follow-up): open and closed, filters by label, assignee and
-      author, search, paging
+- [x] Full issue browser (step 9 follow-up), on the board's Issues tab: open and closed, filters by
+      repo, label, assignee and author, search, paging, all from GitHub search (`is:issue`)
 - [ ] Manually triggering workflows with inputs
 - [ ] Issue templates in quick-create
 - [ ] Multiple GitHub accounts

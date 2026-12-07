@@ -31,8 +31,8 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-07",
     items: [
       {
-        title: "Every open issue in the Issues tab",
-        text: "The Issues tab of the board now lists the open issues of all repositories on the board, newest first, not only those assigned to you. Switch to Assigned to me or Created by me to narrow it down. The board reads the newest 20 of each repository; Load all reads the rest. The number on the tab still counts the issues assigned to you.",
+        title: "Browse and search every issue",
+        text: "The Issues tab of the board now searches the issues of all repositories on the board, open or closed, newest first, not only those assigned to you. Filter by repository, label, assignee or author, or use Assigned to me and Created by me. The search box also takes GitHub search qualifiers (other than repo:, org:, user: and owner:), and #12 finds issue 12 of the repositories searched. Results come 50 at a time, with Load more for the next ones. Search all issues on a repository's Issues tab opens it for that repository. The number on the tab still counts the open issues assigned to you.",
       },
       {
         title: "Pick files from the keyboard",

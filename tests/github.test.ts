@@ -6,9 +6,10 @@ import {
   attachmentLocation,
   commitInfo,
   createIssue,
+  issueSearchQuery,
   listMentions,
-  listOpenIssues,
   restDownload,
+  searchIssues,
 } from "../src/server/github.ts";
 import {
   changeAssignees,
@@ -22,6 +23,7 @@ import {
   reopenIssue,
 } from "../src/server/issues.ts";
 import { commentOnPull, mapPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
+import { type IssueFilters, LOGIN_FILTER, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -707,41 +709,163 @@ describe("listMentions", () => {
   });
 });
 
-describe("listOpenIssues", () => {
+describe("issueSearchQuery", () => {
+  const filters: IssueFilters = {
+    repos: ["o/a", "o/b"],
+    state: "open",
+    text: "",
+    label: "",
+    assignee: "",
+    author: "",
+  };
+
+  it("asks for issues only, of the given repos, in the given state", () => {
+    expect(issueSearchQuery(filters)).toBe("is:issue repo:o/a repo:o/b state:open");
+    expect(issueSearchQuery({ ...filters, state: "all" })).toBe("is:issue repo:o/a repo:o/b");
+  });
+
+  it("adds the label quoted, the people and the free text", () => {
+    expect(
+      issueSearchQuery({
+        ...filters,
+        repos: ["o/a"],
+        state: "closed",
+        text: " crash no:milestone ",
+        label: 'good "first" issue',
+        assignee: "@me",
+        author: "dependabot[bot]",
+      }),
+    ).toBe(
+      'is:issue repo:o/a state:closed label:"good first issue" assignee:@me author:dependabot[bot] crash no:milestone',
+    );
+  });
+
+  it("takes logins and @me as people, nothing else", () => {
+    for (const login of ["@me", "octo-cat", "renovate[bot]"]) expect(LOGIN_FILTER.test(login)).toBe(true);
+    for (const login of ["", "a b", "x repo:other/repo", "-dash", "@you"]) expect(LOGIN_FILTER.test(login)).toBe(false);
+  });
+
+  it("spots qualifiers in the text that would search other repos", () => {
+    for (const text of ["repo:o/x", "crash repo:o/x", "-repo:o/x", "(org:acme)", "a USER:me", "owner:me"]) {
+      expect(SCOPE_QUALIFIER.test(text)).toBe(true);
+    }
+    for (const text of ["crash", "no:milestone label:bug", "reporepo", "my-repo:thing"]) {
+      expect(SCOPE_QUALIFIER.test(text)).toBe(false);
+    }
+  });
+});
+
+describe("searchIssues", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("reads open issues page by page, leaving out pull requests", async () => {
+  const item = (number: number, pull = false) => ({
+    number,
+    title: `Item ${number}`,
+    html_url: `https://github.com/o/r/issues/${number}`,
+    repository_url: "https://api.github.com/repos/o/r",
+    updated_at: "2026-12-01T00:00:00Z",
+    state: number % 2 ? "closed" : "open",
+    user: { login: "me" },
+    assignees: [{ login: "you" }],
+    labels: [{ name: "bug", color: "d73a4a" }],
+    ...(pull ? { pull_request: { merged_at: null } } : {}),
+  });
+  const filters: IssueFilters = { repos: ["o/r"], state: "all", text: "", label: "", assignee: "", author: "" };
+
+  it("reads one page of the search, newest first, and maps each issue", async () => {
     const urls: string[] = [];
-    const item = (number: number, pull = false) => ({
-      number,
-      title: `Item ${number}`,
-      html_url: `https://github.com/o/r/issues/${number}`,
-      updated_at: "2026-12-01T00:00:00Z",
-      user: { login: "me" },
-      assignees: [{ login: "you" }],
-      labels: [{ name: "bug", color: "d73a4a" }],
-      ...(pull ? { pull_request: { merged_at: null } } : {}),
-    });
-    const first = Array.from({ length: 100 }, (_, index) => item(300 - index, index % 2 === 1));
     vi.stubGlobal("fetch", async (url: string) => {
       urls.push(url);
-      return new Response(JSON.stringify(url.endsWith("page=1") ? first : [item(7)]));
+      return new Response(JSON.stringify({ total_count: 2, incomplete_results: false, items: [item(4), item(3)] }));
     });
 
-    const issues = await listOpenIssues(new Cache(":memory:"), "o/r");
+    const page = await searchIssues(filters, 1);
 
-    expect(urls).toHaveLength(2);
-    expect(new URL(urls[0] as string).searchParams.get("state")).toBe("open");
-    expect(issues).toHaveLength(51);
-    expect(issues[0]).toEqual({
-      number: 300,
-      title: "Item 300",
-      url: "https://github.com/o/r/issues/300",
-      updatedAt: "2026-12-01T00:00:00Z",
-      author: "me",
-      assignees: ["you"],
-      labels: [{ name: "bug", color: "d73a4a" }],
+    const url = new URL(urls[0] as string);
+    expect(url.pathname).toBe("/search/issues");
+    expect(url.searchParams.get("q")).toBe("is:issue repo:o/r");
+    expect(url.searchParams.get("sort")).toBe("updated");
+    expect(url.searchParams.get("page")).toBe("1");
+    expect(page).toEqual({
+      total: 2,
+      hasMore: false,
+      incomplete: false,
+      items: [
+        {
+          slug: "o/r",
+          number: 4,
+          title: "Item 4",
+          url: "https://github.com/o/r/issues/4",
+          updatedAt: "2026-12-01T00:00:00Z",
+          state: "open",
+          author: "me",
+          assignees: ["you"],
+          labels: [{ name: "bug", color: "d73a4a" }],
+        },
+        expect.objectContaining({ number: 3, state: "closed" }),
+      ],
     });
-    expect(issues.at(-1)?.number).toBe(7);
+  });
+
+  it("works out further pages from GitHub's count, not from the issues kept", async () => {
+    const answer = (total: number) => async () =>
+      new Response(JSON.stringify({ total_count: total, incomplete_results: true, items: [item(2, true), item(1)] }));
+    vi.stubGlobal("fetch", answer(120));
+    const first = await searchIssues(filters, 1);
+    expect(first.items.map((issue) => issue.number)).toEqual([1]);
+    expect(first.hasMore).toBe(true);
+    expect(first.incomplete).toBe(true);
+    expect((await searchIssues(filters, 3)).hasMore).toBe(false);
+
+    // GitHub search hands out the first 1000 results only
+    vi.stubGlobal("fetch", answer(5000));
+    expect((await searchIssues(filters, 19)).hasMore).toBe(true);
+    expect((await searchIssues(filters, 20)).hasMore).toBe(false);
+  });
+
+  it("hands out only issues of the repos asked for, and keeps nothing in the cache", async () => {
+    const other = { ...item(8), repository_url: "https://api.github.com/repos/someone/secret" };
+    const cached: unknown[] = [];
+    const set = vi.spyOn(Cache.prototype, "set").mockImplementation((...args) => void cached.push(args));
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ total_count: 2, items: [other, item(6)] }), { headers: { etag: '"x"' } }),
+    );
+    const page = await searchIssues({ ...filters, repos: ["O/R"] }, 1);
+    expect(page.items.map((issue) => issue.number)).toEqual([6]);
+    expect(cached).toEqual([]);
+    set.mockRestore();
+  });
+
+  it("refuses a search whose address GitHub would find too long", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const repos = Array.from({ length: 400 }, (_, index) => `owner-${index}/repository-${index}`);
+    await expect(searchIssues({ ...filters, repos }, 1)).rejects.toThrow(/pick a repository/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reads issue #N of each repo when the text is a number, leaving out pull requests and missing ones", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      if (url.includes("/repos/o/gone/")) return new Response("{}", { status: 404 });
+      if (url.includes("/repos/o/pulls/")) return new Response(JSON.stringify(item(12, true)));
+      return new Response(JSON.stringify(item(12)));
+    });
+    const page = await searchIssues({ ...filters, repos: ["o/r", "o/gone", "o/pulls"], text: " #12 " }, 1);
+    expect(urls.map((url) => new URL(url).pathname).sort()).toEqual([
+      "/repos/o/gone/issues/12",
+      "/repos/o/pulls/issues/12",
+      "/repos/o/r/issues/12",
+    ]);
+    expect(page).toEqual({
+      total: 1,
+      hasMore: false,
+      incomplete: false,
+      items: [expect.objectContaining({ number: 12 })],
+    });
+    expect((await searchIssues({ ...filters, text: "12" }, 2)).items).toEqual([]);
   });
 });
