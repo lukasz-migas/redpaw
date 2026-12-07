@@ -13,6 +13,7 @@
     "build": "vite build",
     "build:server": "node scripts/build-server.ts",
     "build:sea": "node scripts/build-sea.ts",
+    "build:app": "tauri build",
     "start": "node src/server/main.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -43,6 +44,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

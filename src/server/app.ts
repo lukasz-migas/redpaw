@@ -26,7 +26,7 @@ import type {
   Summary,
   WorktreeState,
 } from "../shared/types.ts";
-import { MAX_COMMITS, type RepoCommitMatches } from "../shared/types.ts";
+import { APP_NAME, MAX_COMMITS, type RepoCommitMatches } from "../shared/types.ts";
 import { allMyCommits, byDate, myGitHubActivity, standupMaterial, validRange } from "./activity.ts";
 import { type AiProvider, aiProvider, aiStatus } from "./ai.ts";
 import type { Board } from "./board.ts";
@@ -222,6 +222,12 @@ export function createApp(
     c.set("device", device);
     await next();
   });
+
+  /**
+   * For the tray app (ADR 0015): tells a redpaw server on the port apart from another program, and
+   * whether remote access is on, for its status line.
+   */
+  app.get("/api/health", (c) => c.json({ app: APP_NAME, remote: remote.lan || remote.tailscale }));
 
   // ---- remote access ----
 

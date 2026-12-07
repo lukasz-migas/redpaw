@@ -67,10 +67,24 @@ which tools are missing.
 - Linux (x64): `.AppImage`, `.deb` and the plain `redpaw-server` binary. Stock GNOME shows tray
   icons only with the AppIndicator extension; that is documented, and the CLI is the alternative.
 - Later: Homebrew cask (the app) and formula (the CLI), and winget.
-- Updates through the Tauri updater plugin, with a signed `latest.json` on GitHub Releases.
+- Updates through the Tauri updater plugin, with a signed `latest.json` on GitHub Releases. The
+  public key in `tauri.conf.json` stays empty, and updater files stay off, until the signing key
+  exists.
 - A `v*` tag runs a GitHub Actions matrix (macOS arm64, Windows x64, Linux x64) that builds, signs
-  and uploads to a draft GitHub Release. The version lives only in `package.json`; `tauri.conf.json`
-  and Cargo read it from there. The first release is 0.1.0.
+  and uploads to a draft GitHub Release. The version lives only in `package.json`, which
+  `tauri.conf.json` points to; the version in `Cargo.toml` is a placeholder nothing reads. The first
+  release is 0.1.0.
+- The bundle identifier is `io.github.lukasz-migas.redpaw`. It names the app to macOS (launch at
+  login, notarization), so it should not change after the first release.
+
+## Sidecar
+
+The tray starts the server with `std::process` rather than Tauri's shell plugin: it needs only to
+start it with its output going to the log, see whether it has exited and kill it, and one fewer
+plugin means one fewer permission. Tauri places the executable next to the app's own (`externalBin`);
+`scripts/stage-sidecar.ts` names it by target triple as Tauri expects. A server left running
+because the tray was killed by a signal, rather than quit, is reused on the next launch as one
+"started outside the app", and Quit does not stop it.
 
 ## Consequences
 

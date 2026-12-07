@@ -127,6 +127,11 @@ describe("the port for remote devices", () => {
     expect(await (await onComputer("/api/session")).json()).toEqual({ local: true, paired: false });
   });
 
+  it("answers the tray app's health check locally only", async () => {
+    expect(await (await onComputer("/api/health")).json()).toEqual({ app: "redpaw", remote: false });
+    expect((await phone("/api/health")).status).toBe(401);
+  });
+
   it("pairs with a one-time code and then serves the device", async () => {
     expect((await phone("/api/pair", {}, { code: "guess" })).status).toBe(400);
     const code = await newCode();

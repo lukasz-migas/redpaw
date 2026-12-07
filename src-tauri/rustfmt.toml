@@ -1,0 +1,2 @@
+# the same line width as Biome uses for the TypeScript
+max_width = 120

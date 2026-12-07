@@ -23,6 +23,10 @@ build-server: build
 build-sea: build-server
     npm run build:sea
 
+# Build the tray app and its installers into src-tauri/target/release/bundle/ (runs the steps above)
+build-app:
+    npm run build:app
+
 # Serve the built app on http://127.0.0.1:4317
 start: build
     npm start
