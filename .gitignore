@@ -1,5 +1,43 @@
-node_modules
-dist
-build
+# Agent worktrees (Claude Code, Orca, ...)
+.*/worktrees/*
+
+# Dependencies
+node_modules/
+
+# Build output (vite, server bundle, single executable)
+dist/
+build/
+*.tsbuildinfo
+
+# Tauri / Rust (src-tauri/.gitignore also covers these)
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+
+# Tests and coverage
+coverage/
+.vitest-cache/
+
+# Logs
 *.log
 !tests/fixtures/logs/*.log
+npm-debug.log*
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local tool settings
+.claude/settings.local.json
+
+# Editors
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
