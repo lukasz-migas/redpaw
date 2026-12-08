@@ -1,4 +1,7 @@
-/** "Fetch all" and "pull all": confirm first, then show what happened in each repo. */
+/**
+ * "Fetch all" and "pull all": confirm first, then show what happened in each repo. The dialog can
+ * be closed while it runs; a toast keeps showing the progress and then the outcome.
+ */
 
 import { useMutation } from "@tanstack/react-query";
 import { CircleCheck, CircleX } from "lucide-react";
@@ -15,7 +18,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import type { BulkEvent, BulkResult } from "../../shared/types.ts";
 import { postLines } from "../api.ts";
-import { ErrorText } from "./form.tsx";
+import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 
 const TEXT = {
   fetch: {
@@ -23,6 +26,8 @@ const TEXT = {
     explain: (count: number) => `Runs git fetch in ${count} repositories. Nothing in your working folders changes.`,
     go: "Fetch all",
     busy: "Fetching",
+    toast: "Fetching all repositories",
+    done: (count: number) => `Fetched ${count} repositories`,
   },
   pull: {
     title: "Pull all repositories",
@@ -30,6 +35,8 @@ const TEXT = {
       `Fetches ${count} repositories and fast-forwards every worktree that tracks a remote branch. A branch that cannot be fast-forwarded is left as it is and reported.`,
     go: "Pull all",
     busy: "Pulling",
+    toast: "Pulling all repositories",
+    done: (count: number) => `Pulled ${count} repositories`,
   },
 } as const;
 
@@ -50,31 +57,54 @@ export function BulkDialog({
   const run = useMutation({
     mutationFn: async (name: "fetch" | "pull") => {
       const results: BulkResult[] = [];
-      await postLines<BulkEvent>("/api/git/bulk", { action: name }, (event) => {
-        if ("total" in event) setTotal(event.total);
-        else {
-          results.push(event.result);
-          setProgress([...results]);
-        }
-      });
+      let size: number | null = null;
+      const toast = showProgress(TEXT[name].toast, 0, null);
+      try {
+        await postLines<BulkEvent>("/api/git/bulk", { action: name }, (event) => {
+          if ("total" in event) {
+            size = event.total;
+            setTotal(size);
+          } else {
+            results.push(event.result);
+            setProgress([...results]);
+          }
+          showProgress(TEXT[name].toast, results.length, size, toast);
+        });
+      } catch (error) {
+        showToast("error", errorMessage(error), toast);
+        throw error;
+      }
+      finishSteps(toast, results, TEXT[name].done(results.length));
       return results;
     },
   });
+  // opened again while a run goes on, the dialog shows that run
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only opening starts over
   useEffect(() => {
-    if (!action) return;
+    if (!action || run.isPending) return;
     run.reset();
     setProgress([]);
     setTotal(null);
   }, [action, run.reset]);
 
-  const text = TEXT[action ?? "fetch"];
+  // a run is labelled by its own action, even when the dialog was opened again for the other one
+  const shown = run.variables ?? action ?? "fetch";
+  const text = TEXT[shown];
+  // the action asked for when another run holds the dialog; it starts once that run is done
+  const waiting = action !== null && action !== shown ? action : null;
+  const start = () => {
+    if (!action) return;
+    setProgress([]);
+    setTotal(null);
+    run.mutate(action);
+  };
   // once done, failures first, since they are what needs reading; until then in the order they came,
   // so rows do not jump while being read
   const results = run.data ? [...run.data].sort((a, b) => Number(a.ok) - Number(b.ok)) : progress;
   const failed = results.filter((result) => !result.ok).length;
 
   return (
-    <Dialog open={action !== null} onOpenChange={(open) => !open && !run.isPending && onClose()}>
+    <Dialog open={action !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{text.title}</DialogTitle>
@@ -83,6 +113,13 @@ export function BulkDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {waiting && (
+          <p className="text-xs text-muted-foreground">
+            {run.isPending
+              ? `${TEXT[waiting].go} can start once this ${shown} is done.`
+              : `This ${shown} is done; ${TEXT[waiting].go} has not run yet.`}
+          </p>
+        )}
         {run.isPending && (
           <div className="space-y-1">
             <Progress value={progress.length} max={total || 1} aria-label={text.busy} />
@@ -110,18 +147,17 @@ export function BulkDialog({
             ))}
           </ul>
         )}
-        <ErrorText error={run.error} />
 
         <DialogFooter>
-          {run.data ? (
+          {run.data && !waiting ? (
             <Button onClick={onClose}>Close</Button>
           ) : (
             <>
-              <Button variant="outline" disabled={run.isPending} onClick={onClose}>
-                Cancel
+              <Button variant="outline" onClick={onClose}>
+                {run.isPending ? "Run in background" : run.data ? "Close" : "Cancel"}
               </Button>
-              <Button disabled={run.isPending || count === 0} onClick={() => action && run.mutate(action)}>
-                {run.isPending ? text.busy : text.go}
+              <Button disabled={run.isPending || count === 0} onClick={start}>
+                {run.isPending && !waiting ? text.busy : TEXT[action ?? shown].go}
               </Button>
             </>
           )}

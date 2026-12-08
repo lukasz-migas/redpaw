@@ -59,12 +59,14 @@ import {
   DIFF_WORDS,
   FILE_LIST_WIDTH,
   FONT_SIZE,
+  isNamedTheme,
   PAGE_WIDTH,
   PALETTE,
   type Setting,
   setSetting,
   setTheme,
   THEMES,
+  type ThemeChoice,
   useSetting,
   useTheme,
 } from "../theme.ts";
@@ -914,6 +916,74 @@ function SettingButtons<K extends string>({
   );
 }
 
+/** A small window drawn in the colours of one theme: title bar, sidebar, lines of text and two buttons. */
+function ThemePreview({ theme, name }: { theme: Exclude<ThemeChoice, "system">; name: string }) {
+  const palette = useSetting(PALETTE);
+  return (
+    <div
+      data-theme={theme}
+      // Light and Dark show the palette picked below, as the page does; named themes ignore it
+      data-palette={palette === PALETTE.fallback ? undefined : palette}
+      className="flex h-24 flex-col bg-background text-foreground"
+    >
+      <div className="flex items-center gap-2 bg-card px-2 py-1">
+        <span className="min-w-0 flex-1 truncate text-left text-xs font-semibold">{name}</span>
+        {(["bg-ok", "bg-warn", "bg-bad", "bg-info"] as const).map((colour) => (
+          <span key={colour} className={cn("size-1.5 shrink-0 rounded-full", colour)} />
+        ))}
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex w-1/5 flex-col gap-1 bg-muted px-1.5 py-2">
+          <span className="h-1 rounded-full bg-primary" />
+          <span className="h-1 rounded-full bg-muted-foreground/50" />
+          <span className="h-1 rounded-full bg-muted-foreground/50" />
+        </div>
+        <div className="flex flex-1 flex-col gap-1 px-2 py-2">
+          <span className="h-1 w-3/4 rounded-full bg-foreground/70" />
+          <span className="h-1 w-1/2 rounded-full bg-muted-foreground/60" />
+          <span className="h-1 w-3/5 rounded-full bg-muted-foreground/60" />
+          <span className="mt-auto flex gap-1.5">
+            <span className="h-3 w-1/3 rounded-sm bg-primary" />
+            <span className="h-3 w-1/3 rounded-sm bg-accent" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Every theme as a card showing its colours; System shows light and dark split across the corner. */
+function ThemeCards({ value, onChange }: { value: ThemeChoice; onChange: (theme: ThemeChoice) => void }) {
+  return (
+    <fieldset aria-label="Theme" className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
+      {(Object.entries(THEMES) as [ThemeChoice, string][]).map(([id, name]) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={id === value}
+          title={name}
+          onClick={() => onChange(id)}
+          className={cn(
+            "overflow-hidden rounded-lg border outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            id === value ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : "hover:border-ring",
+          )}
+        >
+          {id === "system" ? (
+            <div className="relative">
+              <ThemePreview theme="light" name={name} />
+              <div className="absolute inset-0 [clip-path:polygon(100%_0,100%_100%,0_100%)]">
+                <ThemePreview theme="dark" name={name} />
+              </div>
+            </div>
+          ) : (
+            <ThemePreview theme={id} name={name} />
+          )}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
 /** Theme, palette, text size, widths and diff colours. Kept in this browser, so a phone and a desktop can differ. */
 function AppearanceSettings() {
   const theme = useTheme();
@@ -921,13 +991,15 @@ function AppearanceSettings() {
   return (
     <>
       <Group title="Theme" help="System follows the light or dark setting of this device.">
-        <Segmented label="Theme" value={theme} choices={THEMES} onChange={setTheme} />
+        <ThemeCards value={theme} onChange={setTheme} />
       </Group>
-      <SettingButtons
-        title="Colours"
-        help="Tints the page and colours its main buttons, in light and dark."
-        setting={PALETTE}
-      />
+      {!isNamedTheme(theme) && (
+        <SettingButtons
+          title="Colours"
+          help="Tints the page and colours its main buttons, in light and dark."
+          setting={PALETTE}
+        />
+      )}
       <SettingButtons title="Text size" help="Scales the whole page." setting={FONT_SIZE} />
       <SettingButtons
         title="Page width"

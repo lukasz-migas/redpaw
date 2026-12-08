@@ -6,12 +6,10 @@ import {
   CloudDownload,
   GitBranchMinus,
   History,
-  Moon,
   RefreshCw,
   Search,
   Settings,
   Smartphone,
-  Sun,
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
@@ -308,8 +306,12 @@ function Board({
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
       else if (action === "actionHistory") setHistoryOpen(true);
-      else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
-      else if (action === "nextRow") moveRow(1);
+      else if (action === "toggleTheme") {
+        // a named theme such as Dracula is light or dark by itself; switching would throw it away
+        if (document.documentElement.dataset.theme)
+          showToast("info", "This theme is either light or dark; pick another one in Settings, Appearance");
+        else setDark(!document.documentElement.classList.contains("dark"));
+      } else if (action === "nextRow") moveRow(1);
       else if (action === "previousRow") moveRow(-1);
       else if (action === "openRowOnGitHub") openRowOnGitHub();
       else if (tab) window.location.hash = tabHref(tab);
@@ -489,15 +491,6 @@ function Board({
                 </span>
               )}
             </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
-              title={dark ? "Switch to light theme" : "Switch to dark theme"}
-              onClick={() => setDark(!dark)}
-            >
-              {dark ? <Sun /> : <Moon />}
-            </Button>
             {local && (
               <Button
                 variant="ghost"
@@ -650,42 +643,45 @@ function Board({
         </main>
       </BoardSlugs>
 
-      <footer className="mx-auto flex w-full max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-4 text-xs text-muted-foreground">
-        <span>
-          {APP_NAME} {__APP_VERSION__}
-        </span>
-        <button type="button" onClick={() => setTourOpen(true)} className="hover:text-foreground hover:underline">
-          Welcome tour
-        </button>
-        {WHATS_NEW.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setWhatsNew(WHATS_NEW)}
+      {/* the line runs the whole width, as the header's does; the links keep to the page width */}
+      <footer className="border-t text-xs text-muted-foreground">
+        <div className="mx-auto flex max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4">
+          <span>
+            {APP_NAME} {__APP_VERSION__}
+          </span>
+          <button type="button" onClick={() => setTourOpen(true)} className="hover:text-foreground hover:underline">
+            Welcome tour
+          </button>
+          {WHATS_NEW.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setWhatsNew(WHATS_NEW)}
+              className="hover:text-foreground hover:underline"
+            >
+              What's new
+            </button>
+          )}
+          <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
+            Source on GitHub
+          </a>
+          <a
+            href={`${REPO_URL}/issues`}
+            target="_blank"
+            rel="noreferrer"
             className="hover:text-foreground hover:underline"
           >
-            What's new
-          </button>
-        )}
-        <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
-          Source on GitHub
-        </a>
-        <a
-          href={`${REPO_URL}/issues`}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-foreground hover:underline"
-        >
-          Report a problem
-        </a>
-        <a
-          href={`${REPO_URL}/blob/main/LICENSE`}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-foreground hover:underline"
-        >
-          MIT License
-        </a>
-        <span className="sm:ml-auto">Made by Lukasz Migas</span>
+            Report a problem
+          </a>
+          <a
+            href={`${REPO_URL}/blob/main/LICENSE`}
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-foreground hover:underline"
+          >
+            MIT License
+          </a>
+          <span className="sm:ml-auto">Made by Lukasz Migas</span>
+        </div>
       </footer>
 
       <CommandPalette

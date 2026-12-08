@@ -1,6 +1,7 @@
 /** The toasts of src/web/toast.ts, stacked at the bottom right, newest on top. */
 
 import { CircleCheck, CircleX, Info, LoaderCircle, type LucideIcon, X } from "lucide-react";
+import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { dismissToast, type ToastKind, useToasts } from "../toast.ts";
 
@@ -35,17 +36,31 @@ export function Toaster() {
             className="pointer-events-auto flex items-start gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-lg"
           >
             <Icon className={cn("mt-0.5 size-4 shrink-0", ICON_CLASS[toast.kind])} />
-            <span className="min-w-0 flex-1 break-words whitespace-pre-line">{toast.message}</span>
-            {toast.kind !== "loading" && (
-              <button
-                type="button"
-                aria-label="Close"
-                onClick={() => dismissToast(toast.id)}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3.5" />
-              </button>
-            )}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="break-words whitespace-pre-line">{toast.message}</p>
+              {toast.progress && (
+                <div className="flex items-center gap-2">
+                  <Progress
+                    value={toast.progress.done}
+                    max={toast.progress.total || 1}
+                    aria-label={toast.message}
+                    className="flex-1"
+                  />
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {toast.progress.total === null ? "Starting" : `${toast.progress.done} of ${toast.progress.total}`}
+                  </span>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label={toast.kind === "loading" ? "Hide until done" : "Close"}
+              title={toast.kind === "loading" ? "Hide until done; the work goes on" : undefined}
+              onClick={() => dismissToast(toast.id)}
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </button>
           </li>
         );
       })}

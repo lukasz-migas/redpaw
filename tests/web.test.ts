@@ -70,6 +70,7 @@ import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
+import { Toaster } from "../src/web/components/Toaster.tsx";
 import {
   commitMessage,
   pathRange,
@@ -93,7 +94,18 @@ import {
 } from "../src/web/route.ts";
 import { stepRow } from "../src/web/rowNav.ts";
 import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
-import { currentToasts, dismissToast, MAX_TOASTS, showToast, TOAST_MS, toastWhile } from "../src/web/toast.ts";
+import {
+  currentToasts,
+  dismissToast,
+  finishSteps,
+  LISTED_FAILURES,
+  MAX_TOASTS,
+  showProgress,
+  showToast,
+  TOAST_MS,
+  toastWhile,
+  tracked,
+} from "../src/web/toast.ts";
 
 describe("configChanges", () => {
   it("names only the settings that differ, so saving leaves the rest to the server", () => {
@@ -1507,6 +1519,85 @@ describe("toasts", () => {
     ).resolves.toBeUndefined();
     expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "not a fast-forward" });
     expect(currentToasts()).toHaveLength(2);
+  });
+
+  it("keeps running work when newer toasts push the oldest out", () => {
+    showProgress("Fetching all repositories", 0, null);
+    for (let index = 0; index < MAX_TOASTS + 1; index++) showToast("error", `error ${index}`);
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["error 3", "error 2", "Fetching all repositories"]);
+  });
+
+  it("hides the oldest running work when only running work is left to push out", () => {
+    const ids = ["one", "two", "three", "four"].map((name) => showProgress(`Pushing ${name}`, 0, null));
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["Pushing four", "Pushing three", "Pushing two"]);
+    showProgress("Pushing one", 1, 1, ids[0]);
+    expect(currentToasts()).toHaveLength(MAX_TOASTS);
+    // its outcome shows on top, as the oldest running work left hides in turn
+    showToast("success", "Pushed one", ids[0]);
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["Pushed one", "Pushing four", "Pushing three"]);
+  });
+
+  it("hides closed running work until it ends", () => {
+    const id = showProgress("Pulling all repositories", 1, 4);
+    dismissToast(id);
+    showProgress("Pulling all repositories", 2, 4, id);
+    expect(currentToasts()).toEqual([]);
+    showToast("error", "1 of 4 failed", id);
+    expect(currentToasts()).toMatchObject([{ id, kind: "error", message: "1 of 4 failed" }]);
+  });
+
+  it("moves progress on in place and ends it with the outcome", () => {
+    const id = showProgress("Pruning", 0, null);
+    showToast("info", "newer");
+    showProgress("Pruning", 2, 5, id);
+    expect(currentToasts()).toMatchObject([
+      { kind: "info", message: "newer" },
+      { id, kind: "loading", progress: { done: 2, total: 5 } },
+    ]);
+    showToast("success", "Pruned 5", id);
+    expect(currentToasts()[1]).toEqual({ id, kind: "success", message: "Pruned 5" });
+  });
+
+  it("tracks a mutation's work without swallowing its error", async () => {
+    await expect(
+      tracked(
+        () => Promise.resolve(12),
+        "Creating",
+        (number) => `Created #${number}`,
+      ),
+    ).resolves.toBe(12);
+    expect(currentToasts()[0]).toMatchObject({ kind: "success", message: "Created #12" });
+    const failure = new Error("rejected: non-fast-forward");
+    await expect(tracked(() => Promise.reject(failure), "Pushing", "Pushed")).rejects.toBe(failure);
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "rejected: non-fast-forward" });
+  });
+
+  it("ends work in steps with a success, or the failures by name", () => {
+    const ok = (name: string) => ({ name, ok: true, message: "done" });
+    const bad = (name: string) => ({ name, ok: false, message: `${name} broke\nmore detail` });
+    const first = showProgress("Pulling", 2, 2);
+    finishSteps(first, [ok("a"), ok("b")], "Pulled 2 repositories");
+    expect(currentToasts()[0]).toMatchObject({ kind: "success", message: "Pulled 2 repositories" });
+
+    const second = showProgress("Pulling", 5, 5);
+    const failed = ["b", "c", "d", "e"].slice(0, LISTED_FAILURES + 1).map(bad);
+    finishSteps(second, [ok("a"), ...failed], "Pulled 5 repositories");
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "error",
+      message: [
+        `${failed.length} of 5 failed`,
+        ...failed.slice(0, LISTED_FAILURES).map((result) => `${result.name}: ${result.name} broke`),
+        "and 1 more",
+      ].join("\n"),
+    });
+  });
+
+  it("draws a bar with how far the work got", () => {
+    showProgress("Removing finished worktrees", 2, 5);
+    const html = renderToString(createElement(Toaster));
+    expect(html).toContain("Removing finished worktrees");
+    expect(html).toContain("2 of 5");
+    expect(html).toContain('role="progressbar"');
   });
 });
 

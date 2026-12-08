@@ -11,8 +11,8 @@ import { Button } from "@/components/ui/button";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { LocalRepo, WorktreeState } from "../../shared/types.ts";
 import { post } from "../api.ts";
+import { tracked } from "../toast.ts";
 import { BranchDialog } from "./BranchDialog.tsx";
-import { ErrorText } from "./form.tsx";
 import { WorkChips } from "./status.tsx";
 import { WorktreeChanges } from "./WorktreeChanges.tsx";
 
@@ -26,15 +26,24 @@ export function WorktreeRow({
   /** Open the new pull request dialog; missing when the branch cannot have one. */
   onCreatePull?: () => void;
 }) {
-  // one action at a time per worktree; the board refreshes itself when the server is done
+  const [branching, setBranching] = useState(false);
+  const branchLabel = worktree.branch ?? `detached ${worktree.head ?? ""}`;
+  const name = `${branchLabel} in ${repo.name}`;
+  // one action at a time per worktree, its outcome in a toast; the board refreshes itself when
+  // the server is done
   const action = useMutation({
-    mutationFn: ({ url, target }: { url: string; target?: "editor" | "terminal" }) =>
-      post(url, { path: worktree.path, target }),
+    mutationFn: ({ url, target }: { url: string; target?: "editor" | "terminal" }) => {
+      const [busy, done] =
+        url === "/api/git/push"
+          ? [`Pushing ${name}`, `Pushed ${name}`]
+          : url === "/api/git/pull"
+            ? [`Pulling ${name}`, `Pulled ${name}`]
+            : [`Opening ${name} in the ${target}`, `Opened ${name} in the ${target}`];
+      return tracked(() => post(url, { path: worktree.path, target }), busy, done);
+    },
   });
   const running = (url: string) => action.isPending && action.variables?.url === url;
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
-  const [branching, setBranching] = useState(false);
-  const branchLabel = worktree.branch ?? `detached ${worktree.head ?? ""}`;
 
   return (
     <li className="space-y-2 px-3 py-3">
@@ -125,7 +134,6 @@ export function WorktreeRow({
           </span>
         </div>
       )}
-      <ErrorText error={action.error} />
       {dirty && !worktree.error && (
         <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} slug={repo.slug} />
       )}

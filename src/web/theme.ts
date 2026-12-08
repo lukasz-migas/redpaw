@@ -1,6 +1,7 @@
 /**
- * Look of the page, kept per browser: light, dark or the system's theme (the `dark` class on
- * <html>), a colour palette (`data-palette` on <html>, colours in index.css), the text size (the
+ * Look of the page, kept per browser: light, dark, the system's theme or a named theme such as
+ * Dracula (the `dark` class and, for a named theme, `data-theme` on <html>), a colour palette for
+ * light and dark (`data-palette` on <html>, colours in index.css), the text size (the
  * root font size, which every rem-based size follows), the widths of the page and of the file list
  * next to a diff (CSS variables, defaults in index.css), and the colours of the diff viewer.
  */
@@ -11,8 +12,39 @@ import { useEffect, useSyncExternalStore } from "react";
 const THEME_KEY = "redpaw-theme";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
-export const THEMES = { system: "System", light: "Light", dark: "Dark" } as const;
+/**
+ * The themes to pick from. Light and dark follow the palette; the named ones bring their own colours
+ * (`[data-theme]` in index.css). Keep the names in step with index.css and index.html.
+ */
+export const THEMES = {
+  system: "System",
+  light: "Light",
+  dark: "Dark",
+  ayu: "Ayu",
+  catppuccin: "Catppuccin",
+  dracula: "Dracula",
+  gruvbox: "Gruvbox",
+  monokai: "Monokai",
+  nord: "Nord",
+  "one-dark": "One Dark",
+  "solarized-light": "Solarized Light",
+  synthwave: "Synthwave '84",
+  "tokyo-night": "Tokyo Night",
+} as const;
 export type ThemeChoice = keyof typeof THEMES;
+
+/** The named themes with a light background; every other named theme is dark. Keep in step with index.html. */
+const LIGHT_THEMES: ReadonlySet<ThemeChoice> = new Set(["light", "solarized-light"]);
+
+/** True for a theme with colours of its own, which the palette does not change. */
+export function isNamedTheme(theme: ThemeChoice): boolean {
+  return theme !== "system" && theme !== "light" && theme !== "dark";
+}
+
+/** True when the theme has a dark background; the system theme follows the device. */
+export function isDarkTheme(theme: Exclude<ThemeChoice, "system">): boolean {
+  return !LIGHT_THEMES.has(theme);
+}
 
 /** A setting with a few named choices, stored under `key`. */
 export interface Setting<K extends string> {
@@ -121,12 +153,12 @@ function write(key: string, value: string | null): void {
 
 function readTheme(): ThemeChoice {
   const stored = read(THEME_KEY);
-  return stored === "light" || stored === "dark" ? stored : "system";
+  return stored !== null && Object.hasOwn(THEMES, stored) ? (stored as ThemeChoice) : "system";
 }
 
 function readDark(): boolean {
   const theme = readTheme();
-  return theme === "system" ? window.matchMedia(DARK_QUERY).matches : theme === "dark";
+  return theme === "system" ? window.matchMedia(DARK_QUERY).matches : isDarkTheme(theme);
 }
 
 function readSetting<K extends string>(setting: Setting<K>): K {
@@ -154,7 +186,7 @@ export function useSetting<K extends string>(setting: Setting<K>): K {
   );
 }
 
-/** Pick light, dark or the system theme, and remember it in this browser. */
+/** Pick a theme, and remember it in this browser. */
 export function setTheme(theme: ThemeChoice): void {
   write(THEME_KEY, theme === "system" ? null : theme);
 }
@@ -177,6 +209,7 @@ function applySize<K extends string>(setting: SizeSetting<K>, size: K): void {
 
 /** Keep <html> in step with the theme, palette and sizes. Call once, at the root. */
 export function useApplyTheme(): void {
+  const theme = useTheme();
   const dark = useDark();
   const palette = useSetting(PALETTE);
   const fontSize = useSetting(FONT_SIZE);
@@ -186,9 +219,13 @@ export function useApplyTheme(): void {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
   useEffect(() => {
-    if (palette === PALETTE.fallback) delete document.documentElement.dataset.palette;
-    else document.documentElement.dataset.palette = palette;
-  }, [palette]);
+    const data = document.documentElement.dataset;
+    if (isNamedTheme(theme)) data.theme = theme;
+    else delete data.theme;
+    // a named theme has its own colours, which a palette would override
+    if (palette === PALETTE.fallback || isNamedTheme(theme)) delete data.palette;
+    else data.palette = palette;
+  }, [theme, palette]);
   useEffect(() => applySize(FONT_SIZE, fontSize), [fontSize]);
   useEffect(() => applySize(PAGE_WIDTH, pageWidth), [pageWidth]);
   useEffect(() => applySize(FILE_LIST_WIDTH, fileListWidth), [fileListWidth]);

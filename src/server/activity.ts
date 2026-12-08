@@ -6,6 +6,7 @@
 
 import { localKey } from "../shared/board.ts";
 import type { ActivityItem, LocalRepo } from "../shared/types.ts";
+import { parseShortstat } from "./commits.ts";
 import type { Cache } from "./config.ts";
 import { git } from "./git.ts";
 import { restGet } from "./github.ts";
@@ -16,6 +17,9 @@ const MAX_COMMITS = 500;
 export const MAX_ACTIVITY_DAYS = 62;
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** Separators git puts between fields and between records; they never occur in names or subjects. */
+const FIELD = "\x1f";
+const RECORD = "\x1e";
 
 /** True when `from` and `to` are dates (YYYY-MM-DD), in order, at most MAX_ACTIVITY_DAYS apart. */
 export function validRange(from: unknown, to: unknown): boolean {
@@ -24,15 +28,14 @@ export function validRange(from: unknown, to: unknown): boolean {
   return Number.isFinite(days) && days >= 0 && days < MAX_ACTIVITY_DAYS;
 }
 
-/** The user's commits in one clone, from the first moment of `from` to the last of `to`, local time. */
+/**
+ * The user's commits in one clone, from the first moment of `from` to the last of `to`, local time,
+ * with the lines each added and deleted and whether a remote-tracking branch has it (pushed).
+ */
 export async function myCommits(repo: LocalRepo, from: string, to: string): Promise<ActivityItem[]> {
   const email = (await git(repo.path, ["config", "user.email"]).catch(() => "")).trim();
   if (!email) return [];
-  const out = await git(repo.path, [
-    "log",
-    // not "--all", which also walks the stash, whose commits are on no branch
-    "--branches",
-    "--remotes",
+  const filters = [
     "--no-merges",
     "--fixed-strings",
     "--regexp-ignore-case",
@@ -40,13 +43,25 @@ export async function myCommits(repo: LocalRepo, from: string, to: string): Prom
     `--since=${from} 00:00:00`,
     `--until=${to} 23:59:59`,
     `--max-count=${MAX_COMMITS}`,
-    "--format=%H%x1f%aI%x1f%s",
-  ]).catch(() => "");
+  ];
+  const [out, pushed] = await Promise.all([
+    // not "--all", which also walks the stash, whose commits are on no branch
+    git(repo.path, ["log", "--branches", "--remotes", ...filters, "--shortstat", "--format=%x1e%H%x1f%aI%x1f%s"]).catch(
+      () => "",
+    ),
+    git(repo.path, ["log", "--remotes", ...filters, "--format=%H"])
+      .then((shas) => new Set(shas.split("\n").filter(Boolean)))
+      .catch(() => new Set<string>()),
+  ]);
   return out
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const [sha = "", date = "", subject = ""] = line.split("\x1f");
+    .split(RECORD)
+    .filter((record) => record.trim() !== "")
+    .map((record): ActivityItem => {
+      // the fields fill the first line; the stat line, if the commit changed anything, follows
+      const newline = record.indexOf("\n");
+      const line = newline === -1 ? record : record.slice(0, newline);
+      const [sha = "", date = "", subject = ""] = line.split(FIELD);
+      const { additions, deletions } = parseShortstat(newline === -1 ? "" : record.slice(newline));
       return {
         kind: "commit",
         repo: repo.slug ?? repo.name,
@@ -56,6 +71,9 @@ export async function myCommits(repo: LocalRepo, from: string, to: string): Prom
         number: null,
         sha,
         key: localKey(repo),
+        additions,
+        deletions,
+        pushed: pushed.has(sha),
       };
     });
 }
@@ -131,6 +149,32 @@ export async function myGitHubActivity(
     }),
   );
   return results.flat();
+}
+
+/** How long the GitHub searches of a range are reused; switching ranges would soon use up the search limit (30 a minute). */
+export const SEARCH_REUSE_MS = 120_000;
+
+const recentSearches = new Map<string, { at: number; items: Promise<ActivityItem[]> }>();
+
+/**
+ * myGitHubActivity, reused for SEARCH_REUSE_MS per viewer and range, so going back to a range asks
+ * GitHub again only after that. A failed search is not kept, so the next call tries again.
+ */
+export function recentGitHubActivity(
+  cache: Cache,
+  viewer: string,
+  from: string,
+  to: string,
+  now = Date.now(),
+): Promise<ActivityItem[]> {
+  for (const [key, entry] of recentSearches) if (now - entry.at >= SEARCH_REUSE_MS) recentSearches.delete(key);
+  const key = `${viewer}:${from}:${to}`;
+  const recent = recentSearches.get(key);
+  if (recent) return recent.items;
+  const items = myGitHubActivity(cache, viewer, from, to);
+  recentSearches.set(key, { at: now, items });
+  items.catch(() => recentSearches.delete(key));
+  return items;
 }
 
 /** Newest first. */

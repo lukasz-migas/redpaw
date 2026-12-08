@@ -5,8 +5,25 @@ import { Ban, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { RunAction, RunSummary } from "../../shared/types.ts";
 import { post } from "../api.ts";
-import { ErrorText } from "./form.tsx";
+import { tracked } from "../toast.ts";
 import { runTone } from "./status.tsx";
+
+/** What each run action says in its toast, while it is sent and once GitHub took it. */
+export const RUN_ACTION_TEXT: Record<RunAction, { busy: string; done: string }> = {
+  cancel: { busy: "Cancelling", done: "Cancelled" },
+  rerun: { busy: "Restarting", done: "Restarted" },
+  "rerun-failed": { busy: "Restarting the failed jobs of", done: "Restarted the failed jobs of" },
+};
+
+/** Send a run action to GitHub, with its progress and outcome in a toast. */
+export function runAction(slug: string, run: RunSummary, action: RunAction): Promise<unknown> {
+  const name = `run #${run.runNumber} of ${slug}`;
+  return tracked(
+    () => post(`/api/runs/${action}`, { slug, runId: run.id }),
+    `${RUN_ACTION_TEXT[action].busy} ${name}`,
+    `${RUN_ACTION_TEXT[action].done} ${name}`,
+  );
+}
 
 export function RunButtons({
   slug,
@@ -19,7 +36,7 @@ export function RunButtons({
   onDone?: () => void;
 }) {
   const act = useMutation({
-    mutationFn: (action: RunAction) => post(`/api/runs/${action}`, { slug, runId: run.id }),
+    mutationFn: (action: RunAction) => runAction(slug, run, action),
     onSuccess: onDone,
   });
   const failed = runTone(run) === "bad";
@@ -49,7 +66,6 @@ export function RunButtons({
           </>
         )}
       </div>
-      <ErrorText error={act.error} />
     </div>
   );
 }

@@ -4,7 +4,7 @@ import type { Context, Hono } from "hono";
 import { localKey } from "../../shared/board.ts";
 import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../../shared/commitSearch.ts";
 import type { Activity, RepoCommitMatches } from "../../shared/types.ts";
-import { allMyCommits, byDate, myGitHubActivity, standupMaterial, validRange } from "../activity.ts";
+import { allMyCommits, byDate, recentGitHubActivity, standupMaterial, validRange } from "../activity.ts";
 import type { AppEnv } from "../app.ts";
 import { listCommits } from "../commits.ts";
 import { forgottenWork } from "../forgotten.ts";
@@ -23,7 +23,7 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai }: RouteCon
     const [commits, github] = await Promise.all([
       allMyCommits(board.snapshot.local, from, to),
       viewer
-        ? myGitHubActivity(cache, viewer, from, to).catch((error: unknown) => {
+        ? recentGitHubActivity(cache, viewer, from, to).catch((error: unknown) => {
             problems.push(`GitHub: ${message(error)}`);
             return [];
           })

@@ -323,6 +323,9 @@ My day and my week:
 - [x] Today, yesterday, this week, or a date range; grouped by day, then repo
 - [x] "Write a standup": an AI summary (done, in progress, waiting on others) to copy as markdown;
       replaces the daily digest that was in "Later"
+- [x] Summary cards and plots above the timeline (#27): commits (and how many are pushed), lines
+      added and deleted in my commits, pull requests opened, merged and reviewed, issues opened and
+      closed; stacked bars per day (per hour for one day) and per repo, plain SVG with hover
 - Notes: a "My activity" board tab, also with a plain markdown copy that needs no AI. Reviews are
   dated by the pull request's last update, since GitHub cannot search by review date
 

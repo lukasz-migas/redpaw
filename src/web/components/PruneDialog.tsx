@@ -1,10 +1,11 @@
 /**
  * Prune finished worktrees: branches whose work landed in the default branch, merged directly or
  * through a pull request, listed with check boxes. Removing one deletes its worktree folder and
- * the local branch; the branch on GitHub is left alone (ADR 0018).
+ * the local branch; the branch on GitHub is left alone (ADR 0018). The dialog can be closed while
+ * it runs; a toast keeps showing the progress and then the outcome.
  */
 
-import { useMutation } from "@tanstack/react-query";
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { CircleCheck, CircleX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,11 @@ import {
 import { Progress } from "@/components/ui/progress";
 import type { BulkEvent, BulkResult, PruneCandidate, PruneRequest } from "../../shared/types.ts";
 import { ago, postLines, useNow, usePruneList } from "../api.ts";
+import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
+
+/** Marks the prune mutation, so a dialog opened again sees one still running. */
+const PRUNE_KEY = ["prune"];
 
 const keyOf = (candidate: { clone: string; branch: string }) => `${candidate.clone}\0${candidate.branch}`;
 
@@ -101,18 +106,31 @@ export function PruneDialog({
   const [progress, setProgress] = useState<BulkResult[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const prune = useMutation({
+    mutationKey: PRUNE_KEY,
+    // goes on after the dialog closes, with its progress in a toast
     mutationFn: async (items: PruneRequest[]) => {
       const results: BulkResult[] = [];
-      await postLines<BulkEvent>("/api/git/prune", { items }, (event) => {
-        if ("total" in event) setTotal(event.total);
-        else {
-          results.push(event.result);
-          setProgress([...results]);
-        }
-      });
+      const toast = showProgress("Removing finished worktrees", 0, items.length);
+      try {
+        await postLines<BulkEvent>("/api/git/prune", { items }, (event) => {
+          if ("total" in event) setTotal(event.total);
+          else {
+            results.push(event.result);
+            setProgress([...results]);
+          }
+          showProgress("Removing finished worktrees", results.length, items.length, toast);
+        });
+      } catch (error) {
+        showToast("error", errorMessage(error), toast);
+        throw error;
+      }
+      const removed = results.length;
+      finishSteps(toast, results, `Removed ${removed} branch${removed === 1 ? "" : "es"} and their worktrees`);
       return results;
     },
   });
+  // a prune started before this dialog was opened again
+  const elsewhere = useIsMutating({ mutationKey: PRUNE_KEY }) > (prune.isPending ? 1 : 0);
   const picked = removable.filter((candidate) => chosen.has(keyOf(candidate)));
   const toggle = (key: string) =>
     setChosen((current) => {
@@ -133,7 +151,7 @@ export function PruneDialog({
   const failed = results?.filter((result) => !result.ok).length ?? 0;
 
   return (
-    <Dialog open onOpenChange={(open) => !open && !prune.isPending && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Prune finished worktrees</DialogTitle>
@@ -224,19 +242,24 @@ export function PruneDialog({
             )}
           </>
         )}
-        <ErrorText error={list.error ?? prune.error} />
+        {elsewhere && (
+          <p className="text-xs text-muted-foreground">
+            Worktrees are still being removed; their progress is at the bottom right. Remove more once that is done.
+          </p>
+        )}
+        <ErrorText error={list.error} />
 
         <DialogFooter>
           {prune.data ? (
             <Button onClick={onClose}>Close</Button>
           ) : (
             <>
-              <Button variant="outline" disabled={prune.isPending} onClick={onClose}>
-                Cancel
+              <Button variant="outline" onClick={onClose}>
+                {prune.isPending ? "Run in background" : "Cancel"}
               </Button>
               <Button
                 variant="destructive"
-                disabled={prune.isPending || picked.length === 0}
+                disabled={prune.isPending || elsewhere || picked.length === 0}
                 onClick={() => prune.mutate(picked.map(({ clone, branch, sha }) => ({ clone, branch, sha })))}
               >
                 {prune.isPending ? "Removing" : `Remove ${picked.length}`}

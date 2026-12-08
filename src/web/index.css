@@ -54,7 +54,8 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-:root {
+:root,
+[data-theme="light"] {
   /* widths of the page and of the file list next to a diff; the settings can change them (src/web/theme.ts) */
   --page-width: 80rem;
   --file-list-width: 22rem;
@@ -89,6 +90,13 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  /* categorical series of the activity plots, in a fixed order (validated for color blindness) */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
@@ -100,7 +108,8 @@
   --sidebar-ring: oklch(0.708 0 0);
 }
 
-.dark {
+.dark,
+[data-theme="dark"] {
   --background: oklch(0.145 0 0);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -130,6 +139,12 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
   --sidebar: oklch(0.205 0 0);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
@@ -140,9 +155,13 @@
   --sidebar-ring: oklch(0.556 0 0);
 }
 
-/* Colour palettes picked in the settings (src/web/theme.ts): tinted surfaces and a coloured primary. */
+/*
+ * Colour palettes picked in the settings (src/web/theme.ts): tinted surfaces and a coloured primary.
+ * The second selector of each tints the Light and Dark preview cards in the settings too.
+ */
 
-:root[data-palette="slate"] {
+:root[data-palette="slate"],
+[data-theme="light"][data-palette="slate"] {
   --background: oklch(0.985 0.006 255);
   --foreground: oklch(0.21 0.018 255);
   --card: oklch(1 0 0);
@@ -162,7 +181,8 @@
   --ring: oklch(0.62 0.091 255);
 }
 
-:root.dark[data-palette="slate"] {
+:root.dark[data-palette="slate"],
+[data-theme="dark"][data-palette="slate"] {
   --background: oklch(0.17 0.018 255);
   --foreground: oklch(0.96 0.006 255);
   --card: oklch(0.21 0.022 255);
@@ -182,7 +202,8 @@
   --ring: oklch(0.6 0.091 255);
 }
 
-:root[data-palette="rust"] {
+:root[data-palette="rust"],
+[data-theme="light"][data-palette="rust"] {
   --background: oklch(0.985 0.007 45);
   --foreground: oklch(0.21 0.021 45);
   --card: oklch(1 0 0);
@@ -202,7 +223,8 @@
   --ring: oklch(0.62 0.112 38);
 }
 
-:root.dark[data-palette="rust"] {
+:root.dark[data-palette="rust"],
+[data-theme="dark"][data-palette="rust"] {
   --background: oklch(0.17 0.021 45);
   --foreground: oklch(0.96 0.007 45);
   --card: oklch(0.21 0.025 45);
@@ -222,7 +244,8 @@
   --ring: oklch(0.6 0.112 38);
 }
 
-:root[data-palette="forest"] {
+:root[data-palette="forest"],
+[data-theme="light"][data-palette="forest"] {
   --background: oklch(0.985 0.006 155);
   --foreground: oklch(0.21 0.018 155);
   --card: oklch(1 0 0);
@@ -242,7 +265,8 @@
   --ring: oklch(0.62 0.077 155);
 }
 
-:root.dark[data-palette="forest"] {
+:root.dark[data-palette="forest"],
+[data-theme="dark"][data-palette="forest"] {
   --background: oklch(0.17 0.018 155);
   --foreground: oklch(0.96 0.006 155);
   --card: oklch(0.21 0.022 155);
@@ -260,6 +284,216 @@
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.6 0.077 155);
+}
+
+/*
+ * Named themes picked in the settings (src/web/theme.ts), set as `data-theme` on <html> or on a
+ * preview card. Each sets a few colours; the shared block below derives the rest from them.
+ */
+
+[data-theme]:not([data-theme="light"], [data-theme="dark"]) {
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --input: var(--border);
+  --ring: var(--primary);
+  --destructive: var(--bad);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--primary);
+  --chart-1: var(--primary);
+  --chart-2: var(--info);
+  --chart-3: var(--ok);
+  --chart-4: var(--warn);
+  --chart-5: var(--merged);
+}
+
+[data-theme="ayu"] {
+  --background: #0b0e14;
+  --foreground: #e6e1cf;
+  --card: #11151c;
+  --muted: #1a1f29;
+  --accent: #232834;
+  --border: #1e232b;
+  --muted-foreground: #8a9199;
+  --primary: #e6b450;
+  --primary-foreground: #0b0e14;
+  --ok: #aad94c;
+  --bad: #f07178;
+  --warn: #ffb454;
+  --info: #59c2ff;
+  --merged: #d2a6ff;
+  --brand: #ff8f40;
+}
+
+[data-theme="catppuccin"] {
+  --background: #1e1e2e;
+  --foreground: #cdd6f4;
+  --card: #252536;
+  --muted: #313244;
+  --accent: #45475a;
+  --border: #313244;
+  --muted-foreground: #a6adc8;
+  --primary: #cba6f7;
+  --primary-foreground: #1e1e2e;
+  --ok: #a6e3a1;
+  --bad: #f38ba8;
+  --warn: #f9e2af;
+  --info: #89b4fa;
+  --merged: #cba6f7;
+  --brand: #fab387;
+}
+
+[data-theme="dracula"] {
+  --background: #282a36;
+  --foreground: #f8f8f2;
+  --card: #2f3241;
+  --muted: #383a4a;
+  --accent: #44475a;
+  --border: #44475a;
+  --muted-foreground: #a4abcd;
+  --primary: #bd93f9;
+  --primary-foreground: #282a36;
+  --ok: #50fa7b;
+  --bad: #ff5555;
+  --warn: #f1fa8c;
+  --info: #8be9fd;
+  --merged: #ff79c6;
+  --brand: #ffb86c;
+}
+
+[data-theme="gruvbox"] {
+  --background: #282828;
+  --foreground: #ebdbb2;
+  --card: #32302f;
+  --muted: #3c3836;
+  --accent: #504945;
+  --border: #3c3836;
+  --muted-foreground: #a89984;
+  --primary: #fabd2f;
+  --primary-foreground: #282828;
+  --ok: #b8bb26;
+  --bad: #fb4934;
+  --warn: #fabd2f;
+  --info: #83a598;
+  --merged: #d3869b;
+  --brand: #fe8019;
+}
+
+[data-theme="monokai"] {
+  --background: #272822;
+  --foreground: #f8f8f2;
+  --card: #2f302a;
+  --muted: #3e3d32;
+  --accent: #49483e;
+  --border: #3e3d32;
+  --muted-foreground: #a59f85;
+  --primary: #a6e22e;
+  --primary-foreground: #272822;
+  --ok: #a6e22e;
+  --bad: #f92672;
+  --warn: #e6db74;
+  --info: #66d9ef;
+  --merged: #ae81ff;
+  --brand: #fd971f;
+}
+
+[data-theme="nord"] {
+  --background: #2e3440;
+  --foreground: #eceff4;
+  --card: #3b4252;
+  --muted: #3b4252;
+  --accent: #434c5e;
+  --border: #434c5e;
+  --muted-foreground: #aeb7c8;
+  --primary: #88c0d0;
+  --primary-foreground: #2e3440;
+  --ok: #a3be8c;
+  --bad: #e07b85;
+  --warn: #ebcb8b;
+  --info: #81a1c1;
+  --merged: #b48ead;
+  --brand: #d08770;
+}
+
+[data-theme="one-dark"] {
+  --background: #282c34;
+  --foreground: #dcdfe4;
+  --card: #2c313a;
+  --muted: #333842;
+  --accent: #3e4451;
+  --border: #3e4451;
+  --muted-foreground: #9aa1ad;
+  --primary: #61afef;
+  --primary-foreground: #282c34;
+  --ok: #98c379;
+  --bad: #e06c75;
+  --warn: #e5c07b;
+  --info: #56b6c2;
+  --merged: #c678dd;
+  --brand: #d19a66;
+}
+
+[data-theme="solarized-light"] {
+  --background: #fdf6e3;
+  --foreground: #073642;
+  --card: #fffbef;
+  --muted: #eee8d5;
+  --accent: #e6dfc8;
+  --border: #e3dcc6;
+  --muted-foreground: #5f6f74;
+  --primary: #1d6fa8;
+  --primary-foreground: #fdf6e3;
+  --ok: #5f6c00;
+  --bad: #c62a27;
+  --warn: #8f6b00;
+  --info: #1d6fa8;
+  --merged: #6c71c4;
+  --brand: #cb4b16;
+}
+
+[data-theme="synthwave"] {
+  --background: #262335;
+  --foreground: #f4eefa;
+  --card: #2c2742;
+  --muted: #34294f;
+  --accent: #3b3256;
+  --border: #3b3256;
+  --muted-foreground: #b6b1c9;
+  --primary: #ff7edb;
+  --primary-foreground: #262335;
+  --ok: #72f1b8;
+  --bad: #fe4450;
+  --warn: #fede5d;
+  --info: #36f9f6;
+  --merged: #b893ce;
+  --brand: #f97e72;
+}
+
+[data-theme="tokyo-night"] {
+  --background: #1a1b26;
+  --foreground: #c0caf5;
+  --card: #1f2335;
+  --muted: #24283b;
+  --accent: #292e42;
+  --border: #292e42;
+  --muted-foreground: #9aa5ce;
+  --primary: #7aa2f7;
+  --primary-foreground: #1a1b26;
+  --ok: #9ece6a;
+  --bad: #f7768e;
+  --warn: #e0af68;
+  --info: #7dcfff;
+  --merged: #bb9af7;
+  --brand: #ff9e64;
 }
 
 @layer base {
