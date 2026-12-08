@@ -53,7 +53,7 @@ export function Toaster({
         const tone = TONE[toast.kind];
         const release = (event: FocusEvent<HTMLLIElement>) => {
           // focus moving between the toast's own buttons keeps it held
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) releaseToast(toast.id);
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) releaseToast(toast.id, "focus");
         };
         return (
           <li
@@ -61,9 +61,9 @@ export function Toaster({
             role={toast.kind === "error" || toast.kind === "warning" ? "alert" : "status"}
             data-kind={toast.kind}
             style={tone ? ({ "--tone": tone } as CSSProperties) : undefined}
-            onPointerEnter={() => holdToast(toast.id)}
-            onPointerLeave={() => releaseToast(toast.id)}
-            onFocus={() => holdToast(toast.id)}
+            onPointerEnter={() => holdToast(toast.id, "pointer")}
+            onPointerLeave={() => releaseToast(toast.id, "pointer")}
+            onFocus={() => holdToast(toast.id, "focus")}
             onBlur={release}
             className={cn(
               "pointer-events-auto relative flex items-start gap-2 overflow-hidden rounded-lg border p-3 text-sm text-popover-foreground shadow-lg",

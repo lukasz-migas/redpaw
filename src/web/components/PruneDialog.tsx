@@ -125,7 +125,12 @@ export function PruneDialog({
         throw error;
       }
       const removed = results.length;
-      finishSteps(toast, results, `Removed ${removed} branch${removed === 1 ? "" : "es"} and their worktrees`);
+      finishSteps(
+        toast,
+        results,
+        `Removed ${removed} branch${removed === 1 ? "" : "es"} and their worktrees`,
+        items.length,
+      );
       return results;
     },
   });

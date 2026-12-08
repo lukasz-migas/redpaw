@@ -46,8 +46,10 @@ const listeners = new Set<() => void>();
 const timers = new Map<number, { handle: ReturnType<typeof setTimeout>; ends: number }>();
 /** Time left of toasts that close by themselves while they are held. */
 const left = new Map<number, number>();
-/** Toasts the pointer is on or that have focus. */
-const held = new Set<number>();
+/** What holds a toast: the pointer on it, or focus in it. */
+export type Hold = "pointer" | "focus";
+/** Toasts the pointer is on or that have focus, with what holds each. */
+const held = new Map<number, Set<Hold>>();
 /** Loading toasts hidden while their work runs; their progress stays hidden, their outcome shows. */
 const hidden = new Set<number>();
 
@@ -92,13 +94,17 @@ function dropOldest(list: Toast[], keep: number, pick: (toast: Toast) => boolean
 /**
  * Put `toast` in place of the one with its id, or on top when there is none. Toasts over
  * MAX_TOASTS go: the oldest finished ones first, then the oldest running ones, which only hide.
+ * The time of one that closes by itself starts over only when its kind changes, as the line that
+ * shows it in Toaster.tsx does.
  */
 function put(toast: Toast): void {
-  clearTimer(toast.id);
+  const closes = closesByItself(toast.kind);
+  // replaced by one of the same kind that closes by itself, it keeps the time it had, as its line does
+  const keepTime = closes && toasts.some((other) => other.id === toast.id && other.kind === toast.kind);
+  if (!keepTime) clearTimer(toast.id);
   if (toast.kind === "loading" && hidden.has(toast.id)) return;
   hidden.delete(toast.id);
   // a toast that becomes one that closes by itself under the pointer waits until the pointer leaves
-  const closes = closesByItself(toast.kind);
   const shown = closes && held.has(toast.id) ? withPaused(toast, true) : toast;
   const at = toasts.findIndex((other) => other.id === toast.id);
   const next = at === -1 ? [shown, ...toasts] : toasts.with(at, shown);
@@ -106,7 +112,7 @@ function put(toast: Toast): void {
     if (!dropOldest(next, toast.id, (old) => old.kind !== "loading")) dropOldest(next, toast.id, () => true);
   }
   publish(next);
-  if (!closes) return;
+  if (!closes || keepTime) return;
   if (held.has(toast.id)) left.set(toast.id, TOAST_MS);
   else startTimer(toast.id, TOAST_MS);
 }
@@ -142,9 +148,13 @@ export function dismissToast(id: number): void {
 }
 
 /** The pointer is on the toast `id`, or it has focus: one that closes by itself waits. */
-export function holdToast(id: number): void {
-  if (held.has(id)) return;
-  held.add(id);
+export function holdToast(id: number, by: Hold): void {
+  const holds = held.get(id);
+  if (holds) {
+    holds.add(by);
+    return;
+  }
+  held.set(id, new Set([by]));
   const timer = timers.get(id);
   if (!timer) return;
   clearTimer(id);
@@ -152,9 +162,14 @@ export function holdToast(id: number): void {
   publish(toasts.map((toast) => (toast.id === id ? withPaused(toast, true) : toast)));
 }
 
-/** The pointer left the toast `id`, or it lost focus: one that closes by itself runs out the time it had left. */
-export function releaseToast(id: number): void {
-  if (!held.delete(id)) return;
+/**
+ * The pointer left the toast `id`, or it lost focus: once neither holds it, one that closes by
+ * itself runs out the time it had left.
+ */
+export function releaseToast(id: number, by: Hold): void {
+  const holds = held.get(id);
+  if (!holds?.delete(by) || holds.size > 0) return;
+  held.delete(id);
   const ms = left.get(id);
   if (ms === undefined) return;
   left.delete(id);
@@ -188,9 +203,18 @@ export async function tracked<T>(
     showToast("success", typeof success === "function" ? success(value) : success, id);
     return value;
   } catch (error) {
-    showToast("error", errorMessage(error), id, options);
+    showToast("error", errorMessage(error), id, refused(error) ? {} : options);
     throw error;
   }
+}
+
+/**
+ * Whether the server refused a request for what it asked (400, 401, 403, 404), so it never ran
+ * and the action history has nothing on it. Errors of api.ts carry the HTTP `status`.
+ */
+function refused(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return status === 400 || status === 401 || status === 403 || status === 404;
 }
 
 /**
@@ -208,12 +232,19 @@ export async function toastWhile<T>(
 
 /**
  * End the toast `id` of work done in steps: `done` when every step worked, else how many failed,
- * with the first few failures by name and the first line of their message. Some failed is a
- * warning, all of them an error; both link to the action history, which records every step.
+ * with the first few failures by name and the first line of their message. Steps of `total` that
+ * never answered, as when the stream broke off, count as failed. Some failed is a warning, all of
+ * them an error; both link to the action history, which records every step.
  */
-export function finishSteps(id: number, results: { name: string; ok: boolean; message: string }[], done: string): void {
+export function finishSteps(
+  id: number,
+  results: { name: string; ok: boolean; message: string }[],
+  done: string,
+  total: number | null = null,
+): void {
   const failed = results.filter((result) => !result.ok);
-  if (failed.length === 0) {
+  const missing = total === null ? 0 : Math.max(0, total - results.length);
+  if (failed.length === 0 && missing === 0) {
     showToast("success", done, id);
     return;
   }
@@ -221,8 +252,11 @@ export function finishSteps(id: number, results: { name: string; ok: boolean; me
     .slice(0, LISTED_FAILURES)
     .map((result) => `${result.name}: ${result.message.split("\n")[0] ?? ""}`);
   if (failed.length > LISTED_FAILURES) lines.push(`and ${failed.length - LISTED_FAILURES} more`);
-  const kind = failed.length < results.length ? "warning" : "error";
-  showToast(kind, [`${failed.length} of ${results.length} failed`, ...lines].join("\n"), id, { history: true });
+  if (missing > 0) lines.push(`${missing} never answered`);
+  const count = failed.length + missing;
+  const all = results.length + missing;
+  const kind = count < all ? "warning" : "error";
+  showToast(kind, [`${count} of ${all} failed`, ...lines].join("\n"), id, { history: true });
 }
 
 function subscribe(onChange: () => void): () => void {

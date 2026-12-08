@@ -198,8 +198,9 @@ function Board({
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  // opened from the toast of a failed action, so it shows failures only
-  const [historyFailed, setHistoryFailed] = useState(false);
+  // counts the openings from the toast of a failed action since the dialog last closed, each
+  // showing failures only; 0 when opened otherwise
+  const [historyFailed, setHistoryFailed] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // the welcome tour opens by itself on the first visit to the board in this browser; a link to a
   // page leaves it for a later visit, as the user came to do something there
@@ -739,7 +740,7 @@ function Board({
             failedOnly={historyFailed}
             onClose={() => {
               setHistoryOpen(false);
-              setHistoryFailed(false);
+              setHistoryFailed(0);
             }}
           />
         </Suspense>
@@ -778,7 +779,7 @@ function Board({
       )}
       <Toaster
         onHistory={() => {
-          setHistoryFailed(true);
+          setHistoryFailed((count) => count + 1);
           setHistoryOpen(true);
         }}
       />

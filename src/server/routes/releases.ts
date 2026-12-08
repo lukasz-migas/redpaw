@@ -59,14 +59,17 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
         }),
       );
       // GitHub too, so its default-branch commit and checks match what was just fetched; every
-      // outcome is sent, so a failed refresh only delays what the board shows
+      // outcome is sent, so a failed refresh only delays what the board shows. Each is caught on
+      // its own, so a quick failure of one never ends the stream while the other still runs.
       await Promise.all([
-        board.refreshLocal(
-          clones.map((row) => row.local?.path ?? ""),
-          "clone",
-        ),
-        board.run("remote"),
-      ]).catch(() => undefined);
+        board
+          .refreshLocal(
+            clones.map((row) => row.local?.path ?? ""),
+            "clone",
+          )
+          .catch(() => undefined),
+        board.run("remote").catch(() => undefined),
+      ]);
     });
   });
 

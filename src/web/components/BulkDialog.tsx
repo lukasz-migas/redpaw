@@ -74,7 +74,7 @@ export function BulkDialog({
         showToast("error", errorMessage(error), toast);
         throw error;
       }
-      finishSteps(toast, results, TEXT[name].done(results.length));
+      finishSteps(toast, results, TEXT[name].done(results.length), size);
       return results;
     },
   });

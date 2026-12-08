@@ -248,12 +248,15 @@ interface Stop {
 /** The action history dialog: filters above, and one line per entry or bulk run below. */
 export function ActionHistoryDialog({
   open,
-  failedOnly = false,
+  failedOnly = 0,
   onClose,
 }: {
   open: boolean;
-  /** Opened from the toast of a failed action: show every failure, whatever was filtered before. */
-  failedOnly?: boolean;
+  /**
+   * Counts the openings from the toast of a failed action, 0 for any other. Each new one shows
+   * every failure, whatever was filtered before; closing turns Failed only off again.
+   */
+  failedOnly?: number;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -273,8 +276,15 @@ export function ActionHistoryDialog({
   const list = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
 
+  const fromToast = useRef(false);
   useEffect(() => {
-    if (!open || !failedOnly) return;
+    if (!open) {
+      if (fromToast.current) setFailed(false);
+      fromToast.current = false;
+      return;
+    }
+    if (failedOnly === 0) return;
+    fromToast.current = true;
     setText("");
     setQ("");
     setCategory("");

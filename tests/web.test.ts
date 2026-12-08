@@ -1609,6 +1609,24 @@ describe("toasts", () => {
     });
   });
 
+  it("counts the steps that never answered as failed", () => {
+    const ok = (name: string) => ({ name, ok: true, message: "Fetched" });
+    finishSteps(showProgress("Fetching", 2, 4), [ok("a"), ok("b")], "Fetched 4 repositories", 4);
+    expect(currentToasts()[0]).toMatchObject({ kind: "warning", message: "2 of 4 failed\n2 never answered" });
+    finishSteps(showProgress("Fetching", 0, 3), [], "Fetched 3 repositories", 3);
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "3 of 3 failed\n3 never answered" });
+  });
+
+  it("does not link a request the server refused to the history, as it never ran", async () => {
+    const refusal = Object.assign(new Error("unknown worktree"), { status: 404 });
+    await toastWhile(() => Promise.reject(refusal), "Pushing", "Pushed", { history: true });
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "unknown worktree" });
+    expect(currentToasts()[0]).not.toHaveProperty("history");
+    const conflict = Object.assign(new Error("edited on GitHub meanwhile"), { status: 409 });
+    await toastWhile(() => Promise.reject(conflict), "Saving", "Saved", { history: true });
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", history: true });
+  });
+
   it("links a failure to the history only for work that asks for it", async () => {
     await toastWhile(() => Promise.reject(new Error("rejected")), "Pushing", "Pushed", { history: true });
     expect(currentToasts()[0]).toMatchObject({ kind: "error", history: true });
@@ -1624,11 +1642,11 @@ describe("toasts", () => {
     vi.useFakeTimers();
     const id = showToast("success", "Pushed");
     vi.advanceTimersByTime(TOAST_MS - 1_000);
-    holdToast(id);
+    holdToast(id, "pointer");
     expect(currentToasts()[0]).toMatchObject({ id, paused: true });
     vi.advanceTimersByTime(TOAST_MS * 2);
     expect(currentToasts()).toHaveLength(1);
-    releaseToast(id);
+    releaseToast(id, "pointer");
     expect(currentToasts()[0]).not.toHaveProperty("paused");
     vi.advanceTimersByTime(999);
     expect(currentToasts()).toHaveLength(1);
@@ -1639,21 +1657,49 @@ describe("toasts", () => {
   it("starts the time of work that ends under the pointer only once the pointer leaves", () => {
     vi.useFakeTimers();
     const id = showToast("loading", "Pulling");
-    holdToast(id);
+    holdToast(id, "pointer");
     expect(currentToasts()[0]).not.toHaveProperty("paused"); // running work has no time to hold
     showToast("success", "Pulled", id);
     expect(currentToasts()[0]).toMatchObject({ kind: "success", paused: true });
     vi.advanceTimersByTime(TOAST_MS * 2);
     expect(currentToasts()).toHaveLength(1);
-    releaseToast(id);
+    releaseToast(id, "pointer");
     vi.advanceTimersByTime(TOAST_MS);
     expect(currentToasts()).toEqual([]);
+  });
+
+  it("waits until neither the pointer nor focus holds a toast", () => {
+    vi.useFakeTimers();
+    const id = showToast("success", "Pushed");
+    holdToast(id, "focus");
+    holdToast(id, "pointer");
+    releaseToast(id, "pointer");
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()[0]).toMatchObject({ id, paused: true });
+    releaseToast(id, "focus");
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("keeps the time of a toast replaced by one of the same kind, as its line does", () => {
+    vi.useFakeTimers();
+    const id = showToast("success", "Pushed");
+    vi.advanceTimersByTime(TOAST_MS - 1_000);
+    showToast("success", "Pushed and checked", id);
+    vi.advanceTimersByTime(1_000);
+    expect(currentToasts()).toEqual([]);
+    // a new kind starts the time over, as its line does
+    const other = showToast("info", "Nothing to push");
+    vi.advanceTimersByTime(TOAST_MS - 1_000);
+    showToast("success", "Pushed", other);
+    vi.advanceTimersByTime(1_000);
+    expect(currentToasts()).toHaveLength(1);
   });
 
   it("forgets the hold of a toast that is closed", () => {
     vi.useFakeTimers();
     const id = showToast("loading", "Pulling");
-    holdToast(id);
+    holdToast(id, "pointer");
     dismissToast(id);
     // the pointer left with the toast, so its outcome is not held
     showToast("success", "Pulled", id);
