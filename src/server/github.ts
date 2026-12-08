@@ -467,7 +467,10 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
     const response = await request(`${API}${pathname}`, {
       headers: cached ? { "If-None-Match": cached.etag } : {},
     });
-    if (response.status === 304 && cached) return cached.body;
+    if (response.status === 304 && cached) {
+      cache?.touch(key); // still in use, so not pruned as old
+      return cached.body;
+    }
     if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
     const body = (await response.json()) as Json;
     const etag = response.headers.get("etag");

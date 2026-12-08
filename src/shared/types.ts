@@ -708,6 +708,23 @@ export interface RemoteStatus {
   devices: Device[];
 }
 
+/** One kind of entry in the response cache (cache.db) and how long it is kept. */
+export interface CacheKindStats {
+  label: string;
+  entries: number;
+  /** Bytes of the stored values. */
+  bytes: number;
+  /** Days an entry is kept after it was written, or null when it is kept until replaced. */
+  keepDays: number | null;
+}
+
+/** Size of the response cache, for the settings. */
+export interface CacheStats {
+  /** Size of the database file. */
+  bytes: number;
+  kinds: CacheKindStats[];
+}
+
 /** One changed path in a worktree, as listed in the commit dialog. */
 export interface FileChange {
   path: string;

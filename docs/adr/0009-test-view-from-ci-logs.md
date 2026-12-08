@@ -33,7 +33,8 @@ for any language on day one without editing each repo's workflow, so it is built
   the checks of a pull request. Each finished job shows its steps, the parsed results, its
   annotations and the last 200 log lines up to the first failed step.
 - Only the last 2 MB of a log are downloaded. A finished job is read once and its report is kept
-  in the cache, one row per job that was opened; nothing removes old rows yet.
+  in the cache, one row per job that was opened, for 14 days (100 MB at most; see `Cache` in
+  `src/server/config.ts`).
 - A parser is a file in `src/server/parsers` exporting a `LogParser`, listed in `index.ts`. Each
   one keys on the totals line its tool prints, so a log can yield several reports. The cargo parser
   also reads cargo-nextest. Every parser is tested against a real CI log saved in

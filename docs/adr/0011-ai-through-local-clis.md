@@ -34,7 +34,8 @@ commit or run id, so nothing is summarised twice.
   a failed run asks for one; the answer is kept and shown from then on. Summarising every pull
   request in the background would spend the user's subscription on pages they never open.
 - Cache keys are the head commit of a pull request and the run id plus attempt of a run, so a new
-  push or a rerun starts without a summary. One row per summary; nothing removes old rows yet.
+  push or a rerun starts without a summary. One row per summary, kept for 90 days
+  (20 MB at most).
 - A pull request sends its title, description and as much of the diff as fits in 70 000
   characters, naming the files left out. A run sends, for its first three failed jobs, the failed
   steps, parsed test failures, annotations and the last 120 log lines.

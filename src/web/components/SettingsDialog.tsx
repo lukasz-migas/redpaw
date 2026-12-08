@@ -51,7 +51,7 @@ import {
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
-import { useAiStatus } from "../api.ts";
+import { useAiStatus, useCacheStats, useClearCache } from "../api.ts";
 import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
@@ -69,6 +69,7 @@ import {
   useTheme,
 } from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
+import { formatBytes } from "./ImageDiff.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "excluded";
 
@@ -355,7 +356,66 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
           ))}
         </div>
       </Group>
+      <CacheSettings />
     </>
+  );
+}
+
+/** Size of the server's response cache, with a button that empties it. */
+function CacheSettings() {
+  const { data, error } = useCacheStats();
+  const clear = useClearCache();
+  const [confirming, setConfirming] = useState(false);
+  const kinds = data?.kinds.filter((kind) => kind.entries > 0) ?? [];
+  return (
+    <Group
+      title="Cache"
+      help="GitHub responses, CI reports and AI summaries kept on the machine that runs the server, so pages open fast. Old entries are removed on their own. Clearing keeps the settings and paired devices."
+    >
+      {data && kinds.length === 0 && <p className="text-sm text-muted-foreground">Nothing cached.</p>}
+      {kinds.length > 0 && (
+        <ul className="space-y-0.5 text-sm">
+          {kinds.map((kind) => (
+            <li key={kind.label} className="flex justify-between gap-3">
+              <span>{kind.label}</span>
+              <span className="text-muted-foreground tabular-nums">
+                {kind.entries} {kind.entries === 1 ? "entry" : "entries"}, {formatBytes(kind.bytes)}
+                {kind.keepDays !== null && `, kept ${kind.keepDays} days`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {confirming ? (
+        <div className="space-y-2 pt-1">
+          <p className="text-sm">
+            AI summaries and commit explanations are lost and must be asked for again, which uses the AI provider. CI
+            reports and GitHub responses are downloaded again when next needed.
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={clear.isPending}
+              onClick={() => clear.mutate(undefined, { onSettled: () => setConfirming(false) })}
+            >
+              <Trash2 /> Clear cache
+            </Button>
+            <Button variant="outline" size="sm" disabled={clear.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-3 pt-1">
+          <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
+            <Trash2 /> Clear cache
+          </Button>
+          {data && <span className="text-xs text-muted-foreground">{formatBytes(data.bytes)} on disk</span>}
+        </div>
+      )}
+      <ErrorText error={error ?? clear.error} />
+    </Group>
   );
 }
 

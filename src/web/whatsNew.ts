@@ -41,6 +41,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
         title: "Browse and search every pull request",
         text: "A new Pull requests tab on the board (press p) searches the pull requests of all repositories on the board, open, merged, closed or all, newest first, with the same filters as the Issues tab: repository, label, assignee, author, Assigned to me and Created by me. #12 finds pull request 12 of the repositories searched. Each opens its page in the app. Search all pull requests on a repository's Pull requests tab opens it for that repository.",
       },
+      {
+        title: "A cache that cleans up after itself",
+        text: "Opened CI reports, GitHub responses and AI summaries are no longer kept forever: each kind is dropped after its own number of days, or when it grows too large. Settings > General shows how much the cache holds and has a Clear cache button, which keeps your settings and paired devices.",
+      },
     ],
   },
   {
