@@ -1,4 +1,4 @@
-/** The board: its snapshot and live updates, the settings, and a refresh. */
+/** The board: its snapshot and live updates, the settings, the response cache, and a refresh. */
 
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -8,7 +8,7 @@ import { isRecord, normaliseConfig } from "../config.ts";
 import type { RouteContext } from "./shared.ts";
 
 /** Register the routes of the board and its settings. */
-export function boardRoutes(app: Hono<AppEnv>, { board, remote }: RouteContext): void {
+export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote }: RouteContext): void {
   /** Open event streams, told when the settings change. */
   const configWatchers = new Set<(config: Config) => void>();
 
@@ -56,6 +56,15 @@ export function boardRoutes(app: Hono<AppEnv>, { board, remote }: RouteContext):
     board.setConfig(config);
     for (const watcher of configWatchers) watcher(config);
     return c.json(config);
+  });
+
+  /** Size of the response cache, by kind of entry. */
+  app.get("/api/cache", (c) => c.json(cache.stats()));
+
+  /** Empty the response cache. Settings and paired devices are kept in files of their own. */
+  app.post("/api/cache/clear", (c) => {
+    cache.clear();
+    return c.json(cache.stats());
   });
 
   app.post("/api/refresh", async (c) => {

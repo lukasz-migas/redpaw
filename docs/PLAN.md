@@ -99,7 +99,8 @@ Open items from step 3:
       only run against a stubbed server
 - [ ] Try a pull request summary for real; only the run summary has been through the `claude` CLI
 - [ ] Try the run page on a run that is still in flight (polling, a job finishing while open)
-- [ ] The cache gains a row per opened job and per summary and nothing removes them
+- [x] The cache gains a row per opened job and per summary and nothing removes them: entries are
+      dropped by age and size per kind, and the settings show the cache size and can clear it (#45)
 - [x] Zip and JUnit reading moved to `fflate` and `fast-xml-parser`
 
 ## Step 4 - Remote access (built)

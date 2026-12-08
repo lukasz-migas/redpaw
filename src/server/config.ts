@@ -21,6 +21,8 @@ import {
   AI_PROVIDERS,
   type AiChoice,
   APP_NAME,
+  type CacheKindStats,
+  type CacheStats,
   CLAUDE_MODELS,
   CODEX_MODELS,
   COPILOT_MODELS,
@@ -234,9 +236,48 @@ export function saveConfig(config: Config): void {
   writePrivate(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-/** Small persistent key-value cache, used for ETag responses and the last GitHub snapshot. */
+const DAY = 86_400_000;
+const MB = 1024 * 1024;
+/** Writes prune the cache at most this often; opening it prunes too. */
+const PRUNE_EVERY = 3_600_000;
+
+/** How long one kind of cache entry is kept; null means no limit. */
+interface CacheKind {
+  /** Start of the keys of this kind. The first kind that matches a key is its kind. */
+  prefix: string;
+  label: string;
+  /** An entry written longer ago than this is dropped. */
+  keepDays: number | null;
+  /** Past this many bytes of values, the oldest entries of the kind are dropped. */
+  maxBytes: number | null;
+}
+
+const CACHE_KINDS: CacheKind[] = [
+  // log, steps and tests of a finished job: the largest rows, and an old run is rarely opened again.
+  // "job" also takes the "job:" and "job2:" rows earlier versions wrote and no longer read.
+  { prefix: "job", label: "CI job reports", keepDays: 14, maxBytes: 100 * MB },
+  { prefix: "junit:", label: "CI test reports", keepDays: 14, maxBytes: 50 * MB },
+  // only worth keeping while the same request is made again; losing one costs one full request
+  { prefix: "etag:", label: "GitHub responses", keepDays: 7, maxBytes: 50 * MB },
+  // small, and slow or costly to make again
+  { prefix: "summary:", label: "AI summaries", keepDays: 90, maxBytes: 20 * MB },
+  // one row, rewritten on every poll, that shows the board at once on start
+  { prefix: "snapshot", label: "Board snapshot", keepDays: null, maxBytes: null },
+  { prefix: "", label: "Other", keepDays: 30, maxBytes: 10 * MB },
+];
+
+function kindOf(key: string): CacheKind {
+  return CACHE_KINDS.find((kind) => key.startsWith(kind.prefix)) as CacheKind;
+}
+
+/**
+ * Small persistent key-value cache: ETag responses, the last GitHub snapshot, finished job and
+ * test reports, and AI summaries. Entries are dropped by age and size per kind (CACHE_KINDS) when
+ * the cache is opened and at most hourly on a write.
+ */
 export class Cache {
   private readonly db: DatabaseSync;
+  private prunedAt = 0;
 
   constructor(file: string = path.join(homeDir(), "cache.db")) {
     this.db = new DatabaseSync(file);
@@ -245,7 +286,22 @@ export class Cache {
     } catch {
       // a file system without permissions, or a file of another user: left as it is
     }
-    this.db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    this.db.exec(
+      "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, written_at INTEGER NOT NULL DEFAULT 0)",
+    );
+    const columns = this.db.prepare("PRAGMA table_info(kv)").all();
+    if (!columns.some((column) => column.name === "written_at")) {
+      // a file from before entries were dated: its rows count as written now, so none goes at once
+      this.db.exec("ALTER TABLE kv ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0");
+      this.db.prepare("UPDATE kv SET written_at = ?").run(Date.now());
+    }
+    this.prune();
+    if (this.db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum !== 2) {
+      // incremental, so a prune can give space back to the file system; a file made before this
+      // only switches when it is rebuilt, which also drops the space pruned just now
+      this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+      this.db.exec("VACUUM");
+    }
   }
 
   get<T>(key: string): T | null {
@@ -254,8 +310,65 @@ export class Cache {
   }
 
   set(key: string, value: unknown): void {
+    const now = Date.now();
     this.db
-      .prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(key, JSON.stringify(value));
+      .prepare(
+        "INSERT INTO kv (key, value, written_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, written_at = excluded.written_at",
+      )
+      .run(key, JSON.stringify(value), now);
+    if (now - this.prunedAt >= PRUNE_EVERY) this.prune(now);
+  }
+
+  /**
+   * Drop the entries past the age or size limit of their kind, newest kept first, and give the
+   * space back to the file system.
+   */
+  prune(now: number = Date.now()): void {
+    this.prunedAt = now;
+    const rows = this.db
+      .prepare("SELECT key, written_at, octet_length(value) AS bytes FROM kv ORDER BY written_at DESC, key")
+      .all();
+    const totals = new Map<CacheKind, number>();
+    const expired: string[] = [];
+    for (const row of rows) {
+      const key = String(row.key);
+      const kind = kindOf(key);
+      const total = (totals.get(kind) ?? 0) + Number(row.bytes);
+      totals.set(kind, total);
+      const old = kind.keepDays !== null && now - Number(row.written_at) > kind.keepDays * DAY;
+      if (old || (kind.maxBytes !== null && total > kind.maxBytes)) expired.push(key);
+    }
+    if (expired.length === 0) return;
+    const remove = this.db.prepare("DELETE FROM kv WHERE key = ?");
+    this.db.exec("BEGIN");
+    try {
+      for (const key of expired) remove.run(key);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.db.exec("PRAGMA incremental_vacuum");
+  }
+
+  /** Remove every entry. Settings and paired devices are files of their own and stay as they are. */
+  clear(): void {
+    this.db.exec("DELETE FROM kv");
+    this.db.exec("PRAGMA incremental_vacuum");
+  }
+
+  /** Size of the database file and of each kind of entry in it. */
+  stats(): CacheStats {
+    const kinds = new Map(
+      CACHE_KINDS.map((kind) => [kind, { label: kind.label, entries: 0, bytes: 0, keepDays: kind.keepDays }]),
+    );
+    for (const row of this.db.prepare("SELECT key, octet_length(value) AS bytes FROM kv").all()) {
+      const stats = kinds.get(kindOf(String(row.key))) as CacheKindStats;
+      stats.entries++;
+      stats.bytes += Number(row.bytes);
+    }
+    const pages = Number(this.db.prepare("PRAGMA page_count").get()?.page_count);
+    const pageSize = Number(this.db.prepare("PRAGMA page_size").get()?.page_size);
+    return { bytes: pages * pageSize, kinds: [...kinds.values()] };
   }
 }
