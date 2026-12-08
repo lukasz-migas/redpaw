@@ -5,12 +5,13 @@ import { buildRows } from "../../shared/board.ts";
 import type { AppEnv } from "../app.ts";
 import { rangeMessages } from "../commits.ts";
 import { fetchRepo } from "../gitActions.ts";
+import { newBatch } from "../history.ts";
 import { releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
-import { attempt, type RouteContext, readBody } from "./shared.ts";
+import { attempt, type RouteContext, readBody, worktreeFields } from "./shared.ts";
 
 /** Register the routes of the release train. */
-export function releaseRoutes(app: Hono<AppEnv>, { board, ai }: RouteContext): void {
+export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteContext): void {
   /** The release train: every clone that publishes a package, upstream first. */
   app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
 
@@ -25,7 +26,21 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai }: RouteContext): v
       const clones = buildRows(board.snapshot).filter(
         (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
       );
-      const results = await Promise.allSettled(clones.map((row) => fetchRepo(row.local?.path ?? "")));
+      const batch = clones.length > 1 ? newBatch("Release train fetch") : null;
+      const results = await Promise.allSettled(
+        clones.map((row) =>
+          record(
+            c,
+            {
+              type: "git.fetch",
+              summary: `Fetched ${row.name}`,
+              ...(row.local ? worktreeFields(row.local, null) : {}),
+              batch,
+            },
+            () => fetchRepo(row.local?.path ?? ""),
+          ),
+        ),
+      );
       // GitHub too, so its default-branch commit and checks match what was just fetched
       await Promise.all([
         board.refreshLocal(

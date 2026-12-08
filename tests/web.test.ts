@@ -4,6 +4,13 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normaliseConfig } from "../src/server/config.ts";
+import {
+  ACTION_TYPES,
+  type ActionEntry,
+  actionCategory,
+  isActionCategory,
+  periodStart,
+} from "../src/shared/actions.ts";
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
@@ -26,6 +33,7 @@ import {
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
+import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import { configChanges } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import {
@@ -1659,5 +1667,82 @@ describe("WorktreeRow", () => {
     const html = render({ ...worktree, error: "not a git repository" });
     expect(html).not.toContain("Switch or create a branch");
     expect(html).toContain("main");
+  });
+});
+
+describe("action history", () => {
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime();
+  const entry = (id: number, time: number, fields: Partial<ActionEntry> = {}): ActionEntry => ({
+    id,
+    at: time,
+    type: "git.pull",
+    summary: `entry ${id}`,
+    repo: "o/r",
+    branch: "main",
+    path: null,
+    target: null,
+    link: null,
+    status: "ok",
+    durationMs: 1,
+    device: null,
+    batchId: null,
+    batchLabel: null,
+    ...fields,
+  });
+  const now = new Date(2026, 11, 8, 15);
+
+  it("puts entries under day headings with their counts, and a batch on one row where its newest entry is", () => {
+    const batch = { batchId: "b", batchLabel: "Pull all" };
+    const rows = historyRows(
+      [
+        entry(6, at(8, 14)),
+        entry(5, at(8, 12), { ...batch, status: "failed" }),
+        entry(4, at(8, 12)),
+        entry(3, at(8, 11), batch),
+        entry(2, at(7, 9), { batchId: "single", batchLabel: "Fetch all" }),
+        entry(1, at(1, 9)),
+      ],
+      now,
+    );
+    expect(
+      rows.map((row) =>
+        row.kind === "day"
+          ? `${row.label} ${row.count}`
+          : row.kind === "batch"
+            ? `${row.label} ${row.entries.length} ${row.failed}`
+            : row.entry.summary,
+      ),
+    ).toEqual([
+      "Today 4",
+      "entry 6",
+      "Pull all 2 1",
+      "entry 4",
+      "Yesterday 1",
+      "entry 2",
+      `${dayLabel(at(1, 0), now)} 1`,
+      "entry 1",
+    ]);
+  });
+
+  it("leaves out a day whose entries all belong to a newer day's batch", () => {
+    const batch = { batchId: "b", batchLabel: "Prune" };
+    const rows = historyRows([entry(2, at(8, 0), batch), entry(1, at(7, 23), batch)], now);
+    expect(rows.map((row) => row.kind)).toEqual(["day", "batch"]);
+  });
+
+  it("starts each time preset where it should, and groups types by category", () => {
+    expect(periodStart("today", now)).toBe(at(8, 0));
+    expect(periodStart("hour", now)).toBe(now.getTime() - 3_600_000);
+    expect(periodStart("week", now)).toBe(now.getTime() - 7 * 86_400_000);
+    expect(periodStart("all", now)).toBeNull();
+    expect(actionCategory("pull.request-changes")).toBe("pull");
+    expect(actionCategory("git.start-work")).toBe("git");
+    expect(ACTION_TYPES.every((type) => isActionCategory(actionCategory(type)))).toBe(true);
+    expect(isActionCategory("toString")).toBe(false);
+  });
+
+  it("names where an entry ran, leaving out what is missing", () => {
+    expect(whereOf({ repo: "o/r", branch: "main" })).toBe("o/r · main");
+    expect(whereOf({ repo: "o/r", branch: null })).toBe("o/r");
   });
 });

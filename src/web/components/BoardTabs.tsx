@@ -84,6 +84,9 @@ export const TAB_SHORTCUT = {
 /** Tabs whose count is how many there are rather than how many want something. */
 const TOTAL_TABS = new Set<Tab>(["repos", "pins"]);
 
+/** How far the tab bar fades out at an end with tabs scrolled out of sight. */
+const TAB_FADE = "2.5rem";
+
 /** Links styled as tabs, each with the number of entries behind it when there is one. */
 export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, number>> }) {
   const shortcuts = useConfig()?.shortcuts;
@@ -100,8 +103,42 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, 
       bar.scrollLeft = left - (bar.clientWidth - current.offsetWidth) / 2;
     }
   }, [tab]);
+  // which ends have tabs scrolled out of sight, to fade them out there
+  const [hidden, setHidden] = useState({ start: false, end: false });
+  useEffect(() => {
+    const bar = nav.current;
+    if (!bar) return;
+    const update = () => {
+      // a pixel of slack: the scroll position can be fractional on high-density screens
+      const start = bar.scrollLeft > 1;
+      const end = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
+      setHidden((before) => (before.start === start && before.end === end ? before : { start, end }));
+    };
+    update();
+    bar.addEventListener("scroll", update, { passive: true });
+    // the bar follows the window, the list its tabs, whose counts change width as they update
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    if (bar.firstElementChild) observer.observe(bar.firstElementChild);
+    return () => {
+      bar.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, []);
+  const fade =
+    hidden.start || hidden.end
+      ? `linear-gradient(to right, ${hidden.start ? "transparent" : "black"}, black ${TAB_FADE}, black calc(100% - ${TAB_FADE}), ${hidden.end ? "transparent" : "black"})`
+      : undefined;
+  // no scrollbar: the bar is often only a few pixels too wide for the page width, and a scrollbar
+  // there looks broken. A fade marks the end that has more tabs; the bar scrolls by swipe, wheel
+  // or keyboard, and the current tab is kept in view.
   return (
-    <nav ref={nav} aria-label="Board" className="-mx-4 overflow-x-auto px-4">
+    <nav
+      ref={nav}
+      aria-label="Board"
+      className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      style={{ maskImage: fade }}
+    >
       <ul className="flex min-w-max gap-1 border-b">
         {TABS.map((name) => (
           <li key={name}>

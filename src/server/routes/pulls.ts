@@ -9,6 +9,7 @@ import { type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { checkoutPull } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
+import { headline } from "../history.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
@@ -19,15 +20,15 @@ const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
   /** A worktree on the board whose repo is on GitHub and on the board, for opening a pull request. */
-  const pullSource = (dir: unknown): { path: string; slug: string } | null => {
+  const pullSource = (dir: unknown): { path: string; slug: string; branch: string | null } | null => {
     const found = findWorktree(dir);
     const slug = trackedSlug(found?.repo.slug);
-    return found && slug ? { path: found.worktree.path, slug } : null;
+    return found && slug ? { path: found.worktree.path, slug, branch: found.worktree.branch } : null;
   };
   const unknownSource = (c: Context) =>
     c.json({ error: "path must be a worktree on the board of a repository on GitHub" }, 400);
@@ -68,8 +69,24 @@ export function pullRoutes(
     if (!source) return unknownSource(c);
     const request = newPullOf(body, source.path, source.slug);
     if (!request) return c.json({ error: "A base branch and a title are needed" }, 400);
+    const fields = {
+      type: "pull.create" as const,
+      summary: `Opened a pull request: ${headline(request.title)}`,
+      repo: source.slug,
+      branch: source.branch,
+      path: source.path,
+    };
     return attempt(c, 502, async () => {
-      const created = await createPull(cache, source.path, source.slug, request);
+      const created = await record(c, fields, async (known) => {
+        const pull = await createPull(cache, source.path, source.slug, request);
+        known.repo = pull.slug;
+        known.target = `#${pull.number}`;
+        known.link = { page: "pull", slug: pull.slug, number: pull.number };
+        known.summary = pull.existing
+          ? `Found #${pull.number} already open: ${headline(request.title)}`
+          : `Opened #${pull.number}: ${headline(request.title)}`;
+        return pull;
+      });
       void board.refreshLocal([source.path], "clone").catch(() => undefined);
       void board.run("remote").catch(() => undefined);
       return created;
@@ -122,40 +139,66 @@ export function pullRoutes(
   });
 
   type PullBody = Record<string, unknown>;
-  const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Promise<void>> = {
+  /**
+   * What an action will do: its summary and the work, built only from checked input. Throws on
+   * input it refuses, before anything is recorded or sent.
+   */
+  type Planned = { summary: string; run: () => Promise<void> };
+  const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Planned> = {
     comment: (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new Error("The comment is empty");
-      return commentOnPull(slug, number, text);
+      return { summary: `Commented on #${number}`, run: () => commentOnPull(slug, number, text) };
     },
-    approve: (slug, number, body) =>
-      reviewPull(slug, number, "APPROVE", typeof body.body === "string" ? body.body : ""),
+    approve: (slug, number, body) => ({
+      summary: `Approved #${number}`,
+      run: () => reviewPull(slug, number, "APPROVE", typeof body.body === "string" ? body.body : ""),
+    }),
     "request-changes": (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new Error("Say what should change");
-      return reviewPull(slug, number, "REQUEST_CHANGES", text);
+      return {
+        summary: `Requested changes on #${number}`,
+        run: () => reviewPull(slug, number, "REQUEST_CHANGES", text),
+      };
     },
     merge: (slug, number, body) => {
       const method = MERGE_METHODS.find((candidate) => candidate === body.method);
       if (!method) throw new Error("method must be merge, squash or rebase");
-      if (typeof body.headSha !== "string" || !body.headSha) throw new Error("headSha is missing");
-      return mergePull(slug, number, method, body.headSha);
+      const headSha = body.headSha;
+      if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
+      return { summary: `Merged #${number} (${method})`, run: () => mergePull(slug, number, method, headSha) };
     },
-    checkout: async (slug, number) => {
+    checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
-      await checkoutPull(clone.path, number);
-      await board.refreshLocal([clone.path], "layout");
+      return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number) };
     },
   };
-  for (const [name, run] of Object.entries(pullActions)) {
+  for (const [name, plan] of Object.entries(pullActions)) {
     app.post(`/api/pull/${name}`, async (c) => {
       const body = await readBody(c);
       const target = pullTarget(body.slug, body.number);
       if (!target) return unknownPull(c);
+      let planned: Planned;
+      try {
+        planned = plan(target.slug, target.number, body);
+      } catch (error) {
+        return c.json({ error: message(error) }, 400);
+      }
+      const fields = {
+        type: `pull.${name}` as "pull.comment",
+        summary: planned.summary,
+        repo: target.slug,
+        target: `#${target.number}`,
+        link: { page: "pull" as const, slug: target.slug, number: target.number },
+      };
       return attempt(c, 502, async () => {
-        await run(target.slug, target.number, body);
-        if (name !== "checkout") void board.run("remote").catch(() => undefined);
+        await record(c, fields, planned.run);
+        // after the action, so the board's own reads are not recorded as part of it
+        const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
+        if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
+        else if (name !== "checkout") void board.run("remote").catch(() => undefined);
       });
     });
   }

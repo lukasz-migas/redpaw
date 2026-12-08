@@ -1,0 +1,147 @@
+/**
+ * Action history (ADR 0019): the record of what redpaw did to repos and GitHub on the user's
+ * behalf, and the filters the history dialog offers.
+ */
+
+/** The groups the history dialog filters by. */
+export const ACTION_CATEGORIES = {
+  git: "Git",
+  pull: "Pull requests",
+  issue: "Issues",
+  ci: "CI",
+  remote: "Remote access",
+} as const;
+export type ActionCategory = keyof typeof ACTION_CATEGORIES;
+
+/** Every kind of action that is recorded. The part before the dot is its category. */
+export const ACTION_TYPES = [
+  "git.commit",
+  "git.push",
+  "git.pull",
+  "git.fetch",
+  "git.switch",
+  "git.branch",
+  "git.prune",
+  "git.start-work",
+  "pull.create",
+  "pull.comment",
+  "pull.approve",
+  "pull.request-changes",
+  "pull.merge",
+  "pull.checkout",
+  "issue.create",
+  "issue.comment",
+  "issue.close",
+  "issue.reopen",
+  "issue.labels",
+  "issue.assignees",
+  "issue.edit",
+  "issue.link",
+  "ci.rerun",
+  "ci.rerun-failed",
+  "ci.cancel",
+  "remote.lan",
+  "remote.tailscale",
+  "remote.pair",
+  "remote.revoke",
+] as const;
+export type ActionType = (typeof ACTION_TYPES)[number];
+
+/** The category of an action type. */
+export function actionCategory(type: ActionType): ActionCategory {
+  return type.slice(0, type.indexOf(".")) as ActionCategory;
+}
+
+/** True for a category name, as a request may send one. */
+export function isActionCategory(value: unknown): value is ActionCategory {
+  return typeof value === "string" && Object.hasOwn(ACTION_CATEGORIES, value);
+}
+
+/** The in-app page an action is about: a pull request, an issue or a workflow run. */
+export interface ActionLink {
+  page: "pull" | "issue" | "run";
+  slug: string;
+  number: number;
+}
+
+/** One command an action ran: a git or gh command line, or a GitHub API write. */
+export interface ActionCommand {
+  text: string;
+  ok: boolean;
+  durationMs: number;
+  /** Still running when the action ended, so how it went is not known; `ok` is then false. */
+  running?: boolean;
+}
+
+/** One recorded action, as the history list shows it. */
+export interface ActionEntry {
+  id: number;
+  /** When it finished, in milliseconds since the epoch. */
+  at: number;
+  type: ActionType;
+  /** One line saying what happened, such as "Merged #42 (squash)". */
+  summary: string;
+  /** The repo's slug, or the folder name of a clone that is not on GitHub. */
+  repo: string | null;
+  branch: string | null;
+  /** The worktree or clone it ran in. */
+  path: string | null;
+  /** What it acted on, such as "#42" or a short commit sha. */
+  target: string | null;
+  link: ActionLink | null;
+  status: "ok" | "failed";
+  durationMs: number;
+  /** The paired device that asked for it; null for this machine. */
+  device: string | null;
+  /** Shared by the entries of one "Pull all", "Fetch all", prune or multi-repo commit. */
+  batchId: string | null;
+  /** What the batch was, such as "Pull all". */
+  batchLabel: string | null;
+}
+
+/** An entry with what the list leaves out: the full error and the commands that ran. */
+export interface ActionDetail extends ActionEntry {
+  error: string | null;
+  commands: ActionCommand[];
+}
+
+/** A page of the history list, newest first. */
+export interface ActionPage {
+  entries: ActionEntry[];
+  /** True when older entries match too; ask again with `before` set to the last entry's id. */
+  more: boolean;
+  /** Every repo the history names, for the repo filter. */
+  repos: string[];
+}
+
+/** Entries in one page of the history list. */
+export const ACTION_PAGE_SIZE = 200;
+
+/** The time presets of the history dialog. */
+export const ACTION_PERIODS = {
+  hour: "Last hour",
+  today: "Today",
+  week: "7 days",
+  month: "30 days",
+  all: "All",
+} as const;
+export type ActionPeriod = keyof typeof ACTION_PERIODS;
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+/** The start of a time preset, in milliseconds since the epoch, or null for all of the history. */
+export function periodStart(period: ActionPeriod, now: Date = new Date()): number | null {
+  switch (period) {
+    case "hour":
+      return now.getTime() - HOUR;
+    case "today":
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    case "week":
+      return now.getTime() - 7 * DAY;
+    case "month":
+      return now.getTime() - 30 * DAY;
+    case "all":
+      return null;
+  }
+}

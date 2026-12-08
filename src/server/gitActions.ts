@@ -19,9 +19,11 @@ import {
   type FileChange,
   type LocalRepo,
   type TerminalId,
+  type WorktreeState,
 } from "../shared/types.ts";
 import { listRefs, MissingFile, readBlob } from "./commits.ts";
 import { git, parseStatus } from "./git.ts";
+import { commandText, noteCommand } from "./history.ts";
 
 /** Hooks, signing and network round trips can be slow. */
 const WRITE_TIMEOUT_MS = 120_000;
@@ -315,17 +317,29 @@ export function bulkSize(action: "fetch" | "pull", repos: LocalRepo[]): number {
 /**
  * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch.
  * One failure never stops the rest; each repo or worktree reports its own outcome, also to
- * `onResult` as soon as it is known, for showing progress.
+ * `onResult` as soon as it is known, for showing progress. `around` runs the work of each one,
+ * for recording it as an action.
  */
 export async function bulk(
   action: "fetch" | "pull",
   repos: LocalRepo[],
   onResult?: (result: BulkResult) => void,
+  around: (repo: LocalRepo, worktree: WorktreeState | null, run: () => Promise<string>) => Promise<string> = (
+    _repo,
+    _worktree,
+    run,
+  ) => run(),
 ): Promise<BulkResult[]> {
-  const attempt = async (path: string, name: string, run: () => Promise<string>): Promise<BulkResult> => {
+  const attempt = async (
+    repo: LocalRepo,
+    worktree: WorktreeState | null,
+    name: string,
+    run: () => Promise<string>,
+  ): Promise<BulkResult> => {
+    const path = worktree?.path ?? repo.path;
     let result: BulkResult;
     try {
-      result = { path, name, ok: true, message: await run() };
+      result = { path, name, ok: true, message: await around(repo, worktree, run) };
     } catch (error) {
       result = { path, name, ok: false, message: error instanceof Error ? error.message : String(error) };
     }
@@ -335,14 +349,14 @@ export async function bulk(
   const perRepo = await Promise.all(
     bulkRepos(repos).map(async (repo): Promise<BulkResult[]> => {
       if (action === "fetch") {
-        return [await attempt(repo.path, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
+        return [await attempt(repo, null, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
       }
       const results: BulkResult[] = [];
       // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
       for (const worktree of repo.worktrees) {
         if (!worktree.upstream) continue;
         const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
-        results.push(await attempt(worktree.path, name, () => pull(worktree.path)));
+        results.push(await attempt(repo, worktree, name, () => pull(worktree.path)));
       }
       return results;
     }),
@@ -359,12 +373,18 @@ export async function checkoutPull(cwd: string, number: number): Promise<void> {
   if (await hasTrackedChanges(cwd)) {
     throw new Error("This clone has uncommitted changes. Commit or stash them first.");
   }
+  const args = ["pr", "checkout", String(number)];
+  const done = noteCommand(() => commandText("gh", args));
   await new Promise<void>((resolve, reject) => {
     execFile(
       "gh",
-      ["pr", "checkout", String(number)],
+      args,
       { cwd, timeout: WRITE_TIMEOUT_MS, env: { ...process.env, ...WRITE_ENV, GH_PROMPT_DISABLED: "1" } },
-      (error, _stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve()),
+      (error, _stdout, stderr) => {
+        done(!error);
+        if (error) reject(new Error(stderr.trim() || error.message));
+        else resolve();
+      },
     );
   });
 }

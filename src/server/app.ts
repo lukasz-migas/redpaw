@@ -4,8 +4,8 @@
  *
  * This file is the app boundary: the checks every /api request passes, whatever route it is for.
  * The routes themselves are in routes/, one module per workflow (remote access, board, local git,
- * views across repos, release train, CI and test view, AI summaries, issues, pull requests), with
- * the board lookups and answer helpers they share in routes/shared.ts.
+ * views across repos, release train, CI and test view, AI summaries, issues, pull requests, action
+ * history), with the board lookups and answer helpers they share in routes/shared.ts.
  */
 
 import { Hono } from "hono";
@@ -16,10 +16,12 @@ import { type AiProvider, aiProvider } from "./ai.ts";
 import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
+import { ActionHistory } from "./history.ts";
 import { DEVICE_COOKIE, type Remote } from "./remote.ts";
 import { boardRoutes } from "./routes/board.ts";
 import { ciRoutes } from "./routes/ci.ts";
 import { gitRoutes } from "./routes/git.ts";
+import { historyRoutes } from "./routes/history.ts";
 import { issueRoutes } from "./routes/issues.ts";
 import { overviewRoutes } from "./routes/overview.ts";
 import { pullRoutes } from "./routes/pulls.ts";
@@ -61,7 +63,7 @@ function hostOf(origin: string): string | null {
  * Build the API. Requests from this machine are served as they are; requests that come in on the
  * port for remote devices need the token of a paired device. Both kinds are checked so that other
  * web pages cannot call in. `ai` picks the summary provider for the current settings; tests pass
- * their own.
+ * their own. `history` keeps the actions the routes take; without one, they are kept in memory.
  */
 export function createApp(
   board: Board,
@@ -69,6 +71,7 @@ export function createApp(
   ci: CiProvider,
   remote: Remote,
   ai: (choice: AiChoice) => AiProvider | null = aiProvider,
+  history: ActionHistory = new ActionHistory(":memory:"),
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -117,7 +120,7 @@ export function createApp(
 
   // Registered after the checks above, so every route passes them. No two routes share a method
   // and path, and none has a parameter or wildcard, so the order of the modules does not matter.
-  const context = routeContext(board, cache, ci, remote, ai);
+  const context = routeContext(board, cache, ci, remote, ai, history);
   remoteRoutes(app, context);
   boardRoutes(app, context);
   gitRoutes(app, context);
@@ -127,6 +130,7 @@ export function createApp(
   summaryRoutes(app, context);
   issueRoutes(app, context);
   pullRoutes(app, context);
+  historyRoutes(app, context);
 
   return app;
 }

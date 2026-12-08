@@ -35,6 +35,7 @@ import {
   worktreeBlob,
 } from "../gitActions.ts";
 import { listBranches, mergedPullHeads } from "../github.ts";
+import { headline, newBatch } from "../history.ts";
 import { commitPushPull } from "../multiCommit.ts";
 import { pruneCandidates } from "../prune.ts";
 import {
@@ -58,13 +59,18 @@ import {
   newPullOf,
   type RouteContext,
   readBody,
+  repoName,
   sideOf,
   strings,
   unknownWorktree,
+  worktreeFields,
 } from "./shared.ts";
 
 /** Register the routes of local git. Every one names a worktree on the board. */
-export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, trackedSlug }: RouteContext): void {
+export function gitRoutes(
+  app: Hono<AppEnv>,
+  { board, cache, ai, findWorktree, trackedSlug, record }: RouteContext,
+): void {
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -149,10 +155,20 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
     const found = findWorktree(body.path);
     if (!found) return unknownWorktree(c);
     const { path } = found.worktree;
+    const text = typeof body.message === "string" ? body.message : "";
+    const fields = {
+      type: "git.commit" as const,
+      summary: `Committed "${headline(text)}"`,
+      ...worktreeFields(found.repo, found.worktree),
+    };
     return attempt(c, 500, async () => {
       try {
-        await commit(path, strings(body.files), typeof body.message === "string" ? body.message : "");
-        if (body.push === true) await push(path);
+        await record(c, fields, async (known) => {
+          await commit(path, strings(body.files), text);
+          if (body.push !== true) return;
+          await push(path);
+          known.summary += " and pushed";
+        });
       } finally {
         // also after a failure: the commit may have landed before the push failed
         await board.refreshLocal([path], body.push === true ? "clone" : "worktree");
@@ -232,6 +248,7 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
         claimed.add(item.path);
       }
     }
+    const batch = newBatch("Commit in several repos");
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
       try {
@@ -244,7 +261,26 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
             const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
             outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
           } else {
-            outcome = await commitPushPull(cache, slug, item);
+            const found = findWorktree(item.path);
+            const start = {
+              type: "git.commit" as const,
+              summary: `Committed "${headline(item.message)}"`,
+              ...(found ? worktreeFields(found.repo, found.worktree) : { path: item.path }),
+              batch,
+            };
+            outcome = await record(c, start, async (fields) => {
+              const result = await commitPushPull(cache, slug, item);
+              if (result.pushed) fields.summary += " and pushed";
+              if (result.pull) {
+                fields.summary += `, #${result.pull.number}`;
+                fields.target = `#${result.pull.number}`;
+                fields.link = { page: "pull", slug: result.pull.slug, number: result.pull.number };
+              }
+              if (result.failed) fields.error = `${result.failed.step} failed: ${result.failed.error}`;
+              // a pull request refused before the batch started fails the item once the rest is done
+              else if (problem) fields.error = `${problem.step} failed: ${problem.error}`;
+              return result;
+            });
             // the commit and push went ahead; the pull request that could not be asked for is what failed
             if (problem && !outcome.failed) outcome.failed = problem;
             committing.delete(item.path);
@@ -354,8 +390,15 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
     app.post(`/api/git/${name}`, async (c) => {
       const found = findWorktree((await readBody(c)).path);
       if (!found) return unknownWorktree(c);
+      const fields = {
+        type: `git.${name}` as const,
+        summary: `${name === "push" ? "Pushed" : "Pulled"} ${found.worktree.branch ?? "HEAD"}`,
+        ...worktreeFields(found.repo, found.worktree),
+      };
       return attempt(c, 500, async () => {
-        await worktreeActions[name](found.worktree.path);
+        await record(c, fields, async () => {
+          await worktreeActions[name](found.worktree.path);
+        });
         await board.refreshLocal([found.worktree.path], "clone");
       });
     });
@@ -371,9 +414,16 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
     if (!found) return unknownWorktree(c);
     if (typeof body.branch !== "string" || !body.branch) return c.json({ error: "branch must be a name" }, 400);
     const branch = body.branch;
+    const create = body.create === true;
+    const fields = {
+      type: create ? ("git.branch" as const) : ("git.switch" as const),
+      summary: create ? `Created branch ${branch} and switched to it` : `Switched to ${branch}`,
+      ...worktreeFields(found.repo, found.worktree),
+      branch,
+    };
     return attempt(c, 500, async () => {
       try {
-        await switchBranch(found.worktree.path, branch, body.create === true);
+        await record(c, fields, () => switchBranch(found.worktree.path, branch, create));
       } finally {
         // also after a failure: a post-checkout hook may fail after the switch
         await board.refreshLocal([found.worktree.path], "worktree");
@@ -385,8 +435,13 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
   app.post("/api/git/fetch", async (c) => {
     const found = findWorktree((await readBody(c)).path);
     if (!found) return unknownWorktree(c);
+    const fields = {
+      type: "git.fetch" as const,
+      summary: `Fetched ${repoName(found.repo)}`,
+      ...worktreeFields(found.repo, null),
+    };
     return attempt(c, 500, async () => {
-      await fetchRepo(found.repo.path);
+      await record(c, fields, () => fetchRepo(found.repo.path));
       await board.refreshLocal([found.repo.path], "clone");
     });
   });
@@ -406,8 +461,24 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
       await send({ total: bulkSize(action, repos) });
+      const batch = newBatch(action === "fetch" ? "Fetch all" : "Pull all");
       // the writes queue in order, so an outcome never waits for the next repo
-      await bulk(action, repos, (result) => void send({ result }));
+      await bulk(
+        action,
+        repos,
+        (result) => void send({ result }),
+        (repo, worktree, run) =>
+          record(
+            c,
+            {
+              type: `git.${action}`,
+              summary: worktree ? `Pulled ${worktree.branch ?? "HEAD"}` : `Fetched ${repoName(repo)}`,
+              ...worktreeFields(repo, worktree),
+              batch,
+            },
+            run,
+          ),
+      );
       // every outcome is sent; a failed refresh of the board only delays what it shows
       await board
         .refreshLocal(
@@ -481,6 +552,7 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
     const items = (Array.isArray(body.items) ? body.items : []).filter(isPruneRequest);
     if (items.length === 0) return c.json({ error: "items must name the branches to prune" }, 400);
     const repos = board.snapshot.local.filter((repo) => items.some((item) => item.clone === repo.path));
+    const batch = newBatch("Prune");
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
@@ -505,14 +577,26 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
             // one at a time per clone: removals share its refs and worktree list
             for (const item of mine) {
               const candidate = candidates.find((entry) => entry.branch === item.branch);
+              const fields = {
+                type: "git.prune" as const,
+                summary: `Pruned ${item.branch}`,
+                repo: repoName(repo),
+                branch: item.branch,
+                path: candidate?.worktree ?? repo.path,
+                target: item.sha.slice(0, 7),
+                batch,
+              };
               try {
-                // a branch left out because GitHub could not be asked is reported with that reason
-                if (!candidate) {
-                  throw new Error(unchecked ?? "Not finished any more, or checked out in the main clone");
-                }
-                if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
-                if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
-                report(item, true, await pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree));
+                const done = await record(c, fields, async () => {
+                  // a branch left out because GitHub could not be asked is reported with that reason
+                  if (!candidate) {
+                    throw new Error(unchecked ?? "Not finished any more, or checked out in the main clone");
+                  }
+                  if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
+                  if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
+                  return pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
+                });
+                report(item, true, done);
               } catch (error) {
                 report(item, false, message(error));
               }

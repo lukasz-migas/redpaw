@@ -8,7 +8,7 @@ import { isRecord, normaliseConfig } from "../config.ts";
 import { type RouteContext, readBody } from "./shared.ts";
 
 /** Register the routes of the board and its settings. */
-export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote }: RouteContext): void {
+export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }: RouteContext): void {
   /** Open event streams, told when the settings change. */
   const configWatchers = new Set<(config: Config) => void>();
 
@@ -30,6 +30,10 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote }: RouteCo
       });
       const sendConfig = (config: Config) => void stream.writeSSE({ event: "config", data: JSON.stringify(config) });
       configWatchers.add(sendConfig);
+      // only the id, null when the history was cleared: an open action history reads its page again
+      const unwatchHistory = history.subscribe(
+        (entry) => void stream.writeSSE({ event: "action", data: JSON.stringify({ id: entry?.id ?? null }) }),
+      );
       try {
         await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
         // also on every reconnect, so a page that slept never keeps settings older than the server's
@@ -38,6 +42,7 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote }: RouteCo
       } finally {
         unwatch?.();
         unsubscribe();
+        unwatchHistory();
         configWatchers.delete(sendConfig);
       }
     }),

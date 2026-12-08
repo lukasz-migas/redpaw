@@ -476,6 +476,25 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [x] Tests for the Tauri side: health check parsing and the port from config.json
       (`cargo test` in `src-tauri/`)
 
+## Step 13 - Action history
+
+A record of what redpaw ran on the user's repos and on GitHub, and a dialog to look through it
+(issue #73). Decided in ADR 0019.
+
+- [x] Record every git or GitHub change and every remote-access change, done or failed, with the
+      commands it ran (no bodies or tokens), in `history.db`: newest 5,000 within 180 days
+- [x] One entry per repo or worktree for Fetch all, Pull all, prune and commit in several repos,
+      sharing a batch
+- [x] `GET /api/actions` with filters and paging, `GET /api/actions/detail`, `POST /api/actions/clear`,
+      and an `action` event on `/api/events`
+- [x] Dialog from the header, the palette and a shortcut: one line per entry under day headings, a
+      batch as one line, commands and error when an entry is opened, more on scrolling, arrow
+      keys and Enter, `/` to search
+- [x] Tests: the store, filters and retention, command capture, the routes that record, the rows
+      of the dialog
+- [ ] Try it by hand with a few hundred entries: Pull all, a failed push, a merge, a remote device
+- [ ] Later: "View in history" from the toast of a failed action
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

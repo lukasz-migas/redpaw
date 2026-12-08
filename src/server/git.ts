@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { LocalRepo, WorktreeState } from "../shared/types.ts";
+import { commandText, noteCommand } from "./history.ts";
 
 const MAX_GIT_PROCESSES = 8;
 const GIT_TIMEOUT_MS = 15_000;
@@ -26,10 +27,12 @@ export async function git(
   return limited(
     () =>
       new Promise<string>((resolve, reject) => {
+        // --no-optional-locks keeps background polling from blocking the user's own git commands
+        const fullArgs = ["--no-optional-locks", ...args];
+        const done = noteCommand(() => commandText("git", fullArgs));
         execFile(
           "git",
-          // --no-optional-locks keeps background polling from blocking the user's own git commands
-          ["--no-optional-locks", ...args],
+          fullArgs,
           {
             cwd,
             timeout: options.timeout ?? GIT_TIMEOUT_MS,
@@ -38,6 +41,7 @@ export async function git(
           },
           (error, stdout, stderr) => {
             const ok = !error || (typeof error.code === "number" && options.okCodes?.includes(error.code));
+            done(Boolean(ok));
             if (!ok) reject(new Error(stderr.trim() || error.message));
             else resolve(stdout);
           },
