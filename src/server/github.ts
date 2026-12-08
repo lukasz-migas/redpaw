@@ -425,6 +425,37 @@ export async function commitInfo(slug: string, shas: string[]): Promise<Record<s
 }
 
 /**
+ * For each given commit (full shas) of a repo, the number of a merged pull request into `base`
+ * whose head was exactly that commit. This is how a squash- or rebase-merged branch is known to
+ * have landed, as its own commits never reach the default branch. Commits without one are left out.
+ */
+export async function mergedPullHeads(slug: string, shas: string[], base: string): Promise<Record<string, number>> {
+  const valid = shas.filter((sha) => /^[0-9a-f]{40}$/.test(sha));
+  const [owner, name] = slug.split("/");
+  const result: Record<string, number> = {};
+  for (let i = 0; i < valid.length; i += COMMITS_PER_QUERY) {
+    const parts = valid
+      .slice(i, i + COMMITS_PER_QUERY)
+      .map(
+        (sha, index) =>
+          `c${index}: object(oid: "${sha}") { ... on Commit { oid associatedPullRequests(first: ${PULLS_PER_COMMIT}) { nodes { number state baseRefName headRefOid } } } }`,
+      );
+    const payload = await graphql(
+      `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
+      { owner, name },
+    );
+    for (const node of Object.values<Json>(payload.data.repository ?? {})) {
+      const pull = (node?.associatedPullRequests?.nodes ?? []).find(
+        (candidate: Json) =>
+          candidate.state === "MERGED" && candidate.baseRefName === base && candidate.headRefOid === node.oid,
+      );
+      if (pull) result[node.oid] = pull.number;
+    }
+  }
+  return result;
+}
+
+/**
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
  * Pass null instead of a cache for responses that are not worth keeping. A GET of the same path
  * already in flight is shared, and its answer must not be changed by the caller.

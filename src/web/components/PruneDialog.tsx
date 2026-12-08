@@ -1,0 +1,219 @@
+/**
+ * Prune finished worktrees: branches whose work landed in the default branch, merged directly or
+ * through a pull request, listed with check boxes. Removing one deletes its worktree folder and
+ * the local branch; the branch on GitHub is left alone (ADR 0018).
+ */
+
+import { useMutation } from "@tanstack/react-query";
+import { CircleCheck, CircleX } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import type { BulkResult, PruneCandidate, PruneRequest } from "../../shared/types.ts";
+import { ago, post, useNow, usePruneList } from "../api.ts";
+import { ErrorText } from "./form.tsx";
+
+const keyOf = (candidate: { clone: string; branch: string }) => `${candidate.clone}\0${candidate.branch}`;
+
+/** The last part of a path, which is how a worktree folder is usually told apart. */
+const folderName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
+
+function CandidateRow({
+  candidate,
+  checked,
+  disabled,
+  now,
+  onToggle,
+}: {
+  candidate: PruneCandidate;
+  checked: boolean;
+  disabled: boolean;
+  now: number;
+  onToggle: () => void;
+}) {
+  const blocked = candidate.changes > 0;
+  return (
+    <li>
+      <label className="flex items-start gap-2 px-3 py-2 text-sm has-disabled:opacity-60">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={checked && !blocked}
+          disabled={disabled || blocked}
+          onChange={onToggle}
+        />
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="block truncate font-mono">{candidate.branch}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {candidate.worktree ? (
+              <span title={candidate.worktree}>worktree {folderName(candidate.worktree)}</span>
+            ) : (
+              "no worktree"
+            )}
+            {" · "}
+            {candidate.pull === null ? `in ${candidate.base}` : `pull request #${candidate.pull} merged`}
+            {" · "}
+            last commit {ago(candidate.date, now)} ago
+          </span>
+          {blocked ? (
+            <span className="block text-xs text-warn">
+              {candidate.changes === 1 ? "1 uncommitted file" : `${candidate.changes} uncommitted files`}, so it stays
+            </span>
+          ) : (
+            candidate.doubt && <span className="block text-xs text-warn">{candidate.doubt}</span>
+          )}
+        </span>
+      </label>
+    </li>
+  );
+}
+
+export function PruneDialog({
+  paths,
+  onClose,
+}: {
+  /** A worktree of each clone to prune; null for every clone on the board that is not hidden. */
+  paths: string[] | null;
+  onClose: () => void;
+}) {
+  const list = usePruneList(paths);
+  const now = useNow();
+  const candidates = list.data?.candidates ?? [];
+  const removable = candidates.filter((candidate) => candidate.changes === 0);
+  // a removable branch starts checked, as it is known to have landed and to hold nothing
+  // uncommitted, unless it may still be in use
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (list.data) {
+      setChosen(new Set(list.data.candidates.filter((c) => c.changes === 0 && !c.doubt).map(keyOf)));
+    }
+  }, [list.data]);
+
+  const prune = useMutation({
+    mutationFn: (items: PruneRequest[]) => post<BulkResult[]>("/api/git/prune", { items }),
+  });
+  const picked = removable.filter((candidate) => chosen.has(keyOf(candidate)));
+  const toggle = (key: string) =>
+    setChosen((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const allPicked = removable.length > 0 && picked.length === removable.length;
+
+  const byRepo = new Map<string, PruneCandidate[]>();
+  for (const candidate of candidates) byRepo.set(candidate.clone, [...(byRepo.get(candidate.clone) ?? []), candidate]);
+  const results = prune.data ? [...prune.data].sort((a, b) => Number(a.ok) - Number(b.ok)) : null;
+  const failed = results?.filter((result) => !result.ok).length ?? 0;
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !prune.isPending && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Prune finished worktrees</DialogTitle>
+          <DialogDescription>
+            {results
+              ? `${results.length - failed} removed, ${failed} failed.`
+              : "Branches whose work landed in the default branch, directly or through a merged pull request. Each one checked is removed with its worktree folder; the branch on GitHub stays."}
+          </DialogDescription>
+        </DialogHeader>
+
+        {results ? (
+          <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border">
+            {results.map((result) => (
+              <li
+                key={keyOf({ clone: result.path, branch: result.name })}
+                className="flex items-start gap-2 px-3 py-1.5 text-sm"
+              >
+                {result.ok ? (
+                  <CircleCheck aria-label="Removed" className="mt-0.5 size-4 shrink-0 text-ok" />
+                ) : (
+                  <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono">{result.name}</span>
+                  <span className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                    {result.message}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <>
+            {list.isLoading && <p className="text-sm text-muted-foreground">Checking branches</p>}
+            {list.isSuccess && candidates.length === 0 && (
+              <p className="text-sm text-muted-foreground">Nothing finished to prune.</p>
+            )}
+            {list.data?.warnings.map((warning) => (
+              <p key={warning} className="text-xs text-warn">
+                {warning}
+              </p>
+            ))}
+            {candidates.length > 0 && (
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={allPicked}
+                    disabled={removable.length === 0 || prune.isPending}
+                    onChange={() => setChosen(new Set(allPicked ? [] : removable.map(keyOf)))}
+                  />
+                  {picked.length} of {removable.length} chosen
+                </label>
+                {[...byRepo.entries()].map(([clone, entries]) => (
+                  <section key={clone} className="space-y-1">
+                    {byRepo.size > 1 && (
+                      <h3 className="truncate text-xs font-medium text-muted-foreground" title={clone}>
+                        {entries[0]?.repo}
+                      </h3>
+                    )}
+                    <ul className="divide-y rounded-lg border">
+                      {entries.map((candidate) => (
+                        <CandidateRow
+                          key={keyOf(candidate)}
+                          candidate={candidate}
+                          checked={chosen.has(keyOf(candidate))}
+                          disabled={prune.isPending}
+                          now={now}
+                          onToggle={() => toggle(keyOf(candidate))}
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+        <ErrorText error={list.error ?? prune.error} />
+
+        <DialogFooter>
+          {results ? (
+            <Button onClick={onClose}>Close</Button>
+          ) : (
+            <>
+              <Button variant="outline" disabled={prune.isPending} onClick={onClose}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={prune.isPending || picked.length === 0}
+                onClick={() => prune.mutate(picked.map(({ clone, branch, sha }) => ({ clone, branch, sha })))}
+              >
+                {prune.isPending ? "Removing" : `Remove ${picked.length}`}
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

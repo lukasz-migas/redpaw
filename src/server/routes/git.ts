@@ -5,7 +5,16 @@ import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
 import { localKey } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
-import type { BulkEvent, CommitDraft, CommitReview, Summary } from "../../shared/types.ts";
+import type {
+  BulkEvent,
+  BulkResult,
+  CommitDraft,
+  CommitReview,
+  LocalRepo,
+  PruneList,
+  PruneRequest,
+  Summary,
+} from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { commitBlob, commitDetail, commitFileDiff, listCommits, listRefs } from "../commits.ts";
@@ -18,11 +27,14 @@ import {
   listChanges,
   openAtLine,
   openIn,
+  pruneBranch,
   pull,
   push,
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
+import { listBranches, mergedPullHeads } from "../github.ts";
+import { pruneCandidates } from "../prune.ts";
 import {
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
@@ -288,6 +300,112 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
           "clone",
         )
         .catch(() => undefined);
+    });
+  });
+
+  /** The finished branches of one clone, asking GitHub only about a repo on the board. */
+  const prunableOf = (repo: LocalRepo) => {
+    const remote = repo.slug ? board.snapshot.remote[repo.slug.toLowerCase()] : undefined;
+    const slug = remote?.slug;
+    return pruneCandidates(
+      repo,
+      remote?.defaultBranch ?? null,
+      slug
+        ? {
+            pullHeads: (shas, base) => mergedPullHeads(slug, shas, base),
+            branches: () => listBranches(cache, slug),
+          }
+        : null,
+    );
+  };
+
+  /**
+   * Finished branches and their worktrees, for the prune dialog (ADR 0018): of the clones that own
+   * the worktrees named by `path` (repeated for a row of several clones), or of every clone not
+   * hidden when there is none.
+   */
+  app.get("/api/git/prune", async (c) => {
+    const paths = c.req.queries("path") ?? [];
+    let repos: LocalRepo[];
+    if (paths.length > 0) {
+      const found = paths.map((path) => findWorktree(path));
+      if (found.some((entry) => !entry)) return unknownWorktree(c);
+      repos = [...new Map(found.flatMap((entry) => (entry ? [[entry.repo.path, entry.repo]] : []))).values()];
+    } else {
+      const hidden = new Set(board.config.hidden);
+      repos = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
+    }
+    return attempt(c, 500, async (): Promise<PruneList> => {
+      const lists = await Promise.all(repos.map(prunableOf));
+      return {
+        candidates: lists.flatMap((list) => list.candidates),
+        warnings: lists.flatMap((list) => list.warnings),
+      };
+    });
+  });
+
+  const isPruneRequest = (value: unknown): value is PruneRequest => {
+    const item = value as Record<string, unknown> | null;
+    return (
+      typeof item === "object" &&
+      item !== null &&
+      typeof item.clone === "string" &&
+      typeof item.branch === "string" &&
+      typeof item.sha === "string"
+    );
+  };
+
+  /**
+   * Remove the chosen finished branches with their worktrees. Each is checked again first: it must
+   * still be finished, at the commit the dialog showed, with nothing uncommitted in its worktree.
+   * One failure never stops the rest; each branch reports its own outcome.
+   */
+  app.post("/api/git/prune", async (c) => {
+    const body = await readBody(c);
+    const items = (Array.isArray(body.items) ? body.items : []).filter(isPruneRequest);
+    if (items.length === 0) return c.json({ error: "items must name the branches to prune" }, 400);
+    const repos = board.snapshot.local.filter((repo) => items.some((item) => item.clone === repo.path));
+    return attempt(c, 500, async (): Promise<BulkResult[]> => {
+      try {
+        const outcomes = await Promise.all(
+          repos.map(async (repo) => {
+            const { candidates, unchecked } = await prunableOf(repo);
+            const results: BulkResult[] = [];
+            // one at a time per clone: removals share its refs and worktree list
+            for (const item of items.filter((entry) => entry.clone === repo.path)) {
+              const candidate = candidates.find((entry) => entry.clone === repo.path && entry.branch === item.branch);
+              let message: string;
+              let ok = false;
+              try {
+                // a branch left out because GitHub could not be asked is reported with that reason
+                if (!candidate) {
+                  throw new Error(unchecked ?? "Not finished any more, or checked out in the main clone");
+                }
+                if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
+                if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
+                message = await pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
+                ok = true;
+              } catch (error) {
+                message = error instanceof Error ? error.message : String(error);
+              }
+              results.push({ path: repo.path, name: item.branch, ok, message });
+            }
+            return results;
+          }),
+        );
+        const unknown = items
+          .filter((item) => !repos.some((repo) => repo.path === item.clone))
+          .map((item) => ({ path: item.clone, name: item.branch, ok: false, message: "Not a clone on the board" }));
+        return [...outcomes.flat(), ...unknown];
+      } finally {
+        // a removed worktree changes the clone's layout
+        await board
+          .refreshLocal(
+            repos.map((repo) => repo.path),
+            "layout",
+          )
+          .catch(() => undefined);
+      }
     });
   });
 

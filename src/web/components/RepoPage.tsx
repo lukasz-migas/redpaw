@@ -4,7 +4,8 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
+import { CirclePlus, ExternalLink, Eye, EyeOff, GitBranchMinus, Pin, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -16,6 +17,7 @@ import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
+import { PruneDialog } from "./PruneDialog.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
@@ -102,6 +104,7 @@ export function RepoPage({
   useShortcut("repoActions", () => setTab("actions"));
   useShortcut("repoRelease", () => setTab("release"));
   const fetchRemotes = useMutation({ mutationFn: (path: string) => post("/api/git/fetch", { path }) });
+  const [pruning, setPruning] = useState(false);
   const back = <Breadcrumbs />;
   if (!row) {
     return (
@@ -207,6 +210,20 @@ export function RepoPage({
       {shown === "worktrees" && local && (
         <div role="tabpanel" className="space-y-2">
           {local.error && <p className="text-sm text-bad">{local.error}</p>}
+          {local.origin && local.worktrees.length > 0 && (
+            <div className="flex justify-end">
+              <Button variant="outline" size="xs" onClick={() => setPruning(true)}>
+                <GitBranchMinus /> Prune finished
+              </Button>
+            </div>
+          )}
+          {pruning && (
+            // one worktree of each clone on this row names that clone; a row can hold several clones
+            <PruneDialog
+              paths={[...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()]}
+              onClose={() => setPruning(false)}
+            />
+          )}
           <ul className="divide-y rounded-lg border">
             {local.worktrees.map((worktree) => (
               <WorktreeRow
