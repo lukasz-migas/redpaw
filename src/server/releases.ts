@@ -6,7 +6,15 @@
 
 import { buildRows, type RepoRow } from "../shared/board.ts";
 import { nextTag } from "../shared/releases.ts";
-import type { CheckState, ReleaseLink, ReleasePackage, ReleaseRepo, ReleaseState, Snapshot } from "../shared/types.ts";
+import type {
+  CheckState,
+  ReleaseLink,
+  ReleasePackage,
+  ReleaseRepo,
+  ReleaseState,
+  RemoteRepo,
+  Snapshot,
+} from "../shared/types.ts";
 import { git } from "./git.ts";
 
 /** Commits since a tag listed per repo, at most. */
@@ -295,6 +303,16 @@ async function readRow(row: RepoRow): Promise<Read | null> {
   }
 }
 
+/**
+ * Why the default branch CI of a clone cannot be trusted, or null when it can. A clone on GitHub
+ * with no GitHub data (not read yet, or never readable), with a read that failed, or with data
+ * kept from an earlier read has CI that is not known. A clone not on GitHub has no CI to wait for.
+ */
+export function ciProblem(slug: string | null, remote: RemoteRepo | null | undefined): string | null {
+  if (!remote) return slug ? "GitHub has not been read for this repository" : null;
+  return remote.error ?? remote.stale ?? null;
+}
+
 /** The release train of every clone on the board that publishes a package, upstream first. */
 export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promise<ReleaseRepo[]> {
   const rows = buildRows(snapshot).filter((row) => row.local && !hidden.includes(row.key));
@@ -311,10 +329,10 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
     const upstream = own
       .map((link) => states.get(link.key))
       .filter((state): state is ReleaseState => state !== undefined);
-    // a repo GitHub could not be read for has CI that is not known, not CI that passed
-    const remoteError = read.row.remote?.error;
-    const state = releaseState(read.since?.commitCount ?? null, remoteError ? "UNKNOWN" : checks, upstream);
-    const error = read.error ?? (state === "unknown" && remoteError ? `CI is not known: ${remoteError}` : undefined);
+    // CI that GitHub could not be read for, or was read for only earlier, is not known, not passing
+    const ciUnknown = ciProblem(read.row.local?.slug ?? null, read.row.remote);
+    const state = releaseState(read.since?.commitCount ?? null, ciUnknown ? "UNKNOWN" : checks, upstream);
+    const error = read.error ?? (state === "unknown" && ciUnknown ? `CI is not known: ${ciUnknown}` : undefined);
     states.set(key, state);
     const neededBy = reads.flatMap((other) =>
       (needs.get(other.row.key) ?? [])

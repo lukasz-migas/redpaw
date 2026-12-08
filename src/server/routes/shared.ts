@@ -84,8 +84,11 @@ export async function readBody(c: Context): Promise<Record<string, unknown>> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
+/** Answer 400: the request names a path that is not a worktree on the board. */
 export const unknownWorktree = (c: Context) => c.json({ error: "path is not a worktree on the board" }, 400);
+/** Answer 400: the request names a slug that is not a repository on the board. */
 export const unknownRepo = (c: Context) => c.json({ error: "slug is not a repository on the board" }, 400);
+/** Answer 400: the request names no repository on the board, or no positive run, job or item number. */
 export const unknownNumbered = (c: Context) =>
   c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
 

@@ -279,4 +279,32 @@ describe("releaseTrain in real repos", () => {
     expect(train[0]?.error).toBe("CI is not known: Repository not found");
     expect(train[1]?.error).toBeUndefined();
   });
+
+  it("does not call a repo ready on CI kept from an earlier read, or on CI never read", async () => {
+    const lib = { ...clone("lib2", '[project]\nname = "lib2"\n'), slug: "o/lib2" };
+    const remote = {
+      slug: "o/lib2",
+      url: "https://github.com/o/lib2",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchChecks: "SUCCESS",
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+      stale: "GitHub responded 502 Bad Gateway",
+    };
+    const stale = await releaseTrain({ local: [lib], remote: { "o/lib2": remote } } as unknown as Snapshot, []);
+    expect(stale.map((release) => [release.state, release.error])).toEqual([
+      ["unknown", "CI is not known: GitHub responded 502 Bad Gateway"],
+    ]);
+    const unread = await releaseTrain({ local: [lib], remote: {} } as unknown as Snapshot, []);
+    expect(unread.map((release) => [release.state, release.error])).toEqual([
+      ["unknown", "CI is not known: GitHub has not been read for this repository"],
+    ]);
+    const { stale: _, ...fresh } = remote;
+    const read = await releaseTrain({ local: [lib], remote: { "o/lib2": fresh } } as unknown as Snapshot, []);
+    expect(read.map((release) => release.state)).toEqual(["ready"]);
+  });
 });
