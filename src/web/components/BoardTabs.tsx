@@ -2,10 +2,13 @@
 
 import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
 import {
+  AtSign,
+  BellDot,
   Check,
   CircleCheck,
   CircleDot,
   CircleX,
+  Eye,
   GitCommit,
   GitMerge,
   GitPullRequest,
@@ -13,7 +16,7 @@ import {
   GitPullRequestDraft,
   Inbox,
   type LucideIcon,
-  X,
+  UserCheck,
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -228,6 +231,12 @@ function pullLink(row: RepoRow, number: number, fallback: string): string {
 
 /** The scope of the attention tab when no filter is chosen: everything. */
 const EVERYTHING: AttentionScope = { repos: [], reasons: [], unseen: false };
+/** The icon of each reason an item is in the inbox. */
+const REASON_ICON: Record<InboxReason, LucideIcon> = {
+  assigned: UserCheck,
+  "review-requested": Eye,
+  mentioned: AtSign,
+};
 /** The key of Everything among the saved filters, whose names are never empty. */
 const EVERYTHING_NAME = "";
 
@@ -268,7 +277,6 @@ export function AttentionTab({
   const saveFilters = (attentionFilters: AttentionFilter[]) => {
     if (config) saveConfig({ ...config, attentionFilters });
   };
-  const chosenFilter = saved.find((filter) => sameScope(scope, filter));
   const unseen = shown.inbox.filter(({ item }) => isUnseen(item, seen)).map(({ item }) => item);
   const toggleReason = (reason: InboxReason) =>
     setScope({
@@ -278,47 +286,46 @@ export function AttentionTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex items-center gap-1">
-          <Segmented
-            label="Saved filters"
-            value={sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : chosenFilter?.name}
-            options={[
-              { value: EVERYTHING_NAME, label: "Everything" },
-              ...saved.map((filter) => ({ value: filter.name, label: filter.name })),
-            ]}
-            onChange={(name) => {
-              const filter = saved.find((other) => other.name === name);
-              setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
-            }}
-            className="flex-wrap"
-          />
-          {chosenFilter && (
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={`Delete the filter ${chosenFilter.name}`}
-              title={`Delete the filter ${chosenFilter.name}`}
-              onClick={() => saveFilters(saved.filter((other) => other.name !== chosenFilter.name))}
-            >
-              <X />
-            </Button>
-          )}
-        </div>
+        <Segmented
+          label="Saved filters"
+          value={
+            sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
+          }
+          options={[
+            { value: EVERYTHING_NAME, label: "Everything" },
+            ...saved.map((filter) => ({
+              value: filter.name,
+              label: filter.name,
+              remove: {
+                label: `Delete the filter ${filter.name}`,
+                onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
+              },
+            })),
+          ]}
+          onChange={(name) => {
+            const filter = saved.find((other) => other.name === name);
+            setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
+          }}
+          className="flex-wrap"
+        />
         <fieldset className="flex flex-wrap gap-1">
           <legend className="sr-only">Show</legend>
-          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => (
-            <Button
-              key={reason}
-              type="button"
-              size="xs"
-              variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
-              aria-pressed={scope.reasons.includes(reason)}
-              onClick={() => toggleReason(reason)}
-            >
-              {INBOX_REASONS[reason]}
-            </Button>
-          ))}
+          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
+            const Icon = REASON_ICON[reason];
+            return (
+              <Button
+                key={reason}
+                type="button"
+                size="xs"
+                variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
+                aria-pressed={scope.reasons.includes(reason)}
+                onClick={() => toggleReason(reason)}
+              >
+                <Icon aria-hidden />
+                {INBOX_REASONS[reason]}
+              </Button>
+            );
+          })}
           <Button
             type="button"
             size="xs"
@@ -326,6 +333,7 @@ export function AttentionTab({
             aria-pressed={scope.unseen}
             onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
           >
+            <BellDot aria-hidden />
             Unseen only
           </Button>
         </fieldset>
@@ -637,6 +645,19 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
   all: "All",
 };
 
+/** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
+const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
+  issues: {
+    open: <CircleDot aria-hidden className="size-3 shrink-0 text-green-600" />,
+    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-purple-600" />,
+  },
+  pulls: {
+    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-green-600" />,
+    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-purple-600" />,
+    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-red-600" />,
+  },
+};
+
 /**
  * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
  * ready, such as a half-typed filter) keeps the last settled one.
@@ -782,7 +803,15 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
         <Segmented
           label="State"
           value={fields.state}
-          options={states.map((state) => ({ value: state, label: STATE_LABEL[state as keyof typeof STATE_LABEL] }))}
+          options={states.map((state) => ({
+            value: state,
+            label: (
+              <>
+                {STATE_ICON[tab][state]}
+                {STATE_LABEL[state as keyof typeof STATE_LABEL]}
+              </>
+            ),
+          }))}
           onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
         />
         <fieldset className="flex gap-1">

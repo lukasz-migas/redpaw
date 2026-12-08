@@ -124,6 +124,7 @@ export function ReleaseCard({
           {release.name}
         </a>
         <Badge variant={state.variant} title={release.checksNote}>
+          <StateIcon state={release.state} />
           {state.label}
         </Badge>
         {release.cycle.length > 0 && (
