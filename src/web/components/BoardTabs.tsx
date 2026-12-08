@@ -57,6 +57,7 @@ import {
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
+import { ListLoading } from "./PageLoading.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -400,8 +401,8 @@ export function AttentionTab({
       )}
       {leftOut > 0 && (
         <p className="text-xs text-muted-foreground">
-          The inbox shows the newest 100 of each kind; GitHub found {leftOut} more. Narrow it with the Issues or Pull
-          requests tab.
+          The inbox reads the newest 100 of each kind from all of GitHub; {leftOut} more matched, some perhaps in repos
+          not on the board. Narrow it with the Issues or Pull requests tab.
         </p>
       )}
       {inboxError && <p className="text-xs text-muted-foreground">Could not read your inbox: {inboxError}</p>}
@@ -861,7 +862,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
         </p>
       )}
       {search.isPending ? (
-        <Empty>Searching {many}</Empty>
+        <ListLoading label={`Searching ${many}`} />
       ) : items.length === 0 && !search.error ? (
         <Empty>No {one} matches the search</Empty>
       ) : (

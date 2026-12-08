@@ -131,24 +131,24 @@ export async function myGitHubActivity(
   from: string,
   to: string,
 ): Promise<ActivityItem[]> {
-  const results = await Promise.all(
-    searches(viewer, `${from}..${to}`).map(async (search) => {
-      const body = await restGet(cache, `/search/issues?per_page=100&q=${encodeURIComponent(search.q)}`);
-      return ((body?.items ?? []) as SearchItem[]).map(
-        (item): ActivityItem => ({
-          kind: search.kind,
-          repo: item.repository_url.replace(/^https:\/\/api\.github\.com\/repos\//, ""),
-          title: item.title,
-          date: search.date(item),
-          url: item.html_url,
-          number: item.number,
-          sha: null,
-          key: null,
-        }),
-      );
-    }),
-  );
-  return results.flat();
+  const items: ActivityItem[] = [];
+  // one after another, as searches are sent anyway, so a failure stops the rest
+  for (const search of searches(viewer, `${from}..${to}`)) {
+    const body = await restGet(cache, `/search/issues?per_page=100&q=${encodeURIComponent(search.q)}`);
+    for (const item of (body?.items ?? []) as SearchItem[]) {
+      items.push({
+        kind: search.kind,
+        repo: item.repository_url.replace(/^https:\/\/api\.github\.com\/repos\//, ""),
+        title: item.title,
+        date: search.date(item),
+        url: item.html_url,
+        number: item.number,
+        sha: null,
+        key: null,
+      });
+    }
+  }
+  return items;
 }
 
 /** How long the GitHub searches of a range are reused; switching ranges would soon use up the search limit (30 a minute). */

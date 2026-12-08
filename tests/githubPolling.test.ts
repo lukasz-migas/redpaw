@@ -19,6 +19,9 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 
 type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
+
+/** A secondary limit refusal that names no time to wait. */
+const SECONDARY: Answer = { status: 403, body: { message: "You have exceeded a secondary rate limit." } };
 type Handler = (url: string, init: RequestInit) => Answer | Promise<Answer>;
 
 let calls: { method: string; url: string; body: string }[];
@@ -27,11 +30,12 @@ let handler: Handler;
 /** Let pending promises and queued requests move on. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-// rate limit pauses live in the module and last an hour at most, so every test starts two hours later
+// rate limit pauses live in the module and last an hour at most, and the backoff of secondary limits
+// is forgotten an hour after a pause, so every test starts three hours later
 let clock = Date.UTC(2026, 0, 1);
 
 beforeEach(() => {
-  clock += 2 * 3_600_000;
+  clock += 3 * 3_600_000;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(clock);
   calls = [];
@@ -93,6 +97,30 @@ describe("GitHub request limits", () => {
     }
     await Promise.all(all);
     expect(most).toBe(6);
+  });
+
+  it("sends one search at a time, without holding a request slot while one waits", async () => {
+    const waiting = new Map<string, () => void>();
+    handler = (url) => new Promise((resolve) => waiting.set(url, () => resolve({ body: { items: [] } })));
+    const answer = async (url: string) => {
+      waiting.get(`https://api.github.com${url}`)?.();
+      await settle();
+    };
+    const searches = Promise.all([1, 2, 3].map((n) => restGet(null, `/search/issues?q=${n}`)));
+    const other = restGet(null, "/repos/o/r");
+    await settle();
+    expect(calls.map((call) => call.url).sort()).toEqual([
+      "https://api.github.com/repos/o/r",
+      "https://api.github.com/search/issues?q=1",
+    ]);
+    await answer("/search/issues?q=1");
+    expect(calls.at(-1)?.url).toBe("https://api.github.com/search/issues?q=2");
+    await answer("/search/issues?q=2");
+    expect(calls.at(-1)?.url).toBe("https://api.github.com/search/issues?q=3");
+    await answer("/search/issues?q=3");
+    await answer("/repos/o/r");
+    await Promise.all([searches, other]);
+    expect(calls).toHaveLength(4);
   });
 
   it("shares an identical read in flight and asks again once it has finished", async () => {
@@ -186,6 +214,36 @@ describe("GitHub rate limits", () => {
     handler = () => ({ body: [] });
     await restGet(null, "/repos/o/r");
     expect(calls).toHaveLength(2);
+  });
+
+  it("waits twice as long each time a secondary limit that names no time comes back", async () => {
+    handler = () => SECONDARY;
+    const pausedFor = async () => {
+      const error = (await restGet(null, `/repos/o/r?${calls.length}`).catch((e: unknown) => e)) as RateLimitError;
+      return (error.until - Date.now()) / 60_000;
+    };
+    expect(await pausedFor()).toBe(1);
+    vi.setSystemTime(clock + 60_000);
+    expect(await pausedFor()).toBe(2);
+    vi.setSystemTime(clock + 3 * 60_000);
+    expect(await pausedFor()).toBe(4);
+    // an hour after the last pause ended, a minute again
+    vi.setSystemTime(clock + 7 * 60_000 + 3_600_000);
+    expect(await pausedFor()).toBe(1);
+  });
+
+  it("does not wait longer for refusals of requests sent before the pause began", async () => {
+    const waiting: (() => void)[] = [];
+    handler = () => new Promise((resolve) => waiting.push(() => resolve(SECONDARY)));
+    const refused = Promise.all(
+      [1, 2].map((n) => restGet(null, `/repos/o/r${n}`).catch((error: unknown) => error as RateLimitError)),
+    );
+    await settle();
+    while (waiting.length) {
+      waiting.shift()?.();
+      await settle();
+    }
+    expect((await refused).map((error) => error.until)).toEqual([clock + 60_000, clock + 60_000]);
   });
 
   it("uses the last answer a limit allows, then pauses", async () => {
