@@ -32,16 +32,22 @@ to tabs as patches. While every open tab is hidden, GitHub is polled less often:
   the last change was under 10 minutes ago, every minute up to an hour, then every 3 minutes. A
   pins refresh someone asks for (after a rerun or a settings change) reads every pin at once.
 - At most 6 GitHub requests run at once, and identical reads in flight (a REST GET of one path, one
-  GraphQL query) are shared between callers. Writes are never shared.
+  GraphQL query) are shared between callers. Writes are never shared. Searches go one at a time,
+  as GitHub asks: four inbox searches sent at once met a secondary limit with 4 of 30 used.
 - When GitHub reports a used-up rate limit, requests that count against it fail at once with a
   message until the reset, so polling stops reaching GitHub; the board shows why it is not updating.
+  A secondary limit that names no time pauses every request for a minute, twice as long for each
+  one that comes back within an hour of the last pause ending, up to 16 minutes.
 - When one query of the overview fails, only its repos keep their last data, marked out of date.
 - The inbox on the attention tab (assigned issues, review requests and mentions of the viewer) is
   read with the overview: four GitHub searches with `@me` (mentions take one for issues and one for
-  pull requests, since search wants `is:issue` or `is:pr`), over as many board repos as fit in one
-  address, revalidated by ETag. Each reads the newest 100 matches; the tab says how many more
-  GitHub found. Search has its own rate limit (30 a minute), which one poll every 3 minutes stays
-  far below. When a search fails or GitHub did not finish it, the last inbox stays with the reason.
+  pull requests, since search wants `is:issue` or `is:pr`), revalidated by ETag. The searches do not
+  name the board's repos: a `repo:` term per repo made long, heavy searches that met GitHub's
+  secondary limits, so they search all of GitHub and items of other repos are dropped after
+  reading. Each reads the newest 100 matches, in any repo, so a busy account can push board items
+  past the page; the tab says how many more GitHub found. Search has its own rate limit (30 a
+  minute), which one poll every 3 minutes stays far below. When a search fails or GitHub did not
+  finish it, the last inbox stays with the reason.
 - Which inbox items the viewer has seen is kept by the server in `cache.db`, not in the browser, so
   a phone and a laptop agree. It is not a setting: marking an item seen must not save
   `config.json` and refresh the board. A mark of an item that left the inbox is dropped once the
