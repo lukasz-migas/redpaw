@@ -1,6 +1,6 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
-import type { Config, PinState, Snapshot } from "../shared/types.ts";
+import type { Config, PinState, RunSummary, Snapshot } from "../shared/types.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
@@ -11,6 +11,23 @@ const TICK_MS = 5_000;
 const LOCAL_EVERY_MS = 30_000;
 const REMOTE_EVERY_MS = 180_000;
 const PINS_EVERY_MS = 20_000;
+/** A pin whose last run changed this recently still counts as active, since a follow-up run is likely. */
+const PIN_RECENT_MS = 10 * 60_000;
+/** A pin with no change for this long is quiet and read least often. */
+const PIN_QUIET_MS = 60 * 60_000;
+
+/**
+ * How long to wait before reading a pin from GitHub again, from its runs as last read: every 20
+ * seconds while a run is queued or in progress or the last change was under 10 minutes ago, every
+ * minute after that, and every 3 minutes once nothing has changed for an hour (or it has no runs).
+ */
+export function pinInterval(runs: RunSummary[], now: number): number {
+  if (runs.some((run) => run.status !== "completed")) return PINS_EVERY_MS;
+  const changed = Math.max(0, ...runs.map((run) => Date.parse(run.updatedAt) || 0));
+  if (now - changed < PIN_RECENT_MS) return PINS_EVERY_MS;
+  if (now - changed < PIN_QUIET_MS) return 60_000;
+  return REMOTE_EVERY_MS;
+}
 
 /** The independently refreshed parts of the snapshot. */
 export type Slice = "local" | "remote" | "pins";
@@ -41,6 +58,10 @@ export class Board {
   private timer: NodeJS.Timeout | null = null;
   /** A remote run is waiting for the local scan in progress to supply the repo list. */
   private remoteQueued = false;
+  /** When each pin (by id) was last read from GitHub, for the backoff of idle pins. */
+  private readonly pinReadAt = new Map<string, number>();
+  /** The next pins run reads every pin, not only those due: someone asked for it. */
+  private pinsForced = false;
 
   constructor(config: Config, cache: Cache, ci: CiProvider) {
     this.config = config;
@@ -111,14 +132,17 @@ export class Board {
         })
         .catch(logFailure("GitHub data"));
     } else if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
-    if (due("pins", PINS_EVERY_MS)) this.run("pins").catch(logFailure("pinned workflows"));
+    if (due("pins", PINS_EVERY_MS)) this.run("pins", true).catch(logFailure("pinned workflows"));
   }
 
   /**
    * Refresh one slice, for example "local" after a commit. Calls for the same slice are
    * serialised, so a refresh always sees the latest config and the latest state on disk.
+   * Only a pins refresh `fromTick` (the polling timer) skips the idle pins that are not due yet;
+   * any other call reads every pin.
    */
-  run(slice: Slice): Promise<void> {
+  run(slice: Slice, fromTick = false): Promise<void> {
+    if (slice === "pins" && !fromTick) this.pinsForced = true;
     const next = this.queue[slice].then(() => this.runNow(slice));
     this.queue[slice] = next.catch(() => undefined);
     return next;
@@ -139,8 +163,8 @@ export class Board {
       }
       // an unchanged slice still reports its new timestamp, so "updated ... ago" stays truthful
       const timestamp = `${slice}At` as const;
-      const out = changed ? patch : { [timestamp]: patch[timestamp] };
-      for (const listener of this.listeners) listener(out);
+      const out = changed ? patch : timestamp in patch ? { [timestamp]: patch[timestamp] } : null;
+      if (out) for (const listener of this.listeners) listener(out);
     } finally {
       this.busy.delete(slice);
     }
@@ -156,7 +180,8 @@ export class Board {
     for (const repo of this.snapshot.local) if (repo.slug) slugs.set(repo.slug.toLowerCase(), repo.slug);
     for (const slug of this.config.remoteOnly) slugs.set(slug.toLowerCase(), slug);
     try {
-      const { viewer, repos } = await fetchRepos([...slugs.values()]);
+      // repos of a query that fails keep their last good data, marked stale
+      const { viewer, repos } = await fetchRepos([...slugs.values()], this.snapshot.remote);
       return { viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() };
     } catch (error) {
       return { githubError: message(error) }; // keep showing the last good data
@@ -164,16 +189,30 @@ export class Board {
   }
 
   private async pins(): Promise<Partial<Snapshot>> {
+    const forced = this.pinsForced;
+    this.pinsForced = false;
+    const now = Date.now();
+    const ids = new Set(this.config.pins.map((pin) => pin.id));
+    let read = false;
+    for (const id of this.pinReadAt.keys()) if (!ids.has(id)) this.pinReadAt.delete(id);
     const pins = await Promise.all(
       this.config.pins.map(async (pin): Promise<PinState> => {
+        const previous = this.snapshot.pins.find((state) => state.pin.id === pin.id);
+        const readAt = this.pinReadAt.get(pin.id);
+        // a tick of slack, so a pin due at the next pins run is not pushed back a whole round
+        if (!forced && previous && readAt !== undefined && now - readAt < pinInterval(previous.runs, now) - TICK_MS) {
+          return { ...previous, pin };
+        }
+        this.pinReadAt.set(pin.id, now);
+        read = true;
         try {
           return { pin, runs: await this.ci.listRuns(pin.slug, pin.workflowId, pin.branch) };
         } catch (error) {
-          const previous = this.snapshot.pins.find((state) => state.pin.id === pin.id);
           return { pin, runs: previous?.runs ?? [], error: message(error) };
         }
       }),
     );
-    return { pins, pinsAt: new Date().toISOString() };
+    // "updated ... ago" moves only when GitHub was asked; a run that skipped every idle pin read nothing
+    return read || this.config.pins.length === 0 ? { pins, pinsAt: new Date().toISOString() } : { pins };
   }
 }

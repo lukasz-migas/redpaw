@@ -320,6 +320,8 @@ export interface RemoteRepo {
   issues: IssueSummary[];
   issueCount: number;
   error?: string;
+  /** Set when the last refresh of this repo failed: the data is from an earlier one, and this says why. */
+  stale?: string;
 }
 
 /** A pinned workflow: one workflow on one branch of one repo. */

@@ -39,20 +39,149 @@ async function token(): Promise<string> {
   return cachedToken;
 }
 
+/** GitHub requests sent at once; more wait their turn. GitHub asks clients not to send many in parallel. */
+const MAX_REQUESTS = 6;
+
+let requestsRunning = 0;
+const requestsWaiting: (() => void)[] = [];
+
+/**
+ * Run a request once fewer than MAX_REQUESTS are running. A finished request hands its slot
+ * straight to the next one waiting, so a new call cannot take the slot before the waiter resumes.
+ */
+async function limited<T>(run: () => Promise<T>): Promise<T> {
+  if (requestsRunning >= MAX_REQUESTS) await new Promise<void>((resolve) => requestsWaiting.push(resolve));
+  else requestsRunning += 1;
+  try {
+    return await run();
+  } finally {
+    const next = requestsWaiting.shift();
+    if (next) next();
+    else requestsRunning -= 1;
+  }
+}
+
+/** Identical reads in flight, by key. A second caller gets the first caller's parsed answer. */
+const inFlight = new Map<string, Promise<unknown>>();
+
+/**
+ * Share one read between callers that ask the same thing at the same time, such as pin polling
+ * and an open run page. Only for reads: the parsed answer is shared, never a Response, whose body
+ * can be read once.
+ */
+function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const running = inFlight.get(key);
+  if (running) return running as Promise<T>;
+  const promise = load().finally(() => inFlight.delete(key));
+  inFlight.set(key, promise);
+  return promise;
+}
+
+/** A request not sent, or refused, because a GitHub rate limit is used up until `until` (ms since epoch). */
+export class RateLimitError extends Error {
+  readonly until: number;
+  constructor(until: number) {
+    const time = new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    super(`GitHub rate limit reached; trying again after ${time}`);
+    this.until = until;
+  }
+}
+
+/** Without a reset time, GitHub asks to wait at least a minute after a rate limit refusal. */
+const DEFAULT_PAUSE_MS = 60_000;
+/** A rate limit window is an hour at most; a later reset is a clock problem, not a reason to stop longer. */
+const MAX_PAUSE_MS = 3_600_000;
+
+/**
+ * Until when (ms since epoch) each rate limit resource ("core", "graphql", "search", ...) is used
+ * up. "all" is a secondary limit, which holds back every request.
+ */
+const pausedUntil = new Map<string, number>();
+
+/** The rate limit resource a request to the API counts against, as GitHub names it. */
+function resourceOf(url: string): string {
+  const pathname = url.slice(API.length);
+  if (pathname.startsWith("/graphql")) return "graphql";
+  if (pathname.startsWith("/search/code")) return "code_search";
+  if (pathname.startsWith("/search/")) return "search";
+  return "core";
+}
+
+/** When the limit a request to `url` counts against resets, or null when it may be sent now. */
+function pausedFor(url: string): number | null {
+  const until = Math.max(pausedUntil.get(resourceOf(url)) ?? 0, pausedUntil.get("all") ?? 0);
+  return until > Date.now() ? until : null;
+}
+
+function pause(resource: string, until: number): number {
+  const capped = Math.min(until, Date.now() + MAX_PAUSE_MS);
+  pausedUntil.set(resource, Math.max(pausedUntil.get(resource) ?? 0, capped));
+  return capped;
+}
+
+/**
+ * Remember a used-up rate limit from GitHub's answer, so later requests wait for the reset instead
+ * of being refused one by one. Returns when to try again if GitHub refused this request because of
+ * a rate limit, else null.
+ */
+async function noteRateLimit(response: Response, url: string): Promise<number | null> {
+  const { headers, status } = response;
+  const now = Date.now();
+  const resource = headers.get("x-ratelimit-resource") ?? resourceOf(url);
+  const usedUp = headers.get("x-ratelimit-remaining") === "0";
+  const reset = Number(headers.get("x-ratelimit-reset")) * 1000;
+  const retryAfter = headers.get("retry-after");
+  let refused = status === 429 || (status === 403 && (usedUp || retryAfter !== null));
+  if (status === 403 && !refused) {
+    // a secondary limit can come without either header; only its message tells
+    const text = await response
+      .clone()
+      .text()
+      .catch(() => "");
+    refused = /rate limit/i.test(text);
+  }
+  if (!refused) {
+    if (usedUp && reset > now) pause(resource, reset); // this answer was the last one allowed
+    return null;
+  }
+  // retry-after marks a secondary limit, which counts every request, whatever its resource
+  const [key, until] =
+    retryAfter !== null
+      ? ["all", now + Number(retryAfter) * 1000]
+      : usedUp
+        ? [resource, reset]
+        : ["all", now + DEFAULT_PAUSE_MS];
+  return pause(key, until > now ? until : now + DEFAULT_PAUSE_MS); // also when a header was not a number
+}
+
+/**
+ * Send a request to GitHub, at most MAX_REQUESTS at once. While a rate limit is used up, requests
+ * that count against it fail at once with a RateLimitError instead of reaching GitHub.
+ */
 async function request(url: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${await token()}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": APP_NAME,
-      ...init.headers,
-    },
-    signal: init.signal ?? AbortSignal.timeout(30_000),
+  return limited(async () => {
+    const api = url.startsWith(`${API}/`);
+    const waitUntil = api ? pausedFor(url) : null;
+    if (waitUntil) throw new RateLimitError(waitUntil);
+    const response = await fetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${await token()}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": APP_NAME,
+        ...init.headers,
+      },
+      signal: init.signal ?? AbortSignal.timeout(30_000),
+    });
+    if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
+    const refusedUntil = api ? await noteRateLimit(response, url) : null;
+    if (refusedUntil) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new RateLimitError(refusedUntil);
+    }
+    return response;
   });
-  if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
-  return response;
 }
 
 /**
@@ -94,16 +223,23 @@ const REPO_FIELDS = `
 // biome-ignore lint/suspicious/noExplicitAny: see the comment above
 export type Json = any;
 
-/** Run a GraphQL query. Returns the whole payload, because `errors` can accompany partial `data`. */
+/**
+ * Run a GraphQL query. Returns the whole payload, because `errors` can accompany partial `data`.
+ * An identical query already in flight is shared; a mutation is always sent.
+ */
 export async function graphql(query: string, variables: Record<string, unknown> = {}): Promise<Json> {
-  const response = await request(`${API}/graphql`, {
-    method: "POST",
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
-  const payload = (await response.json()) as Json;
-  if (!payload.data) throw new Error(payload.errors?.[0]?.message ?? "GitHub query failed");
-  return payload;
+  const load = async (): Promise<Json> => {
+    const response = await request(`${API}/graphql`, {
+      method: "POST",
+      body: JSON.stringify({ query, variables }),
+    });
+    if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+    const payload = (await response.json()) as Json;
+    if (!payload.data) throw new Error(payload.errors?.[0]?.message ?? "GitHub query failed");
+    return payload;
+  };
+  if (/^\s*mutation\b/.test(query)) return load();
+  return shared(`POST /graphql ${JSON.stringify([query, variables])}`, load);
 }
 
 /** Convert one GraphQL repository node into a RemoteRepo. */
@@ -173,8 +309,13 @@ function failedRepo(slug: string, error: string): RemoteRepo {
  * Fetch PRs, issues and default-branch check status for many repos, a few repos per query.
  * Returns the viewer login and the repos keyed by lower-cased slug. Repos that cannot be
  * read (renamed, deleted, no access) come back with `error` set instead of failing the batch.
+ * When a whole query fails, its repos keep their data from `previous` (the last snapshot) with
+ * `stale` set to the reason; only when every query fails is the error thrown.
  */
-export async function fetchRepos(slugs: string[]): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
+export async function fetchRepos(
+  slugs: string[],
+  previous: Record<string, RemoteRepo> = {},
+): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
   const valid = slugs.filter(isSlug);
   const batches: string[][] = [];
   for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) {
@@ -183,23 +324,34 @@ export async function fetchRepos(slugs: string[]): Promise<{ viewer: string; rep
   if (batches.length === 0) batches.push([]); // still ask who the viewer is
   let viewer = "";
   const repos: Record<string, RemoteRepo> = {};
-  await Promise.all(
+  const results = await Promise.allSettled(
     batches.map(async (batch) => {
       const parts = batch.map((slug, index) => {
         const [owner, name] = slug.split("/");
         return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {${REPO_FIELDS}}`;
       });
-      const payload = await graphql(`query { viewer { login } ${parts.join("\n")} }`);
-      viewer = payload.data.viewer.login;
-      batch.forEach((slug, index) => {
-        const node = payload.data[`r${index}`];
-        const error = (payload.errors ?? []).find((e: Json) => e.path?.[0] === `r${index}`);
-        repos[slug.toLowerCase()] = node
-          ? mapRepository(node)
-          : failedRepo(slug, error?.message ?? "Repository not found");
-      });
+      try {
+        const payload = await graphql(`query { viewer { login } ${parts.join("\n")} }`);
+        viewer = payload.data.viewer.login;
+        batch.forEach((slug, index) => {
+          const node = payload.data[`r${index}`];
+          const error = (payload.errors ?? []).find((e: Json) => e.path?.[0] === `r${index}`);
+          repos[slug.toLowerCase()] = node
+            ? mapRepository(node)
+            : failedRepo(slug, error?.message ?? "Repository not found");
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        for (const slug of batch) {
+          const last = previous[slug.toLowerCase()];
+          repos[slug.toLowerCase()] = last && !last.error ? { ...last, stale: reason } : failedRepo(slug, reason);
+        }
+        throw error;
+      }
     }),
   );
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed && !viewer) throw failed.reason; // no query got through: nothing new to show
   return { viewer, repos };
 }
 
@@ -254,20 +406,23 @@ export async function commitInfo(slug: string, shas: string[]): Promise<Record<s
 
 /**
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
- * Pass null instead of a cache for responses that are not worth keeping.
+ * Pass null instead of a cache for responses that are not worth keeping. A GET of the same path
+ * already in flight is shared, and its answer must not be changed by the caller.
  */
 export async function restGet(cache: Cache | null, pathname: string): Promise<Json> {
-  const key = `etag:${pathname}`;
-  const cached = cache?.get<{ etag: string; body: Json }>(key) ?? null;
-  const response = await request(`${API}${pathname}`, {
-    headers: cached ? { "If-None-Match": cached.etag } : {},
+  return shared(`GET ${pathname}`, async () => {
+    const key = `etag:${pathname}`;
+    const cached = cache?.get<{ etag: string; body: Json }>(key) ?? null;
+    const response = await request(`${API}${pathname}`, {
+      headers: cached ? { "If-None-Match": cached.etag } : {},
+    });
+    if (response.status === 304 && cached) return cached.body;
+    if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+    const body = (await response.json()) as Json;
+    const etag = response.headers.get("etag");
+    if (etag) cache?.set(key, { etag, body });
+    return body;
   });
-  if (response.status === 304 && cached) return cached.body;
-  if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
-  const body = (await response.json()) as Json;
-  const etag = response.headers.get("etag");
-  if (etag) cache?.set(key, { etag, body });
-  return body;
 }
 
 /** A GitHub answer that was not a success, with its status. */

@@ -10,7 +10,7 @@ import { localTotals, type RepoRow } from "../../shared/board.ts";
 import type { CheckState } from "../../shared/types.ts";
 import { ago } from "../api.ts";
 import { repoHref } from "../route.ts";
-import { ChecksLink, LocalSummary } from "./status.tsx";
+import { ChecksLink, LocalSummary, StaleMark } from "./status.tsx";
 
 export type SortKey = "name" | "local" | "ci" | "pulls" | "issues" | "commit";
 export interface Sort {
@@ -118,6 +118,7 @@ function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; n
         <span className="flex items-center justify-end gap-2">
           {row.remote ? (
             <>
+              {row.remote.stale && <StaleMark reason={row.remote.stale} />}
               <ChecksLink repoKey={row.key} state={row.remote.defaultBranchChecks} />
               <Count icon={GitPullRequest} value={row.remote.pullCount} label="open pull requests" />
               <Count icon={CircleDot} value={row.remote.issueCount} label="open issues" />
