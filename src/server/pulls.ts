@@ -2,12 +2,15 @@
 
 import { createHash } from "node:crypto";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
-import type { CheckState, MergeMethod, PullCheck, PullComment, PullDetail, PullFile } from "../shared/types.ts";
+import type { MergeMethod, PullCheck, PullComment, PullDetail, PullFile } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
-import { GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
+import { checkState, GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
 
 /** Files fetched per pull request: three pages of 100. */
 const MAX_FILE_PAGES = 3;
+
+/** The mergeable states GitHub documents; anything else is read as UNKNOWN, never as MERGEABLE. */
+const MERGEABLE: ReadonlySet<unknown> = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
 
 const PULL_QUERY = `
 query($owner: String!, $name: String!, $number: Int!) {
@@ -79,9 +82,10 @@ export function mapPull(slug: string, repository: Json, files: Json[]): PullDeta
   const pull = repository.pullRequest;
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
   const allowed: MergeMethod[] = [];
-  if (repository.mergeCommitAllowed) allowed.push("merge");
-  if (repository.squashMergeAllowed) allowed.push("squash");
-  if (repository.rebaseMergeAllowed) allowed.push("rebase");
+  // only a method GitHub says yes to is offered; a missing or odd answer is a no
+  if (repository.mergeCommitAllowed === true) allowed.push("merge");
+  if (repository.squashMergeAllowed === true) allowed.push("squash");
+  if (repository.rebaseMergeAllowed === true) allowed.push("rebase");
   const preferred = String(repository.viewerDefaultMergeMethod ?? "").toLowerCase();
   allowed.sort((a, b) => Number(b === preferred) - Number(a === preferred));
 
@@ -98,9 +102,9 @@ export function mapPull(slug: string, repository: Json, files: Json[]): PullDeta
     headRef: pull.headRefName,
     baseRef: pull.baseRefName,
     headSha: pull.headRefOid,
-    mergeable: pull.mergeable,
+    mergeable: MERGEABLE.has(pull.mergeable) ? pull.mergeable : "UNKNOWN",
     reviewDecision: pull.reviewDecision ?? null,
-    checks: (rollup?.state ?? null) as CheckState,
+    checks: checkState(rollup?.state),
     checkRuns: (rollup?.contexts?.nodes ?? []).map(mapCheck),
     additions: pull.additions,
     deletions: pull.deletions,

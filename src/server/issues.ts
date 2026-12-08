@@ -160,11 +160,12 @@ export function mapIssue(slug: string, repository: Json): IssueDetail {
     linkedBranches: (issue.linkedBranches?.nodes ?? [])
       .map((node: Json) => node.ref?.name)
       .filter((name: unknown): name is string => typeof name === "string"),
+    // a permission GitHub did not plainly grant is not given: only true is yes, and only false unlocked
     can: {
-      comment: !issue.locked || WRITE.has(permission),
-      edit: Boolean(issue.viewerCanUpdate),
-      close: Boolean(issue.viewerCanClose),
-      reopen: Boolean(issue.viewerCanReopen),
+      comment: issue.locked === false || WRITE.has(permission),
+      edit: issue.viewerCanUpdate === true,
+      close: issue.viewerCanClose === true,
+      reopen: issue.viewerCanReopen === true,
       label: TRIAGE.has(permission),
       assign: TRIAGE.has(permission),
     },

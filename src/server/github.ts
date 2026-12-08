@@ -242,6 +242,19 @@ export async function graphql(query: string, variables: Record<string, unknown> 
   return shared(`POST /graphql ${JSON.stringify([query, variables])}`, load);
 }
 
+/** The states of a check rollup GitHub documents (StatusState). */
+const CHECK_STATES: ReadonlySet<string> = new Set(["SUCCESS", "FAILURE", "ERROR", "PENDING", "EXPECTED"]);
+
+/**
+ * A check rollup state read from GitHub: null when there are no checks, and PENDING for a state
+ * this code does not know, so an unexpected answer never counts as passing (it decides whether a
+ * release is ready).
+ */
+export function checkState(value: unknown): CheckState {
+  if (value === null || value === undefined) return null;
+  return typeof value === "string" && CHECK_STATES.has(value) ? (value as CheckState) : "PENDING";
+}
+
 /** Convert one GraphQL repository node into a RemoteRepo. */
 export function mapRepository(node: Json): RemoteRepo {
   const pulls: PullSummary[] = (node.pullRequests?.nodes ?? []).map(
@@ -255,7 +268,7 @@ export function mapRepository(node: Json): RemoteRepo {
       headRef: pull.headRefName,
       baseRef: pull.baseRefName ?? "",
       reviewDecision: pull.reviewDecision ?? null,
-      checks: (pull.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null) as CheckState,
+      checks: checkState(pull.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state),
       reviewRequested: (pull.reviewRequests?.nodes ?? [])
         .map((request: Json) => request.requestedReviewer?.login)
         .filter((login: unknown): login is string => typeof login === "string"),
@@ -281,7 +294,7 @@ export function mapRepository(node: Json): RemoteRepo {
     isPrivate: node.isPrivate,
     isArchived: node.isArchived,
     defaultBranch: node.defaultBranchRef?.name ?? null,
-    defaultBranchChecks: (node.defaultBranchRef?.target?.statusCheckRollup?.state ?? null) as CheckState,
+    defaultBranchChecks: checkState(node.defaultBranchRef?.target?.statusCheckRollup?.state),
     pulls,
     pullCount: node.pullRequests?.totalCount ?? pulls.length,
     issues,
@@ -390,7 +403,7 @@ export async function commitInfo(slug: string, shas: string[]): Promise<Record<s
       for (const node of Object.values<Json>(payload.data.repository ?? {})) {
         if (!node?.oid) continue;
         result[node.oid] = {
-          checks: (node.statusCheckRollup?.state ?? null) as CheckState,
+          checks: checkState(node.statusCheckRollup?.state),
           pulls: (node.associatedPullRequests?.nodes ?? []).map((pull: Json) => ({
             number: pull.number,
             title: pull.title,

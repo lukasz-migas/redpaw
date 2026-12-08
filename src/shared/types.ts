@@ -456,9 +456,10 @@ export interface Activity {
 
 /**
  * Where a repo stands in the release train: nothing since its tag, ready to tag, waiting for CI,
- * CI failing, or waiting for an upstream repo it needs to be released first.
+ * CI failing, waiting for an upstream repo it needs to be released first, or not known because its
+ * history or its CI could not be read (`error` says why).
  */
-export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked";
+export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked" | "unknown";
 
 /** A package a repo publishes, from its pyproject.toml or package.json. */
 export interface ReleasePackage {

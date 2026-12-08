@@ -26,10 +26,11 @@ const STATE: Record<ReleaseState, { label: string; variant: "default" | "seconda
   blocked: { label: "blocked by upstream", variant: "secondary" },
   failing: { label: "CI failing", variant: "destructive" },
   released: { label: "released", variant: "outline" },
+  unknown: { label: "not known", variant: "secondary" },
 };
 
 /** The states in the order the filter offers them. */
-const STATES: ReleaseState[] = ["ready", "failing", "pending", "blocked", "released"];
+const STATES: ReleaseState[] = ["ready", "failing", "pending", "blocked", "unknown", "released"];
 
 /** The releases in a state ("all" for any) whose repo or package name contains `needle`, in train order. */
 export function filterReleases(releases: ReleaseRepo[], state: ReleaseState | "all", needle: string): ReleaseRepo[] {

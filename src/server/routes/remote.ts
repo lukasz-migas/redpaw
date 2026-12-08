@@ -1,0 +1,87 @@
+/** Remote access (ADR 0012): the session and pairing of a device, and managing access from this machine. */
+
+import type { Hono } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
+import type { RemoteStatus, Session } from "../../shared/types.ts";
+import type { AppEnv } from "../app.ts";
+import { DEVICE_COOKIE, deviceName, lanUrls } from "../remote.ts";
+import { tailscaleServe, tailscaleStatus, tailscaleUnserve } from "../tailscale.ts";
+import { attempt, type RouteContext, readBody } from "./shared.ts";
+
+/** Register the routes of remote access. The app boundary keeps devices away from /api/remote. */
+export function remoteRoutes(app: Hono<AppEnv>, { remote }: RouteContext): void {
+  /** Tells the web app whether to show the board or the pairing screen. */
+  app.get("/api/session", (c) => {
+    const local = c.env?.local === true;
+    const session: Session = {
+      local,
+      paired: !local && remote.verify(getCookie(c, DEVICE_COOKIE)) !== null,
+      readOnly: c.env?.plain === true,
+    };
+    return c.json(session);
+  });
+
+  /** Trade a one-time pairing code for a device token, kept in a cookie scripts cannot read. */
+  app.post("/api/pair", async (c) => {
+    const { code } = await readBody(c);
+    const token = typeof code === "string" ? remote.pair(code, deviceName(c.req.header("user-agent") ?? "")) : null;
+    if (!token) {
+      return c.json({ error: "This pairing code is not valid any more. Make a new one on your computer." }, 400);
+    }
+    setCookie(c, DEVICE_COOKIE, token, {
+      path: "/",
+      httpOnly: true,
+      sameSite: "Strict",
+      maxAge: 400 * 86_400, // the longest browsers keep a cookie
+      secure: c.req.header("x-forwarded-proto") === "https", // set by Tailscale Serve; the LAN is plain HTTP
+    });
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/remote", async (c) => {
+    const status: RemoteStatus = {
+      lan: remote.lan,
+      lanUrls: lanUrls(remote.port),
+      tailscale: await tailscaleStatus(remote.port),
+      doorError: remote.doorError,
+      devices: remote.devices,
+    };
+    return c.json(status);
+  });
+
+  app.post("/api/remote/lan", async (c) => {
+    remote.setAccess({ lan: (await readBody(c)).on === true });
+    return c.json({ ok: true });
+  });
+
+  /** Turn Tailscale Serve on or off for the port remote devices use. */
+  app.post("/api/remote/tailscale", async (c) => {
+    const on = (await readBody(c)).on === true;
+    return attempt(c, 500, async () => {
+      if (!on) {
+        remote.setAccess({ tailscale: false }); // first, so the door closes whatever Tailscale answers
+        // Serve is left alone only when port 443 is known to serve something else by now. When
+        // Tailscale cannot say, it is taken down: better than staying reachable while shown as off.
+        if (!(await tailscaleStatus(remote.port)).busy) await tailscaleUnserve();
+        return;
+      }
+      const status = await tailscaleStatus(remote.port);
+      if (status.busy) throw new Error("Tailscale Serve already uses port 443 on this machine for something else");
+      remote.setAccess({ tailscale: true }); // opens the port Serve forwards to
+      try {
+        await tailscaleServe(remote.port);
+      } catch (error) {
+        remote.setAccess({ tailscale: false });
+        throw error;
+      }
+    });
+  });
+
+  app.post("/api/remote/pairing", (c) => c.json(remote.startPairing()));
+
+  app.post("/api/remote/revoke", async (c) => {
+    const { id } = await readBody(c);
+    if (typeof id === "string") remote.revoke(id);
+    return c.json({ ok: true });
+  });
+}
