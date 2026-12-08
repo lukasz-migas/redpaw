@@ -7,6 +7,8 @@ import type {
   CommitRemote,
   FoundIssue,
   FoundPull,
+  InboxItem,
+  InboxReason,
   IssueFilters,
   IssueOptions,
   IssueSearchPage,
@@ -20,7 +22,7 @@ import type {
   SearchFilters,
   SearchPage,
 } from "../shared/types.ts";
-import { APP_NAME, ISSUE_PAGE_SIZE } from "../shared/types.ts";
+import { APP_NAME, INBOX_REASONS, ISSUE_PAGE_SIZE } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
 import { isSlug } from "./config.ts";
 
@@ -686,6 +688,83 @@ async function itemByNumber<Item>(
   if (response.status === 404 || response.status === 410) return null;
   if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
   return read((await response.json()) as Json);
+}
+
+/**
+ * The GitHub searches behind the inbox, each with the reason it finds. `@me` is the account of the
+ * token, so items are found among all of a repo's, not only among the newest the overview reads.
+ * Review requests are those made of the viewer by name, as on the Reviews tab; team requests are
+ * left out. Search wants `is:issue` or `is:pr` in every query, so mentions take one of each.
+ */
+const INBOX_SEARCHES: { reason: InboxReason; q: string }[] = [
+  { reason: "assigned", q: "is:issue is:open archived:false assignee:@me" },
+  { reason: "review-requested", q: "is:pr is:open archived:false user-review-requested:@me" },
+  { reason: "mentioned", q: "is:issue is:open archived:false mentions:@me" },
+  { reason: "mentioned", q: "is:pr is:open archived:false mentions:@me" },
+];
+
+/** Items read per inbox search, the most recently updated: one page, as large as GitHub allows. */
+const INBOX_PER_SEARCH = 100;
+
+/**
+ * The search addresses behind the inbox: each of INBOX_SEARCHES over the repos `slugs`, as many
+ * repos to an address as fit under MAX_SEARCH_PATH, so a large board takes a few more searches.
+ */
+export function inboxPaths(slugs: string[]): { reason: InboxReason; path: string }[] {
+  const pathOf = (q: string, repos: string[]) => {
+    const query = encodeURIComponent([q, ...repos.map((slug) => `repo:${slug}`)].join(" "));
+    return `/search/issues?q=${query}&sort=updated&order=desc&per_page=${INBOX_PER_SEARCH}`;
+  };
+  const groups: string[][] = [];
+  let group: string[] = [];
+  for (const slug of slugs) {
+    const next = [...group, slug];
+    if (group.length > 0 && INBOX_SEARCHES.some(({ q }) => pathOf(q, next).length > MAX_SEARCH_PATH)) {
+      groups.push(group);
+      group = [slug];
+    } else group = next;
+  }
+  if (group.length > 0) groups.push(group);
+  return groups.flatMap((repos) => INBOX_SEARCHES.map(({ reason, q }) => ({ reason, path: pathOf(q, repos) })));
+}
+
+/**
+ * The viewer's inbox in the repos `slugs`: open issues assigned to them, pull requests waiting for
+ * their review, and open items that mention them, newest first, each once with all its reasons.
+ * `leftOut` counts the matches past the page each search reads (an item two searches match past
+ * their pages counts twice). A search GitHub did not finish fails the whole read, so no item seems
+ * to have left. Searches are revalidated by ETag, so a poll that finds nothing new costs little.
+ */
+export async function fetchInbox(cache: Cache, slugs: string[]): Promise<{ items: InboxItem[]; leftOut: number }> {
+  const valid = slugs.filter(isSlug);
+  const asked = new Set(valid.map((slug) => slug.toLowerCase()));
+  const answers = await Promise.all(
+    inboxPaths(valid).map(async ({ reason, path }) => ({ reason, body: await restGet(cache, path) })),
+  );
+  const found = new Map<string, InboxItem>();
+  let leftOut = 0;
+  for (const { reason, body } of answers) {
+    if (body?.incomplete_results) throw new Error("GitHub ran out of time searching your inbox");
+    const items = (body?.items ?? []) as Json[];
+    leftOut += Math.max(0, (body?.total_count ?? 0) - items.length);
+    for (const item of items) {
+      const { slug, number, title, url, updatedAt, author } = foundItem(item);
+      // whatever GitHub answers, only items of the repos asked about are handed out
+      if (!asked.has(slug.toLowerCase())) continue;
+      const known = found.get(url);
+      if (known) {
+        if (!known.reasons.includes(reason)) known.reasons.push(reason);
+        continue;
+      }
+      const kind = item.pull_request ? "pull" : "issue";
+      found.set(url, { slug, number, kind, title, url, updatedAt, author, reasons: [reason] });
+    }
+  }
+  const order = Object.keys(INBOX_REASONS);
+  const items = [...found.values()]
+    .map((item) => ({ ...item, reasons: item.reasons.sort((a, b) => order.indexOf(a) - order.indexOf(b)) }))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return { items, leftOut };
 }
 
 /** Pages of 100 issues and pull requests read for "#" mentions: the newest 300 at most. */

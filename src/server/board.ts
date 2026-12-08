@@ -5,7 +5,7 @@ import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
 import { LocalScanner, type LocalScope } from "./git.ts";
-import { fetchRepos } from "./github.ts";
+import { fetchInbox, fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
 /** Status of every known worktree; the clone layout is reused unless something shows it changed. */
@@ -18,6 +18,11 @@ const PINS_EVERY_MS = 20_000;
 const PIN_RECENT_MS = 10 * 60_000;
 /** A pin with no change for this long is quiet and read least often. */
 const PIN_QUIET_MS = 60 * 60_000;
+/**
+ * A seen mark of an item missing from the inbox is kept until the change it marks is this old, so
+ * an item that is left out of one read (a failed scan, a capped search) does not come back unseen.
+ */
+const SEEN_KEEP_MS = 90 * 24 * 3_600_000;
 
 /**
  * How long to wait before reading a pin from GitHub again, from its runs as last read: every 20
@@ -81,6 +86,10 @@ export class Board {
       local: [],
       remote: saved?.remote ?? {},
       pins: saved?.pins ?? [],
+      inbox: saved?.inbox ?? [],
+      inboxLeftOut: saved?.inboxLeftOut ?? 0,
+      inboxError: null,
+      inboxSeen: cache.get<Record<string, string>>("inboxSeen") ?? {},
       githubError: null,
       localAt: null,
       remoteAt: saved?.remoteAt ?? null,
@@ -104,11 +113,16 @@ export class Board {
     };
   }
 
-  /** Replace the settings and persist them. The refresh that follows runs in the background. */
+  /**
+   * Replace the settings and persist them. The refresh that follows runs in the background; it is
+   * left out when only the saved attention filters changed, which the board does not read.
+   */
   setConfig(config: Config): void {
+    const withoutFilters = (settings: Config) => JSON.stringify({ ...settings, attentionFilters: [] });
+    const refresh = withoutFilters(config) !== withoutFilters(this.config);
     this.config = config;
     saveConfig(config);
-    this.refresh().catch(logFailure("the board"));
+    if (refresh) this.refresh().catch(logFailure("the board"));
   }
 
   /**
@@ -179,9 +193,10 @@ export class Board {
       );
       Object.assign(this.snapshot, patch);
       if (slice !== "local") {
-        const { viewer, remote, pins, remoteAt, pinsAt } = this.snapshot;
-        this.cache.set("snapshot", { viewer, remote, pins, remoteAt, pinsAt });
+        const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt } = this.snapshot;
+        this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt });
       }
+      if ("inboxSeen" in patch) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
       // an unchanged slice still reports its new timestamp, so "updated ... ago" stays truthful
       const timestamp = `${slice}At` as const;
       const out = changed ? patch : timestamp in patch ? { [timestamp]: patch[timestamp] } : null;
@@ -204,13 +219,56 @@ export class Board {
     const slugs = new Map<string, string>();
     for (const repo of this.snapshot.local) if (repo.slug) slugs.set(repo.slug.toLowerCase(), repo.slug);
     for (const slug of this.config.remoteOnly) slugs.set(slug.toLowerCase(), slug);
+    const inbox = this.inbox([...slugs.values()]);
     try {
       // repos of a query that fails keep their last good data, marked stale
       const { viewer, repos } = await fetchRepos([...slugs.values()], this.snapshot.remote);
-      return { viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() };
+      const fresh = { viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() };
+      return this.withSeen({ ...fresh, ...(await inbox) });
     } catch (error) {
-      return { githubError: message(error) }; // keep showing the last good data
+      return this.withSeen({ githubError: message(error), ...(await inbox) }); // keep showing the last good data
     }
+  }
+
+  /** The inbox read again. Never throws: when the search fails, the last inbox stays with the reason. */
+  private async inbox(slugs: string[]): Promise<Partial<Snapshot>> {
+    try {
+      const { items, leftOut } = await fetchInbox(this.cache, slugs);
+      return { inbox: items, inboxLeftOut: leftOut, inboxError: null };
+    } catch (error) {
+      return { inboxError: message(error) };
+    }
+  }
+
+  /**
+   * A patch with a new inbox also drops the seen marks of items no longer in it whose change is
+   * older than SEEN_KEEP_MS, so marks do not pile up. Worked out from the marks as they are now, so
+   * none made while GitHub was read is lost.
+   */
+  private withSeen(patch: Partial<Snapshot>): Partial<Snapshot> {
+    if (!patch.inbox) return patch;
+    const urls = new Set(patch.inbox.map((item) => item.url));
+    const oldest = Date.now() - SEEN_KEEP_MS;
+    const seen = Object.entries(this.snapshot.inboxSeen).filter(
+      ([url, at]) => urls.has(url) || Date.parse(at) >= oldest,
+    );
+    return { ...patch, inboxSeen: Object.fromEntries(seen) };
+  }
+
+  /**
+   * Mark inbox items as seen at the `updatedAt` the viewer saw, so a later change shows them as new
+   * again. Items not in the inbox are ignored. Saved at once and sent to every open page.
+   */
+  markSeen(items: { url: string; updatedAt: string }[]): void {
+    const known = new Set(this.snapshot.inbox.map((item) => item.url));
+    const inboxSeen = { ...this.snapshot.inboxSeen };
+    for (const { url, updatedAt } of items) {
+      const before = inboxSeen[url];
+      if (known.has(url) && (!before || Date.parse(before) < Date.parse(updatedAt))) inboxSeen[url] = updatedAt;
+    }
+    this.snapshot.inboxSeen = inboxSeen;
+    this.cache.set("inboxSeen", inboxSeen);
+    for (const listener of this.listeners) listener({ inboxSeen });
   }
 
   private async pins(): Promise<Partial<Snapshot>> {

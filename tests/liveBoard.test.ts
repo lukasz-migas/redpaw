@@ -5,10 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Board, pinInterval } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import type { LocalRepo, Pin, RunSummary, Snapshot } from "../src/shared/types.ts";
+import type { InboxItem, LocalRepo, Pin, RunSummary, Snapshot } from "../src/shared/types.ts";
 
 const git = vi.hoisted(() => ({ scan: vi.fn(), refresh: vi.fn() }));
-const github = vi.hoisted(() => ({ fetchRepos: vi.fn() }));
+const github = vi.hoisted(() => ({ fetchRepos: vi.fn(), fetchInbox: vi.fn() }));
 vi.mock("../src/server/git.ts", () => ({
   LocalScanner: class {
     scan = git.scan;
@@ -44,6 +44,7 @@ describe("Board polling", () => {
     git.scan.mockReset();
     git.refresh.mockReset();
     github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+    github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
   });
 
   afterEach(() => {
@@ -92,6 +93,21 @@ describe("Board polling", () => {
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("disk gone"));
   });
 
+  it("saves a change of only the attention filters without refreshing the board", async () => {
+    git.scan.mockResolvedValue([]);
+    const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), new Cache(":memory:"), ci);
+    const filter = { name: "Mine", repos: ["o/r"], reasons: [], unseen: true };
+    board.setConfig(normaliseConfig({ remoteOnly: ["o/r"], attentionFilters: [filter] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(board.config.attentionFilters).toEqual([filter]);
+    expect(git.scan).not.toHaveBeenCalled();
+    expect(github.fetchRepos).not.toHaveBeenCalled();
+
+    board.setConfig(normaliseConfig({ remoteOnly: ["o/r", "o/s"], attentionFilters: [filter] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(github.fetchRepos).toHaveBeenCalledOnce();
+  });
+
   it("reads every clone from scratch at first and every five minutes, and only status in between", async () => {
     git.scan.mockResolvedValue([clone]);
     const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
@@ -137,6 +153,85 @@ describe("Board polling", () => {
   });
 });
 
+describe("the inbox on the board", () => {
+  const item = (number: number, updatedAt = "2026-12-05T00:00:00Z"): InboxItem => ({
+    slug: "o/r",
+    number,
+    kind: "issue",
+    title: "t",
+    url: `https://github.com/o/r/issues/${number}`,
+    updatedAt,
+    author: null,
+    reasons: ["assigned"],
+  });
+
+  beforeEach(() => {
+    git.scan.mockReset().mockResolvedValue([]);
+    github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+    github.fetchInbox.mockReset().mockResolvedValue({ items: [item(1), item(2)], leftOut: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the inbox of the board's repos with the overview, and keeps the last one when it fails", async () => {
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), cache, ci);
+    github.fetchInbox.mockResolvedValue({ items: [item(1), item(2)], leftOut: 7 });
+    await board.run("remote");
+    expect(github.fetchInbox.mock.calls).toEqual([[cache, ["o/r"]]]);
+    expect(board.snapshot.inbox.map((entry) => entry.number)).toEqual([1, 2]);
+    expect(board.snapshot.inboxLeftOut).toBe(7);
+
+    github.fetchInbox.mockRejectedValue(new Error("rate limit"));
+    await board.run("remote");
+    expect(board.snapshot.inbox).toHaveLength(2);
+    expect(board.snapshot.inboxError).toBe("rate limit");
+    expect(board.snapshot.remoteAt).not.toBeNull(); // the repos were still read
+    expect(board.snapshot.inboxLeftOut).toBe(7);
+    // the next start shows the last inbox before GitHub answers
+    const restarted = new Board(normaliseConfig({}), cache, ci).snapshot;
+    expect(restarted.inbox).toHaveLength(2);
+    expect(restarted.inboxLeftOut).toBe(7);
+  });
+
+  it("keeps seen marks, tells every page, and drops marks of items that left once their change is old", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T00:00:00Z"));
+    const [one, two, old] = [item(1), item(2), item(3, "2026-08-01T00:00:00Z")];
+    github.fetchInbox.mockResolvedValue({ items: [one, two, old], leftOut: 0 });
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), cache, ci);
+    await board.run("remote");
+    const patches: Partial<Snapshot>[] = [];
+    const stop = board.subscribe((patch) => patches.push(patch));
+
+    board.markSeen([
+      { url: one.url, updatedAt: one.updatedAt },
+      { url: "https://github.com/o/r/issues/99", updatedAt: one.updatedAt },
+    ]);
+    board.markSeen([{ url: one.url, updatedAt: "2026-01-01T00:00:00Z" }]); // an older look changes nothing
+    board.markSeen([{ url: one.url, updatedAt: "2026-12-05T00:00:00.000Z" }]); // the same time, written otherwise
+    board.markSeen([
+      { url: two.url, updatedAt: two.updatedAt },
+      { url: old.url, updatedAt: old.updatedAt },
+    ]);
+    const marks = { [one.url]: one.updatedAt, [two.url]: two.updatedAt, [old.url]: old.updatedAt };
+    expect(board.snapshot.inboxSeen).toEqual(marks);
+    expect(patches).toContainEqual({ inboxSeen: { [one.url]: one.updatedAt } });
+    expect(new Board(normaliseConfig({}), cache, ci).snapshot.inboxSeen).toEqual(marks);
+    stop();
+
+    // item 2 may only have been missing from one read, so its recent mark stays; item 3's is 129 days old
+    github.fetchInbox.mockResolvedValue({ items: [one], leftOut: 0 });
+    await board.run("remote");
+    const kept = { [one.url]: one.updatedAt, [two.url]: two.updatedAt };
+    expect(board.snapshot.inboxSeen).toEqual(kept);
+    expect(new Board(normaliseConfig({}), cache, ci).snapshot.inboxSeen).toEqual(kept);
+  });
+});
+
 describe("pin polling", () => {
   const run = (status: string, minutesAgo: number, now = Date.now()): RunSummary =>
     ({ id: 1, status, updatedAt: new Date(now - minutesAgo * 60_000).toISOString() }) as RunSummary;
@@ -162,6 +257,7 @@ describe("pin polling", () => {
       git.scan.mockReset().mockResolvedValue([]);
       git.refresh.mockReset();
       github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+      github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
     });
 
     afterEach(() => {

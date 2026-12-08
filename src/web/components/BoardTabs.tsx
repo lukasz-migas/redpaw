@@ -2,6 +2,7 @@
 
 import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
 import {
+  Check,
   CircleCheck,
   CircleDot,
   CircleX,
@@ -10,18 +11,24 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Inbox,
   type LucideIcon,
+  X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import type { Attention, RepoRow } from "../../shared/board.ts";
-import { hasLocalWork } from "../../shared/board.ts";
+import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
+import { hasLocalWork, isUnseen, scopeAttention } from "../../shared/board.ts";
 import {
+  type AttentionFilter,
   type FoundIssue,
   type FoundPull,
+  INBOX_REASONS,
+  type InboxItem,
+  type InboxReason,
   ISSUE_PAGE_SIZE,
   ISSUE_STATES,
   LOGIN_FILTER,
@@ -31,7 +38,7 @@ import {
   type SearchPage,
   type ShortcutAction,
 } from "../../shared/types.ts";
-import { ago, useConfig, useIssueSearch, usePullSearch } from "../api.ts";
+import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
 import {
   issueHref,
   navigate,
@@ -181,38 +188,320 @@ function pullLink(row: RepoRow, number: number, fallback: string): string {
   return row.remote ? pullHref(row.remote.slug, number) : fallback;
 }
 
-/** Failing default branches and the viewer's own pull requests that want something. */
-export function AttentionTab({ attention, now }: { attention: Attention; now: number }) {
-  if (attention.failingCi.length + attention.myPulls.length === 0) {
-    return <Empty>Nothing needs you right now</Empty>;
-  }
+/** The scope of the attention tab when no filter is chosen: everything. */
+const EVERYTHING: AttentionScope = { repos: [], reasons: [], unseen: false };
+
+/** True when two scopes show the same, whatever the order or case of their repos and reasons. */
+function sameScope(a: AttentionScope, b: AttentionScope): boolean {
+  const key = (scope: AttentionScope) =>
+    JSON.stringify([scope.repos.map((slug) => slug.toLowerCase()).sort(), [...scope.reasons].sort(), scope.unseen]);
+  return key(a) === key(b);
+}
+
+/**
+ * Failing default branches, the viewer's own pull requests that want something, and the inbox:
+ * issues assigned to them, review requests and mentions, each marked when it changed since it was
+ * last seen. Filters narrow the tab to some repos, reasons or unseen items, and can be saved.
+ */
+export function AttentionTab({
+  attention,
+  rows,
+  seen,
+  inboxError,
+  leftOut,
+  now,
+}: {
+  attention: Attention;
+  rows: RepoRow[];
+  seen: Record<string, string>;
+  inboxError: string | null;
+  /** Matches the inbox searches found past what they read (see Snapshot). */
+  leftOut: number;
+  now: number;
+}) {
+  const config = useConfig();
+  const saveConfig = useSaveConfig();
+  const markSeen = useMarkSeen();
+  const [scope, setScope] = useState<AttentionScope>(EVERYTHING);
+  const shown = scopeAttention(attention, scope, seen);
+  const saved = config?.attentionFilters ?? [];
+  const saveFilters = (attentionFilters: AttentionFilter[]) => {
+    if (config) saveConfig({ ...config, attentionFilters });
+  };
+  const unseen = shown.inbox.filter(({ item }) => isUnseen(item, seen)).map(({ item }) => item);
+  const toggleReason = (reason: InboxReason) =>
+    setScope({
+      ...scope,
+      reasons: scope.reasons.includes(reason) ? scope.reasons.filter((r) => r !== reason) : [...scope.reasons, reason],
+    });
   return (
     <div className="space-y-4">
-      {attention.failingCi.length > 0 && (
-        <List icon={CircleX} title="Failing on default branch">
-          {attention.failingCi.map((row) => (
-            <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
-              <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
-              <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
-            </Item>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <fieldset className="flex flex-wrap items-center gap-1">
+          <legend className="sr-only">Saved filters</legend>
+          <Button
+            type="button"
+            size="xs"
+            variant={sameScope(scope, EVERYTHING) ? "secondary" : "ghost"}
+            aria-pressed={sameScope(scope, EVERYTHING)}
+            onClick={() => setScope(EVERYTHING)}
+          >
+            Everything
+          </Button>
+          {saved.map((filter) => (
+            <span key={filter.name} className="flex items-center">
+              <Button
+                type="button"
+                size="xs"
+                variant={sameScope(scope, filter) ? "secondary" : "ghost"}
+                aria-pressed={sameScope(scope, filter)}
+                onClick={() => setScope({ repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen })}
+              >
+                {filter.name}
+              </Button>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={`Delete the filter ${filter.name}`}
+                title="Delete this filter"
+                onClick={() => saveFilters(saved.filter((other) => other.name !== filter.name))}
+              >
+                <X />
+              </Button>
+            </span>
           ))}
-        </List>
-      )}
-      {attention.myPulls.length > 0 && (
-        <List icon={GitPullRequest} title="Your pull requests">
-          {attention.myPulls.map(({ row, pull, reason }) => (
-            <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
-              <CheckIcon state={pull.checks} />
-              <Lines
-                title={pull.title}
-                detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
-              />
-              <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
-            </Item>
+        </fieldset>
+        <fieldset className="flex flex-wrap gap-1">
+          <legend className="sr-only">Show</legend>
+          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => (
+            <Button
+              key={reason}
+              type="button"
+              size="xs"
+              variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
+              aria-pressed={scope.reasons.includes(reason)}
+              onClick={() => toggleReason(reason)}
+            >
+              {INBOX_REASONS[reason]}
+            </Button>
           ))}
-        </List>
+          <Button
+            type="button"
+            size="xs"
+            variant={scope.unseen ? "secondary" : "ghost"}
+            aria-pressed={scope.unseen}
+            onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
+          >
+            Unseen only
+          </Button>
+        </fieldset>
+        <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
+        {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
+          <SaveFilter
+            taken={saved.map((filter) => filter.name)}
+            onSave={(name) => saveFilters([...saved, { name, ...scope }])}
+          />
+        )}
+      </div>
+      {shown.failingCi.length + shown.myPulls.length + shown.inbox.length === 0 ? (
+        <Empty>Nothing needs you right now</Empty>
+      ) : (
+        <>
+          {shown.inbox.length > 0 && (
+            <section className="overflow-hidden rounded-lg border bg-card">
+              <h3 className="flex items-center gap-1.5 border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
+                <Inbox className="size-3.5" />
+                For you
+                {unseen.length > 0 && (
+                  <Button type="button" size="xs" variant="ghost" className="ml-auto" onClick={() => markSeen(unseen)}>
+                    <Check /> Mark {unseen.length} seen
+                  </Button>
+                )}
+              </h3>
+              <ul className="divide-y">
+                {shown.inbox.map(({ item }) => (
+                  <InboxRow
+                    key={item.url}
+                    item={item}
+                    isNew={isUnseen(item, seen)}
+                    now={now}
+                    onSeen={() => markSeen([item])}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+          {shown.failingCi.length > 0 && (
+            <List icon={CircleX} title="Failing on default branch">
+              {shown.failingCi.map((row) => (
+                <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
+                  <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
+                  <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
+                </Item>
+              ))}
+            </List>
+          )}
+          {shown.myPulls.length > 0 && (
+            <List icon={GitPullRequest} title="Your pull requests">
+              {shown.myPulls.map(({ row, pull, reason }) => (
+                <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
+                  <CheckIcon state={pull.checks} />
+                  <Lines
+                    title={pull.title}
+                    detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
+                  />
+                  <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
+                </Item>
+              ))}
+            </List>
+          )}
+        </>
       )}
+      {leftOut > 0 && (
+        <p className="text-xs text-muted-foreground">
+          The inbox shows the newest 100 of each kind; GitHub found {leftOut} more. Narrow it with the Issues or Pull
+          requests tab.
+        </p>
+      )}
+      {inboxError && <p className="text-xs text-muted-foreground">Could not read your inbox: {inboxError}</p>}
     </div>
+  );
+}
+
+/**
+ * One inbox item: a link to its page in the app, which also marks it seen, and a button that marks
+ * it seen without opening it. A dot marks an item that changed since it was last seen.
+ */
+function InboxRow({ item, isNew, now, onSeen }: { item: InboxItem; isNew: boolean; now: number; onSeen: () => void }) {
+  const Icon = item.kind === "pull" ? GitPullRequest : CircleDot;
+  return (
+    <li className="flex items-center hover:bg-muted/50">
+      <a
+        href={item.kind === "pull" ? pullHref(item.slug, item.number) : issueHref(item.slug, item.number)}
+        data-row={item.url}
+        onClick={onSeen}
+        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm"
+      >
+        <span className={cn("size-1.5 shrink-0 rounded-full", isNew ? "bg-blue-500" : "bg-transparent")}>
+          {isNew && <span className="sr-only">Changed since you last saw it</span>}
+        </span>
+        <Icon className="size-4 shrink-0 text-green-600" aria-label={item.kind === "pull" ? "Pull request" : "Issue"} />
+        <Lines
+          title={<span className={cn(isNew && "font-medium")}>{item.title}</span>}
+          detail={`${item.slug} #${item.number} by ${item.author ?? "unknown"}, updated ${ago(item.updatedAt, now)} ago`}
+        />
+        <span className="hidden shrink-0 gap-1 sm:flex">
+          {item.reasons.map((reason) => (
+            <Badge key={reason} variant="outline">
+              {INBOX_REASONS[reason]}
+            </Badge>
+          ))}
+        </span>
+      </a>
+      {isNew && (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          className="mr-2"
+          aria-label={`Mark ${item.slug} #${item.number} seen`}
+          title="Mark seen"
+          onClick={onSeen}
+        >
+          <Check />
+        </Button>
+      )}
+    </li>
+  );
+}
+
+/** The slugs of `chosen` that are not a GitHub repo among `rows`, whatever their case. */
+export function reposNotShown(chosen: string[], rows: RepoRow[]): string[] {
+  const shown = new Set(rows.flatMap((row) => (row.remote ? [row.key] : [])));
+  return chosen.filter((slug) => !shown.has(slug.toLowerCase()));
+}
+
+/**
+ * The board's GitHub repos to tick, for the repos an attention filter shows. Repos a saved filter
+ * names that are no longer shown on the board are listed too, so they can be unticked.
+ */
+function RepoPicker({
+  rows,
+  chosen,
+  onChange,
+}: {
+  rows: RepoRow[];
+  chosen: string[];
+  onChange: (repos: string[]) => void;
+}) {
+  const picked = new Set(chosen.map((slug) => slug.toLowerCase()));
+  const toggle = (slug: string) =>
+    onChange(
+      picked.has(slug.toLowerCase())
+        ? chosen.filter((other) => other.toLowerCase() !== slug.toLowerCase())
+        : [...chosen, slug],
+    );
+  const count = chosen.length;
+  const gone = reposNotShown(chosen, rows);
+  return (
+    <details className="relative text-xs">
+      <summary className="cursor-pointer rounded-md px-2 py-1 text-muted-foreground hover:bg-muted">
+        {count === 0 ? "All repositories" : `${count} ${count === 1 ? "repository" : "repositories"}`}
+      </summary>
+      <fieldset className="absolute z-10 mt-1 max-h-72 w-64 overflow-y-auto rounded-lg border bg-popover p-2 shadow-md">
+        <legend className="sr-only">Repositories</legend>
+        {rows.flatMap((row) =>
+          row.remote ? (
+            <label key={row.key} className="flex items-center gap-2 py-0.5">
+              <input type="checkbox" checked={picked.has(row.key)} onChange={() => toggle(row.remote?.slug ?? "")} />
+              <span className="truncate">
+                {row.owner}/{row.name}
+              </span>
+            </label>
+          ) : (
+            []
+          ),
+        )}
+        {gone.map((slug) => (
+          <label key={slug} className="flex items-center gap-2 py-0.5 text-muted-foreground">
+            <input type="checkbox" checked onChange={() => toggle(slug)} />
+            <span className="truncate">{slug} (not on the board)</span>
+          </label>
+        ))}
+      </fieldset>
+    </details>
+  );
+}
+
+/** A name box and button that save the filters chosen now under that name. */
+function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string) => void }) {
+  const [name, setName] = useState("");
+  const clean = name.trim();
+  const problem = taken.includes(clean) ? "A filter has that name" : null;
+  return (
+    <form
+      className="flex items-center gap-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!clean || problem) return;
+        onSave(clean);
+        setName("");
+      }}
+    >
+      <Input
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="Filter name"
+        aria-label="Name of the filter to save"
+        maxLength={60}
+        className="h-6 w-32 text-xs"
+        title={problem ?? undefined}
+      />
+      <Button type="submit" size="xs" variant="outline" disabled={!clean || problem !== null}>
+        Save filter
+      </Button>
+    </form>
   );
 }
 

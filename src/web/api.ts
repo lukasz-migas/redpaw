@@ -23,6 +23,7 @@ import type {
   ForgottenRepo,
   FoundIssue,
   FoundPull,
+  InboxItem,
   IssueFilters,
   IssueLookup,
   IssueOptions,
@@ -606,6 +607,27 @@ export function useSaveConfig(): (config: Config) => void {
       client.setQueryData(["config"], config); // shown at once; the answer or an error corrects it
     },
     [client, mutate],
+  );
+}
+
+/**
+ * Mark inbox items seen at the change shown. The page shows it at once; the server tells every
+ * page, and the snapshot is read again if it refuses.
+ */
+export function useMarkSeen(): (items: InboxItem[]) => void {
+  const client = useQueryClient();
+  return useCallback(
+    (items: InboxItem[]) => {
+      if (items.length === 0) return;
+      const marks = items.map(({ url, updatedAt }) => ({ url, updatedAt }));
+      client.setQueryData<Snapshot>(["snapshot"], (old) =>
+        old
+          ? { ...old, inboxSeen: { ...old.inboxSeen, ...Object.fromEntries(marks.map((m) => [m.url, m.updatedAt])) } }
+          : old,
+      );
+      post("/api/inbox/seen", { items: marks }).catch(() => client.invalidateQueries({ queryKey: ["snapshot"] }));
+    },
+    [client],
   );
 }
 

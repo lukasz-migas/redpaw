@@ -65,7 +65,7 @@ export const STEPS: Step[] = [
       {
         icon: CircleAlert,
         title: "Needs attention",
-        text: "Failing CI and your open pull requests, with forgotten work surfaced below.",
+        text: "Issues assigned to you, review requests, mentions, failing CI and your open pull requests, with forgotten work below.",
       },
       {
         icon: GitCommitHorizontal,

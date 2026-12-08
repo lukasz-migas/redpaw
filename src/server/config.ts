@@ -21,6 +21,7 @@ import {
   AI_PROVIDERS,
   type AiChoice,
   APP_NAME,
+  type AttentionFilter,
   type CacheKindStats,
   type CacheStats,
   CLAUDE_MODELS,
@@ -30,6 +31,8 @@ import {
   DEFAULT_SHORTCUTS,
   EDITORS,
   FORGOTTEN_KINDS,
+  INBOX_REASONS,
+  type InboxReason,
   MAX_INSTRUCTIONS,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
@@ -145,9 +148,34 @@ export function normaliseConfig(input: unknown): Config {
     forgottenKinds: Array.isArray(raw.forgottenKinds)
       ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
       : [...FORGOTTEN_KINDS],
+    attentionFilters: attentionFilters(raw.attentionFilters),
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
+}
+
+/** Longest name of a saved attention filter. */
+const MAX_FILTER_NAME = 60;
+
+/** Saved attention filters with a name, valid slugs and known reasons; a repeated name keeps the first. */
+function attentionFilters(value: unknown): AttentionFilter[] {
+  const names = new Set<string>();
+  return (Array.isArray(value) ? value : []).flatMap((item) => {
+    if (!isRecord(item) || typeof item.name !== "string") return [];
+    const name = item.name.trim().slice(0, MAX_FILTER_NAME);
+    if (!name || names.has(name)) return [];
+    names.add(name);
+    const reasons = Object.keys(INBOX_REASONS) as InboxReason[];
+    const asked = Array.isArray(item.reasons) ? item.reasons : [];
+    return [
+      {
+        name,
+        repos: [...new Set(strings(item.repos).filter(isSlug))],
+        reasons: reasons.filter((reason) => asked.includes(reason)),
+        unseen: item.unseen === true,
+      },
+    ];
+  });
 }
 
 function isPort(value: unknown): value is number {
