@@ -26,8 +26,11 @@ import {
   type PullDetail,
   type PullPlan,
   type ReleaseRepo,
+  type ReleaseRun,
   type RemoteRepo,
   type RunDetail,
+  type RunRepo,
+  type Snapshot,
   type Summary,
   shortcutsClash,
   type TestReport,
@@ -67,11 +70,13 @@ import {
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
-import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
+import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
+import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
+import { StateBadge } from "../src/web/components/releaseState.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
 import { Toaster } from "../src/web/components/Toaster.tsx";
 import {
@@ -1410,6 +1415,140 @@ describe("filterReleases", () => {
   it("matches repo and package names, ignoring case, together with the state", () => {
     expect(filterReleases(train, "all", " CORE ").map((r) => r.name)).toEqual(["core", "io"]);
     expect(filterReleases(train, "ready", "core").map((r) => r.name)).toEqual(["core"]);
+  });
+});
+
+describe("the plan of a release run", () => {
+  const release = (name: string, state: ReleaseRepo["state"], commitCount: number, pkg = name): ReleaseRepo =>
+    ({
+      key: `org/${name}`,
+      slug: `org/${name}`,
+      name,
+      packages: [{ ecosystem: "python", name: pkg, version: null }],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      tag: "v0.1.0",
+      commits: [],
+      commitCount,
+      state,
+      cycle: [],
+      nextTag: "v0.2.0",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    }) as unknown as ReleaseRepo;
+  const train = [
+    release("zeta", "failing", 2),
+    release("alpha", "released", 0),
+    release("mid", "ready", 1, "core-mid"),
+  ];
+  const names = (list: ReleaseRepo[]) => list.map((item) => item.name);
+
+  it("sorts by release order, name or state, filters by name, and hides repos with nothing since their tag", () => {
+    const all = { needle: "", sort: "order" as const, hideQuiet: false };
+    expect(names(planList(train, all))).toEqual(["zeta", "alpha", "mid"]);
+    expect(names(planList(train, { ...all, sort: "name" }))).toEqual(["alpha", "mid", "zeta"]);
+    expect(names(planList(train, { ...all, sort: "state" }))).toEqual(["mid", "zeta", "alpha"]);
+    expect(names(planList(train, { ...all, needle: " CORE " }))).toEqual(["mid"]);
+    expect(names(planList(train, { ...all, hideQuiet: true }))).toEqual(["zeta", "mid"]);
+  });
+
+  it("shows a repo's state as the same pill as the train", () => {
+    expect(renderToString(createElement(StateBadge, { release: train[0] as ReleaseRepo }))).toContain("CI failing");
+    expect(renderToString(createElement(StateBadge, { release: train[2] as ReleaseRepo }))).toContain(
+      "ready to release",
+    );
+  });
+});
+
+describe("release run on the page", () => {
+  const app: RunRepo = {
+    key: "org/app",
+    name: "app",
+    slug: "org/app",
+    path: "/r/app",
+    defaultBranch: "main",
+    mode: "ci-release",
+    packages: [{ ecosystem: "python", name: "app", version: null }],
+    tag: "v1.0.0",
+    upstream: ["org/core"],
+    bumps: [
+      {
+        upstream: "org/core",
+        upstreamName: "core",
+        ecosystem: "python",
+        package: "core",
+        file: "pyproject.toml",
+        version: "0.4.0",
+        current: "core>=0.3",
+        suggested: "core>=0.4.0",
+        line: 12,
+        state: "todo",
+      },
+    ],
+    lockFiles: ["uv.lock"],
+    staticVersion: false,
+    phase: "bump",
+    since: "2026-01-04T00:00:00Z",
+    problem: null,
+    note: null,
+    pushing: false,
+    sha: null,
+    version: null,
+    runUrl: null,
+  };
+  const run: ReleaseRun = {
+    id: "r1",
+    batch: { id: "b1", label: "Release run" },
+    startedAt: "2026-01-04T00:00:00Z",
+    endedAt: null,
+    state: "running",
+    repos: [app],
+  };
+  const now = Date.parse("2026-01-04T00:05:00Z");
+  const render = (element: Parameters<typeof renderToString>[0]): string => {
+    const client = new QueryClient();
+    client.setQueryData(["snapshot"], { releaseRun: run } as Snapshot);
+    return renderToString(createElement(QueryClientProvider, { client }, element)).replaceAll("<!-- -->", "");
+  };
+
+  it("guides the bump of a repo waiting for it", () => {
+    const html = render(createElement(RunPanel, { run, rows: [], now }));
+    expect(html).toContain('pyproject.toml</span><span class="font-mono">:12');
+    expect(html).toContain("core&gt;=0.4.0");
+    expect(html).toContain("uv lock");
+    expect(html).toContain("Commit and push");
+    expect(html).toContain("Skip this bump");
+    expect(html).toContain("Cancel run");
+  });
+
+  it("leaves the tag push of a repo in the run to the run", () => {
+    const release: ReleaseRepo = {
+      key: "org/app",
+      slug: "org/app",
+      name: "app",
+      packages: [{ ecosystem: "python", name: "app", version: null }],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      sha: "abc1234",
+      fetchedAt: null,
+      tag: "v0.9.0",
+      tagDate: null,
+      commits: [{ sha: "abc1234", subject: "feat: x" }],
+      commitCount: 1,
+      checks: "SUCCESS",
+      openPulls: 0,
+      state: "ready",
+      cycle: [],
+      nextTag: "v1.0.0",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    } as ReleaseRepo;
+    const html = render(createElement(ReleaseCard, { release, now, defaultOpen: true }));
+    expect(html).toContain("Part of the release run");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*title="Part of the release run"/);
+    expect(html).not.toContain("Draft release on GitHub");
   });
 });
 

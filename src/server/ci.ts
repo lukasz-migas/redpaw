@@ -30,6 +30,8 @@ export interface CiProvider {
   listRuns(slug: string, workflowId: number, branch: string): Promise<RunSummary[]>;
   /** Recent runs of every workflow of a repo, newest first, without jobs. */
   listRepoRuns(slug: string): Promise<RepoRun[]>;
+  /** The runs a pushed tag started, newest first, without jobs. */
+  tagRuns(slug: string, tag: string): Promise<RunSummary[]>;
   /** One run with the jobs of its latest attempt. */
   getRun(slug: string, runId: number): Promise<RunDetail>;
   getJob(slug: string, jobId: number): Promise<JobSummary>;
@@ -138,6 +140,12 @@ export function githubActions(cache: Cache): CiProvider {
           branch: run.head_branch ?? null,
         }),
       );
+    },
+
+    async tagRuns(slug, tag) {
+      const query = new URLSearchParams({ event: "push", branch: tag, per_page: "20" });
+      const body = await restGet(cache, `/repos/${slug}/actions/runs?${query}`);
+      return (body.workflow_runs ?? []).map(mapRun);
     },
 
     async getRun(slug, runId) {

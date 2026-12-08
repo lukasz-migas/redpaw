@@ -331,6 +331,7 @@ const noCi: CiProvider = {
   listWorkflows: async () => [],
   listRuns: async () => [],
   listRepoRuns: async () => [],
+  tagRuns: async () => [],
   getRun: async () => failedRun,
   getJob: async () => failedJob,
   attemptJobs: async (_slug, _runId, attempt) => [{ ...failedJob, ranIn: attempt }],

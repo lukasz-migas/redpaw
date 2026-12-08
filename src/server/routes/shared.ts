@@ -16,6 +16,7 @@ import { MissingFile } from "../commits.ts";
 import type { Cache } from "../config.ts";
 import { isSlug } from "../config.ts";
 import type { ActionFields, ActionHistory } from "../history.ts";
+import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
 
 /** The services and board lookups every route module receives. */
@@ -34,6 +35,8 @@ export interface RouteContext {
   /** A repo on the board and a positive number, the shape of every pull request and issue request. */
   pullTarget: (slug: unknown, number: unknown) => { slug: string; number: number } | null;
   history: ActionHistory;
+  /** The release run (ADR 0021). */
+  runner: ReleaseRunner;
   /** Run the work of one action and keep it in the action history, with the paired device that asked. */
   record: <T>(c: Context<AppEnv>, fields: ActionFields, work: (fields: ActionFields) => Promise<T>) => Promise<T>;
 }
@@ -46,6 +49,7 @@ export function routeContext(
   remote: Remote,
   ai: (choice: AiChoice) => AiProvider | null,
   history: ActionHistory,
+  runner: ReleaseRunner,
 ): RouteContext {
   const findWorktree = (dir: unknown): { repo: LocalRepo; worktree: WorktreeState } | null => {
     for (const repo of board.snapshot.local) {
@@ -75,7 +79,7 @@ export function routeContext(
   const record: RouteContext["record"] = (c, fields, work) =>
     history.record({ ...fields, device: c.get("device")?.name ?? null }, work);
 
-  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget, history, record };
+  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget, history, runner, record };
 }
 
 /** How the action history names a clone's repo: its slug, or its folder name when it is not on GitHub. */

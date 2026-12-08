@@ -591,6 +591,84 @@ export interface ReleaseRepo {
   error?: string;
 }
 
+/**
+ * Where a repo of a release run is (ADR 0021): waiting for its upstream repos, raising its
+ * requirements on them, waiting for green CI, pushing its tag, waiting for the release workflow,
+ * waiting for the registry, released, or with nothing to release.
+ */
+export type RunPhase = "waiting" | "bump" | "ready" | "tag" | "workflow" | "registry" | "done" | "nothing";
+
+/** A requirement on an upstream repo of the run that the user raises by hand (ADR 0021). */
+export interface RunBump {
+  /** Board row key of the upstream repo. */
+  upstream: string;
+  upstreamName: string;
+  ecosystem: ReleasePackage["ecosystem"];
+  /** The package of the upstream repo that is asked for. */
+  package: string;
+  /** The manifest, relative to the clone: pyproject.toml or package.json. */
+  file: string;
+  /** The version to ask for at least: the upstream's released version, once it is known. */
+  version: string | null;
+  /** The requirement as origin's default branch has it, as last read; null when it was not found. */
+  current: string | null;
+  /** The requirement as it should be, or null when no suggestion can be made. */
+  suggested: string | null;
+  /** The line of the requirement in the clone's own copy of the file, from 1; null when not found. */
+  line: number | null;
+  /** `todo` once the upstream is released and until the change is on origin or skipped. */
+  state: "waiting" | "todo" | "done" | "skipped";
+}
+
+/** One repo of a release run. */
+export interface RunRepo {
+  key: string;
+  name: string;
+  slug: string;
+  /** The clone the run works in. */
+  path: string;
+  defaultBranch: string | null;
+  mode: ReleaseMode;
+  /** What it publishes, looked for on the registry once its workflow is done. */
+  packages: ReleasePackage[];
+  /** The tag planned for it; fixed once pushed. */
+  tag: string;
+  /** Keys of the repos of the run that it requires. */
+  upstream: string[];
+  bumps: RunBump[];
+  /** Lock files the clone has, to update along with a bump. */
+  lockFiles: string[];
+  /** The manifest sets its own version, so a bump also sets it to the planned tag's version. */
+  staticVersion: boolean;
+  phase: RunPhase;
+  /** When the phase began. */
+  since: string;
+  /** Why it stopped: a step failed, or how a tag push ended is not known. Cleared by Retry. */
+  problem: { kind: "failed" | "unknown"; message: string } | null;
+  /** What it waits for, when it says more than the phase. */
+  note: string | null;
+  /** A tag push is running. Saved, so a push cut off by a stop is known on the next start. */
+  pushing: boolean;
+  /** The commit the tag was pushed at. */
+  sha: string | null;
+  /** The version downstream repos ask for once it is done, or of its current tag when it had nothing to release. */
+  version: string | null;
+  /** The workflow run of the tag, once one is seen. */
+  runUrl: string | null;
+}
+
+/** A release run (ADR 0021): repos released in dependency order, one at a time per branch of the graph. */
+export interface ReleaseRun {
+  id: string;
+  /** The action history batch of its entries. */
+  batch: { id: string; label: string };
+  startedAt: string;
+  endedAt: string | null;
+  state: "running" | "finished" | "cancelled";
+  /** Upstream first. */
+  repos: RunRepo[];
+}
+
 export const REVIEW_KINDS = ["bug", "secret", "debug", "todo", "other"] as const;
 
 /** Something an AI review of the changes to commit points out. Advice only; it never blocks a commit. */
@@ -1286,4 +1364,6 @@ export interface Snapshot {
   localAt: string | null;
   remoteAt: string | null;
   pinsAt: string | null;
+  /** The release run (ADR 0021), active or finished and not dismissed yet. */
+  releaseRun?: ReleaseRun | null;
 }

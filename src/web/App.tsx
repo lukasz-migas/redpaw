@@ -17,6 +17,7 @@ import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, us
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, isUnseen, localKey, pinId } from "../shared/board.ts";
+import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
   EDITORS,
@@ -261,6 +262,7 @@ function Board({
   } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
+    run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -378,6 +380,9 @@ function Board({
     repos: shown.length,
     pins: pins.length,
   };
+  // the release train shows a count only while a release run waits for the user
+  const waiting = waitingForYou(snapshot.releaseRun ?? null).length;
+  if (waiting > 0) counts.releases = waiting;
   const addPin = (pin: Pin) => {
     if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
   };
@@ -621,7 +626,7 @@ function Board({
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
-                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
+                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} rows={rows} />}
                 </Suspense>
               )}
               {tab === "repos" && (

@@ -141,6 +141,58 @@ export function parseRequirement(requirement: string): { name: string; spec: str
   return { name: match[1], spec };
 }
 
+/**
+ * A required dependency of a manifest as written, for a bump of a release run (ADR 0021): for a
+ * pyproject.toml the PEP 508 string from `[project].dependencies`, for a package.json the
+ * `"name": "spec"` entry of `dependencies` or `peerDependencies`; with its version spec. Null
+ * when the manifest does not require the package.
+ */
+export function findRequirement(
+  text: string,
+  ecosystem: Ecosystem,
+  name: string,
+): { requirement: string; spec: string } | null {
+  const wanted = normaliseName(name, ecosystem);
+  if (ecosystem === "python") {
+    for (const dependency of parsePyproject(text).dependencies) {
+      const parsed = parseRequirement(dependency);
+      if (parsed && normaliseName(parsed.name, "python") === wanted) {
+        return { requirement: dependency, spec: parsed.spec };
+      }
+    }
+    return null;
+  }
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  for (const field of ["dependencies", "peerDependencies"]) {
+    const dependencies = json?.[field];
+    if (!dependencies || typeof dependencies !== "object") continue;
+    for (const [key, spec] of Object.entries(dependencies)) {
+      if (normaliseName(key, "npm") === wanted && typeof spec === "string") {
+        return { requirement: `"${key}": "${spec}"`, spec };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The line, from 1, of a requirement as findRequirement gives it in the text of its manifest, or
+ * null when it is not there as written.
+ */
+export function requirementLine(text: string, requirement: string): number | null {
+  const lines = text.split(/\r?\n/);
+  const npm = /^"([^"]+)"\s*:/.exec(requirement);
+  const index = npm
+    ? lines.findIndex((line) => new RegExp(`^\\s*"${npm[1]?.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}"\\s*:`).test(line))
+    : lines.findIndex((line) => line.includes(`"${requirement}"`) || line.includes(`'${requirement}'`));
+  return index === -1 ? null : index + 1;
+}
+
 /** What a pyproject.toml and a package.json (either may be missing) publish and ask for. */
 export function readManifest(key: string, pyproject: string | null, packageJson: string | null): Manifest {
   const manifest: Manifest = { key, packages: [], requires: [] };
@@ -543,7 +595,7 @@ async function driftFrom(
 }
 
 /** A file of a commit, or null when it is missing or too large. */
-async function fileAt(cwd: string, ref: string, file: string): Promise<string | null> {
+export async function fileAt(cwd: string, ref: string, file: string): Promise<string | null> {
   const size = await git(cwd, ["cat-file", "-s", `${ref}:${file}`]).catch(() => null);
   if (size === null || Number(size) > MAX_MANIFEST_BYTES) return null;
   return git(cwd, ["cat-file", "blob", `${ref}:${file}`]).catch(() => null);

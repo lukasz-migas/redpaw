@@ -59,7 +59,8 @@ function itemHref(item: ActivityItem, slugs: ReadonlySet<string>): string | null
   return item.url;
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+/** A button that copies `text`, and says so for a moment. */
+export function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
