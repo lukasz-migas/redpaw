@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
 import { navigate, pullHref } from "../route.ts";
+import { tracked } from "../toast.ts";
 import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -127,17 +128,25 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   });
   const create = useMutation({
     mutationFn: () =>
-      post<CreatedPull>("/api/pull/create", {
-        path,
-        target: data?.target,
-        base: data?.base,
-        title: shownTitle,
-        body: shownBody,
-        draft,
-        reviewers: [...reviewers],
-        labels: [...labels],
-        assignees: [...assignees],
-      }),
+      tracked(
+        () =>
+          post<CreatedPull>("/api/pull/create", {
+            path,
+            target: data?.target,
+            base: data?.base,
+            title: shownTitle,
+            body: shownBody,
+            draft,
+            reviewers: [...reviewers],
+            labels: [...labels],
+            assignees: [...assignees],
+          }),
+        data?.needsPush ? "Pushing and creating the pull request" : "Creating the pull request",
+        (created) =>
+          created.existing
+            ? `Pull request #${created.number} in ${created.slug} was already open`
+            : `Created pull request #${created.number} in ${created.slug}`,
+      ),
     onSuccess: (created) => {
       if (created.warnings.length === 0) navigate(pullHref(created.slug, created.number));
     },
@@ -359,7 +368,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               </details>
             )}
 
-            <ErrorText error={plan.error ?? options.error ?? write.error ?? create.error} />
+            <ErrorText error={plan.error ?? options.error ?? write.error} />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={onClose}>
                 Cancel

@@ -2,10 +2,11 @@
  * The same change in many repos: choose worktrees with uncommitted changes and their files, write
  * one commit message (or one per repo), then commit, push and optionally open a pull request in
  * each, after one confirmation. Uses only the whole-file commit and push of ADR 0007. Each repo
- * reports its steps apart, and a failed one can be retried from the step that failed.
+ * reports its steps apart, and a failed one can be retried from the step that failed. The dialog
+ * can be closed while it runs; a toast keeps showing the progress and then the outcome.
  */
 
-import { useMutation } from "@tanstack/react-query";
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { CircleCheck, CircleHelp, CircleX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import { Progress } from "@/components/ui/progress";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { MultiCommitItem, MultiCommitOutcome, NewPull } from "../../shared/types.ts";
 import { postLines, useChanges } from "../api.ts";
+import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { commitMessage, KIND } from "./WorktreeChanges.tsx";
 
@@ -227,6 +229,9 @@ function Pick({
   );
 }
 
+/** Marks the commit-many mutation, so a dialog opened again sees one still running. */
+const COMMIT_MANY_KEY = ["commit-many"];
+
 /** The dialog that commits, and optionally pushes and opens pull requests, in several worktrees at once. */
 export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows: RepoRow[]; onClose: () => void }) {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
@@ -242,14 +247,34 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
   const [outcomes, setOutcomes] = useState<Record<string, MultiCommitOutcome>>({});
   const [answered, setAnswered] = useState(0);
   const run = useMutation({
-    mutationFn: (items: MultiCommitItem[]) => {
+    mutationKey: COMMIT_MANY_KEY,
+    // goes on after the dialog closes, with its progress in a toast
+    mutationFn: async (items: MultiCommitItem[]) => {
       setAnswered(0);
-      return postLines<MultiCommitOutcome>("/api/git/commit-many", { items }, (outcome) => {
-        setOutcomes((previous) => recordOutcome(previous, outcome));
-        setAnswered((count) => count + 1);
-      });
+      const label = new Map(candidates.map((candidate) => [candidate.path, candidate.label]));
+      const results: { name: string; ok: boolean; message: string }[] = [];
+      const busy = `Committing in ${items.length} repo${items.length === 1 ? "" : "s"}`;
+      const toast = showProgress(busy, 0, items.length);
+      try {
+        await postLines<MultiCommitOutcome>("/api/git/commit-many", { items }, (outcome) => {
+          setOutcomes((previous) => recordOutcome(previous, outcome));
+          setAnswered((count) => count + 1);
+          results.push({
+            name: label.get(outcome.path) ?? outcome.path,
+            ok: !outcome.failed,
+            message: outcomeText(outcome),
+          });
+          showProgress(busy, results.length, items.length, toast);
+        });
+      } catch (error) {
+        showToast("error", errorMessage(error), toast);
+        throw error;
+      }
+      finishSteps(toast, results, `Committed in ${results.length} repo${results.length === 1 ? "" : "s"}`);
     },
   });
+  // a batch started before this dialog was opened again; the server turns its repos away
+  const elsewhere = useIsMutating({ mutationKey: COMMIT_MANY_KEY }) > (run.isPending ? 1 : 0);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows change on every board refresh; only opening starts over
   useEffect(() => {
@@ -273,7 +298,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
   const running = run.variables?.length ?? 0;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && !run.isPending && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Commit in several repositories</DialogTitle>
@@ -414,7 +439,11 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
             not made again, and an open pull request is not opened twice.
           </p>
         )}
-        <ErrorText error={run.error} />
+        {elsewhere && !started && (
+          <p className="text-xs text-muted-foreground">
+            An earlier batch is still running; its progress is at the bottom right. Commit once that is done.
+          </p>
+        )}
 
         <DialogFooter>
           {done ? (
@@ -430,11 +459,17 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
             </>
           ) : confirming ? (
             <>
-              <Button variant="outline" disabled={run.isPending} onClick={() => setConfirming(false)}>
-                Back
-              </Button>
+              {run.isPending ? (
+                <Button variant="outline" onClick={onClose}>
+                  Run in background
+                </Button>
+              ) : (
+                <Button variant="outline" onClick={() => setConfirming(false)}>
+                  Back
+                </Button>
+              )}
               <Button
-                disabled={run.isPending}
+                disabled={run.isPending || elsewhere}
                 onClick={() => {
                   setBatch(steps);
                   run.mutate(multiCommitItems(steps));

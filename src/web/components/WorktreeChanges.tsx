@@ -22,6 +22,7 @@ import {
 import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
+import { tracked } from "../toast.ts";
 import { Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
@@ -352,13 +353,21 @@ export function WorktreeChanges({
   const effectiveTitle = title.trim() || hint || "";
 
   const save = useMutation({
-    mutationFn: (push: boolean) =>
-      post("/api/git/commit", {
-        path: worktree.path,
-        files: chosen.map((file) => file.path),
-        message: commitMessage(effectiveTitle, body),
-        push,
-      }),
+    mutationFn: (push: boolean) => {
+      const count = `${chosen.length} file${chosen.length === 1 ? "" : "s"}`;
+      const where = worktree.branch ? ` on ${worktree.branch}` : "";
+      return tracked(
+        () =>
+          post("/api/git/commit", {
+            path: worktree.path,
+            files: chosen.map((file) => file.path),
+            message: commitMessage(effectiveTitle, body),
+            push,
+          }),
+        push ? `Committing and pushing ${count}${where}` : `Committing ${count}${where}`,
+        push ? `Committed and pushed ${count}${where}` : `Committed ${count}${where}`,
+      );
+    },
     onSuccess: () => {
       setTitle("");
       setBody("");
@@ -569,7 +578,7 @@ export function WorktreeChanges({
             aria-label="Commit description"
           />
           <ReviewFindings review={review} onOpen={focus} />
-          <ErrorText error={save.error ?? draft.error} />
+          <ErrorText error={draft.error} />
           <div className="flex items-center justify-end gap-2">
             {aiOn && config && (
               <Button
