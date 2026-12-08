@@ -151,6 +151,32 @@ export async function myGitHubActivity(
   return results.flat();
 }
 
+/** How long the GitHub searches of a range are reused; switching ranges would soon use up the search limit (30 a minute). */
+export const SEARCH_REUSE_MS = 120_000;
+
+const recentSearches = new Map<string, { at: number; items: Promise<ActivityItem[]> }>();
+
+/**
+ * myGitHubActivity, reused for SEARCH_REUSE_MS per viewer and range, so going back to a range asks
+ * GitHub again only after that. A failed search is not kept, so the next call tries again.
+ */
+export function recentGitHubActivity(
+  cache: Cache,
+  viewer: string,
+  from: string,
+  to: string,
+  now = Date.now(),
+): Promise<ActivityItem[]> {
+  for (const [key, entry] of recentSearches) if (now - entry.at >= SEARCH_REUSE_MS) recentSearches.delete(key);
+  const key = `${viewer}:${from}:${to}`;
+  const recent = recentSearches.get(key);
+  if (recent) return recent.items;
+  const items = myGitHubActivity(cache, viewer, from, to);
+  recentSearches.set(key, { at: now, items });
+  items.catch(() => recentSearches.delete(key));
+  return items;
+}
+
 /** Newest first. */
 export function byDate(items: ActivityItem[]): ActivityItem[] {
   return [...items].sort((a, b) => b.date.localeCompare(a.date));

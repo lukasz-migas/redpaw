@@ -126,18 +126,27 @@ const LEFT = 28;
 const BAR_SHARE = 0.7;
 const MAX_BAR = 80;
 
+/** Round axis ticks from 0 past `max`, about three steps of 1, 2 or 5 times a power of ten, never below 1. */
+export function niceTicks(max: number): number[] {
+  const rough = max / 3;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = Math.max(1, [1, 2, 5, 10].map((factor) => factor * power).find((candidate) => candidate >= rough) ?? 1);
+  const top = Math.max(step, Math.ceil(max / step) * step);
+  return Array.from({ length: top / step + 1 }, (_, index) => index * step);
+}
+
 /** Upright bars stacked by kind, one per day or per hour, with a breakdown on hover. */
 function TimelinePlot({ summary }: { summary: ActivitySummary }) {
   const [ref, width] = useWidth(600);
   const [hover, setHover] = useState<number | null>(null);
   const bars = summary.timeline;
-  const max = Math.max(1, ...bars.map((bar) => bar.total));
+  const ticks = niceTicks(Math.max(1, ...bars.map((bar) => bar.total)));
+  const max = ticks.at(-1) ?? 1;
   const plotWidth = Math.max(0, width - LEFT);
   const plotHeight = HEIGHT - TOP - BOTTOM;
   const slot = plotWidth / Math.max(1, bars.length);
   const barWidth = Math.max(2, Math.min(slot * BAR_SHARE, slot - GAP, MAX_BAR));
   const scale = plotHeight / max;
-  const ticks = [...new Set([0, Math.round(max / 2), max])].filter((tick) => tick === 0 || tick === max || max >= 4);
   // label as many bars as fit, about one per 44px
   const every = Math.ceil(bars.length / Math.max(1, Math.floor(plotWidth / 44)));
   const day = (key: string) => new Date(`${key}T12:00:00`);
