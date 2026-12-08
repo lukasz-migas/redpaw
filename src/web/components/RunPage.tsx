@@ -1,7 +1,8 @@
 /**
  * One workflow run on one page: its jobs and steps, the log of any step (the failed or running one
  * open first, read again every few seconds while the job runs), and for a finished job the test
- * results read from its log and its annotations (ADR 0009).
+ * results read from its log and its annotations (ADR 0009). A rerun also sets its failed tests
+ * against the attempt before.
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type {
+  AttemptJobRef,
   JobReport,
   JobSummary,
   LogLine,
@@ -19,9 +21,10 @@ import type {
   RunDetail,
   StepLog,
   StepSummary,
+  TestChangeKind,
   TestReport,
 } from "../../shared/types.ts";
-import { ago, post, useJob, useRun, useRunReports } from "../api.ts";
+import { ago, post, useAttemptComparison, useJob, useRun, useRunReports } from "../api.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { Section } from "./Section.tsx";
@@ -483,6 +486,75 @@ function Reports({ run }: { run: RunDetail }) {
   );
 }
 
+const CHANGE_GROUPS: { kind: TestChangeKind; title: string; tone: string }[] = [
+  { kind: "new", title: "Newly failing", tone: "text-bad" },
+  { kind: "still", title: "Still failing", tone: "text-bad" },
+  { kind: "recovered", title: "Passed on rerun", tone: "text-ok" },
+  { kind: "unknown", title: "Not run or unknown", tone: "text-muted-foreground" },
+];
+
+/** A job on GitHub, opened at the step a comparison points at when there is one. */
+function AttemptJobLink({ job }: { job: AttemptJobRef }) {
+  return (
+    <a
+      href={job.step ? `${job.url}#step:${job.step.number}:1` : job.url}
+      target="_blank"
+      rel="noreferrer"
+      className="underline underline-offset-2 hover:text-foreground"
+    >
+      {job.name}
+      {job.step && ` / ${job.step.name}`}
+    </a>
+  );
+}
+
+/** Failed tests of a rerun set against the attempt before it, grouped by how they changed. */
+function AttemptChanges({ run }: { run: RunDetail }) {
+  const { data: comparison, error } = useAttemptComparison(run);
+  if (error) return <ErrorText error={error} />;
+  if (!comparison || comparison.tests.length === 0) return null;
+  return (
+    <Section title={`Tests against attempt ${comparison.previous}`}>
+      {CHANGE_GROUPS.map(({ kind, title, tone }) => {
+        const tests = comparison.tests.filter((test) => test.kind === kind);
+        if (tests.length === 0) return null;
+        const hidden = tests.length - MAX_FAILURES;
+        return (
+          <div key={kind} className="space-y-1">
+            <p className="text-sm">
+              <span className={cn("font-medium", tone)}>{title}</span>{" "}
+              <span className="text-muted-foreground">{tests.length}</span>
+            </p>
+            <ul className="divide-y rounded-lg border">
+              {tests.slice(0, MAX_FAILURES).map((test) => {
+                const job = test.job ?? test.previousJob;
+                return (
+                  <li key={`${job?.id} ${test.source} ${test.name}`} className="space-y-0.5 px-3 py-1.5">
+                    <p className="break-words font-mono text-xs">{test.name}</p>
+                    <p className="break-words text-xs text-muted-foreground">
+                      {test.source}
+                      {job && (
+                        <>
+                          , <AttemptJobLink job={job} />
+                        </>
+                      )}
+                      {test.reason && `: ${test.reason}`}
+                    </p>
+                    {test.message && kind !== "recovered" && (
+                      <p className="break-words text-xs text-muted-foreground">{test.message}</p>
+                    )}
+                  </li>
+                );
+              })}
+              {hidden > 0 && <li className="px-3 py-1.5 text-xs text-muted-foreground">and {hidden} more</li>}
+            </ul>
+          </div>
+        );
+      })}
+    </Section>
+  );
+}
+
 function RunActions({ run }: { run: RunDetail }) {
   const client = useQueryClient();
   const act = useMutation({
@@ -566,6 +638,8 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
       {run.run.status === "completed" && hasFailedJob && (
         <SummaryPanel kind="run" slug={run.slug} id={run.run.id} subject={`${run.run.id}:${run.attempt}`} now={now} />
       )}
+
+      <AttemptChanges run={run} />
 
       <Reports run={run} />
 

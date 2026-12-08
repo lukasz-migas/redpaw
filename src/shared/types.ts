@@ -639,6 +639,45 @@ export interface JobReport {
   tests: TestReport[];
 }
 
+/**
+ * How a test fared from one attempt of a run to the next (ADR 0009): failing in the later one only
+ * (new), in both (still), failing before and seen passing after (recovered), or not known because
+ * one side has no result for it (unknown).
+ */
+export type TestChangeKind = "new" | "still" | "recovered" | "unknown";
+
+/** A job of one attempt, and the step a comparison points at in it when there is one. */
+export interface AttemptJobRef {
+  id: number;
+  name: string;
+  url: string;
+  step: { number: number; name: string } | null;
+}
+
+/** One test that failed in either of two attempts of a run. */
+export interface TestChange {
+  kind: TestChangeKind;
+  /** The test as its tool printed it. */
+  name: string;
+  /** The tool the result was read from, for example "pytest". */
+  source: string;
+  /** The failure message, from the later attempt when the test failed there. */
+  message: string;
+  /** The job in the later attempt; null when that attempt has no job of that name. */
+  job: AttemptJobRef | null;
+  /** The job in the earlier attempt; null when that attempt has no job of that name. */
+  previousJob: AttemptJobRef | null;
+  /** Why the change is unknown; null when it is not. */
+  reason: string | null;
+}
+
+/** Failed tests of one attempt of a run set against the attempt before it. */
+export interface AttemptComparison {
+  attempt: number;
+  previous: number;
+  tests: TestChange[];
+}
+
 /** What an AI summary is about: a pull request, a failed run, or one failed step of a job. */
 export type SummaryKind = "pull" | "run" | "step";
 

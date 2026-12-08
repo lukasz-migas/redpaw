@@ -14,6 +14,15 @@ export interface ReportFile {
   text: string;
 }
 
+/** A job as one attempt of a run lists it, with the attempt it actually ran in. */
+export interface AttemptJob extends JobSummary {
+  /**
+   * Earlier than the attempt asked for when a rerun of failed jobs carried the job over from an
+   * attempt before, without running it again.
+   */
+  ranIn: number;
+}
+
 export interface CiProvider {
   /** Workflows (pipelines) defined in a repo. */
   listWorkflows(slug: string): Promise<Workflow[]>;
@@ -24,6 +33,8 @@ export interface CiProvider {
   /** One run with the jobs of its latest attempt. */
   getRun(slug: string, runId: number): Promise<RunDetail>;
   getJob(slug: string, jobId: number): Promise<JobSummary>;
+  /** The jobs of one attempt of a run, including those it carried over from an earlier attempt. */
+  attemptJobs(slug: string, runId: number, attempt: number): Promise<AttemptJob[]>;
   /** The end of a finished job's log as plain text, as the CI system wrote it. */
   jobLog(slug: string, jobId: number): Promise<string>;
   /** Messages a job attached to files or to the run. */
@@ -144,6 +155,11 @@ export function githubActions(cache: Cache): CiProvider {
 
     async getJob(slug, jobId) {
       return mapJob(await restGet(null, `/repos/${slug}/actions/jobs/${jobId}`));
+    },
+
+    async attemptJobs(slug, runId, attempt) {
+      const body = await restGet(null, `/repos/${slug}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
+      return (body.jobs ?? []).map((job: Json): AttemptJob => ({ ...mapJob(job), ranIn: job.run_attempt ?? attempt }));
     },
 
     async jobLog(slug, jobId) {

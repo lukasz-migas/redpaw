@@ -144,6 +144,11 @@ Open items from step 4:
 - [x] Pull requests tab on the board (`p`): the issue browser's search over `is:pr`, open, merged,
       closed or all, each opening the pull request page (#26)
 - [ ] Look at the Pull requests tab in a browser and try a search for real
+- [x] Run page of a rerun: failed tests set against the attempt before, as newly failing, still
+      failing, passed on rerun, or not run or unknown, each linked to its job and step (#44,
+      ADR 0009)
+- [ ] Try the attempt comparison on a real rerun of failed jobs, and check that GitHub lists the
+      jobs it carried over with their old `run_attempt`
 
 Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
 and every text diff of this repo's history draws in the browser. Binary files show "No text

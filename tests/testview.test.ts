@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { CiProvider } from "../src/server/ci.ts";
+import type { AttemptJob, CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { cleanLog, logTail, stepLogs } from "../src/server/logs.ts";
 import { parseTests } from "../src/server/parsers/index.ts";
 import { parseJunit } from "../src/server/parsers/junit.ts";
-import { jobReport, runReports } from "../src/server/testview.ts";
+import { compareAttempts, compareTests, jobReport, runReports } from "../src/server/testview.ts";
 import { unzip } from "../src/server/zip.ts";
-import type { JobSummary, StepSummary } from "../src/shared/types.ts";
+import type { JobReport, JobSummary, StepSummary, TestChange, TestReport } from "../src/shared/types.ts";
 
 // real job logs, see tests/fixtures/logs/README.md
 const fixture = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -326,6 +326,7 @@ describe("job and run reports", () => {
       rerun: never,
       cancel: never,
       getJob: async () => job,
+      attemptJobs: never,
       jobLog: async () => fixture("logs/pytest.log"),
       annotations: async () => [{ level: "failure", title: null, message: "exit code 1", path: ".github", line: 1 }],
       reportFiles: async () => [],
@@ -407,5 +408,198 @@ describe("job and run reports", () => {
     expect(await runReports(ci, cache, "o/r", 1, 1)).toEqual(reports);
     await runReports(ci, cache, "o/r", 1, 2);
     expect(calls).toEqual(["reportFiles", "reportFiles"]);
+  });
+});
+
+describe("comparing attempts", () => {
+  const step = (number: number, name: string, conclusion: string): StepSummary => ({
+    number,
+    name,
+    status: "completed",
+    conclusion,
+    startedAt: null,
+    completedAt: null,
+  });
+  /** A finished job; its "Run tests" step fails when the job does. */
+  const job = (id: number, name: string, conclusion: string, ranIn: number): AttemptJob => ({
+    id,
+    name,
+    status: "completed",
+    conclusion,
+    url: `https://github.com/o/r/actions/runs/1/job/${id}`,
+    steps: [step(1, "Set up job", "success"), step(2, "Run tests", conclusion === "failure" ? "failure" : "success")],
+    ranIn,
+  });
+  /** pytest results: `passed` passing tests, one skipped, and the named failures. */
+  const pytest = (passed: number | null, ...failed: string[]): TestReport => ({
+    source: "pytest",
+    passed,
+    failed: failed.length,
+    skipped: 1,
+    failures: failed.map((name) => ({ name, message: `${name} broke` })),
+  });
+  const report = (of: JobSummary, ...tests: TestReport[]): JobReport => ({
+    job: of,
+    log: [],
+    steps: [],
+    logError: null,
+    annotations: [],
+    tests,
+  });
+  const byId = (...reports: JobReport[]) => new Map(reports.map((entry) => [entry.job.id, entry]));
+  const kinds = (changes: TestChange[]) => changes.map((change) => [change.kind, change.name, change.reason]);
+
+  it("sorts tests of a full rerun into new, still failing and recovered, linked to job and step", () => {
+    const before = job(1, "tests", "failure", 1);
+    const after = job(2, "tests", "failure", 2);
+    const changes = compareTests(
+      2,
+      [before],
+      [after],
+      byId(report(before, pytest(8, "a", "b")), report(after, pytest(8, "b", "c"))),
+    );
+    expect(kinds(changes)).toEqual([
+      ["recovered", "a", null],
+      ["still", "b", null],
+      ["new", "c", null],
+    ]);
+    expect(changes.find((change) => change.name === "c")).toMatchObject({
+      source: "pytest",
+      message: "c broke",
+      job: { id: 2, name: "tests", url: after.url, step: { number: 2, name: "Run tests" } },
+      previousJob: { id: 1, step: { number: 2, name: "Run tests" } },
+    });
+  });
+
+  it("counts a rerun of failed jobs only for the jobs that ran again", () => {
+    const lint = job(10, "lint", "success", 1);
+    // passed, but with a failing test it was told to ignore
+    const lenient = job(11, "lenient", "success", 1);
+    const failedTests = job(12, "tests", "failure", 1);
+    const rerunTests = job(13, "tests", "success", 2);
+    const changes = compareTests(
+      2,
+      [lint, lenient, failedTests],
+      // GitHub lists the jobs it carried over under the new attempt with their old id and attempt
+      [lint, lenient, rerunTests],
+      byId(
+        report(lint),
+        report(lenient, pytest(5, "flaky")),
+        report(failedTests, pytest(9, "a")),
+        report(rerunTests, pytest(10)),
+      ),
+    );
+    expect(kinds(changes)).toEqual([
+      ["unknown", "flaky", "the job was not run again in attempt 2"],
+      ["recovered", "a", null],
+    ]);
+    // the passing job points at the step that failed before
+    expect(changes[1]).toMatchObject({ job: { id: 13, step: { number: 2, name: "Run tests" } } });
+  });
+
+  it("tells a carried over job by its id even when it claims the later attempt", () => {
+    const lenient = job(11, "lenient", "success", 1);
+    const changes = compareTests(2, [lenient], [{ ...lenient, ranIn: 2 }], byId(report(lenient, pytest(5, "flaky"))));
+    expect(kinds(changes)).toEqual([["unknown", "flaky", "the job was not run again in attempt 2"]]);
+  });
+
+  it("never calls a test recovered when the later attempt has no result for it", () => {
+    const before = job(1, "tests", "failure", 1);
+    const after = job(2, "tests", "success", 2);
+    const reason = (...reports: JobReport[]) =>
+      compareTests(2, [before], [after], byId(report(before, pytest(9, "a")), ...reports))[0]?.reason;
+    expect(reason()).toBe("the log of attempt 2 could not be read");
+    expect(reason({ ...report(after), logError: "GitHub responded 410 Gone" })).toBe(
+      "the log of attempt 2 could not be read: GitHub responded 410 Gone",
+    );
+    const cargo: TestReport = { source: "cargo test", passed: 3, failed: 0, skipped: 0, failures: [] };
+    expect(reason(report(after, cargo))).toBe("no pytest results in the log of attempt 2");
+    // the tool stopped at its first failure (pytest -x), so "a" may not have run
+    expect(reason(report(after, pytest(2, "z")))).toBe("fewer tests ran in attempt 2 (4, against 11)");
+    expect(reason(report(after, { ...pytest(10, "z"), failed: 2 }))).toBe("the log of attempt 2 names 1 of 2 failures");
+    expect(reason(report(after, pytest(null)))).toBe("the pytest totals do not say how many tests passed");
+    expect(reason(report(after, pytest(10)))).toBeNull();
+
+    const running = compareTests(
+      2,
+      [before],
+      [{ ...after, status: "in_progress", conclusion: null }],
+      byId(report(before, pytest(9, "a"))),
+    );
+    expect(kinds(running)).toEqual([["unknown", "a", "the job has not finished in attempt 2"]]);
+    const gone = compareTests(2, [before], [], byId(report(before, pytest(9, "a"))));
+    expect(kinds(gone)).toEqual([["unknown", "a", "no job of this name in attempt 2"]]);
+    expect(gone[0]).toMatchObject({ job: null, previousJob: { id: 1 } });
+  });
+
+  it("calls a test new only when the earlier attempt shows it passing", () => {
+    const before = job(1, "tests", "success", 1);
+    const after = job(2, "tests", "failure", 2);
+    const compare = (...reports: JobReport[]) =>
+      kinds(compareTests(2, [before], [after], byId(report(after, pytest(9, "a")), ...reports)));
+    expect(compare(report(before, pytest(10)))).toEqual([["new", "a", null]]);
+    expect(compare()).toEqual([["unknown", "a", "the log of attempt 1 could not be read"]]);
+    expect(compare(report(before, pytest(5)))).toEqual([
+      ["unknown", "a", "fewer tests ran in attempt 1 (6, against 11)"],
+    ]);
+    expect(kinds(compareTests(2, [], [after], byId(report(after, pytest(9, "a")))))).toEqual([
+      ["unknown", "a", "no job of this name in attempt 1"],
+    ]);
+  });
+
+  it("keeps the same test in different jobs apart", () => {
+    const old = [job(1, "tests (3.12)", "failure", 1), job(2, "tests (3.13)", "failure", 1)] as const;
+    const now = [job(3, "tests (3.12)", "success", 2), job(4, "tests (3.13)", "failure", 2)] as const;
+    const changes = compareTests(
+      2,
+      [...old],
+      [...now],
+      byId(
+        report(old[0], pytest(9, "a")),
+        report(old[1], pytest(9, "a")),
+        report(now[0], pytest(10)),
+        report(now[1], pytest(9, "a")),
+      ),
+    );
+    expect(changes.map((change) => [change.kind, change.job?.name])).toEqual([
+      ["recovered", "tests (3.12)"],
+      ["still", "tests (3.13)"],
+    ]);
+  });
+
+  it("reads the logs of jobs that did not pass in either attempt, and of their namesakes", async () => {
+    const lint = job(10, "lint", "success", 1);
+    const jobs = [
+      lint,
+      job(11, "tests", "failure", 1),
+      job(12, "tests", "failure", 2),
+      job(13, "docs", "success", 1),
+      job(14, "docs", "failure", 2),
+    ];
+    const logs: Record<number, string> = {
+      11: "FAILED tests/a.py::test_a - boom\nFAILED tests/a.py::test_b - boom\n=== 2 failed, 8 passed in 1.00s ===",
+      12: "FAILED tests/a.py::test_b - boom again\n=== 1 failed, 9 passed in 1.00s ===",
+      13: "=== 4 passed in 1.00s ===",
+      14: "FAILED tests/d.py::test_d - broken link\n=== 1 failed, 3 passed in 1.00s ===",
+    };
+    const read: number[] = [];
+    const ci = {
+      attemptJobs: async (_slug: string, _runId: number, attempt: number) =>
+        jobs.filter((entry) => entry === lint || entry.ranIn === attempt),
+      getJob: async (_slug: string, id: number) => jobs.find((entry) => entry.id === id),
+      jobLog: async (_slug: string, id: number) => {
+        read.push(id);
+        return logs[id] ?? "";
+      },
+      annotations: async () => [],
+    } as unknown as CiProvider;
+    const comparison = await compareAttempts(ci, new Cache(":memory:"), "o/r", 1, 2);
+    expect(read.sort()).toEqual([11, 12, 13, 14]);
+    expect(comparison).toMatchObject({ attempt: 2, previous: 1 });
+    expect(comparison.tests.map((change) => [change.kind, change.name, change.message])).toEqual([
+      ["recovered", "tests/a.py::test_a", "boom"],
+      ["still", "tests/a.py::test_b", "boom again"],
+      ["new", "tests/d.py::test_d", "broken link"],
+    ]);
   });
 });

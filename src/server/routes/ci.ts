@@ -6,7 +6,7 @@ import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { isSlug } from "../config.ts";
 import { commitInfo, listBranches } from "../github.ts";
-import { jobReport, runReports } from "../testview.ts";
+import { compareAttempts, jobReport, runReports } from "../testview.ts";
 import { attempt, type RouteContext, readBody, unknownNumbered, unknownRepo } from "./shared.ts";
 
 /** Register the routes of CI and the test view. */
@@ -77,6 +77,16 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
     const tries = Number(c.req.query("attempt"));
     if (!target || !Number.isSafeInteger(tries) || tries <= 0) return unknownNumbered(c);
     return attempt(c, 502, () => runReports(ci, cache, target.slug, target.id, tries));
+  });
+
+  /** Failed tests of one attempt of a run (2 or later) set against the attempt before it. */
+  app.get("/api/run/compare", async (c) => {
+    const target = numbered(c.req.query("slug"), c.req.query("runId"));
+    const tries = Number(c.req.query("attempt"));
+    if (!target || !Number.isSafeInteger(tries) || tries < 2) {
+      return c.json({ error: "slug must be a repository on the board, runId a number and attempt 2 or more" }, 400);
+    }
+    return attempt(c, 502, () => compareAttempts(ci, cache, target.slug, target.id, tries));
   });
 
   /** Log tail, annotations and parsed test results of one job. */
