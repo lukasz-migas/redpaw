@@ -22,6 +22,7 @@ export function runAction(slug: string, run: RunSummary, action: RunAction): Pro
     () => post(`/api/runs/${action}`, { slug, runId: run.id }),
     `${RUN_ACTION_TEXT[action].busy} ${name}`,
     `${RUN_ACTION_TEXT[action].done} ${name}`,
+    { history: true },
   );
 }
 

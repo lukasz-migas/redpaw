@@ -18,6 +18,8 @@ import type {
   Activity,
   AiStatus,
   AttemptComparison,
+  BulkEvent,
+  BulkResult,
   CacheStats,
   CommitDetail,
   CommitLog,
@@ -52,12 +54,27 @@ import type {
   TestReport,
   Workflow,
 } from "../shared/types.ts";
-import { tracked } from "./toast.ts";
+import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
+
+/** The error of a request the server answered with a failure, with its HTTP status. */
+export class RequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** The error of a failed answer: the server's message, else its status. */
+function requestError(response: Response, body: { error?: string } | null): RequestError {
+  return new RequestError(body?.error ?? `${response.status} ${response.statusText}`, response.status);
+}
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
+  if (!response.ok) throw requestError(response, body);
   return body as T;
 }
 
@@ -80,10 +97,7 @@ export async function postLines<T>(url: string, body: unknown, onLine: (line: T)
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!response.ok || !response.body) {
-    const error = await response.json().catch(() => null);
-    throw new Error(error?.error ?? `${response.status} ${response.statusText}`);
-  }
+  if (!response.ok || !response.body) throw requestError(response, await response.json().catch(() => null));
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let pending = "";
   for (;;) {
@@ -307,13 +321,29 @@ export function useReleases() {
 
 /**
  * Fetch the clones on the release train, or the one with `key`; the train reads itself again after.
- * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for.
+ * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for. Rejects
+ * naming the clones that could not be fetched.
  */
 export function useFetchReleases(toast = false) {
   return useMutation({
-    mutationFn: (key?: string) => {
-      const work = () => post("/api/releases/fetch", key ? { key } : {});
-      return toast ? tracked(work, "Fetching the release train", "Fetched the release train") : work();
+    mutationFn: async (key?: string) => {
+      const results: BulkResult[] = [];
+      let total: number | null = null;
+      const id = toast ? showProgress("Fetching the release train", 0, null) : null;
+      try {
+        await postLines<BulkEvent>("/api/releases/fetch", key ? { key } : {}, (event) => {
+          if ("total" in event) total = event.total;
+          else results.push(event.result);
+          if (id !== null) showProgress("Fetching the release train", results.length, total, id);
+        });
+      } catch (error) {
+        if (id !== null) showToast("error", errorMessage(error), id);
+        throw error;
+      }
+      if (id !== null) finishSteps(id, results, "Fetched the release train", total);
+      const failed = results.filter((result) => !result.ok).map((result) => result.name);
+      if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
+      if (total !== null && results.length < total) throw new Error("The fetch ended before every clone answered");
     },
   });
 }

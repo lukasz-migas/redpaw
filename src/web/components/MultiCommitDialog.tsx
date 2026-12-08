@@ -270,7 +270,12 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
         showToast("error", errorMessage(error), toast);
         throw error;
       }
-      finishSteps(toast, results, `Committed in ${results.length} repo${results.length === 1 ? "" : "s"}`);
+      finishSteps(
+        toast,
+        results,
+        `Committed in ${results.length} repo${results.length === 1 ? "" : "s"}`,
+        items.length,
+      );
     },
   });
   // a batch started before this dialog was opened again; the server turns its repos away

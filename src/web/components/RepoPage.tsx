@@ -106,7 +106,7 @@ export function RepoPage({
   const fetchRemotes = useMutation({
     mutationFn: (path: string) => {
       const name = row?.name ?? path;
-      return tracked(() => post("/api/git/fetch", { path }), `Fetching ${name}`, `Fetched ${name}`);
+      return tracked(() => post("/api/git/fetch", { path }), `Fetching ${name}`, `Fetched ${name}`, { history: true });
     },
   });
   const [pruning, setPruning] = useState(false);

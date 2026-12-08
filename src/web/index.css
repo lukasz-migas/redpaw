@@ -582,3 +582,23 @@
     @apply bg-muted/60 outline-2 -outline-offset-2 outline-ring;
   }
 }
+
+/*
+ * Toasts (src/web/components/Toaster.tsx): tinted with the colour of their kind, given as --tone, and
+ * a line along the bottom edge that runs out with the time left of one that closes by itself.
+ */
+@layer components {
+  .toast-tone {
+    background-color: color-mix(in oklab, var(--tone) 10%, var(--popover));
+    border-color: color-mix(in oklab, var(--tone) 45%, var(--border));
+  }
+}
+
+@keyframes toast-time {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

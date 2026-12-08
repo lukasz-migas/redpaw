@@ -198,6 +198,9 @@ function Board({
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // counts the openings from the toast of a failed action since the dialog last closed, each
+  // showing failures only; 0 when opened otherwise
+  const [historyFailed, setHistoryFailed] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // the welcome tour opens by itself on the first visit to the board in this browser; a link to a
   // page leaves it for a later visit, as the user came to do something there
@@ -732,7 +735,14 @@ function Board({
       )}
       {historyLoaded && (
         <Suspense fallback={<DialogLoading />}>
-          <ActionHistoryDialog open={historyOpen} onClose={() => setHistoryOpen(false)} />
+          <ActionHistoryDialog
+            open={historyOpen}
+            failedOnly={historyFailed}
+            onClose={() => {
+              setHistoryOpen(false);
+              setHistoryFailed(0);
+            }}
+          />
         </Suspense>
       )}
       <AlertsDialog
@@ -767,7 +777,12 @@ function Board({
           <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />
         </Suspense>
       )}
-      <Toaster />
+      <Toaster
+        onHistory={() => {
+          setHistoryFailed((count) => count + 1);
+          setHistoryOpen(true);
+        }}
+      />
       <AlertToasts toasts={alertToasts} onDismiss={dismissAlertToast} />
     </div>
   );

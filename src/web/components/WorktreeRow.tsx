@@ -39,7 +39,8 @@ export function WorktreeRow({
           : url === "/api/git/pull"
             ? [`Pulling ${name}`, `Pulled ${name}`]
             : [`Opening ${name} in the ${target}`, `Opened ${name} in the ${target}`];
-      return tracked(() => post(url, { path: worktree.path, target }), busy, done);
+      // opening an editor or terminal is not in the action history
+      return tracked(() => post(url, { path: worktree.path, target }), busy, done, { history: url !== "/api/open" });
     },
   });
   const running = (url: string) => action.isPending && action.variables?.url === url;
