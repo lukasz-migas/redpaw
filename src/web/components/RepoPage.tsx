@@ -164,6 +164,11 @@ export function RepoPage({
               <RefreshCw className={cn(fetchRemotes.isPending && "animate-spin")} /> Fetch
             </Button>
           )}
+          {local?.origin && local.worktrees.length > 0 && (
+            <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
+              <GitBranchMinus /> Prune
+            </Button>
+          )}
           {onGitHub && (
             <Button variant="outline" size="sm" onClick={onPin}>
               <Pin /> Pin workflow
@@ -174,6 +179,13 @@ export function RepoPage({
           </Button>
         </div>
         <ErrorText error={fetchRemotes.error} />
+        {pruning && local && (
+          // one worktree of each clone on this row names that clone; a row can hold several clones
+          <PruneDialog
+            paths={[...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()]}
+            onClose={() => setPruning(false)}
+          />
+        )}
         {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
         {remote?.stale && <p className="text-sm text-warn">GitHub data is out of date: {remote.stale}</p>}
       </header>
@@ -210,20 +222,6 @@ export function RepoPage({
       {shown === "worktrees" && local && (
         <div role="tabpanel" className="space-y-2">
           {local.error && <p className="text-sm text-bad">{local.error}</p>}
-          {local.origin && local.worktrees.length > 0 && (
-            <div className="flex justify-end">
-              <Button variant="outline" size="xs" onClick={() => setPruning(true)}>
-                <GitBranchMinus /> Prune finished
-              </Button>
-            </div>
-          )}
-          {pruning && (
-            // one worktree of each clone on this row names that clone; a row can hold several clones
-            <PruneDialog
-              paths={[...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()]}
-              onClose={() => setPruning(false)}
-            />
-          )}
           <ul className="divide-y rounded-lg border">
             {local.worktrees.map((worktree) => (
               <WorktreeRow

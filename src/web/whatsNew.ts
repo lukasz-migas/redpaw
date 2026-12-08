@@ -32,7 +32,7 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     items: [
       {
         title: "Prune finished worktrees",
-        text: "Prune finished, on a repository's Worktrees tab or in the board header for every repository, lists the branches whose work landed in the default branch, merged directly or through a pull request (squash merges included), with the worktree each is in, its last commit and its changes. The checked ones are removed with their worktree folders; the branch on GitHub stays. A worktree with uncommitted or untracked files is never removed.",
+        text: "Prune, in a repository's header or in the board header for every repository, lists the branches whose work landed in the default branch, merged directly or through a pull request (squash merges included), with the worktree each is in, its last commit and its changes. The checked ones are removed with their worktree folders, with a progress bar while it runs; the branch on GitHub stays. A worktree with uncommitted or untracked files is never removed.",
       },
       {
         title: "Browse and search every pull request",

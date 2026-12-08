@@ -6,8 +6,8 @@ date: 2026-12-08
 # Prune finished worktrees and their branches
 
 With many coding agents each working in a worktree of its own (ADR 0017), finished worktrees and
-their branches pile up, and clearing them meant going to the terminal for every one. A "Prune
-finished" dialog now lists the branches whose work has landed, with check boxes, and removes the
+their branches pile up, and clearing them meant going to the terminal for every one. A "Prune"
+dialog now lists the branches whose work has landed, with check boxes, and removes the
 chosen ones with their worktrees. This amends ADR 0007, ADR 0016 and ADR 0017, which ruled out
 deleting branches and worktrees (issue #61).
 
@@ -62,5 +62,5 @@ that is not finished.
 - GitHub is asked only about branches git cannot see as merged, and only for repos on the board.
   When it cannot be asked, those branches are left out and the dialog says why; at removal, a
   chosen branch left out that way is reported with GitHub's reason.
-- The dialog opens from a repo's Worktrees tab for every clone on that row, or from the board
+- The dialog opens from a repo's header for every clone on that row, or from the board
   header for every clone that is not hidden.

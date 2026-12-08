@@ -16,8 +16,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { BulkResult, PruneCandidate, PruneRequest } from "../../shared/types.ts";
-import { ago, post, useNow, usePruneList } from "../api.ts";
+import { Progress } from "@/components/ui/progress";
+import type { BulkEvent, BulkResult, PruneCandidate, PruneRequest } from "../../shared/types.ts";
+import { ago, postLines, useNow, usePruneList } from "../api.ts";
 import { ErrorText } from "./form.tsx";
 
 const keyOf = (candidate: { clone: string; branch: string }) => `${candidate.clone}\0${candidate.branch}`;
@@ -96,8 +97,21 @@ export function PruneDialog({
     }
   }, [list.data]);
 
+  // outcomes so far, in the order they came, and how many are coming
+  const [progress, setProgress] = useState<BulkResult[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
   const prune = useMutation({
-    mutationFn: (items: PruneRequest[]) => post<BulkResult[]>("/api/git/prune", { items }),
+    mutationFn: async (items: PruneRequest[]) => {
+      const results: BulkResult[] = [];
+      await postLines<BulkEvent>("/api/git/prune", { items }, (event) => {
+        if ("total" in event) setTotal(event.total);
+        else {
+          results.push(event.result);
+          setProgress([...results]);
+        }
+      });
+      return results;
+    },
   });
   const picked = removable.filter((candidate) => chosen.has(keyOf(candidate)));
   const toggle = (key: string) =>
@@ -110,7 +124,12 @@ export function PruneDialog({
 
   const byRepo = new Map<string, PruneCandidate[]>();
   for (const candidate of candidates) byRepo.set(candidate.clone, [...(byRepo.get(candidate.clone) ?? []), candidate]);
-  const results = prune.data ? [...prune.data].sort((a, b) => Number(a.ok) - Number(b.ok)) : null;
+  // once done, failures first, since they are what needs reading; until then in the order they came
+  const results = prune.data
+    ? [...prune.data].sort((a, b) => Number(a.ok) - Number(b.ok))
+    : prune.isPending
+      ? progress
+      : null;
   const failed = results?.filter((result) => !result.ok).length ?? 0;
 
   return (
@@ -119,33 +138,45 @@ export function PruneDialog({
         <DialogHeader>
           <DialogTitle>Prune finished worktrees</DialogTitle>
           <DialogDescription>
-            {results
-              ? `${results.length - failed} removed, ${failed} failed.`
-              : "Branches whose work landed in the default branch, directly or through a merged pull request. Each one checked is removed with its worktree folder; the branch on GitHub stays."}
+            {prune.data
+              ? `${(results?.length ?? 0) - failed} removed, ${failed} failed.`
+              : prune.isPending
+                ? "Removing the chosen worktrees and branches, one at a time per clone."
+                : "Branches whose work landed in the default branch, directly or through a merged pull request. Each one checked is removed with its worktree folder; the branch on GitHub stays."}
           </DialogDescription>
         </DialogHeader>
 
+        {prune.isPending && (
+          <div className="space-y-1">
+            <Progress value={progress.length} max={total || 1} aria-label="Removing" />
+            <p className="text-xs text-muted-foreground tabular-nums">
+              {total === null ? "Starting" : `${progress.length} of ${total}`}
+            </p>
+          </div>
+        )}
         {results ? (
-          <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border">
-            {results.map((result) => (
-              <li
-                key={keyOf({ clone: result.path, branch: result.name })}
-                className="flex items-start gap-2 px-3 py-1.5 text-sm"
-              >
-                {result.ok ? (
-                  <CircleCheck aria-label="Removed" className="mt-0.5 size-4 shrink-0 text-ok" />
-                ) : (
-                  <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-mono">{result.name}</span>
-                  <span className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                    {result.message}
+          results.length > 0 && (
+            <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border">
+              {results.map((result) => (
+                <li
+                  key={keyOf({ clone: result.path, branch: result.name })}
+                  className="flex items-start gap-2 px-3 py-1.5 text-sm"
+                >
+                  {result.ok ? (
+                    <CircleCheck aria-label="Removed" className="mt-0.5 size-4 shrink-0 text-ok" />
+                  ) : (
+                    <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-mono">{result.name}</span>
+                    <span className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                      {result.message}
+                    </span>
                   </span>
-                </span>
-              </li>
-            ))}
-          </ul>
+                </li>
+              ))}
+            </ul>
+          )
         ) : (
           <>
             {list.isLoading && <p className="text-sm text-muted-foreground">Checking branches</p>}
@@ -196,7 +227,7 @@ export function PruneDialog({
         <ErrorText error={list.error ?? prune.error} />
 
         <DialogFooter>
-          {results ? (
+          {prune.data ? (
             <Button onClick={onClose}>Close</Button>
           ) : (
             <>

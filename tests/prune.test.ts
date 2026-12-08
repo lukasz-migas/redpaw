@@ -11,7 +11,7 @@ import { readLocalRepos } from "../src/server/git.ts";
 import { pruneBranch } from "../src/server/gitActions.ts";
 import { type GitHubLookups, pruneCandidates } from "../src/server/prune.ts";
 import { Remote } from "../src/server/remote.ts";
-import type { BulkResult, LocalRepo, PruneList, PruneRequest } from "../src/shared/types.ts";
+import type { BulkEvent, LocalRepo, PruneList, PruneRequest } from "../src/shared/types.ts";
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
 const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
@@ -205,7 +205,18 @@ describe("POST /api/git/prune", () => {
       },
       { local: true },
     );
-    return { status: response.status, body: (await response.json()) as BulkResult[] };
+    if (response.status !== 200) return { status: response.status, total: null, body: [] };
+    // JSON lines: the count first, then each branch's outcome as it is known
+    const events = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as BulkEvent);
+    const [first, ...rest] = events;
+    return {
+      status: response.status,
+      total: first && "total" in first ? first.total : null,
+      body: rest.flatMap((event) => ("result" in event ? [event.result] : [])),
+    };
   };
 
   beforeEach(async () => {
@@ -217,7 +228,7 @@ describe("POST /api/git/prune", () => {
   it("checks every branch again before removing it, and reads the clone's layout again", async () => {
     const { dir, wt } = clone;
     const sha = (branch: string) => run(dir, "rev-parse", branch);
-    const { status, body } = await prune([
+    const { status, total, body } = await prune([
       { clone: dir, branch: "done", sha: sha("done") },
       { clone: dir, branch: "old", sha: sha("main") },
       { clone: dir, branch: "dirty", sha: sha("dirty") },
@@ -226,13 +237,14 @@ describe("POST /api/git/prune", () => {
       { clone: "/elsewhere", branch: "x", sha: sha("main") },
     ]);
     expect(status).toBe(200);
+    expect(total).toBe(6);
     expect(body.map(({ name, ok, message }) => [name, ok, message])).toEqual([
+      ["x", false, "Not a clone on the board"],
       ["done", true, "Removed the worktree and the branch"],
       ["old", false, "old has moved since it was listed"],
       ["dirty", false, "Its worktree has uncommitted or untracked files"],
       ["fresh", false, "Not finished any more, or checked out in the main clone"],
       ["main", false, "Not finished any more, or checked out in the main clone"],
-      ["x", false, "Not a clone on the board"],
     ]);
     expect(existsSync(wt("done"))).toBe(false);
     expect(run(dir, "branch", "--list", "old")).not.toBe("");

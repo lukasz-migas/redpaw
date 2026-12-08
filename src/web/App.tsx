@@ -443,8 +443,8 @@ function Board({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Prune finished worktrees"
-              title="Prune finished worktrees"
+              aria-label="Prune worktrees and branches"
+              title="Prune worktrees and branches"
               disabled={bulkCount === 0}
               onClick={() => setPruning(true)}
             >
