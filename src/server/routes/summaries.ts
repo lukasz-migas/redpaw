@@ -1,0 +1,76 @@
+/** AI summaries of pull requests, failed runs and failed steps, kept in the cache. */
+
+import type { Hono } from "hono";
+import type { Summary } from "../../shared/types.ts";
+import { aiStatus } from "../ai.ts";
+import type { AppEnv } from "../app.ts";
+import { fetchPull } from "../pulls.ts";
+import {
+  MAX_FAILED_JOBS,
+  PULL_INSTRUCTIONS,
+  pullMaterial,
+  RUN_INSTRUCTIONS,
+  runMaterial,
+  stepMaterial,
+  summarise,
+  summaryKey,
+  withUserInstructions,
+} from "../summaries.ts";
+import { jobReport } from "../testview.ts";
+import { attempt, type RouteContext, readBody, unknownNumbered } from "./shared.ts";
+
+/** Register the routes of AI summaries. */
+export function summaryRoutes(app: Hono<AppEnv>, { board, cache, ci, ai, trackedSlug, numbered }: RouteContext): void {
+  app.get("/api/ai", (c) => attempt(c, 500, aiStatus));
+
+  /** The summary made earlier from the given commit, run attempt or job step, if any. Never calls a provider. */
+  app.get("/api/summary", (c) => {
+    const kind = c.req.query("kind");
+    const slug = trackedSlug(c.req.query("slug"));
+    const ref = c.req.query("ref") ?? "";
+    if ((kind !== "pull" && kind !== "run" && kind !== "step") || !slug || !/^[\w:.-]{1,80}$/.test(ref)) {
+      return c.json({ error: "kind, slug and ref are required" }, 400);
+    }
+    return c.json({ summary: cache.get<Summary>(summaryKey(kind, slug, ref)) });
+  });
+
+  /**
+   * Write a summary of a pull request, a failed run, or one failed step of a job (`id` the job,
+   * `step` its number) with the provider from the settings.
+   */
+  app.post("/api/summary", async (c) => {
+    const body = await readBody(c);
+    const target = numbered(body.slug, body.id);
+    if (!target || (body.kind !== "pull" && body.kind !== "run" && body.kind !== "step")) return unknownNumbered(c);
+    const step = body.step;
+    if (body.kind === "step" && !(typeof step === "number" && Number.isInteger(step) && step > 0)) {
+      return c.json({ error: "step must be the number of a step" }, 400);
+    }
+    const provider = ai(board.config.summaryAi);
+    if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const { slug, id } = target;
+    const pullInstructions = withUserInstructions(PULL_INSTRUCTIONS, board.config.pullInstructions);
+    const runInstructions = withUserInstructions(RUN_INSTRUCTIONS, board.config.runInstructions);
+    return attempt(c, 502, async () => {
+      if (body.kind === "pull") {
+        const pull = await fetchPull(slug, id);
+        const key = summaryKey("pull", slug, pull.headSha);
+        return { summary: await summarise(cache, key, provider, pullInstructions, pullMaterial(pull)) };
+      }
+      if (body.kind === "step") {
+        const report = await jobReport(ci, cache, slug, id);
+        if (report.job.status !== "completed") throw new Error("This job is still running");
+        if (!report.job.steps.some((entry) => entry.number === step)) throw new Error("This job has no such step");
+        const key = summaryKey("step", slug, `${id}:${step}`);
+        const material = stepMaterial(report, step as number);
+        return { summary: await summarise(cache, key, provider, runInstructions, material) };
+      }
+      const run = await ci.getRun(slug, id);
+      const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
+      if (failed.length === 0) throw new Error("This run has no failed jobs to explain");
+      const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
+      const key = summaryKey("run", slug, `${id}:${run.attempt}`);
+      return { summary: await summarise(cache, key, provider, runInstructions, runMaterial(run, reports)) };
+    });
+  });
+}

@@ -172,6 +172,7 @@ export function RepoPage({
         </div>
         <ErrorText error={fetchRemotes.error} />
         {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
+        {remote?.stale && <p className="text-sm text-warn">GitHub data is out of date: {remote.stale}</p>}
       </header>
 
       {tabs.length > 0 && (

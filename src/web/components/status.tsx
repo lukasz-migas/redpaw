@@ -12,6 +12,7 @@ import {
   FilePlus,
   GitBranch,
   LoaderCircle,
+  TriangleAlert,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { cn } from "@/lib/utils";
@@ -57,6 +58,16 @@ export function ToneIcon({ tone, label, className }: { tone: Tone; label: string
         aria-label={label}
         className={cn("size-4 shrink-0", TONE_CLASS[tone], tone === "busy" && "animate-spin", className)}
       />
+    </span>
+  );
+}
+
+/** Marks GitHub data that the last refresh could not update, with the reason in its label. */
+export function StaleMark({ reason }: { reason: string }) {
+  const label = `GitHub data is out of date: ${reason}`;
+  return (
+    <span title={label} className="inline-flex">
+      <TriangleAlert aria-label={label} className="size-4 shrink-0 text-warn" />
     </span>
   );
 }

@@ -4,10 +4,12 @@ import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import {
   attachmentLocation,
+  checkState,
   commitInfo,
   createIssue,
   issueSearchQuery,
   listMentions,
+  mapRepository,
   restDownload,
   searchIssues,
 } from "../src/server/github.ts";
@@ -390,6 +392,42 @@ describe("mapIssue", () => {
     });
     expect(mapIssue("o/r", repository("WRITE", true)).can.comment).toBe(true);
   });
+
+  it("gives no permission GitHub did not plainly grant", () => {
+    const odd = repository("READ");
+    const issue: Record<string, unknown> = {
+      ...odd.issueOrPullRequest,
+      viewerCanUpdate: "true",
+      viewerCanClose: 1,
+      viewerCanReopen: undefined,
+    };
+    delete issue.locked;
+    const can = mapIssue("o/r", { viewerPermission: undefined, issueOrPullRequest: issue }).can;
+    expect(can).toEqual({ comment: false, edit: false, close: false, reopen: false, label: false, assign: false });
+    // a write permission still comments whatever the lock says
+    expect(mapIssue("o/r", { viewerPermission: "WRITE", issueOrPullRequest: issue }).can.comment).toBe(true);
+  });
+});
+
+describe("checkState", () => {
+  it("passes the states GitHub documents, and never reads an unknown one as passing", () => {
+    expect(checkState("SUCCESS")).toBe("SUCCESS");
+    expect(checkState("FAILURE")).toBe("FAILURE");
+    expect(checkState(null)).toBeNull();
+    expect(checkState(undefined)).toBeNull();
+    expect(checkState("NEUTRAL")).toBe("PENDING");
+    expect(checkState("success")).toBe("PENDING");
+    expect(checkState(true)).toBe("PENDING");
+  });
+
+  it("is applied to the default branch of a repo", () => {
+    const node = {
+      nameWithOwner: "o/r",
+      url: "https://github.com/o/r",
+      defaultBranchRef: { name: "main", target: { statusCheckRollup: { state: "SOMETHING_NEW" } } },
+    };
+    expect(mapRepository(node).defaultBranchChecks).toBe("PENDING");
+  });
 });
 
 describe("attachmentLocation", () => {
@@ -599,6 +637,27 @@ describe("mapPull", () => {
       pullRequest: { ...repository.pullRequest, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } },
     };
     expect(mapPull("o/r", bare, [])).toMatchObject({ checks: null, checkRuns: [], files: [] });
+  });
+
+  it("offers no merge method and no mergeable state GitHub did not plainly give", () => {
+    const odd = {
+      ...repository,
+      mergeCommitAllowed: "true",
+      squashMergeAllowed: 1,
+      rebaseMergeAllowed: true,
+      pullRequest: {
+        ...repository.pullRequest,
+        mergeable: "YES",
+        commits: { nodes: [{ commit: { statusCheckRollup: { state: "SOMETHING_NEW", contexts: { nodes: [] } } } }] },
+      },
+    };
+    expect(mapPull("o/r", odd, [])).toMatchObject({
+      mergeMethods: ["rebase"],
+      mergeable: "UNKNOWN",
+      checks: "PENDING",
+    });
+    const missing = { ...repository, pullRequest: { ...repository.pullRequest, mergeable: undefined } };
+    expect(mapPull("o/r", missing, []).mergeable).toBe("UNKNOWN");
   });
 });
 
