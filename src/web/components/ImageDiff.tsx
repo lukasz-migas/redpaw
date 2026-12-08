@@ -336,7 +336,6 @@ function ModePicker({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
       value={mode}
       options={(Object.entries(MODE_LABEL) as [Mode, string][]).map(([value, label]) => ({ value, label }))}
       onChange={onChange}
-      className="flex-wrap"
     />
   );
 }
