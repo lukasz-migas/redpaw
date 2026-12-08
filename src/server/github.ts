@@ -164,10 +164,12 @@ async function noteRateLimit(response: Response, url: string): Promise<number | 
 
 /**
  * Send a request to GitHub, at most MAX_REQUESTS at once. While a rate limit is used up, requests
- * that count against it fail at once with a RateLimitError instead of reaching GitHub.
+ * that count against it fail at once with a RateLimitError instead of reaching GitHub. `onSlot`
+ * runs once the request may go, so a caller timing it leaves out the wait for a free slot.
  */
-async function request(url: string, init: RequestInit = {}): Promise<Response> {
+async function request(url: string, init: RequestInit = {}, onSlot?: () => void): Promise<Response> {
   return limited(async () => {
+    onSlot?.();
     const api = url.startsWith(`${API}/`);
     const waitUntil = api ? pausedFor(url) : null;
     if (waitUntil) throw new RateLimitError(waitUntil);
@@ -236,11 +238,12 @@ export type Json = any;
  * An identical query already in flight is shared; a mutation is always sent.
  */
 export async function graphql(query: string, variables: Record<string, unknown> = {}): Promise<Json> {
-  const load = async (): Promise<Json> => {
-    const response = await request(`${API}/graphql`, {
-      method: "POST",
-      body: JSON.stringify({ query, variables }),
-    });
+  const load = async (onSlot?: () => void): Promise<Json> => {
+    const response = await request(
+      `${API}/graphql`,
+      { method: "POST", body: JSON.stringify({ query, variables }) },
+      onSlot,
+    );
     if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
     const payload = (await response.json()) as Json;
     if (!payload.data) throw new Error(payload.errors?.[0]?.message ?? "GitHub query failed");
@@ -248,8 +251,11 @@ export async function graphql(query: string, variables: Record<string, unknown> 
   };
   if (/^\s*mutation\b/.test(query)) {
     const field = /^\s*mutation\b[^{]*\{\s*(\w+)/.exec(query)?.[1] ?? "";
-    const done = noteCommand(() => `POST /graphql mutation ${field}`.trim());
-    return load().then(
+    // noted once a request slot is free, so its time is GitHub's and not the queue's
+    let done: (ok: boolean) => void = () => undefined;
+    return load(() => {
+      done = noteCommand(() => `POST /graphql mutation ${field}`.trim());
+    }).then(
       (payload) => {
         done(true);
         return payload;
@@ -542,13 +548,17 @@ export async function restSend(
   pathname: string,
   body?: unknown,
 ): Promise<Json> {
-  const done = noteCommand(() => `${method} ${pathname}`);
+  // noted once a request slot is free, so its time is GitHub's and not the queue's
+  let done: (ok: boolean) => void = () => undefined;
   let response: Response;
   try {
-    response = await request(`${API}${pathname}`, {
-      method,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    response = await request(
+      `${API}${pathname}`,
+      { method, body: body === undefined ? undefined : JSON.stringify(body) },
+      () => {
+        done = noteCommand(() => `${method} ${pathname}`);
+      },
+    );
   } catch (error) {
     done(false);
     throw error;

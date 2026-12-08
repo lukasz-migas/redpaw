@@ -8,7 +8,7 @@ import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { git } from "../src/server/git.ts";
-import { ActionHistory, commandText, noteCommand } from "../src/server/history.ts";
+import { ActionHistory, commandText, noteCommand, openHistory } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
 import type { ActionDetail, ActionPage } from "../src/shared/actions.ts";
 
@@ -117,20 +117,36 @@ describe("ActionHistory store", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(Date.now() + 11 * DAY);
-      expect(history.list({}).entries).toEqual([]);
+      expect(history.list({})).toMatchObject({ entries: [], repos: [] });
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("clears everything, and tells subscribers about each new entry", () => {
+  it("is kept in memory when its file cannot be opened", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-bad-"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // a folder where the file should be
+      const history = openHistory(dir);
+      history.add(entry());
+      expect(history.list({}).entries).toHaveLength(1);
+      expect(quiet).toHaveBeenCalled();
+    } finally {
+      quiet.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("clears everything, and tells subscribers about each new entry and the clearing", () => {
     const history = new ActionHistory(":memory:");
-    const heard: number[] = [];
-    const stop = history.subscribe((item) => heard.push(item.id));
+    const heard: (number | null)[] = [];
+    const stop = history.subscribe((item) => heard.push(item?.id ?? null));
     const added = history.add(entry());
+    history.clear();
     stop();
     history.add(entry());
-    expect(heard).toEqual([added.id]);
+    expect(heard).toEqual([added.id, null]);
     history.clear();
     expect(history.list({}).entries).toEqual([]);
   });
@@ -321,19 +337,31 @@ describe("routes record actions", () => {
     expect(detail.commands.map((command) => command.text)).toContain("git --no-optional-locks push");
   });
 
-  it("a refused action is recorded as failed with GitHub's or git's reason", async () => {
+  it("a refused action is recorded as failed with git's reason", async () => {
     const clone = makeClone("app");
     const { send, read } = appWith([clone]);
     expect((await send("/api/git/switch", { path: clone, branch: "nope" })).status).toBe(500);
-    expect((await send("/api/pull/merge", { slug: "o/r", number: 3 })).status).toBe(502);
     const page = await read<ActionPage>("/api/actions?failed=1");
-    expect(page.entries.map((item) => [item.type, item.status])).toEqual([
-      ["pull.merge", "failed"],
-      ["git.switch", "failed"],
-    ]);
-    const merge = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
-    expect(merge.error).toMatch(/method/);
-    expect(merge.link).toEqual({ page: "pull", slug: "o/r", number: 3 });
+    expect(page.entries.map((item) => [item.type, item.status])).toEqual([["git.switch", "failed"]]);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.error).toMatch(/nope/);
+  });
+
+  it("does not record a request refused for its input, which never ran", async () => {
+    const { send, history } = appWith([]);
+    for (const [url, body, error] of [
+      ["/api/pull/merge", { slug: "o/r", number: 3, method: "fast", headSha: "abc" }, "method must be merge"],
+      ["/api/pull/comment", { slug: "o/r", number: 3, body: " " }, "The comment is empty"],
+      ["/api/issue/close", { slug: "o/r", number: 3, reason: "foo" }, "reason must be completed"],
+    ] as const) {
+      const response = await send(url, body);
+      expect([url, response.status, ((await response.json()) as { error: string }).error]).toEqual([
+        url,
+        400,
+        expect.stringContaining(error),
+      ]);
+    }
+    expect(history.list({}).entries).toEqual([]);
   });
 
   it("pull all records one entry per worktree, sharing a batch", async () => {

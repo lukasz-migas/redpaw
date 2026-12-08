@@ -10,7 +10,7 @@ import { createApp } from "./app.ts";
 import { Board } from "./board.ts";
 import { githubActions } from "./ci.ts";
 import { Cache, homeDir, loadConfig } from "./config.ts";
-import { ActionHistory } from "./history.ts";
+import { openHistory } from "./history.ts";
 import { adoptLoginShellPath } from "./loginPath.ts";
 import { Remote } from "./remote.ts";
 import { webApp } from "./webApp.ts";
@@ -42,7 +42,7 @@ const cache = new Cache();
 const ci = githubActions(cache);
 const board = new Board(config, cache, ci);
 const remote = new Remote(remotePort);
-const app = createApp(board, cache, ci, remote, aiProvider, new ActionHistory());
+const app = createApp(board, cache, ci, remote, aiProvider, openHistory());
 
 const web = webApp(dist);
 if (web) app.use("*", web);

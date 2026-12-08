@@ -154,10 +154,25 @@ function entryOf(row: Row): ActionEntry {
 /** A LIKE pattern matching `value` anywhere, with its own % and _ taken literally. */
 const containing = (value: string): string => `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 
+/**
+ * The action history in `file`, or one kept in memory until the server stops when the file cannot
+ * be opened (unreadable, corrupted): a broken history never keeps redpaw from starting.
+ */
+export function openHistory(file?: string): ActionHistory {
+  try {
+    return new ActionHistory(file);
+  } catch (error) {
+    console.error(
+      `Could not open the action history, so it is kept in memory until redpaw stops: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return new ActionHistory(":memory:");
+  }
+}
+
 /** The action history: a small SQLite file, newest `maxEntries` within `keepDays` kept. */
 export class ActionHistory {
   private readonly db: DatabaseSync;
-  private readonly listeners = new Set<(entry: ActionEntry) => void>();
+  private readonly listeners = new Set<(entry: ActionEntry | null) => void>();
   private readonly maxEntries: number;
   private readonly keepDays: number;
 
@@ -173,6 +188,21 @@ export class ActionHistory {
     } catch {
       // a file system without permissions: left as it is
     }
+    try {
+      this.createTable();
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+    // also on start, so a history nothing was added to for months does not keep old entries
+    try {
+      this.prune();
+    } catch (error) {
+      console.error(`Could not prune the action history: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private createTable(): void {
     this.db.exec(`CREATE TABLE IF NOT EXISTS actions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       at INTEGER NOT NULL,
@@ -191,12 +221,6 @@ export class ActionHistory {
       batch_label TEXT,
       commands TEXT NOT NULL
     )`);
-    // also on start, so a history nothing was added to for months does not keep old entries
-    try {
-      this.prune();
-    } catch (error) {
-      console.error(`Could not prune the action history: ${error instanceof Error ? error.message : String(error)}`);
-    }
   }
 
   /** The oldest time kept, in milliseconds since the epoch. */
@@ -325,8 +349,8 @@ export class ActionHistory {
       .prepare(`SELECT ${LIST_COLUMNS} FROM actions WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`)
       .all(...values, limit + 1);
     const repos = this.db
-      .prepare("SELECT DISTINCT repo FROM actions WHERE repo IS NOT NULL ORDER BY repo")
-      .all()
+      .prepare("SELECT DISTINCT repo FROM actions WHERE repo IS NOT NULL AND at >= ? ORDER BY repo")
+      .all(this.cutoff())
       .map((row) => String(row.repo));
     return { entries: rows.slice(0, limit).map(entryOf), more: rows.length > limit, repos };
   }
@@ -345,10 +369,11 @@ export class ActionHistory {
   /** Forget every entry. */
   clear(): void {
     this.db.exec("DELETE FROM actions");
+    for (const listener of this.listeners) listener(null);
   }
 
-  /** Call `listener` with each entry as it is recorded. Returns how to stop. */
-  subscribe(listener: (entry: ActionEntry) => void): () => void {
+  /** Call `listener` with each entry as it is recorded, and with null when all are cleared. Returns how to stop. */
+  subscribe(listener: (entry: ActionEntry | null) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   }

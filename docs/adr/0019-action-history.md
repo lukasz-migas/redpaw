@@ -24,7 +24,8 @@ dialog lists the records (issue #73).
 - Not recorded: AI calls, opening the editor or terminal, refreshes, settings saves, clearing the
   cache. They change nothing in a repo and would bury the entries that do.
 
-One entry per action, written when it ends, as done or failed with the error. An entry has:
+One entry per action, written when it ends, as done or failed with the error. A request refused
+for its input, such as an empty comment, never ran and is not recorded. An entry has:
 
 - time and duration
 - type, such as `git.push` or `pull.merge`
@@ -48,7 +49,8 @@ passed through. Outside an action, as in background polling, nothing is noted.
 - git: every command the action ran, reads included, as they explain what prune or start work
   decided. A commit message is cut to its first line and any argument to 200 characters.
 - GitHub: method and path of a write, and the field of a GraphQL mutation. Never a request body,
-  a header or a token. GET requests are not noted.
+  a header or a token. GET requests are not noted. The time is GitHub's, from when the request
+  got one of the few request slots, not the wait for one.
 
 A command still running when its action ends, such as one left behind by a timeout, is stored
 as running, with no outcome.
@@ -60,7 +62,8 @@ Comment, issue and pull request bodies are never stored; a title is kept in the 
 `history.db` in the config folder, SQLite like the cache but a file of its own, so Clear cache
 never touches it. The newest 5,000 entries within 180 days are kept, pruned on start and on
 every write; the list leaves out older entries in between. A history that cannot be written is
-logged to the console and never fails or blocks the action.
+logged to the console and never fails or blocks the action. A file that cannot be opened at all
+is logged too, and the history is then kept in memory until redpaw stops.
 
 ## Consequences
 
@@ -68,7 +71,8 @@ logged to the console and never fails or blocks the action.
   entries at a time by id; `GET /api/actions/detail?id=` gives one entry's commands and error;
   `POST /api/actions/clear` empties it. Paired devices follow the same rules as for other writes,
   except that only this computer can clear the history, so a device cannot hide what it did.
-- A new entry sends an `action` event on `/api/events`; an open dialog reads its pages again.
+- A new entry, or clearing the history, sends an `action` event on `/api/events`; an open dialog
+  reads its pages again.
 - The dialog opens from the header, the command palette, and a shortcut with no key by default.
   It shows one 28px line per entry under day headings. A bulk run is one line that opens to its
   entries, and an entry's commands are read only when it is opened. Rows off screen are left to

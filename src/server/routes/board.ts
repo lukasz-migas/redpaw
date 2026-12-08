@@ -30,9 +30,9 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
       });
       const sendConfig = (config: Config) => void stream.writeSSE({ event: "config", data: JSON.stringify(config) });
       configWatchers.add(sendConfig);
-      // only the id: an open action history reads its page again
+      // only the id, null when the history was cleared: an open action history reads its page again
       const unwatchHistory = history.subscribe(
-        (entry) => void stream.writeSSE({ event: "action", data: JSON.stringify({ id: entry.id }) }),
+        (entry) => void stream.writeSSE({ event: "action", data: JSON.stringify({ id: entry?.id ?? null }) }),
       );
       try {
         await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });

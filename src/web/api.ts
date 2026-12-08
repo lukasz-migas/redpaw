@@ -1,8 +1,11 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
 import {
+  type InfiniteData,
   keepPreviousData,
   type QueryClient,
+  type UseInfiniteQueryResult,
+  type UseQueryResult,
   useInfiniteQuery,
   useMutation,
   useQueries,
@@ -694,7 +697,10 @@ export interface HistoryFilters {
  * The action history, newest first, a page at a time as `fetchNextPage` asks for more. Read only
  * while `enabled` (the dialog is open), so new actions do not read it again in the background.
  */
-export function useActionHistory(filters: HistoryFilters, enabled: boolean) {
+export function useActionHistory(
+  filters: HistoryFilters,
+  enabled: boolean,
+): UseInfiniteQueryResult<InfiniteData<ActionPage, number | null>> {
   return useInfiniteQuery({
     queryKey: ["actions", filters],
     queryFn: ({ pageParam }) => {
@@ -715,7 +721,7 @@ export function useActionHistory(filters: HistoryFilters, enabled: boolean) {
 }
 
 /** One action history entry with its error and commands, which never change once recorded. */
-export function useActionDetail(id: number | null) {
+export function useActionDetail(id: number | null): UseQueryResult<ActionDetail> {
   return useQuery({
     queryKey: ["action", id],
     queryFn: () => json<ActionDetail>(`/api/actions/detail?id=${id}`),

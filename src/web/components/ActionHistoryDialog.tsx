@@ -373,6 +373,13 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
       <DialogContent
         className="flex h-[85dvh] flex-col gap-3 sm:max-w-4xl"
         onKeyDown={onKeyDown}
+        onEscapeKeyDown={(event) => {
+          // the dialog hears Escape before the search box can: the first one only clears the search
+          if (document.activeElement === search.current && text) {
+            event.preventDefault();
+            setText("");
+          }
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           search.current?.focus();
@@ -393,13 +400,6 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
               ref={search}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && text) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setText("");
-                }
-              }}
               placeholder="Search actions"
               aria-label="Search actions"
               className="h-8 pl-8"
@@ -463,7 +463,7 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
                 </Button>
               </>
             ) : (
-              <Button variant="ghost" size="sm" onClick={() => setConfirmClear(true)} disabled={entries.length === 0}>
+              <Button variant="ghost" size="sm" onClick={() => setConfirmClear(true)}>
                 Clear history
               </Button>
             )}

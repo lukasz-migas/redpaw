@@ -139,52 +139,62 @@ export function pullRoutes(
   });
 
   type PullBody = Record<string, unknown>;
-  const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Promise<void>> = {
+  /**
+   * What an action will do: its summary and the work, built only from checked input. Throws on
+   * input it refuses, before anything is recorded or sent.
+   */
+  type Planned = { summary: string; run: () => Promise<void> };
+  const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Planned> = {
     comment: (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new Error("The comment is empty");
-      return commentOnPull(slug, number, text);
+      return { summary: `Commented on #${number}`, run: () => commentOnPull(slug, number, text) };
     },
-    approve: (slug, number, body) =>
-      reviewPull(slug, number, "APPROVE", typeof body.body === "string" ? body.body : ""),
+    approve: (slug, number, body) => ({
+      summary: `Approved #${number}`,
+      run: () => reviewPull(slug, number, "APPROVE", typeof body.body === "string" ? body.body : ""),
+    }),
     "request-changes": (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new Error("Say what should change");
-      return reviewPull(slug, number, "REQUEST_CHANGES", text);
+      return {
+        summary: `Requested changes on #${number}`,
+        run: () => reviewPull(slug, number, "REQUEST_CHANGES", text),
+      };
     },
     merge: (slug, number, body) => {
       const method = MERGE_METHODS.find((candidate) => candidate === body.method);
       if (!method) throw new Error("method must be merge, squash or rebase");
-      if (typeof body.headSha !== "string" || !body.headSha) throw new Error("headSha is missing");
-      return mergePull(slug, number, method, body.headSha);
+      const headSha = body.headSha;
+      if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
+      return { summary: `Merged #${number} (${method})`, run: () => mergePull(slug, number, method, headSha) };
     },
-    checkout: async (slug, number) => {
+    checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
-      await checkoutPull(clone.path, number);
+      return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number) };
     },
   };
-  const pullSummaries: Record<string, (number: number, body: PullBody) => string> = {
-    comment: (number) => `Commented on #${number}`,
-    approve: (number) => `Approved #${number}`,
-    "request-changes": (number) => `Requested changes on #${number}`,
-    merge: (number, body) => `Merged #${number}${typeof body.method === "string" ? ` (${body.method})` : ""}`,
-    checkout: (number) => `Checked out #${number}`,
-  };
-  for (const [name, run] of Object.entries(pullActions)) {
+  for (const [name, plan] of Object.entries(pullActions)) {
     app.post(`/api/pull/${name}`, async (c) => {
       const body = await readBody(c);
       const target = pullTarget(body.slug, body.number);
       if (!target) return unknownPull(c);
+      let planned: Planned;
+      try {
+        planned = plan(target.slug, target.number, body);
+      } catch (error) {
+        return c.json({ error: message(error) }, 400);
+      }
       const fields = {
         type: `pull.${name}` as "pull.comment",
-        summary: pullSummaries[name]?.(target.number, body) ?? name,
+        summary: planned.summary,
         repo: target.slug,
         target: `#${target.number}`,
         link: { page: "pull" as const, slug: target.slug, number: target.number },
       };
       return attempt(c, 502, async () => {
-        await record(c, fields, () => run(target.slug, target.number, body));
+        await record(c, fields, planned.run);
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
