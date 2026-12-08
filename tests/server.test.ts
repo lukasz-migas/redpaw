@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1086,15 +1087,32 @@ describe("release train fetch", () => {
     const train = async () =>
       (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as { tag: string | null }[];
 
+    const fetchTrain = async () => {
+      const response = await app.request(
+        "/api/releases/fetch",
+        { method: "POST", headers, body: JSON.stringify({ key: clone }) },
+        LOCAL,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+      return (await response.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    };
+
     expect((await train()).map((release) => release.tag)).toEqual([null]);
-    const response = await app.request(
-      "/api/releases/fetch",
-      { method: "POST", headers, body: JSON.stringify({ key: clone }) },
-      LOCAL,
-    );
-    expect(response.status).toBe(200);
+    // how many outcomes to expect, then each one as JSON lines, so the page can show progress
+    expect(await fetchTrain()).toEqual([
+      { total: 1 },
+      { result: { path: clone, name: "core", ok: true, message: "Fetched" } },
+    ]);
     expect(refreshed).toEqual([`clone ${clone}`, "remote"]); // only the clone that was fetched, and GitHub
     expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
+
+    // a clone that cannot be fetched is an outcome too, not a refused request
+    renameSync(path.join(root, "upstream.git"), path.join(root, "moved.git"));
+    expect(await fetchTrain()).toMatchObject([{ total: 1 }, { result: { name: "core", ok: false } }]);
   });
 });
 

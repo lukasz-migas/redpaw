@@ -85,6 +85,7 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
           }),
         `Starting work on issue #${issue.number}`,
         `Started work on issue #${issue.number} in ${branch.trim()}`,
+        { history: true },
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
   });

@@ -54,6 +54,7 @@ export function IssueDialog({
           }),
         `Creating an issue in ${slug}`,
         (created) => `Created issue #${created.number} in ${slug}`,
+        { history: true },
       ),
   });
 

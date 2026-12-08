@@ -40,7 +40,7 @@ export const WHATS_NEW: WhatsNewRelease[] = [
       },
       {
         title: "See what runs in the background",
-        text: "Push, pull, fetch, commit, switching branches, starting work on an issue, rerunning or cancelling a run, and the writes to pull requests and issues now show a small toast at the bottom right while they run and say how they ended; a failure stays until you close it. Fetch all, Pull all, Prune and Commit in several repos show a progress bar in the toast, so you can close their dialog with Run in background and keep working while they finish.",
+        text: "Push, pull, fetch, commit, switching branches, starting work on an issue, rerunning or cancelling a run, and the writes to pull requests and issues now show a small toast at the bottom right while they run and say how they ended; a failure stays until you close it. Fetch all, Pull all, Prune and Commit in several repos show a progress bar in the toast, so you can close their dialog with Run in background and keep working while they finish, and Fetch on the release train does too. Each toast takes the colour of how it ended: green done, amber when only some repositories failed, red failed. A line along the bottom of a toast that closes by itself shows the time it has left, and stands still while the pointer is on it. A failure offers View in history, which opens the action history on what failed.",
       },
       {
         title: "Needs attention is your inbox",

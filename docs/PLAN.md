@@ -493,7 +493,27 @@ A record of what redpaw ran on the user's repos and on GitHub, and a dialog to l
 - [x] Tests: the store, filters and retention, command capture, the routes that record, the rows
       of the dialog
 - [ ] Try it by hand with a few hundred entries: Pull all, a failed push, a merge, a remote device
-- [ ] Later: "View in history" from the toast of a failed action
+- [x] Later: "View in history" from the toast of a failed action (step 14)
+
+## Step 14 - Toasts
+
+Make it clear what runs in the background and how it ended (issue #72). The toasts themselves,
+with a progress bar for work done in steps, came first; this step finishes them.
+
+- [x] Release train fetch streams its outcomes as JSON lines (`BulkEvent`), so its toast shows how
+      many clones of how many are fetched
+- [x] "View in history" on the warning or error toast of an action the history records (git and
+      GitHub writes, the bulk dialogs; not opening an editor): opens the Action history dialog with
+      Failed only on and the other filters cleared
+- [x] A line along the bottom edge of a success or info toast runs out with its 4 seconds; the time
+      stands still while the pointer is on the toast or it has focus. Warnings, errors and running
+      work have no line and stay
+- [x] Each kind tinted with its colour (`--ok`, `--warn`, `--bad`, `--info`), with its own icon;
+      running work stays plain
+- [x] A `warning` kind: work in steps where some failed and some worked; all failed stays an error
+- [x] Tests: holding and releasing, warning or error, the link only where asked, the tint and line
+      in the markup, the release fetch stream
+- [ ] Try it by hand: hover a success toast, a partial Pull all, View in history from a failed push
 
 ## Review findings (2026-12-05)
 

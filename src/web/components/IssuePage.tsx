@@ -71,6 +71,7 @@ function useIssueWrite(issue: IssueDetail) {
         () => post(`/api/issue/${action}`, { slug: issue.slug, number: issue.number, ...body }),
         `${ACTION_TEXT[action].busy} issue #${issue.number}`,
         `${ACTION_TEXT[action].done} issue #${issue.number}`,
+        { history: true },
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
   });

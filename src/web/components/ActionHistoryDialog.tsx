@@ -246,7 +246,16 @@ interface Stop {
 }
 
 /** The action history dialog: filters above, and one line per entry or bulk run below. */
-export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function ActionHistoryDialog({
+  open,
+  failedOnly = false,
+  onClose,
+}: {
+  open: boolean;
+  /** Opened from the toast of a failed action: show every failure, whatever was filtered before. */
+  failedOnly?: boolean;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   // clearing is refused from paired devices, so they do not get the button
   const local = useSession()?.local === true;
@@ -263,6 +272,15 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || !failedOnly) return;
+    setText("");
+    setQ("");
+    setCategory("");
+    setRepo("");
+    setFailed(true);
+  }, [open, failedOnly]);
 
   useEffect(() => {
     const timer = setTimeout(() => setQ(text), SEARCH_DELAY_MS);

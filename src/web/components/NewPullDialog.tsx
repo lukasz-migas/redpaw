@@ -146,6 +146,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
           created.existing
             ? `Pull request #${created.number} in ${created.slug} was already open`
             : `Created pull request #${created.number} in ${created.slug}`,
+        { history: true },
       ),
     onSuccess: (created) => {
       if (created.warnings.length === 0) navigate(pullHref(created.slug, created.number));

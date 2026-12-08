@@ -63,6 +63,7 @@ export function BranchDialog({ worktree, onClose }: { worktree: WorktreeState; o
         () => post("/api/git/switch", { path: worktree.path, branch, create }),
         create ? `Creating branch ${branch}` : `Switching to ${branch}`,
         create ? `Created branch ${branch} and switched to it` : `Switched to ${branch}`,
+        { history: true },
       ),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["refs", worktree.path] });

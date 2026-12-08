@@ -421,6 +421,7 @@ export function runRepoCommand(command: PaletteCommand, client: QueryClient): vo
       () => post(`/api/git/${command.operation}`, { path: command.path }),
       `${text.busy} ${command.name}`,
       `${text.done} ${command.name}`,
+      { history: true },
     );
   } else if (command.type === "open") {
     void toastWhile(
@@ -435,6 +436,7 @@ export function runRepoCommand(command: PaletteCommand, client: QueryClient): vo
       () => post("/api/pull/checkout", { slug: command.slug, number: command.number }),
       `Checking out ${command.name}`,
       `Checked out ${command.name}`,
+      { history: true },
     );
   }
 }

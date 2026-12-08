@@ -1,14 +1,16 @@
 /** The release train: which clones publish a package, in what order, and their release notes. */
 
 import type { Hono } from "hono";
-import { buildRows } from "../../shared/board.ts";
+import { stream } from "hono/streaming";
+import { buildRows, type RepoRow } from "../../shared/board.ts";
+import type { BulkEvent, BulkResult } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { rangeMessages } from "../commits.ts";
 import { fetchRepo } from "../gitActions.ts";
 import { newBatch } from "../history.ts";
 import { releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
-import { attempt, type RouteContext, readBody, worktreeFields } from "./shared.ts";
+import { attempt, message, type RouteContext, readBody, worktreeFields } from "./shared.ts";
 
 /** Register the routes of the release train. */
 export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteContext): void {
@@ -17,19 +19,29 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
 
   /**
    * Fetch the clones on the release train, or the one named by `key`, so tags and releases made on
-   * GitHub since the last fetch show up.
+   * GitHub since the last fetch show up. The answer is JSON lines (see BulkEvent), each clone's
+   * outcome sent as soon as it is known so the page can show progress.
    */
   app.post("/api/releases/fetch", async (c) => {
     const { key } = await readBody(c);
-    return attempt(c, 500, async () => {
+    let clones: RepoRow[];
+    try {
       const train = new Set((await releaseTrain(board.snapshot, board.config.hidden)).map((release) => release.key));
-      const clones = buildRows(board.snapshot).filter(
+      clones = buildRows(board.snapshot).filter(
         (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
       );
+    } catch (error) {
+      return c.json({ error: message(error) }, 500);
+    }
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
+      await send({ total: clones.length });
       const batch = clones.length > 1 ? newBatch("Release train fetch") : null;
-      const results = await Promise.allSettled(
-        clones.map((row) =>
-          record(
+      await Promise.all(
+        clones.map(async (row) => {
+          const path = row.local?.path ?? "";
+          const result: BulkResult = await record(
             c,
             {
               type: "git.fetch",
@@ -37,20 +49,24 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
               ...(row.local ? worktreeFields(row.local, null) : {}),
               batch,
             },
-            () => fetchRepo(row.local?.path ?? ""),
-          ),
-        ),
+            () => fetchRepo(path),
+          ).then(
+            () => ({ path, name: row.name, ok: true, message: "Fetched" }),
+            (error: unknown) => ({ path, name: row.name, ok: false, message: message(error) }),
+          );
+          // the writes queue in order, so an outcome never waits for the next clone
+          void send({ result });
+        }),
       );
-      // GitHub too, so its default-branch commit and checks match what was just fetched
+      // GitHub too, so its default-branch commit and checks match what was just fetched; every
+      // outcome is sent, so a failed refresh only delays what the board shows
       await Promise.all([
         board.refreshLocal(
           clones.map((row) => row.local?.path ?? ""),
           "clone",
         ),
-        board.run("remote").catch(() => undefined),
-      ]);
-      const failed = clones.filter((_, index) => results[index]?.status === "rejected").map((row) => row.name);
-      if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
+        board.run("remote"),
+      ]).catch(() => undefined);
     });
   });
 

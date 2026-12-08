@@ -238,6 +238,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
           }),
         `${ACTION_TEXT[action].busy} ${name}`,
         `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}`,
+        { history: true },
       );
     },
     onSuccess: (_data, action) => {

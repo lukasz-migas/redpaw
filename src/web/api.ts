@@ -18,6 +18,8 @@ import type {
   Activity,
   AiStatus,
   AttemptComparison,
+  BulkEvent,
+  BulkResult,
   CacheStats,
   CommitDetail,
   CommitLog,
@@ -52,7 +54,7 @@ import type {
   TestReport,
   Workflow,
 } from "../shared/types.ts";
-import { tracked } from "./toast.ts";
+import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -307,13 +309,28 @@ export function useReleases() {
 
 /**
  * Fetch the clones on the release train, or the one with `key`; the train reads itself again after.
- * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for.
+ * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for. Rejects
+ * naming the clones that could not be fetched.
  */
 export function useFetchReleases(toast = false) {
   return useMutation({
-    mutationFn: (key?: string) => {
-      const work = () => post("/api/releases/fetch", key ? { key } : {});
-      return toast ? tracked(work, "Fetching the release train", "Fetched the release train") : work();
+    mutationFn: async (key?: string) => {
+      const results: BulkResult[] = [];
+      let total: number | null = null;
+      const id = toast ? showProgress("Fetching the release train", 0, null) : null;
+      try {
+        await postLines<BulkEvent>("/api/releases/fetch", key ? { key } : {}, (event) => {
+          if ("total" in event) total = event.total;
+          else results.push(event.result);
+          if (id !== null) showProgress("Fetching the release train", results.length, total, id);
+        });
+      } catch (error) {
+        if (id !== null) showToast("error", errorMessage(error), id);
+        throw error;
+      }
+      if (id !== null) finishSteps(id, results, "Fetched the release train");
+      const failed = results.filter((result) => !result.ok).map((result) => result.name);
+      if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
     },
   });
 }

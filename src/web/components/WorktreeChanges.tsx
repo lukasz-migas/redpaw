@@ -366,6 +366,7 @@ export function WorktreeChanges({
           }),
         push ? `Committing and pushing ${count}${where}` : `Committing ${count}${where}`,
         push ? `Committed and pushed ${count}${where}` : `Committed ${count}${where}`,
+        { history: true },
       );
     },
     onSuccess: () => {

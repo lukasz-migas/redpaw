@@ -98,8 +98,10 @@ import {
   currentToasts,
   dismissToast,
   finishSteps,
+  holdToast,
   LISTED_FAILURES,
   MAX_TOASTS,
+  releaseToast,
   showProgress,
   showToast,
   TOAST_MS,
@@ -1583,7 +1585,8 @@ describe("toasts", () => {
     const failed = ["b", "c", "d", "e"].slice(0, LISTED_FAILURES + 1).map(bad);
     finishSteps(second, [ok("a"), ...failed], "Pulled 5 repositories");
     expect(currentToasts()[0]).toMatchObject({
-      kind: "error",
+      kind: "warning",
+      history: true,
       message: [
         `${failed.length} of 5 failed`,
         ...failed.slice(0, LISTED_FAILURES).map((result) => `${result.name}: ${result.name} broke`),
@@ -1592,9 +1595,87 @@ describe("toasts", () => {
     });
   });
 
+  it("ends work in steps where every step failed with an error", () => {
+    const id = showProgress("Fetching", 2, 2);
+    finishSteps(
+      id,
+      ["a", "b"].map((name) => ({ name, ok: false, message: "offline" })),
+      "Fetched 2 repositories",
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "error",
+      history: true,
+      message: "2 of 2 failed\na: offline\nb: offline",
+    });
+  });
+
+  it("links a failure to the history only for work that asks for it", async () => {
+    await toastWhile(() => Promise.reject(new Error("rejected")), "Pushing", "Pushed", { history: true });
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", history: true });
+    await toastWhile(() => Promise.reject(new Error("no editor")), "Opening", "Opened");
+    expect(currentToasts()[0]).not.toHaveProperty("history");
+    await toastWhile(() => Promise.resolve(), "Pulling", "Pulled", { history: true });
+    expect(currentToasts()[0]).toEqual({ id: expect.any(Number), kind: "success", message: "Pulled" });
+    showToast("info", "nothing to do", undefined, { history: true });
+    expect(currentToasts()[0]).not.toHaveProperty("history");
+  });
+
+  it("holds the time of a toast while the pointer is on it, then runs out what was left", () => {
+    vi.useFakeTimers();
+    const id = showToast("success", "Pushed");
+    vi.advanceTimersByTime(TOAST_MS - 1_000);
+    holdToast(id);
+    expect(currentToasts()[0]).toMatchObject({ id, paused: true });
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()).toHaveLength(1);
+    releaseToast(id);
+    expect(currentToasts()[0]).not.toHaveProperty("paused");
+    vi.advanceTimersByTime(999);
+    expect(currentToasts()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("starts the time of work that ends under the pointer only once the pointer leaves", () => {
+    vi.useFakeTimers();
+    const id = showToast("loading", "Pulling");
+    holdToast(id);
+    expect(currentToasts()[0]).not.toHaveProperty("paused"); // running work has no time to hold
+    showToast("success", "Pulled", id);
+    expect(currentToasts()[0]).toMatchObject({ kind: "success", paused: true });
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()).toHaveLength(1);
+    releaseToast(id);
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("forgets the hold of a toast that is closed", () => {
+    vi.useFakeTimers();
+    const id = showToast("loading", "Pulling");
+    holdToast(id);
+    dismissToast(id);
+    // the pointer left with the toast, so its outcome is not held
+    showToast("success", "Pulled", id);
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("tints each kind, links failures to the history and shows the time left of what closes by itself", () => {
+    showToast("success", "Pushed main");
+    showToast("warning", "1 of 3 failed", undefined, { history: true });
+    showToast("error", "no editor");
+    const html = renderToString(createElement(Toaster, { onHistory: () => {} }));
+    expect(html.match(/View in history/g)).toHaveLength(1);
+    expect(html.match(/data-slot="toast-time"/g)).toHaveLength(1);
+    expect(html).toContain('data-kind="warning"');
+    expect(html).toContain("--tone:var(--warn)");
+    expect(html.match(/role="alert"/g)).toHaveLength(2);
+  });
+
   it("draws a bar with how far the work got", () => {
     showProgress("Removing finished worktrees", 2, 5);
-    const html = renderToString(createElement(Toaster));
+    const html = renderToString(createElement(Toaster, { onHistory: () => {} }));
     expect(html).toContain("Removing finished worktrees");
     expect(html).toContain("2 of 5");
     expect(html).toContain('role="progressbar"');
