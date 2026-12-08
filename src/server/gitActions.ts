@@ -1,9 +1,10 @@
 /**
  * The only operations that change a clone: stage whole files and commit, push, fetch,
  * fast-forward pull, switching or creating a branch, starting an issue's branch (in a clean
- * worktree or a new one), checking out a pull request, and pruning a finished branch with its
- * worktree. Nothing here force-pushes or discards changes, a branch is deleted only once it is
- * known to have landed (ADR 0018), and none of it runs a command taken from a request (ADR 0007).
+ * worktree or a new one), checking out a pull request, pruning a finished branch with its
+ * worktree, and pushing a release tag (ADR 0020). Nothing here force-pushes or discards changes, a
+ * branch is deleted only once it is known to have landed (ADR 0018), and none of it runs a command
+ * taken from a request (ADR 0007).
  */
 
 import { execFile, spawn } from "node:child_process";
@@ -287,6 +288,27 @@ export async function pruneBranch(
 }
 
 /** Fetch every remote of a repo. */
+/**
+ * Push a lightweight tag at `sha` to origin, without making a local one (ADR 0020); the next fetch
+ * brings it down. Refuses a name git would not take for a tag, and a tag that exists in the clone
+ * or on origin. Never forces, so an existing tag on origin is never moved.
+ */
+export async function pushTag(cwd: string, sha: string, tag: string): Promise<void> {
+  const ref = `refs/tags/${tag}`;
+  try {
+    await git(cwd, ["check-ref-format", ref]);
+  } catch {
+    throw new Error(`${tag} is not a name git takes for a tag`);
+  }
+  if ((await git(cwd, ["rev-parse", "--verify", "--quiet", ref], { okCodes: [1] })).trim()) {
+    throw new Error(`${tag} already exists in the clone`);
+  }
+  if ((await write(cwd, ["ls-remote", "--tags", "origin", ref])).trim()) {
+    throw new Error(`${tag} already exists on origin`);
+  }
+  await write(cwd, ["push", "origin", `${sha}:${ref}`]);
+}
+
 export async function fetchRepo(cwd: string): Promise<void> {
   await write(cwd, ["fetch", "--all"]);
 }

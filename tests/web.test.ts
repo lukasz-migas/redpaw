@@ -1301,6 +1301,8 @@ describe("filterReleases", () => {
     state,
     cycle: [],
     nextTag: "v0.1.0",
+    mode: "manual",
+    tagFilters: [],
   });
   const train = [release("core", "ready"), release("io", "failing", "core-io"), release("app", "blocked")];
 

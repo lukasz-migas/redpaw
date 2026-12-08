@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -19,11 +20,13 @@ import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
+import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import {
   type Config,
   DEFAULT_SHORTCUTS,
   type JobSummary,
+  type ReleaseRepo,
   type RunDetail,
   type Snapshot,
   type Summary,
@@ -1113,6 +1116,100 @@ describe("release train fetch", () => {
     // a clone that cannot be fetched is an outcome too, not a refused request
     renameSync(path.join(root, "upstream.git"), path.join(root, "moved.git"));
     expect(await fetchTrain()).toMatchObject([{ total: 1 }, { result: { name: "core", ok: false } }]);
+  });
+});
+
+describe("release train tag", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-tag-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("pushes a plain tag at the commit assessed, only when the repo is ready for it", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        { cwd, encoding: "utf8" },
+      ).trim();
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    writeFileSync(path.join(seed, "pyproject.toml"), '[project]\nname = "core"\n');
+    mkdirSync(path.join(seed, ".github", "workflows"), { recursive: true });
+    writeFileSync(
+      path.join(seed, ".github", "workflows", "ci.yml"),
+      "on:\n  push:\n    tags: ['v*']\njobs:\n  x:\n    steps:\n      - uses: softprops/action-gh-release@v3\n",
+    );
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "feat: first");
+    const upstream = path.join(root, "upstream.git");
+    git(root, "clone", "-q", "--bare", seed, upstream);
+    git(root, "clone", "-q", "upstream.git", "core");
+    const clone = path.join(root, "core");
+    const sha = git(clone, "rev-parse", "HEAD");
+
+    const remote = {
+      slug: "o/core",
+      url: "https://github.com/o/core",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchSha: sha,
+      defaultBranchChecks: "SUCCESS",
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+    };
+    const board = {
+      snapshot: {
+        local: [{ path: clone, name: "core", origin: "upstream", slug: "o/core", worktrees: [] }],
+        remote: { "o/core": remote },
+      },
+      config: { hidden: [] },
+    } as unknown as Board;
+    const history = new ActionHistory(":memory:");
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), undefined, history);
+    const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
+    const tag = (body: Record<string, unknown>) =>
+      app.request("/api/releases/tag", { method: "POST", headers, body: JSON.stringify(body) }, LOCAL);
+    const train = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
+    expect(train.map((release) => [release.state, release.mode, release.nextTag])).toEqual([
+      ["ready", "ci-release", "v0.1.0"],
+    ]);
+
+    // refused: no workflow runs on it, the commit moved, a name git does not take, not a clone
+    const refused = async (body: Record<string, unknown>, status: number) => {
+      const response = await tag(body);
+      expect(response.status).toBe(status);
+      return ((await response.json()) as { error: string }).error;
+    };
+    expect(await refused({ key: "o/core", sha, tag: "release-1" }, 409)).toContain("No release workflow runs");
+    expect(await refused({ key: "o/core", sha: "b".repeat(40), tag: "v0.1.0" }, 409)).toContain("has moved");
+    expect(await refused({ key: "o/core", sha, tag: "v0..1" }, 502)).toContain("not a name git takes");
+    expect(await refused({ key: "o/other", sha, tag: "v0.1.0" }, 400)).toContain("not a clone");
+    expect(git(upstream, "tag")).toBe("");
+
+    // pushed to origin at the commit assessed, with no tag left in the clone
+    expect((await tag({ key: "o/core", sha, tag: "v0.1.0" })).status).toBe(200);
+    expect(git(upstream, "rev-parse", "refs/tags/v0.1.0")).toBe(sha);
+    expect(git(upstream, "cat-file", "-t", "v0.1.0")).toBe("commit"); // a plain tag, not annotated
+    expect(git(clone, "tag")).toBe("");
+
+    // never twice: the tag already on origin is not moved
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 502)).toContain("already exists on origin");
+    const pushes = history.list({ q: "Pushed tag" }).entries;
+    expect(pushes.map((entry) => [entry.type, entry.status, entry.target])).toEqual([
+      ["git.tag", "failed", "v0.1.0"],
+      ["git.tag", "ok", "v0.1.0"],
+      ["git.tag", "failed", "v0..1"],
+    ]);
+
+    // once fetched, the tag is the clone's too, and nothing is left to release
+    git(clone, "fetch", "-q", "--tags");
+    const after = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
+    expect(after.map((release) => [release.state, release.tag])).toEqual([["released", "v0.1.0"]]);
   });
 });
 

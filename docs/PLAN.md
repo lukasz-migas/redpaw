@@ -277,7 +277,8 @@ Release train, for a set of libraries that depend on each other:
       released yet
 - [x] A changelog draft from the commits since the tag (grouped by conventional-commit type when
       the messages use it), with an optional AI rewrite, and a button that opens GitHub's new
-      release page with the draft filled in. redpaw never creates tags or releases itself
+      release page with the draft filled in. redpaw never creates releases itself; pushing a tag
+      came in with step 15 (ADR 0020)
 - [x] Tests: graph building from fixture `pyproject.toml` files, the ordering, the ready and
       blocked rules
 - Notes: a "Release train" board tab. Manifests are read from `origin/<default branch>` as last
@@ -515,6 +516,28 @@ with a progress bar for work done in steps, came first; this step finishes them.
       in the markup, the release fetch stream
 - [ ] Try it by hand: hover a success toast, a partial Pull all, View in history from a failed push
 
+## Step 15 - Push release tags
+
+Most repos on the board release from CI on a pushed `v*` tag, and GitHub's release page published
+the release before CI had run. The release train can now push the tag instead. Decided in ADR 0020.
+
+- [x] How each repo releases, read from `.github/workflows/*.yml` on `origin/<default>`:
+      `ci-release` (a workflow on a pushed tag makes the GitHub release), `ci-publish` (it only
+      publishes the package), `manual`; with the tag filters of those workflows
+- [x] "Push tag" on the release draft: a confirmation, then `git push origin <sha>:refs/tags/<tag>`,
+      a plain tag at the commit assessed, with no local tag. The main button for the two CI modes;
+      the release page link stays on every card and is the main button for `manual`
+- [x] Refused unless the repo is ready and still at the commit the page showed, the tag is a valid
+      name that exists neither in the clone nor on origin, and, for the CI modes, a release workflow
+      runs on it. Never forced, moved or deleted
+- [x] Recorded in the action history (`git.tag`); after the push the clone is fetched, and the card
+      links to the tag's workflow runs, and for `ci-publish` and `manual` to the release page with
+      the pushed tag
+- [x] Tests: workflow triggers (block and flow lists, push with no filter, branches only,
+      `tags-ignore`, comments), the mode, GitHub tag patterns, the refusals, the route against a
+      bare origin, the mode read from origin's default branch
+- [ ] Try it by hand on a library with a release workflow, and on one without
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code
@@ -619,5 +642,6 @@ Both need a hosted component, which ADR 0002 rules out for now.
   rebase, conflict resolution. Switching and creating branches came back in on 2026-12-07
   (ADR 0016), and pruning finished branches with their worktrees on 2026-12-08 (ADR 0018)
 - Force-push
-- Creating releases or tags on GitHub; the release train in step 7 links to GitHub's own page
+- Creating releases on GitHub; the release train in step 7 links to GitHub's own page. Pushing a
+  release tag came back in on 2026-12-08 (ADR 0020); moving or deleting tags stays out
 - Running tests from the dashboard

@@ -1,4 +1,6 @@
-/** Changelog drafts and tag suggestions for the release train, shared by the server and the page. */
+/** Changelog drafts, tag suggestions and tag checks for the release train, shared by the server and the page. */
+
+import type { ReleaseRepo } from "./types.ts";
 
 /** Conventional-commit types, in the order a changelog lists their sections. */
 const SECTIONS: [string, string[]][] = [
@@ -102,4 +104,72 @@ export function newReleaseUrl(slug: string, tag: string, target: string, body: s
     body: body.length > MAX_URL_BODY ? `${body.slice(0, MAX_URL_BODY)}\n\n...` : body,
   });
   return `https://github.com/${slug}/releases/new?${query}`;
+}
+
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+/** The regular expression of one GitHub filter pattern, or null when it makes none. */
+function patternRegex(pattern: string): RegExp | null {
+  let source = "";
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index] ?? "";
+    if (char === "*") {
+      if (pattern[index + 1] === "*") {
+        source += ".*";
+        index++;
+      } else source += "[^/]*";
+    } else if (char === "?" || char === "+") {
+      // zero or one, or one or more, of the character before, as in a regular expression
+      source += char;
+    } else if (char === "[" && pattern.indexOf("]", index) > index) {
+      const end = pattern.indexOf("]", index);
+      source += pattern.slice(index, end + 1);
+      index = end;
+    } else if (char === "\\" && index + 1 < pattern.length) {
+      source += literal(pattern[++index] ?? "");
+    } else {
+      source += literal(char);
+    }
+  }
+  try {
+    return new RegExp(`^${source}$`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when `tag` passes a GitHub workflow tag filter: the last pattern that matches decides, and a
+ * pattern starting with "!" excludes. `*` matches anything but "/", `**` anything.
+ */
+export function matchesTagFilter(tag: string, patterns: string[]): boolean {
+  let passes = false;
+  for (const pattern of patterns) {
+    const negated = pattern.startsWith("!");
+    if (patternRegex(negated ? pattern.slice(1) : pattern)?.test(tag)) passes = !negated;
+  }
+  return passes;
+}
+
+/**
+ * Why `tag` cannot be pushed for `release` (ADR 0020), or null when it can: the repo must be ready
+ * (which means its commit is GitHub's), still at `sha` when one is given, and for a repo released
+ * by CI the tag must start a release workflow. Whether git takes the name and the tag is new is
+ * for the server to check.
+ */
+export function tagRefusal(release: ReleaseRepo, tag: string, sha?: string): string | null {
+  if (release.state !== "ready") return `${release.name} is not ready to release`;
+  if (!release.sha || (sha !== undefined && sha !== release.sha)) {
+    return `${release.defaultBranch ?? "The default branch"} has moved since the page was read; look again`;
+  }
+  if (!tag || /\s/.test(tag)) return "Give a tag without spaces";
+  if (release.mode !== "manual" && !release.tagFilters.some((filter) => matchesTagFilter(tag, filter))) {
+    return `No release workflow runs on ${tag}; they run on ${release.tagFilters.map((filter) => filter.join(", ")).join(" or ")}`;
+  }
+  return null;
+}
+
+/** GitHub's list of workflow runs for a pushed tag. */
+export function tagRunsUrl(slug: string, tag: string): string {
+  return `https://github.com/${slug}/actions?${new URLSearchParams({ query: `branch:${tag}` })}`;
 }

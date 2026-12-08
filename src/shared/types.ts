@@ -523,6 +523,12 @@ export interface Activity {
  */
 export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked" | "unknown";
 
+/**
+ * How a repo releases, from its workflows (ADR 0020): CI makes the GitHub release when a tag is
+ * pushed (`ci-release`), CI only publishes the package on a pushed tag (`ci-publish`), or neither.
+ */
+export type ReleaseMode = "ci-release" | "ci-publish" | "manual";
+
 /** A package a repo publishes, from its pyproject.toml or package.json. */
 export interface ReleasePackage {
   ecosystem: "python" | "npm";
@@ -576,6 +582,12 @@ export interface ReleaseRepo {
   cycle: string[];
   /** Suggested next tag. */
   nextTag: string;
+  mode: ReleaseMode;
+  /**
+   * The tag filters of the workflows that give the mode, one list of GitHub patterns per workflow,
+   * such as [["v*"]]; a tag starts a release when it passes any of them. Empty for `manual`.
+   */
+  tagFilters: string[][];
   error?: string;
 }
 

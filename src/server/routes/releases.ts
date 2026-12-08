@@ -1,12 +1,13 @@
-/** The release train: which clones publish a package, in what order, and their release notes. */
+/** The release train: which clones publish a package, in what order, their release notes, and pushing a tag. */
 
 import type { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { buildRows, type RepoRow } from "../../shared/board.ts";
-import type { BulkEvent, BulkResult } from "../../shared/types.ts";
+import { tagRefusal } from "../../shared/releases.ts";
+import type { BulkEvent, BulkResult, ReleaseRepo } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { rangeMessages } from "../commits.ts";
-import { fetchRepo } from "../gitActions.ts";
+import { fetchRepo, pushTag } from "../gitActions.ts";
 import { newBatch } from "../history.ts";
 import { releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
@@ -96,5 +97,32 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
       const summary = await provider.complete(instructions, material);
       return { summary: summary.trim(), provider: provider.label };
     });
+  });
+  /**
+   * Push a plain tag at the commit the train assesses (ADR 0020). Refused (409) unless the repo is
+   * still ready at `sha` and, for a repo released by CI, a release workflow runs on the tag.
+   */
+  app.post("/api/releases/tag", async (c) => {
+    const body = await readBody(c);
+    const row = buildRows(board.snapshot).find((candidate) => candidate.key === body.key);
+    const local = row?.local;
+    if (!row || !local) return c.json({ error: "key is not a clone on the board" }, 400);
+    const tag = typeof body.tag === "string" ? body.tag.trim() : "";
+    if (!tag || typeof body.sha !== "string") return c.json({ error: "tag and sha are required" }, 400);
+    let release: ReleaseRepo | undefined;
+    try {
+      release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
+    } catch (error) {
+      return c.json({ error: message(error) }, 500);
+    }
+    if (!release) return c.json({ error: `${row.name} publishes no package` }, 400);
+    const refusal = tagRefusal(release, tag, body.sha);
+    if (refusal) return c.json({ error: refusal }, 409);
+    const sha = body.sha;
+    return attempt(c, 502, () =>
+      record(c, { type: "git.tag", summary: `Pushed tag ${tag}`, ...worktreeFields(local, null), target: tag }, () =>
+        pushTag(local.path, sha, tag),
+      ),
+    );
   });
 }

@@ -1,7 +1,8 @@
 /**
  * The release train: which repos on the board depend on which (from the pyproject.toml and
  * package.json on each default branch), what each has had since its latest tag, and the order to
- * release them in. Read only; redpaw never creates tags or releases.
+ * release them in, and how each releases (from its workflows). Read only; the one write, pushing a
+ * tag (ADR 0020), is in gitActions.ts.
  */
 
 import { stat } from "node:fs/promises";
@@ -11,6 +12,7 @@ import { nextTag } from "../shared/releases.ts";
 import type {
   CheckState,
   ReleaseLink,
+  ReleaseMode,
   ReleasePackage,
   ReleaseRepo,
   ReleaseState,
@@ -307,7 +309,92 @@ export function releaseOrder(
   return { order, cycles };
 }
 
+/** A YAML line without its comment: a "#" at the start or after a space, outside quotes. */
+function stripYamlComment(line: string): string {
+  let quote: string | null = null;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === "#" && (index === 0 || /\s/.test(line[index - 1] ?? ""))) return line.slice(0, index);
+  }
+  return line;
+}
+
+/** The items of a YAML scalar or flow list, such as `v*` or `["v*", 'release-*']`, unquoted. */
+function yamlItems(value: string): string[] {
+  const text = value.trim();
+  const items = text.startsWith("[") ? text.replace(/^\[|\]$/g, "").split(",") : [text];
+  return items.map((item) => item.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean);
+}
+
+/** Steps that make a GitHub release, and steps that publish a package. */
+const RELEASE_STEP = /action-gh-release|\bgh\s+release\s+create\b/;
+const PUBLISH_STEP = /pypi-publish|\btwine\s+upload\b|\buv\s+publish\b|\bnpm\s+publish\b/;
+
 /**
+ * Whether a GitHub Actions workflow runs on a pushed tag, as a tag filter (GitHub patterns, "!"
+ * for one ignored; `**` for any tag), or null when it does not; and whether it has a step that
+ * makes a GitHub release or publishes a package. Comments are ignored. Not a full YAML parser:
+ * reads the `on:` trigger in block style, `on: push` and `on: [push, ...]`.
+ */
+export function parseWorkflow(text: string): { tags: string[] | null; release: boolean; publish: boolean } {
+  const lines = text.split(/\r?\n/).map(stripYamlComment);
+  const body = lines.join("\n");
+  const found = { push: false, branches: false, tags: [] as string[], ignored: [] as string[] };
+  const stack: { indent: number; key: string }[] = [];
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    const content = line.trim();
+    // a list may sit at the same indent as its key
+    const item = content.startsWith("- ");
+    const parent = (top: { indent: number }) => top.indent < indent || (item && top.indent === indent);
+    while (stack.length > 0 && !parent(stack.at(-1) ?? { indent: 0 })) stack.pop();
+    const where = stack.map((entry) => entry.key).join(".");
+    if (item) {
+      const values = yamlItems(content.slice(2));
+      if (where === "on" && values.includes("push")) found.push = true;
+      else if (where === "on.push.tags") found.tags.push(...values);
+      else if (where === "on.push.tags-ignore") found.ignored.push(...values);
+      continue;
+    }
+    const pair = /^(["']?)([\w.-]+)\1\s*:(?:\s+(.*))?$/.exec(content);
+    if (!pair) continue;
+    const key = pair[2] ?? "";
+    const value = pair[3]?.trim() ?? "";
+    const path = where ? `${where}.${key}` : key;
+    if (path === "on" && value) found.push = yamlItems(value).includes("push");
+    else if (path === "on.push") found.push = true;
+    else if (path === "on.push.branches" || path === "on.push.branches-ignore") found.branches = true;
+    else if (path === "on.push.tags" && value) found.tags.push(...yamlItems(value));
+    else if (path === "on.push.tags-ignore" && value) found.ignored.push(...yamlItems(value));
+    if (!value) stack.push({ indent, key });
+  }
+  let tags: string[] | null = null;
+  if (found.tags.length > 0) tags = found.tags;
+  else if (found.ignored.length > 0) tags = ["**", ...found.ignored.map((pattern) => `!${pattern}`)];
+  // a push trigger with only a branch filter runs on no tag; with no filter, on every tag
+  else if (found.push && !found.branches) tags = ["**"];
+  return { tags, release: RELEASE_STEP.test(body), publish: PUBLISH_STEP.test(body) };
+}
+
+/**
+ * How a repo with these workflows releases (ADR 0020), and the tag filters of the workflows that
+ * say so: `ci-release` when a workflow that runs on a pushed tag makes a GitHub release,
+ * `ci-publish` when one only publishes a package, otherwise `manual`.
+ */
+export function releaseMode(workflows: string[]): { mode: ReleaseMode; tagFilters: string[][] } {
+  const onTag = workflows.map(parseWorkflow).filter((workflow) => workflow.tags !== null);
+  const filters = (chosen: typeof onTag) => chosen.map((workflow) => workflow.tags ?? []);
+  const releasing = onTag.filter((workflow) => workflow.release);
+  if (releasing.length > 0) return { mode: "ci-release", tagFilters: filters(releasing) };
+  const publishing = onTag.filter((workflow) => workflow.publish);
+  if (publishing.length > 0) return { mode: "ci-publish", tagFilters: filters(publishing) };
+  return { mode: "manual", tagFilters: [] };
+}
+
 /**
  * How the commit assessed stands against GitHub's default branch: the same commit, a different one
  * (`stale`), or not known because GitHub has not reported the branch.
@@ -408,6 +495,14 @@ async function fileAt(cwd: string, ref: string, file: string): Promise<string | 
   return git(cwd, ["cat-file", "blob", `${ref}:${file}`]).catch(() => null);
 }
 
+/** The workflow files of a commit; none when it has no `.github/workflows`. */
+async function workflowsAt(cwd: string, ref: string): Promise<string[]> {
+  const names = await git(cwd, ["ls-tree", "--name-only", `${ref}:.github/workflows`]).catch(() => "");
+  const files = names.split("\n").filter((name) => /\.ya?ml$/.test(name));
+  const texts = await Promise.all(files.map((name) => fileAt(cwd, ref, `.github/workflows/${name}`)));
+  return texts.filter((text): text is string => text !== null);
+}
+
 /** When the clone was last fetched, from the time FETCH_HEAD was written; null when it never was. */
 async function lastFetch(cwd: string): Promise<string | null> {
   const file = await git(cwd, ["rev-parse", "--git-path", "FETCH_HEAD"]).catch(() => null);
@@ -456,6 +551,7 @@ interface Read {
   sha: string | null;
   drift: Drift | null;
   fetchedAt: string | null;
+  release: ReturnType<typeof releaseMode>;
   since: Awaited<ReturnType<typeof sinceTag>> | null;
   error?: string;
 }
@@ -470,14 +566,15 @@ async function readRow(row: RepoRow): Promise<Read | null> {
   ]);
   const manifest = readManifest(row.key, pyproject, packageJson);
   if (manifest.packages.length === 0) return null;
-  const [sha, fetchedAt] = await Promise.all([
+  const [sha, fetchedAt, workflows] = await Promise.all([
     git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
       .then((out) => out.trim() || null)
       .catch(() => null),
     lastFetch(cwd),
+    workflowsAt(cwd, ref),
   ]);
   const drift = await driftFrom(cwd, ref, sha, row.remote?.defaultBranchSha ?? null);
-  const read = { row, manifest, branch, sha, drift, fetchedAt };
+  const read = { row, manifest, branch, sha, drift, fetchedAt, release: releaseMode(workflows) };
   try {
     return { ...read, since: await sinceTag(cwd, ref) };
   } catch (error) {
@@ -558,6 +655,8 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
         commits.map((commit) => commit.subject),
         version,
       ),
+      mode: read.release.mode,
+      tagFilters: read.release.tagFilters,
       ...(read.error ? { error: read.error } : {}),
     };
   });

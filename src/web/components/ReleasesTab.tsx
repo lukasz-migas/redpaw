@@ -1,17 +1,26 @@
 /**
  * The release train: the repos on the board that publish a package, upstream first, with what each
- * has had since its latest tag and a release draft to open on GitHub. redpaw never tags itself.
+ * has had since its latest tag, a plain tag to push where CI releases on one (ADR 0020), and a
+ * release draft to open on GitHub.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ExternalLink, GitPullRequest, RefreshCw, Sparkles } from "lucide-react";
+import { ExternalLink, GitPullRequest, RefreshCw, Sparkles, Tag } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { changelog, newReleaseUrl } from "../../shared/releases.ts";
-import { AI_PROVIDERS, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
+import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
+import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleases } from "../api.ts";
 import { repoHref } from "../route.ts";
 import { FilterBox, FilterChip } from "./FilterBox.tsx";
@@ -27,6 +36,23 @@ const STATE: Record<ReleaseState, { label: string; variant: "default" | "seconda
   failing: { label: "CI failing", variant: "destructive" },
   released: { label: "released", variant: "outline" },
   unknown: { label: "unknown", variant: "outline" },
+};
+
+/** How a repo releases, and what happens once its tag is pushed. */
+const MODE: Record<ReleaseMode, { label: string; after: string }> = {
+  "ci-release": {
+    label: "CI tests, publishes and makes the GitHub release when the tag is pushed",
+    after:
+      "The release workflow then tests, publishes and makes the GitHub release. If it fails, the tag stays; fix and push the next version.",
+  },
+  "ci-publish": {
+    label: "CI publishes when the tag is pushed; the GitHub release is made by hand",
+    after: "The workflow then publishes the package. Draft the GitHub release afterwards if you want one.",
+  },
+  manual: {
+    label: "No workflow releases on a tag; make the release on GitHub",
+    after: "No workflow releases on this tag, so make the release on GitHub afterwards.",
+  },
 };
 
 /** The states in the order the filter offers them. */
@@ -68,18 +94,31 @@ export function ReleaseCard({
   const [notes, setNotes] = useState(
     () => changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : ""),
   );
+  // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
+  const fetchTags = useFetchReleases();
+  const fetchClone = fetchTags.mutate;
   const rewrite = useMutation({
     mutationFn: () => post<{ summary: string }>("/api/releases/changelog", { key: release.key }),
     onSuccess: (data) => setNotes(data.summary),
   });
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
+  const [confirming, setConfirming] = useState(false);
+  const [pushed, setPushed] = useState<string | null>(null);
+  const pushTag = useMutation({
+    mutationFn: (name: string) => post("/api/releases/tag", { key: release.key, sha: release.sha, tag: name }),
+    onSuccess: (_, name) => {
+      setConfirming(false);
+      setPushed(name);
+      // bring the new tag down, so the card moves on to released
+      fetchClone(release.key);
+    },
+  });
+  const refusal = tagRefusal(release, tag.trim());
+  const ciReleases = release.mode !== "manual";
   const state = STATE[release.state];
   const required = release.needs.filter((link) => !link.optional);
   const optional = release.needs.filter((link) => link.optional);
-  // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
-  const fetchTags = useFetchReleases();
   const [awaitingFrom, setAwaitingFrom] = useState<string | null | undefined>(undefined);
-  const fetchClone = fetchTags.mutate;
   useEffect(() => {
     if (awaitingFrom === undefined) return;
     if (release.tag !== awaitingFrom) {
@@ -162,6 +201,28 @@ export function ReleaseCard({
         </div>
       )}
       {release.error && <p className="text-xs text-destructive">{release.error}</p>}
+      {pushed && (
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span>
+            Pushed <span className="font-mono">{pushed}</span>.
+          </span>
+          {release.slug && (
+            <a className="underline" href={tagRunsUrl(release.slug, pushed)} target="_blank" rel="noreferrer">
+              Follow its workflow runs
+            </a>
+          )}
+          {release.mode !== "ci-release" && release.slug && release.defaultBranch && (
+            <a
+              className="underline"
+              href={newReleaseUrl(release.slug, pushed, release.defaultBranch, notes)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Draft its release on GitHub
+            </a>
+          )}
+        </div>
+      )}
       {release.commitCount > 0 && (
         <div className="space-y-2">
           <Button variant="ghost" size="xs" onClick={() => setOpen(!open)}>
@@ -169,6 +230,10 @@ export function ReleaseCard({
           </Button>
           {open && (
             <div className="space-y-2">
+              <div className="text-xs text-muted-foreground">
+                {MODE[release.mode].label}
+                {ciReleases && ` (tags ${release.tagFilters.map((filter) => filter.join(", ")).join(" or ")})`}
+              </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Input
                   aria-label="Tag"
@@ -187,8 +252,20 @@ export function ReleaseCard({
                     <Sparkles /> {rewrite.isPending ? "Writing" : "Rewrite with AI"}
                   </Button>
                 )}
+                <Button
+                  variant={ciReleases ? "default" : "outline"}
+                  size="xs"
+                  disabled={refusal !== null || pushTag.isPending}
+                  title={refusal ?? `Push ${tag.trim()} at ${release.sha?.slice(0, 7)} to origin`}
+                  onClick={() => {
+                    pushTag.reset();
+                    setConfirming(true);
+                  }}
+                >
+                  <Tag /> Push tag
+                </Button>
                 {release.slug && release.defaultBranch && tag.trim() && (
-                  <Button variant="outline" size="xs" asChild>
+                  <Button variant={ciReleases ? "outline" : "default"} size="xs" asChild>
                     <a
                       href={newReleaseUrl(release.slug, tag.trim(), release.defaultBranch, notes)}
                       target="_blank"
@@ -214,6 +291,28 @@ export function ReleaseCard({
           )}
         </div>
       )}
+      <Dialog open={confirming} onOpenChange={(next) => !next && !pushTag.isPending && setConfirming(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Push {tag.trim()} to {release.slug ?? release.name}?
+            </DialogTitle>
+            <DialogDescription>
+              A plain tag at {release.sha?.slice(0, 7)}, the commit of {release.defaultBranch ?? "the default branch"}{" "}
+              that the board assessed. {MODE[release.mode].after}
+            </DialogDescription>
+          </DialogHeader>
+          <ErrorText error={pushTag.error} />
+          <DialogFooter>
+            <Button variant="outline" disabled={pushTag.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button disabled={refusal !== null || pushTag.isPending} onClick={() => pushTag.mutate(tag.trim())}>
+              <Tag /> {pushTag.isPending ? "Pushing" : "Push tag"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </li>
   );
 }
@@ -264,7 +363,8 @@ export function ReleasesTab({ now }: { now: number }) {
       </div>
       <p className="text-xs text-muted-foreground">
         Upstream first, read from each default branch as last fetched; CI counts only when GitHub reports it for that
-        same commit. Optional extras do not hold a release back. Tags and releases are made on GitHub.
+        same commit. Optional extras do not hold a release back. Push a tag where CI releases on one; otherwise draft
+        the release on GitHub.
       </p>
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
