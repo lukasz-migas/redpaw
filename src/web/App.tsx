@@ -50,6 +50,7 @@ import {
   repoShortcutItem,
   runRepoCommand,
 } from "./components/CommandPalette.tsx";
+import { DepsTab } from "./components/DepsTab.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
@@ -623,6 +624,7 @@ function Board({
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
               {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
+              {tab === "deps" && <DepsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>

@@ -77,17 +77,25 @@ function mapCheck(node: Json): PullCheck {
   };
 }
 
-/** Convert the GraphQL answer for one pull request, plus its REST file list, into a PullDetail. */
-export function mapPull(slug: string, repository: Json, files: Json[]): PullDetail {
-  const pull = repository.pullRequest;
-  const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+/**
+ * The merge methods a repository allows, the viewer's default first, from its GraphQL fields
+ * `mergeCommitAllowed`, `squashMergeAllowed`, `rebaseMergeAllowed` and `viewerDefaultMergeMethod`.
+ */
+export function mergeMethodsOf(repository: Json): MergeMethod[] {
   const allowed: MergeMethod[] = [];
   // only a method GitHub says yes to is offered; a missing or odd answer is a no
   if (repository.mergeCommitAllowed === true) allowed.push("merge");
   if (repository.squashMergeAllowed === true) allowed.push("squash");
   if (repository.rebaseMergeAllowed === true) allowed.push("rebase");
   const preferred = String(repository.viewerDefaultMergeMethod ?? "").toLowerCase();
-  allowed.sort((a, b) => Number(b === preferred) - Number(a === preferred));
+  return allowed.sort((a, b) => Number(b === preferred) - Number(a === preferred));
+}
+
+/** Convert the GraphQL answer for one pull request, plus its REST file list, into a PullDetail. */
+export function mapPull(slug: string, repository: Json, files: Json[]): PullDetail {
+  const pull = repository.pullRequest;
+  const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const allowed = mergeMethodsOf(repository);
 
   return {
     slug,

@@ -324,8 +324,9 @@ let lastSearch: Promise<unknown> = Promise.resolve();
 /**
  * Run a search once the one before it has been answered. GitHub's search has secondary limits of
  * its own, and refused four inbox searches sent at once although few of the 30 a minute were used.
+ * REST searches are queued here by `request`; a GraphQL search is queued by its caller.
  */
-function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
+export function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
   const next = lastSearch.then(send);
   lastSearch = next.then(
     () => undefined,
