@@ -36,6 +36,7 @@ import {
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import { configChanges } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
+import { ActivityTab } from "../src/web/components/ActivityTab.tsx";
 import {
   allItems,
   appCommands,
@@ -617,6 +618,18 @@ describe("RunPage", () => {
   });
 });
 
+describe("ActivityTab", () => {
+  it("keeps the date controls available and announces that results are loading", () => {
+    const html = renderToString(
+      createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ActivityTab)),
+    );
+    expect(html).toContain('aria-label="From"');
+    expect(html).toContain('aria-label="To"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading activity/);
+    expect(html).not.toContain("Nothing in this range.");
+  });
+});
+
 describe("PullPage", () => {
   const pull: PullDetail = {
     slug: "Org/App",
@@ -683,9 +696,9 @@ describe("PullPage", () => {
   };
 
   /** The page as text-bearing HTML, without the comment markers React puts between text pieces. */
-  const render = (data: PullDetail): string => {
+  const render = (data?: PullDetail): string => {
     const client = new QueryClient();
-    client.setQueryData(["pull", "org/app", 5], data);
+    if (data) client.setQueryData(["pull", "org/app", 5], data);
     return renderToString(
       createElement(
         QueryClientProvider,
@@ -700,6 +713,13 @@ describe("PullPage", () => {
     ).replaceAll("<!-- -->", "");
   };
   const missing = (html: string, texts: string[]) => texts.filter((text) => !html.includes(text));
+
+  it("keeps the repository breadcrumb and announces which pull request is loading", () => {
+    const html = render();
+    expect(html).toContain('href="#/repo/org/app?tab=pulls"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading pull request #5/);
+    expect(html).not.toContain("Add the thing");
+  });
 
   it("renders checks, conversation, actions and the diff with its threads", () => {
     const html = render(pull);
@@ -736,6 +756,15 @@ describe("PullPage", () => {
     const own = render({ ...pull, viewerIsAuthor: true });
     expect(own.includes("Leave a comment")).toBe(true);
     expect(own.includes("Approve")).toBe(false);
+  });
+
+  it("shows a segmented control for the allowed merge methods with the first selected", () => {
+    const html = render(pull);
+    expect(html).toContain('<fieldset aria-label="Merge method" data-slot="segmented"');
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Squash and merge<\/button>/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Merge commit<\/button>/);
+    expect(html).not.toContain("Rebase and merge");
+    expect(render({ ...pull, mergeMethods: ["squash"] })).not.toContain('aria-label="Merge method"');
   });
 });
 

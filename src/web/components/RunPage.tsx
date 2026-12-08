@@ -27,6 +27,7 @@ import type {
 import { ago, useAttemptComparison, useJob, useRun, useRunReports } from "../api.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
+import { DetailLoading } from "./PageLoading.tsx";
 import { runAction } from "./RunButtons.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -595,11 +596,11 @@ function RunActions({ run }: { run: RunDetail }) {
 export function RunPage({ slug, runId, now }: { slug: string; runId: number; now: number }) {
   const { data: run, error, isLoading } = useRun(slug, runId);
   const back = <Breadcrumbs slug={slug} repoTab="actions" />;
+  if (isLoading) return <DetailLoading route={{ page: "run", slug, runId }} />;
   if (!run) {
     return (
       <div className="space-y-3">
         {back}
-        {isLoading && <p className="text-sm text-muted-foreground">Loading run</p>}
         <ErrorText error={error} className="text-sm" />
       </div>
     );

@@ -35,6 +35,7 @@ import { issueHref, pullHref, repoHref } from "../route.ts";
 import { ActivitySummaryPanel } from "./ActivitySummary.tsx";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { ActivityLoading } from "./PageLoading.tsx";
 
 const ICON: Record<ActivityKind, LucideIcon> = {
   commit: GitCommit,
@@ -168,7 +169,7 @@ export function ActivityTab() {
       )}
 
       {activity.isPending ? (
-        <p className="text-sm text-muted-foreground">Reading activity</p>
+        <ActivityLoading />
       ) : items.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           Nothing in this range.

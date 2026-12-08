@@ -36,6 +36,7 @@ import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText, SELECT, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { DetailLoading } from "./PageLoading.tsx";
 import { Section } from "./Section.tsx";
 import { StartWorkDialog } from "./StartWorkDialog.tsx";
 
@@ -557,11 +558,11 @@ export function IssuePage({
   }, [isPull, slug, number]);
 
   const back = <Breadcrumbs slug={slug} repoTab="issues" />;
+  if (isLoading || isPull) return <DetailLoading route={{ page: isPull ? "pull" : "issue", slug, number }} />;
   if (!data || !("issue" in data)) {
     return (
       <div className="space-y-3">
         {back}
-        {(isLoading || isPull) && <p className="text-sm text-muted-foreground">Loading issue</p>}
         <ErrorText error={error} className="text-sm" />
       </div>
     );

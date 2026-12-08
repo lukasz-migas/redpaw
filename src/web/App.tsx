@@ -52,6 +52,7 @@ import {
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
+import { ActivityLoading, DetailLoading, ListLoading } from "./components/PageLoading.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
@@ -162,11 +163,19 @@ function shortcutsBlocked(target: EventTarget | null): boolean {
   );
 }
 
+function AppLoading({ label }: { label: string }) {
+  return (
+    <main className="mx-auto w-full max-w-(--page-width) px-4 py-6">
+      <ListLoading label={label} />
+    </main>
+  );
+}
+
 /** The board for this machine and for paired devices; anything else gets the pairing screen. */
 export function App() {
   useApplyTheme();
   const session = useSession();
-  if (!session) return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+  if (!session) return <AppLoading label={`Opening ${APP_NAME}`} />;
   if (!session.local && !session.paired) return <PairPage code={pairCode(window.location.hash)} />;
   return <Board local={session.local} readOnly={session.readOnly} />;
 }
@@ -350,7 +359,7 @@ function Board({
   );
 
   if (!snapshot || !config) {
-    return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+    return <AppLoading label="Loading board" />;
   }
 
   // pins the user just removed disappear at once, before the server confirms
@@ -540,7 +549,7 @@ function Board({
           )}
 
           {route ? (
-            <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+            <Suspense fallback={<DetailLoading route={route} />}>
               {route.page === "pull" ? (
                 <PullPage
                   key={`${routeKey}#${route.number}`}
@@ -611,7 +620,11 @@ function Board({
               {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
-                <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+                <Suspense
+                  fallback={
+                    tab === "activity" ? <ActivityLoading /> : <ListLoading label="Loading the release train" />
+                  }
+                >
                   {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
                 </Suspense>
               )}
