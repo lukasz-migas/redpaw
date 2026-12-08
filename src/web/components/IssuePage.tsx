@@ -29,13 +29,14 @@ import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shar
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { isEditDraft, isText, useDraft } from "../drafts.ts";
-import { issueHref, navigate, pullHref, repoHref } from "../route.ts";
+import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText, SELECT, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { DetailLoading } from "./PageLoading.tsx";
 import { Section } from "./Section.tsx";
 import { StartWorkDialog } from "./StartWorkDialog.tsx";
 
@@ -556,12 +557,13 @@ export function IssuePage({
     if (isPull) navigate(pullHref(slug, number), true);
   }, [isPull, slug, number]);
 
-  const back = <Breadcrumbs slug={slug} repoTab="issues" />;
+  const route: Route = { page: isPull ? "pull" : "issue", slug, number };
+  if (isLoading || isPull) return <DetailLoading route={route} />;
+  const back = <Breadcrumbs route={route} />;
   if (!data || !("issue" in data)) {
     return (
       <div className="space-y-3">
         {back}
-        {(isLoading || isPull) && <p className="text-sm text-muted-foreground">Loading issue</p>}
         <ErrorText error={error} className="text-sm" />
       </div>
     );

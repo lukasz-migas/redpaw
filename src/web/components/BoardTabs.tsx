@@ -57,6 +57,7 @@ import {
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
+import { ListLoading } from "./PageLoading.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -861,7 +862,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
         </p>
       )}
       {search.isPending ? (
-        <Empty>Searching {many}</Empty>
+        <ListLoading label={`Searching ${many}`} />
       ) : items.length === 0 && !search.error ? (
         <Empty>No {one} matches the search</Empty>
       ) : (
