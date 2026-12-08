@@ -1,8 +1,9 @@
 /**
  * The only operations that change a clone: stage whole files and commit, push, fetch,
  * fast-forward pull, switching or creating a branch, starting an issue's branch (in a clean
- * worktree or a new one), and checking out a pull request. Nothing here force-pushes, discards
- * changes or deletes a branch, and none of it runs a command taken from a request (ADR 0007).
+ * worktree or a new one), checking out a pull request, and pruning a finished branch with its
+ * worktree. Nothing here force-pushes or discards changes, a branch is deleted only once it is
+ * known to have landed (ADR 0018), and none of it runs a command taken from a request (ADR 0007).
  */
 
 import { execFile, spawn } from "node:child_process";
@@ -247,6 +248,40 @@ export async function startBranch(
   else await write(clone, ["worktree", "add", "--no-track", "-b", branch, dir, start]);
   const sha = (await git(dir, ["rev-parse", "--verify", "HEAD"])).trim();
   return { path: dir, sha };
+}
+
+/**
+ * Remove a finished branch (ADR 0018): first its linked worktree, with `git worktree remove`,
+ * which refuses while anything in it is modified or untracked; then the local branch. The caller
+ * has checked that the commit `sha` landed in the default branch; the branch is deleted only while
+ * its tip is still that commit, and the worktree removed only while it still has the branch
+ * checked out (the board's view of it may be a few seconds old). Returns what was removed.
+ */
+export async function pruneBranch(
+  clone: string,
+  branch: string,
+  sha: string,
+  worktree: string | null,
+): Promise<string> {
+  const tip = async () =>
+    (await git(clone, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).catch(() => "")).trim();
+  if ((await tip()) !== sha) throw new Error(`${branch} has moved since it was checked`);
+  if (worktree) {
+    const head = (await git(worktree, ["symbolic-ref", "-q", "HEAD"]).catch(() => "")).trim();
+    if (head !== `refs/heads/${branch}`) throw new Error(`The worktree is no longer on ${branch}`);
+    await write(clone, ["worktree", "remove", worktree]);
+  }
+  if ((await tip()) !== sha) {
+    throw new Error(
+      worktree
+        ? `Removed the worktree, but kept the branch: ${branch} moved while it was being removed`
+        : `${branch} has moved since it was checked`,
+    );
+  }
+  // -D because a squash-merged branch is not merged as far as git can see; the checks above stand
+  // in for git's own, and git still refuses a branch checked out in any worktree
+  await write(clone, ["branch", "-D", branch]);
+  return worktree ? "Removed the worktree and the branch" : "Deleted the branch";
 }
 
 /** Fetch every remote of a repo. */

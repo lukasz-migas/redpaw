@@ -144,6 +144,10 @@ Open items from step 4:
 - [x] Pull requests tab on the board (`p`): the issue browser's search over `is:pr`, open, merged,
       closed or all, each opening the pull request page (#26)
 - [ ] Look at the Pull requests tab in a browser and try a search for real
+- [x] Prune finished worktrees (#61, ADR 0018): branches merged into the default branch, or the
+      head of a merged pull request, listed with check boxes and removed with their worktrees;
+      from a repo's Worktrees tab or the board header for every repo
+- [ ] Try prune once for real: a merge-commit branch, a squash-merged one, one with changes
 
 Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
 and every text diff of this repo's history draws in the browser. Binary files show "No text
@@ -549,7 +553,7 @@ Both need a hosted component, which ADR 0002 rules out for now.
 - Local commit handling, left to GitHub Desktop or the terminal (decided 2026-12-06): deleting
   branches, discarding changes, undoing or amending commits, staging part of a file, tags, cloning,
   rebase, conflict resolution. Switching and creating branches came back in on 2026-12-07
-  (ADR 0016)
+  (ADR 0016), and pruning finished branches with their worktrees on 2026-12-08 (ADR 0018)
 - Force-push
 - Creating releases or tags on GitHub; the release train in step 7 links to GitHub's own page
 - Running tests from the dashboard
