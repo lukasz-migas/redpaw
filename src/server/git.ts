@@ -306,8 +306,8 @@ function failedClone(candidate: string, error: unknown): CloneState {
   };
 }
 
-/** Direct children of a root folder that look like git repos. */
-async function scanRoot(root: string): Promise<string[]> {
+/** Direct children of a root folder that look like git repos; none when the folder cannot be read. */
+export async function scanRoot(root: string): Promise<string[]> {
   const children = await readdir(root, { withFileTypes: true }).catch(() => []);
   return children
     .filter((child) => child.isDirectory() && !child.name.startsWith("."))

@@ -30,6 +30,7 @@ export const TABS = [
   "local",
   "reviews",
   "pulls",
+  "deps",
   "issues",
   "repos",
   "pins",

@@ -430,6 +430,8 @@ describe("write routes", () => {
       "/api/pulls/search?repo=org/app&page=0",
       "/api/pulls/search?repo=org/app&q=user:other",
       "/api/pull/plan?path=/etc",
+      "/api/deps",
+      "/api/deps?repo=org/app&repo=other/repo",
       `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
       "/api/commit-info?slug=org/app&shas=HEAD",
     ]) {
@@ -446,6 +448,7 @@ describe("write routes", () => {
       ["/api/runs/rerun", { slug: "other/repo", runId: 1 }],
       ["/api/issues", { slug: "other/repo", title: "t" }],
       ["/api/pull/merge", { slug: "other/repo", number: 1, method: "merge", headSha: "abc" }],
+      ["/api/deps/merge", { action: "merge", pulls: [{ slug: "other/repo", number: 1, headSha: "a".repeat(40) }] }],
       ["/api/pull/comment", { slug: "org/app", number: "1; drop", body: "hi" }],
       ["/api/issue/comment", { slug: "other/repo", number: 1, body: "hi" }],
       ["/api/issue/close", { slug: "other/repo", number: 1, reason: "completed" }],
@@ -458,6 +461,30 @@ describe("write routes", () => {
 
   it("validates the rest of a request before acting", async () => {
     expect((await post("/api/git/bulk", { action: "push" })).status).toBe(400);
+    const head = "a".repeat(40);
+    for (const [body, error] of [
+      [
+        { action: "close", pulls: [{ slug: "org/app", number: 1, headSha: head }] },
+        "action must be merge or auto-merge",
+      ],
+      [{ action: "merge", pulls: [] }, "pulls must list 1 to 100 pull requests"],
+      [
+        { action: "merge", pulls: [{ slug: "org/app", number: 1, headSha: "main" }] },
+        "each pull request needs a repository on the board, a number and a head sha",
+      ],
+      [
+        {
+          action: "auto-merge",
+          pulls: [
+            { slug: "org/app", number: 1, headSha: head },
+            { slug: "ORG/APP", number: 1, headSha: head },
+          ],
+        },
+        "Org/App#1 is listed twice",
+      ],
+    ] as const) {
+      expect(await (await post("/api/deps/merge", body)).json()).toEqual({ error });
+    }
     expect((await post("/api/open", { path: "/r/app", target: "sh" })).status).toBe(400);
     expect((await post("/api/runs/cancel", { slug: "org/app", runId: "1" })).status).toBe(400);
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);

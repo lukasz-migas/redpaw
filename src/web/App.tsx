@@ -50,6 +50,7 @@ import {
   repoShortcutItem,
   runRepoCommand,
 } from "./components/CommandPalette.tsx";
+import { DepsTab } from "./components/DepsTab.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
@@ -59,6 +60,7 @@ import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
+import { SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
@@ -596,13 +598,12 @@ function Board({
               )}
             </Suspense>
           ) : unconfigured ? (
-            <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">
-              <h2 className="font-medium">Add your repositories</h2>
-              <p className="text-sm text-muted-foreground">
-                Point {APP_NAME} at a folder of clones, or add repositories one by one.
-              </p>
-              <Button onClick={() => setSettingsOpen(true)}>Choose repositories</Button>
-            </section>
+            <SetupPanel
+              local={local}
+              readOnly={readOnly}
+              onAddFolders={(paths) => saveConfig({ ...config, roots: [...config.roots, ...paths] })}
+              onChoose={() => setSettingsOpen(true)}
+            />
           ) : (
             <>
               <TabBar tab={tab} counts={counts} />
@@ -623,6 +624,7 @@ function Board({
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
               {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
+              {tab === "deps" && <DepsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
@@ -770,12 +772,10 @@ function Board({
       <OnboardingDialog
         open={tourOpen}
         dark={dark}
-        unconfigured={unconfigured}
         onClose={() => {
           setTourOpen(false);
           markWhatsNewSeen();
         }}
-        onAddRepos={() => setSettingsOpen(true)}
       />
       <WhatsNewDialog
         open={whatsNew !== null}

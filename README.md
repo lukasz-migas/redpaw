@@ -19,6 +19,9 @@ All four planned steps are built. On top of the board it can:
 - create an issue in any repo (press `c`)
 - show an issue on one page, with its timeline and linked pull requests, and comment on it, close or
   reopen it, set its labels and assignees, and edit its title and description
+- list the open Renovate and Dependabot pull requests of every repo, grouped by update, and merge
+  a group's green ones, or turn on auto-merge, in one confirmed batch that never bypasses branch
+  protection
 - show a pull request on one page, with its checks, conversation and a syntax-highlighted diff
   (unified or side by side), and comment on it, approve it, request changes, merge it or check it
   out locally
@@ -52,7 +55,10 @@ npm run build
 npm start
 ```
 
-Open http://127.0.0.1:4317 and add a folder of clones under the settings button.
+Open http://127.0.0.1:4317. On first run the board lists the folders of clones it found in common
+places (`~/Documents/GitHub`, `~/code`, `~/dev`, `~/src`, `~/projects`) and whether `git`, `gh`
+and the AI CLIs are set up; add the ticked folders in one click, or pick folders under the settings
+button.
 
 For development, `npm run dev` starts the API with reload and the Vite dev server on
 http://localhost:5173.

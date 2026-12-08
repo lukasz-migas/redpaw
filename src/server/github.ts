@@ -34,6 +34,13 @@ import { noteCommand } from "./history.ts";
 const API = "https://api.github.com";
 const REPOS_PER_QUERY = 8;
 const ITEMS_PER_REPO = 20;
+/**
+ * Repos per fingerprint query, which costs one point. GitHub takes about as long as for a full
+ * query of 8 repos (2 s); 50 repos took 7 s and more, close to GitHub's 10 s timeout.
+ */
+const FINGERPRINTS_PER_QUERY = 10;
+/** A repo whose fingerprint has not changed is still read in full this often, for what the fingerprint misses. */
+const FULL_READ_EVERY_MS = 30 * 60_000;
 
 let cachedToken: string | null = null;
 
@@ -324,8 +331,9 @@ let lastSearch: Promise<unknown> = Promise.resolve();
 /**
  * Run a search once the one before it has been answered. GitHub's search has secondary limits of
  * its own, and refused four inbox searches sent at once although few of the 30 a minute were used.
+ * REST searches are queued here by `request`; a GraphQL search is queued by its caller.
  */
-function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
+export function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
   const next = lastSearch.then(send);
   lastSearch = next.then(
     () => undefined,
@@ -408,6 +416,33 @@ const REPO_FIELDS = `
       labels(first: 5) { nodes { name color } }
     }
   }`;
+
+/**
+ * What changes when anything REPO_FIELDS shows changes, at a fraction of its cost: no nested
+ * connections. An open item that changes becomes the newest, so the newest `updatedAt` and the
+ * counts catch edits, new and closed items. Checks finishing do not touch a pull request's
+ * `updatedAt`, so the listed pull requests give the checks of their head branch (an object, which
+ * costs nothing, where `commits(last: 1)` would cost a request per pull request). A pull request
+ * without a readable head branch (its fork deleted) has no such checks, so its repo is read in full.
+ */
+const FINGERPRINT_FIELDS = `
+  nameWithOwner url isPrivate isArchived
+  defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
+  pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    totalCount
+    nodes { updatedAt headRef { target { ... on Commit { oid statusCheckRollup { state } } } } }
+  }
+  issues(states: OPEN, first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    totalCount
+    nodes { updatedAt }
+  }`;
+
+/**
+ * The fingerprint of each repo when it was last read in full, and when (`performance.now()`, which
+ * a change of the system clock does not move), by lower-cased slug. Kept in memory only, so after a
+ * restart every repo is read in full once.
+ */
+const lastFullRead = new Map<string, { fingerprint: string; at: number }>();
 
 // GitHub responses are loosely typed on purpose; each is read by exactly one mapping function.
 // biome-ignore lint/suspicious/noExplicitAny: see the comment above
@@ -536,53 +571,116 @@ function failedRepo(slug: string, error: string): RemoteRepo {
   };
 }
 
+/** `items` cut into batches of `size`; at least one batch, so a query still asks who the viewer is. */
+function batchesOf<T>(items: T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += size) batches.push(items.slice(i, i + size));
+  return batches.length > 0 ? batches : [[]];
+}
+
+/** A query asking for `fields` of each repo of `batch`, as `r0`, `r1`, ..., and for the viewer. */
+function reposQuery(name: string, batch: string[], fields: string): string {
+  const parts = batch.map((slug, index) => {
+    const [owner, repo] = slug.split("/");
+    return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(repo)}) {${fields}}`;
+  });
+  return `query ${name} { viewer { login } ${parts.join("\n")} }`;
+}
+
+/** Why repo `r${index}` of a query's payload came back empty. */
+function repoError(payload: Json, index: number): string {
+  const error = (payload.errors ?? []).find((e: Json) => e.path?.[0] === `r${index}`);
+  return error?.message ?? "Repository not found";
+}
+
 /**
- * Fetch PRs, issues and default-branch check status for many repos, a few repos per query.
- * Returns the viewer login and the repos keyed by lower-cased slug. Repos that cannot be
- * read (renamed, deleted, no access) come back with `error` set instead of failing the batch.
- * When a whole query fails, its repos keep their data from `previous` (the last snapshot) with
- * `stale` set to the reason; only when every query fails is the error thrown.
+ * Fetch PRs, issues and default-branch check status for many repos. Returns the viewer login and
+ * the repos keyed by lower-cased slug, in the order of `slugs`. Unless `fingerprint` is false (a
+ * caller expecting a change), a cheap fingerprint query runs first; a repo whose fingerprint is the
+ * one of its last full read keeps its data from `previous` (the last snapshot), and only the others
+ * are read in full, a few repos per query. Every repo is read in full at least every
+ * FULL_READ_EVERY_MS. Repos that cannot be read (renamed, deleted, no access) come back with
+ * `error` set instead of failing the batch. When a whole full query fails, its repos keep their
+ * data from `previous` with `stale` set to the reason; when a full query fails and no repo is known
+ * to be current (neither unchanged nor read in full), the error is thrown.
  */
 export async function fetchRepos(
   slugs: string[],
   previous: Record<string, RemoteRepo> = {},
+  fingerprint = true,
 ): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
   const valid = slugs.filter(isSlug);
-  const batches: string[][] = [];
-  for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) {
-    batches.push(valid.slice(i, i + REPOS_PER_QUERY));
-  }
-  if (batches.length === 0) batches.push([]); // still ask who the viewer is
   let viewer = "";
-  const repos: Record<string, RemoteRepo> = {};
-  const results = await Promise.allSettled(
-    batches.map(async (batch) => {
-      const parts = batch.map((slug, index) => {
-        const [owner, name] = slug.split("/");
-        return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {${REPO_FIELDS}}`;
-      });
+  const found = new Map<string, RemoteRepo>();
+  /** Fingerprints of the repos to read in full, taken before reading them. */
+  const fingerprints = new Map<string, string>();
+  const changed = fingerprint ? [] : [...valid];
+  /** Repos whose data is known to be current: unchanged since their last full read, or read in full now. */
+  let upToDate = 0;
+  const now = performance.now();
+  for (const [key, last] of lastFullRead) if (now - last.at >= FULL_READ_EVERY_MS) lastFullRead.delete(key);
+  await Promise.all(
+    (fingerprint ? batchesOf(valid, FINGERPRINTS_PER_QUERY) : []).map(async (batch) => {
       try {
-        const payload = await graphql(`query RepoOverview { viewer { login } ${parts.join("\n")} }`);
+        const payload = await graphql(reposQuery("RepoFingerprint", batch, FINGERPRINT_FIELDS));
         viewer = payload.data.viewer.login;
         batch.forEach((slug, index) => {
+          const key = slug.toLowerCase();
           const node = payload.data[`r${index}`];
-          const error = (payload.errors ?? []).find((e: Json) => e.path?.[0] === `r${index}`);
-          repos[slug.toLowerCase()] = node
-            ? mapRepository(node)
-            : failedRepo(slug, error?.message ?? "Repository not found");
+          if (!node) {
+            found.set(key, failedRepo(slug, repoError(payload, index)));
+            return;
+          }
+          const print = JSON.stringify(node);
+          const kept = previous[key];
+          const headless = (node.pullRequests?.nodes ?? []).some((pull: Json) => !pull.headRef?.target);
+          if (!headless && lastFullRead.get(key)?.fingerprint === print && kept && !kept.error && !kept.stale) {
+            found.set(key, kept);
+            upToDate += 1;
+          } else {
+            fingerprints.set(key, print);
+            changed.push(slug);
+          }
+        });
+      } catch {
+        changed.push(...batch); // read them in full, which says what is wrong if it fails too
+      }
+    }),
+  );
+  // with no fingerprint query through, a full query still asks who the viewer is
+  const fullBatches = changed.length > 0 || !viewer ? batchesOf(changed, REPOS_PER_QUERY) : [];
+  const results = await Promise.allSettled(
+    fullBatches.map(async (batch) => {
+      try {
+        const payload = await graphql(reposQuery("RepoOverview", batch, REPO_FIELDS));
+        viewer = payload.data.viewer.login;
+        upToDate += batch.length;
+        batch.forEach((slug, index) => {
+          const key = slug.toLowerCase();
+          const node = payload.data[`r${index}`];
+          const print = fingerprints.get(key);
+          if (node && print) lastFullRead.set(key, { fingerprint: print, at: now });
+          else lastFullRead.delete(key);
+          found.set(key, node ? mapRepository(node) : failedRepo(slug, repoError(payload, index)));
         });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         for (const slug of batch) {
           const last = previous[slug.toLowerCase()];
-          repos[slug.toLowerCase()] = last && !last.error ? { ...last, stale: reason } : failedRepo(slug, reason);
+          found.set(slug.toLowerCase(), last && !last.error ? { ...last, stale: reason } : failedRepo(slug, reason));
         }
         throw error;
       }
     }),
   );
+  // a full query failed and no repo is known to be current: nothing new to show
   const failed = results.find((result) => result.status === "rejected");
-  if (failed && !viewer) throw failed.reason; // no query got through: nothing new to show
+  if (failed && upToDate === 0) throw failed.reason;
+  const repos: Record<string, RemoteRepo> = {};
+  for (const slug of valid) {
+    const repo = found.get(slug.toLowerCase());
+    if (repo) repos[slug.toLowerCase()] = repo;
+  }
   return { viewer, repos };
 }
 

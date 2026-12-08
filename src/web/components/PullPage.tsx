@@ -245,6 +245,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
     onSuccess: (_data, action) => {
       if (action === "checkout") return;
       setText("");
+      // the Dependency updates tab reads GitHub apart from this page, and lists only open ones
+      if (action === "merge") void client.invalidateQueries({ queryKey: ["deps"] });
       return client.invalidateQueries({ queryKey: ["pull", pull.slug.toLowerCase(), pull.number] });
     },
     onSettled: () => setConfirming(false),

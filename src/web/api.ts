@@ -25,7 +25,9 @@ import type {
   CommitLog,
   CommitRemote,
   Config,
+  DepUpdates,
   FileChange,
+  FolderSuggestion,
   ForgottenRepo,
   FoundIssue,
   FoundPull,
@@ -51,6 +53,7 @@ import type {
   SearchFilters,
   SearchPage,
   Session,
+  SetupTools,
   Snapshot,
   Summary,
   SummaryKind,
@@ -415,6 +418,26 @@ export function useFetchReleases(toast = false) {
   });
 }
 
+/**
+ * Open Renovate and Dependabot pull requests of the repos `slugs`, grouped by update (ADR 0022),
+ * read when the Dependency updates tab shows and again a minute later.
+ */
+export function useDepUpdates(slugs: string[], enabled: boolean) {
+  return useQuery({
+    queryKey: ["deps", slugs],
+    queryFn: () => {
+      const query = new URLSearchParams();
+      for (const slug of slugs) query.append("repo", slug);
+      return json<DepUpdates>(`/api/deps?${query}`);
+    },
+    enabled: enabled && slugs.length > 0,
+    staleTime: 60_000,
+    // only while the tab shows; a hidden page is not polled
+    refetchInterval: 60_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
 /**
  * The issue browser: pages of issues matching `filters` from GitHub search, the next one read on
@@ -578,6 +601,32 @@ export function useAttemptComparison(run: RunDetail) {
 /** Which AI providers the server's machine has, for the settings dialog. */
 export function useAiStatus(enabled: boolean) {
   return useQuery({ queryKey: ["ai"], queryFn: () => json<AiStatus>("/api/ai"), enabled, staleTime: 30_000 });
+}
+
+/**
+ * Folders of clones found on the server's machine, for the first run. Read once: each read scans
+ * the home folder.
+ */
+export function useSetupFolders(enabled: boolean): UseQueryResult<FolderSuggestion[]> {
+  return useQuery({
+    queryKey: ["setup", "folders"],
+    queryFn: () => json<FolderSuggestion[]>("/api/setup/folders"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/**
+ * Whether git, gh and the AI CLIs are installed on the server's machine, for the first run. Read
+ * once, as each read starts several processes; `refetch` checks again.
+ */
+export function useSetupTools(enabled: boolean): UseQueryResult<SetupTools> {
+  return useQuery({
+    queryKey: ["setup", "tools"],
+    queryFn: () => json<SetupTools>("/api/setup/tools"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 }
 
 /** The key under which a summary is kept in the query cache. */

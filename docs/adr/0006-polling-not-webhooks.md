@@ -16,7 +16,14 @@ to tabs as patches. While every open tab is hidden, GitHub is polled less often:
 - REST calls revalidate with ETags, because a "not modified" answer does not count against the
   GitHub rate limit. Answers not worth keeping in `cache.db` (jobs of a run in flight, a pull
   request's files) keep their ETag in memory instead. GraphQL calls cannot do this, so the overview
-  interval stays long.
+  interval stays long, and each poll first asks a cheap fingerprint of every repo (10 repos per
+  query for one point, no nested lists: counts, newest `updatedAt`, default branch and the checks
+  of the listed pull requests' heads; 50 repos per query came close to GitHub's 10 second timeout).
+  Only repos whose fingerprint changed since their last full read are read in full, 8 per query
+  (about 7 points); so is a repo with a pull request whose head branch cannot be read, and every
+  repo every 30 minutes, for what the fingerprint misses (such as a label's new color).
+  Fingerprints live in memory, so a restart reads all in full. A release run waiting for CI reads
+  its repos in full without a fingerprint, since it expects a change.
 - A tab says when it is hidden or shown again (the Page Visibility API), by the id its event stream
   got with the snapshot, so a forgotten background tab or a phone left on the page does not use up
   the rate limit. Alerts still reach a hidden tab, only later. Saying so is allowed on a plain

@@ -448,7 +448,8 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [x] Optional `port` in `config.json`; `REDPAW_PORT` still wins
 - [x] PATH from the login shell at startup, in the single executable only. Tried with a Finder-like
       environment: `claude`, `codex` and `copilot` were found
-- [ ] Onboarding lists missing tools (`git`, `gh` required)
+- [x] Onboarding lists missing tools (`git`, `gh` required): the empty board shows them, with the
+      folders of clones found in common places, ticked, to add in one click (#102)
 - [x] Logs to `~/.config/redpaw/logs/server.log`, moved to `server.log.1` past 5 MB when the
       server starts (not while it runs)
 - [x] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance. Built on macOS
@@ -590,10 +591,39 @@ the next tag. redpaw still edits no files. Decided in ADR 0021.
 - [ ] Try it by hand on three libraries that depend on each other in a line, and on two that
       share one upstream
 
-## Step 17 - Repo health checks
+## Step 17 - Dependency updates
+
+Merge the same Renovate or Dependabot update across many repos at once (issue #103). Decided in
+ADR 0022.
+
+- [x] "Dependency updates" board tab (`u`): the bots' open pull requests of the board's repos, from
+      one GraphQL search per bot per 20 owners (`user:`, not `repo:` per repo, ADR 0006), queued
+      with the other searches and read again each minute while shown, grouped by package and target
+      version read from the title, the largest group first, with "7 repos: 6 green, 1 failing" per
+      group. A refused search shows as an error, not an empty list
+- [x] A head with no checks yet is running, not green, in a repo whose default branch has checks
+- [x] Each pull request opens its page in the app; a failing one links to the run page of its first
+      failing check
+- [x] "Merge N green": one confirmation, then per pull request: read again (still open, same head,
+      not a draft, green, a bot's), read its `mergeable_state` and refuse it before approving unless
+      it is `clean` or `blocked` for want of an approval, approve unless already approved, merge
+      with the repo's merge method at the head shown, only when GitHub reports it `clean`;
+      `blocked` is refused, never bypassed. A result per pull request as in "Pull all"
+- [x] "Auto-merge N" for the ones whose checks are running, in repos that allow it; one GitHub
+      could merge now or with conflicts is refused before it is approved
+- [x] A pull request claimed by a running batch is refused by a second batch; a batch asked for
+      while one runs starts when it ends
+- [x] Action history: one entry per pull request (`pull.merge`, `pull.auto-merge`), one batch id
+- [x] Tests: title parsing for both bots, grouping, the states, the searches and their mapping, the
+      checks before a merge (moved, failing, not a bot's, closed, draft, no merge method, blocked,
+      conflicts, not yet known, no checks yet), a refused search, auto-merge, the route's refusals,
+      its streamed results and history, and claims
+- [ ] Look at the tab in a browser and try a batch merge and an auto-merge for real
+
+## Step 18 - Repo health checks
 
 Keep an ecosystem of repos consistent: a Health column on the Repositories tab and a Health tab on
-the repo page. Decided in ADR 0022 (issue 108).
+the repo page. Decided in ADR 0023 (issue 108).
 
 - [x] Checks read with git from `origin/<default>` as last fetched, once per commit sha: license,
       README, CI workflow, Dependabot or Renovate, `requires-python` and `engines.node` against
