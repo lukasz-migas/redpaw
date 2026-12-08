@@ -59,6 +59,7 @@ import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
+import { SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
@@ -596,13 +597,12 @@ function Board({
               )}
             </Suspense>
           ) : unconfigured ? (
-            <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">
-              <h2 className="font-medium">Add your repositories</h2>
-              <p className="text-sm text-muted-foreground">
-                Point {APP_NAME} at a folder of clones, or add repositories one by one.
-              </p>
-              <Button onClick={() => setSettingsOpen(true)}>Choose repositories</Button>
-            </section>
+            <SetupPanel
+              local={local}
+              readOnly={readOnly}
+              onAddFolders={(paths) => saveConfig({ ...config, roots: [...config.roots, ...paths] })}
+              onChoose={() => setSettingsOpen(true)}
+            />
           ) : (
             <>
               <TabBar tab={tab} counts={counts} />
@@ -770,12 +770,10 @@ function Board({
       <OnboardingDialog
         open={tourOpen}
         dark={dark}
-        unconfigured={unconfigured}
         onClose={() => {
           setTourOpen(false);
           markWhatsNewSeen();
         }}
-        onAddRepos={() => setSettingsOpen(true)}
       />
       <WhatsNewDialog
         open={whatsNew !== null}

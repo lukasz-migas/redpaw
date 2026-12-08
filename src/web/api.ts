@@ -26,6 +26,7 @@ import type {
   CommitRemote,
   Config,
   FileChange,
+  FolderSuggestion,
   ForgottenRepo,
   FoundIssue,
   FoundPull,
@@ -50,6 +51,7 @@ import type {
   SearchFilters,
   SearchPage,
   Session,
+  SetupTools,
   Snapshot,
   Summary,
   SummaryKind,
@@ -540,6 +542,32 @@ export function useAttemptComparison(run: RunDetail) {
 /** Which AI providers the server's machine has, for the settings dialog. */
 export function useAiStatus(enabled: boolean) {
   return useQuery({ queryKey: ["ai"], queryFn: () => json<AiStatus>("/api/ai"), enabled, staleTime: 30_000 });
+}
+
+/**
+ * Folders of clones found on the server's machine, for the first run. Read once: each read scans
+ * the home folder.
+ */
+export function useSetupFolders(enabled: boolean): UseQueryResult<FolderSuggestion[]> {
+  return useQuery({
+    queryKey: ["setup", "folders"],
+    queryFn: () => json<FolderSuggestion[]>("/api/setup/folders"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/**
+ * Whether git, gh and the AI CLIs are installed on the server's machine, for the first run. Read
+ * once, as each read starts several processes; `refetch` checks again.
+ */
+export function useSetupTools(enabled: boolean): UseQueryResult<SetupTools> {
+  return useQuery({
+    queryKey: ["setup", "tools"],
+    queryFn: () => json<SetupTools>("/api/setup/tools"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 }
 
 /** The key under which a summary is kept in the query cache. */
