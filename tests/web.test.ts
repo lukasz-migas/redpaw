@@ -7,6 +7,7 @@ import { normaliseConfig } from "../src/server/config.ts";
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
+  type AttemptComparison,
   type CheckState,
   type Config,
   DEFAULT_SHORTCUTS,
@@ -528,6 +529,69 @@ describe("RunPage", () => {
     expect(written).toContain("Written by Claude, 1h ago");
     expect(written.includes("<img")).toBe(false);
     expect(written).toContain('<a href="https://evil.example/?q=secret"');
+  });
+
+  it("sets the failed tests of a rerun against the attempt before, grouped, with job and step links", () => {
+    const ref = { id: 7, name: "unit tests", url: job.url, step: { number: 2, name: "Run pytest" } };
+    const comparison: AttemptComparison = {
+      attempt: 2,
+      previous: 1,
+      tests: [
+        {
+          kind: "still",
+          name: "tests/test_a.py::test_b",
+          source: "pytest",
+          message: "AssertionError: boom",
+          job: ref,
+          previousJob: ref,
+          reason: null,
+        },
+        {
+          kind: "recovered",
+          name: "tests/test_a.py::test_c",
+          source: "pytest",
+          message: "flaky",
+          job: ref,
+          previousJob: ref,
+          reason: null,
+        },
+        {
+          kind: "unknown",
+          name: "tests/test_d.py::test_d",
+          source: "pytest",
+          message: "",
+          job: { ...ref, id: 8, name: "lint", step: null },
+          previousJob: null,
+          reason: "the job was not run again in attempt 2",
+        },
+      ],
+    };
+    const client = new QueryClient();
+    client.setQueryData(["run", "org/app", 3], run);
+    client.setQueryData(["run-compare", "org/app", 3, 2], comparison);
+    client.setQueryData(["config"], { summaryAi: { provider: "none" } });
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(RunPage, { slug: "Org/App", runId: 3, now: Date.parse("2026-01-04T00:00:00Z") }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    for (const text of [
+      "Tests against attempt 1",
+      "Still failing",
+      "Passed on rerun",
+      "Not run or unknown",
+      `href="${job.url}#step:2:1"`,
+      "unit tests / Run pytest",
+      `href="${job.url}"`,
+      "lint</a>: the job was not run again in attempt 2",
+    ]) {
+      expect([text, html.includes(text)]).toEqual([text, true]);
+    }
+    expect(html.includes("Newly failing")).toBe(false);
+    // a recovered test passed, so its old message is not shown
+    expect(html.includes("flaky")).toBe(false);
   });
 });
 

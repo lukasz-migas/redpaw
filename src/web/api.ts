@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 import type {
   Activity,
   AiStatus,
+  AttemptComparison,
   CacheStats,
   CommitDetail,
   CommitLog,
@@ -447,6 +448,17 @@ export function useRunReports(run: RunDetail) {
     queryKey: ["run-reports", run.slug.toLowerCase(), run.run.id, run.attempt],
     queryFn: () => json<TestReport[]>(`/api/run/reports?${query}`),
     enabled: run.run.status === "completed",
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/** Failed tests of a finished rerun set against the attempt before it; off for a first attempt. */
+export function useAttemptComparison(run: RunDetail) {
+  const query = `slug=${encodeURIComponent(run.slug)}&runId=${run.run.id}&attempt=${run.attempt}`;
+  return useQuery({
+    queryKey: ["run-compare", run.slug.toLowerCase(), run.run.id, run.attempt],
+    queryFn: () => json<AttemptComparison>(`/api/run/compare?${query}`),
+    enabled: run.run.status === "completed" && run.attempt > 1,
     staleTime: Number.POSITIVE_INFINITY,
   });
 }

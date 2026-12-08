@@ -312,6 +312,7 @@ const noCi: CiProvider = {
   listRepoRuns: async () => [],
   getRun: async () => failedRun,
   getJob: async () => failedJob,
+  attemptJobs: async (_slug, _runId, attempt) => [{ ...failedJob, ranIn: attempt }],
   jobLog: async () =>
     "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
   annotations: async () => [],
@@ -520,6 +521,12 @@ describe("test view and summary routes", () => {
       ],
     });
     expect(await (await get("/api/run/reports?slug=org/app&runId=3&attempt=2")).json()).toEqual([]);
+    // the stub's log names no tests, so there is nothing to set side by side
+    expect(await (await get("/api/run/compare?slug=org/app&runId=3&attempt=2")).json()).toEqual({
+      attempt: 2,
+      previous: 1,
+      tests: [],
+    });
   });
 
   it("refuses repos that are not on the board and ids that are not numbers", async () => {
@@ -529,6 +536,8 @@ describe("test view and summary routes", () => {
       "/api/job?slug=other/repo&jobId=7",
       "/api/job?slug=org/app",
       "/api/run/reports?slug=org/app&runId=3",
+      "/api/run/compare?slug=org/app&runId=3&attempt=1",
+      "/api/run/compare?slug=other/repo&runId=3&attempt=2",
       "/api/summary?kind=run&slug=other/repo&ref=3:2",
       "/api/summary?kind=issue&slug=org/app&ref=3:2",
       `/api/summary?kind=run&slug=org/app&ref=${encodeURIComponent("3:2' OR 1")}`,

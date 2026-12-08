@@ -733,6 +733,35 @@ describe("GitHub Actions reads", () => {
     });
   });
 
+  it("lists the jobs of one attempt with the attempt each ran in", async () => {
+    serve({
+      "/actions/runs/42/attempts/2/jobs?per_page=100&page=1": {
+        jobs: [
+          { id: 7, name: "lint", status: "completed", conclusion: "success", html_url: "j7", run_attempt: 1 },
+          { id: 9, name: "tests", status: "completed", conclusion: "failure", html_url: "j9" },
+        ],
+      },
+    });
+    expect((await ci.attemptJobs("o/r", 42, 2)).map((job) => [job.id, job.ranIn])).toEqual([
+      [7, 1],
+      [9, 2],
+    ]);
+  });
+
+  it("reads every page of the jobs of an attempt", async () => {
+    const page = (from: number, count: number) => ({
+      jobs: Array.from({ length: count }, (_, index) => ({ id: from + index, name: `job ${from + index}`, steps: [] })),
+    });
+    const urls = serve({
+      "/attempts/1/jobs?per_page=100&page=1": page(1, 100),
+      "/attempts/1/jobs?per_page=100&page=2": page(101, 3),
+    });
+    const jobs = await ci.attemptJobs("o/r", 42, 1);
+    expect(jobs).toHaveLength(103);
+    expect(jobs.at(-1)).toMatchObject({ id: 103, ranIn: 1 });
+    expect(urls).toHaveLength(2);
+  });
+
   it("reads a job's log and its annotations", async () => {
     const urls = serve({
       "/actions/jobs/7/logs": "2026-01-01T00:00:00.0000000Z hello\n",
