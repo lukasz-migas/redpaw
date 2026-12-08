@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "Merge dependency updates in a batch",
+        text: "Dependency updates, a new board tab (u), lists the open Renovate and Dependabot pull requests of every repository on the board, grouped by package and version, such as hono 4.13.24: 7 repos, 6 green, 1 failing. Merge the green ones of a group in one confirmed batch: each is approved and merged with its repository's merge method, and one that moved, has conflicts or that branch protection blocks is left open and reported. Turn on auto-merge for the ones still running their checks. A failing one links to its run.",
+      },
+      {
         title: "Release by pushing a tag",
         text: "Most libraries release from CI when a version tag is pushed. The release train now reads each repo's workflows and, where CI makes the release, offers Push tag: a plain tag at the commit CI passed on, pushed after you confirm, so the release only appears once the workflow has tested and published it. Where no workflow releases on a tag, Draft release on GitHub is still the main button.",
       },

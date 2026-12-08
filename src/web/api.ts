@@ -25,6 +25,7 @@ import type {
   CommitLog,
   CommitRemote,
   Config,
+  DepUpdates,
   FileChange,
   ForgottenRepo,
   FoundIssue,
@@ -374,6 +375,26 @@ export function useFetchReleases(toast = false) {
       if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
       if (total !== null && results.length < total) throw new Error("The fetch ended before every clone answered");
     },
+  });
+}
+
+/**
+ * Open Renovate and Dependabot pull requests of the repos `slugs`, grouped by update (ADR 0022),
+ * read when the Dependency updates tab shows and again a minute later.
+ */
+export function useDepUpdates(slugs: string[], enabled: boolean) {
+  return useQuery({
+    queryKey: ["deps", slugs],
+    queryFn: () => {
+      const query = new URLSearchParams();
+      for (const slug of slugs) query.append("repo", slug);
+      return json<DepUpdates>(`/api/deps?${query}`);
+    },
+    enabled: enabled && slugs.length > 0,
+    staleTime: 60_000,
+    // only while the tab shows; a hidden page is not polled
+    refetchInterval: 60_000,
+    placeholderData: keepPreviousData,
   });
 }
 

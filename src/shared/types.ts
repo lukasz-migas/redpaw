@@ -102,6 +102,7 @@ export const SHORTCUT_ACTIONS = {
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
   goPulls: "Go to Pull requests",
+  goDeps: "Go to Dependency updates",
   goIssues: "Go to Issues",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
@@ -171,6 +172,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goLocal: [],
   goReviews: [],
   goPulls: ["p"],
+  goDeps: ["u"],
   goIssues: [],
   goRepos: [],
   goPins: [],
@@ -1275,6 +1277,56 @@ export interface PullDetail {
   files: PullFile[];
   /** Merge methods the repo allows, the default one first. */
   mergeMethods: MergeMethod[];
+}
+
+/** The bots whose pull requests the Dependency updates tab lists (ADR 0022). */
+export const DEP_BOTS = ["renovate", "dependabot"] as const;
+export type DepBot = (typeof DEP_BOTS)[number];
+
+/** An open pull request of a dependency bot, as the Dependency updates tab lists it. */
+export interface DepPull {
+  slug: string;
+  number: number;
+  title: string;
+  url: string;
+  bot: DepBot;
+  /** Full commit id of the head; a batch merge is refused for a pull request that moved since. */
+  headSha: string;
+  isDraft: boolean;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  checks: CheckState;
+  /** Address of the first failing check, to open its run. */
+  failedCheckUrl: string | null;
+  /** The merge method used for it: the repo's default when allowed, else the first allowed; null when none is. */
+  mergeMethod: MergeMethod | null;
+  /** The repo allows auto-merge. */
+  autoMergeAllowed: boolean;
+  /** Auto-merge is already on for it. */
+  autoMerge: boolean;
+  updatedAt: string;
+}
+
+/** Bot pull requests that make the same update (package and target version) in different repos. */
+export interface DepGroup {
+  /** The package, or the whole title when it names none (a grouped update, lock file maintenance). */
+  name: string;
+  /** The version it updates to, without a leading "v"; null when the title names none. */
+  to: string | null;
+  pulls: DepPull[];
+}
+
+/** The Dependency updates tab: its groups, largest first, and how many matches did not fit. */
+export interface DepUpdates {
+  groups: DepGroup[];
+  /** Pull requests GitHub found beyond the 100 per search that are read. */
+  leftOut: number;
+}
+
+/** A pull request a batch is asked to act on, with the head it was shown at. */
+export interface DepTarget {
+  slug: string;
+  number: number;
+  headSha: string;
 }
 
 /** An issue or pull request named on an issue page: a linked pull request or a reference. */

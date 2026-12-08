@@ -30,6 +30,7 @@ export const ACTION_TYPES = [
   "pull.approve",
   "pull.request-changes",
   "pull.merge",
+  "pull.auto-merge",
   "pull.checkout",
   "issue.create",
   "issue.comment",
