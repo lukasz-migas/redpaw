@@ -35,6 +35,7 @@ import {
   AttentionTab,
   IssuesTab,
   LocalTab,
+  PullsTab,
   ReviewsTab,
   scopeIssues,
   TAB_SHORTCUT,
@@ -567,6 +568,7 @@ function Board({
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
+              {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>

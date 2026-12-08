@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type { IssueSummary, PinState, RunSummary } from "../src/shared/types.ts";
-import { issueFieldsProblem, issueFilters, scopeIssues } from "../src/web/components/BoardTabs.tsx";
+import { scopeIssues, searchFieldsProblem, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
 
 function pinState(slug: string, workflowName: string, run?: Pick<RunSummary, "status" | "conclusion">): PinState {
@@ -32,7 +32,7 @@ describe("filterPins", () => {
   });
 });
 
-describe("issueFilters", () => {
+describe("searchFilters", () => {
   const row = (owner: string, name: string, onGitHub = true) =>
     ({
       key: `${owner}/${name}`.toLowerCase(),
@@ -45,7 +45,7 @@ describe("issueFilters", () => {
   const fields = { state: "open", text: "crash", label: "", assignee: "@me", author: "" } as const;
 
   it("searches every repo of the board on GitHub when no repo is chosen", () => {
-    expect(issueFilters(fields, null, rows)).toEqual({
+    expect(searchFilters(fields, null, rows)).toEqual({
       repos: ["Org/App", "Org/Lib"],
       state: "open",
       text: "crash",
@@ -56,24 +56,24 @@ describe("issueFilters", () => {
   });
 
   it("searches the chosen repo, ignoring case, and every repo when it is not on the board", () => {
-    expect(issueFilters(fields, "org/lib", rows).repos).toEqual(["Org/Lib"]);
-    expect(issueFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
+    expect(searchFilters(fields, "org/lib", rows).repos).toEqual(["Org/Lib"]);
+    expect(searchFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
   });
 });
 
-describe("issueFieldsProblem", () => {
+describe("searchFieldsProblem", () => {
   const fields = { state: "open", text: "", label: "", assignee: "", author: "" } as const;
 
   it("lets a search go when every filter is complete", () => {
-    expect(issueFieldsProblem({ ...fields, text: "crash no:milestone", assignee: "@me", author: "octo-cat" })).toBe(
+    expect(searchFieldsProblem({ ...fields, text: "crash no:milestone", assignee: "@me", author: "octo-cat" })).toBe(
       null,
     );
   });
 
   it("holds the search on a half-typed person or a repo qualifier in the text", () => {
-    expect(issueFieldsProblem({ ...fields, assignee: "@" })).toMatch(/Assignee/);
-    expect(issueFieldsProblem({ ...fields, author: "@m" })).toMatch(/Author/);
-    expect(issueFieldsProblem({ ...fields, text: "crash repo:someone/secret" })).toMatch(/repository filter/);
+    expect(searchFieldsProblem({ ...fields, assignee: "@" })).toMatch(/Assignee/);
+    expect(searchFieldsProblem({ ...fields, author: "@m" })).toMatch(/Author/);
+    expect(searchFieldsProblem({ ...fields, text: "crash repo:someone/secret" })).toMatch(/repository filter/);
   });
 });
 

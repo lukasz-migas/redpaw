@@ -25,7 +25,17 @@ export interface RepoParams {
 const REPO_PARAMS = ["tab", "q", "commit", "ref", "newPull"] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */
-export const TABS = ["attention", "local", "reviews", "issues", "repos", "pins", "activity", "releases"] as const;
+export const TABS = [
+  "attention",
+  "local",
+  "reviews",
+  "pulls",
+  "issues",
+  "repos",
+  "pins",
+  "activity",
+  "releases",
+] as const;
 export type Tab = (typeof TABS)[number];
 
 /** Link to a tab of the board; the first tab is the bare board. */
@@ -39,14 +49,17 @@ export function parseTab(hash: string): Tab {
   return TABS.find((tab) => tab === name) ?? "attention";
 }
 
-/** Link to the Issues tab of the board, showing only the issues of the repo `slug`. */
-export function issuesHref(slug: string): string {
-  return `#/issues?${new URLSearchParams({ repo: slug })}`;
+/** The tabs of the board that search GitHub and can be narrowed to one repo in their address. */
+export type SearchTab = "issues" | "pulls";
+
+/** Link to the Issues or Pull requests tab of the board, showing only those of the repo `slug`. */
+export function searchHref(tab: SearchTab, slug: string): string {
+  return `#/${tab}?${new URLSearchParams({ repo: slug })}`;
 }
 
-/** The repo slug an Issues tab address asks for, or null for all repos. */
-export function issuesRepo(hash: string): string | null {
-  const query = /^#\/issues\?(.*)$/.exec(hash)?.[1];
+/** The repo slug an address of the Issues or Pull requests tab asks for, or null for all repos. */
+export function searchRepo(tab: SearchTab, hash: string): string | null {
+  const query = new RegExp(`^#/${tab}\\?(.*)$`).exec(hash)?.[1];
   return query ? new URLSearchParams(query).get("repo") : null;
 }
 
@@ -66,9 +79,9 @@ export function boardHref(): string {
   return lastBoard;
 }
 
-/** The repo slug the Issues tab address asks for, or null; re-renders when the hash changes. */
-export function useIssuesRepo(): string | null {
-  return issuesRepo(useSyncExternalStore(subscribe, currentHash));
+/** The repo slug the address of `tab` asks for, or null; re-renders when the hash changes. */
+export function useSearchRepo(tab: SearchTab): string | null {
+  return searchRepo(tab, useSyncExternalStore(subscribe, currentHash));
 }
 
 /**

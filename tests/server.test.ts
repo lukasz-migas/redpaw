@@ -87,6 +87,12 @@ describe("normaliseConfig", () => {
     expect(normaliseConfig({}).shortcuts.repoIssues).toEqual(["i"]);
   });
 
+  it("keeps a key the user chose over the default of an action the config does not mention", () => {
+    // goPulls is listed before goPins and defaults to "p"
+    expect(normaliseConfig({ shortcuts: { goPins: ["p"] } }).shortcuts).toMatchObject({ goPins: ["p"], goPulls: [] });
+    expect(normaliseConfig({}).shortcuts.goPulls).toEqual(["p"]);
+  });
+
   it("accepts only known editors and terminals", () => {
     expect(normaliseConfig({ editor: "pycharm", terminal: "ghostty" })).toMatchObject({
       editor: "pycharm",
@@ -379,6 +385,12 @@ describe("write routes", () => {
       "/api/issues/search?repo=org/app&page=0",
       "/api/issues/search?repo=org/app&q=crash%20repo:other/secret",
       "/api/issues/search?repo=org/app&q=org:other",
+      "/api/pulls/search",
+      "/api/pulls/search?repo=other/repo",
+      "/api/pulls/search?repo=org/app&state=draft",
+      "/api/pulls/search?repo=org/app&author=x%20repo:other/repo",
+      "/api/pulls/search?repo=org/app&page=0",
+      "/api/pulls/search?repo=org/app&q=user:other",
       "/api/pull/plan?path=/etc",
       `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
       "/api/commit-info?slug=org/app&shas=HEAD",

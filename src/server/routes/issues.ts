@@ -1,8 +1,8 @@
 /** Issues: the issue browser, new issues, one issue and its writes (ADR 0014), and starting work (ADR 0017). */
 
 import type { Context, Hono } from "hono";
-import type { IssueFilters, LocalRepo, StartedWork } from "../../shared/types.ts";
-import { LOGIN_FILTER, SCOPE_QUALIFIER } from "../../shared/types.ts";
+import type { LocalRepo, StartedWork } from "../../shared/types.ts";
+import { ISSUE_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { openIn, startBranch } from "../gitActions.ts";
 import { createIssue, issueOptions, listMentions, searchIssues } from "../github.ts";
@@ -17,7 +17,7 @@ import {
   linkBranch,
   reopenIssue,
 } from "../issues.ts";
-import { attempt, message, type RouteContext, readBody, strings, unknownRepo } from "./shared.ts";
+import { attempt, message, type RouteContext, readBody, searchRequest, strings, unknownRepo } from "./shared.ts";
 
 /** Register the routes of issues. Every one names a repo on the board. */
 export function issueRoutes(
@@ -33,38 +33,11 @@ export function issueRoutes(
     return attempt(c, 502, () => issueOptions(cache, slug));
   });
 
-  /**
-   * A page of the issue browser: issues of the given repos (`repo`, repeated) matching the filters,
-   * from GitHub search.
-   */
+  /** A page of the issue browser: issues of the given repos matching the filters, from GitHub search. */
   app.get("/api/issues/search", async (c) => {
-    const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
-    if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c);
-    const state = c.req.query("state") ?? "open";
-    if (state !== "open" && state !== "closed" && state !== "all") {
-      return c.json({ error: "state must be open, closed or all" }, 400);
-    }
-    const assignee = c.req.query("assignee")?.trim() ?? "";
-    const author = c.req.query("author")?.trim() ?? "";
-    for (const login of [assignee, author]) {
-      if (login && !LOGIN_FILTER.test(login)) return c.json({ error: `${login} is not a GitHub login` }, 400);
-    }
-    const text = c.req.query("q") ?? "";
-    // the repos on the board are all a search may read; the repository filter picks among them
-    if (SCOPE_QUALIFIER.test(text)) {
-      return c.json({ error: "repo:, org:, user: and owner: are not allowed; use the repository filter" }, 400);
-    }
-    const page = Number(c.req.query("page") ?? 1);
-    if (!Number.isInteger(page) || page < 1) return c.json({ error: "page must be a whole number from 1" }, 400);
-    const filters: IssueFilters = {
-      repos: slugs as string[],
-      state,
-      text,
-      label: c.req.query("label") ?? "",
-      assignee,
-      author,
-    };
-    return attempt(c, 502, () => searchIssues(filters, page));
+    const asked = searchRequest(c, ISSUE_STATES, trackedSlug);
+    if (asked instanceof Response) return asked;
+    return attempt(c, 502, () => searchIssues(asked.filters, asked.page));
   });
 
   /** Recently updated issues and pull requests of a repo, for the "#" list of a text box. */

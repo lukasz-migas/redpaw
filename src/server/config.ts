@@ -171,12 +171,16 @@ function instructions(value: unknown): string {
 /**
  * Valid combos per action, defaults for an action the input does not mention. A combo bound to two
  * actions that work on the same page stays with the first, so one key press never does two things.
+ * The input's own combos come first, so the default of an action added later never takes a key the
+ * user already gave to another.
  */
 function shortcuts(value: unknown): Shortcuts {
   const raw = isRecord(value) ? value : {};
   const taken = new Map<string, ShortcutAction[]>();
   const result = { ...DEFAULT_SHORTCUTS };
-  for (const action of Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]) {
+  const actions = Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[];
+  const mentioned = (action: ShortcutAction) => Array.isArray(raw[action]);
+  for (const action of [...actions.filter(mentioned), ...actions.filter((action) => !mentioned(action))]) {
     const combos = Array.isArray(raw[action]) ? strings(raw[action]) : DEFAULT_SHORTCUTS[action];
     result[action] = combos.filter((combo) => {
       const owners = taken.get(combo) ?? [];

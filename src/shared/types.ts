@@ -100,6 +100,7 @@ export const SHORTCUT_ACTIONS = {
   goAttention: "Go to Needs attention",
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
+  goPulls: "Go to Pull requests",
   goIssues: "Go to Issues",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
@@ -167,6 +168,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goAttention: [],
   goLocal: [],
   goReviews: [],
+  goPulls: ["p"],
   goIssues: [],
   goRepos: [],
   goPins: [],
@@ -257,11 +259,17 @@ export interface IssueSummary {
   labels: { name: string; color: string }[];
 }
 
-/** What the issue browser of the board asks GitHub search for. */
-export interface IssueFilters {
+/** The states the issue browser of the board can show. */
+export const ISSUE_STATES = ["open", "closed", "all"] as const;
+
+/** The states the pull request browser of the board can show; "closed" leaves merged ones out. */
+export const PULL_STATES = ["open", "merged", "closed", "all"] as const;
+
+/** What the issue or pull request browser of the board asks GitHub search for. */
+export interface SearchFilters<State extends string> {
   /** Slugs of the repos to search; at least one. */
   repos: string[];
-  state: "open" | "closed" | "all";
+  state: State;
   /** Free text, which may hold further GitHub search qualifiers. */
   text: string;
   label: string;
@@ -271,31 +279,42 @@ export interface IssueFilters {
   author: string;
 }
 
+export type IssueFilters = SearchFilters<(typeof ISSUE_STATES)[number]>;
+export type PullFilters = SearchFilters<(typeof PULL_STATES)[number]>;
+
 /** An issue found by the issue browser. */
 export interface FoundIssue extends IssueSummary {
   slug: string;
   state: "open" | "closed";
 }
 
-/** Issues per page of the issue browser. */
+/** A pull request found by the pull request browser. */
+export interface FoundPull extends Omit<FoundIssue, "state"> {
+  state: "open" | "closed" | "merged";
+  isDraft: boolean;
+}
+
+/** Results per page of the issue and pull request browsers. */
 export const ISSUE_PAGE_SIZE = 50;
 
-/** An assignee or author filter of the issue browser: a GitHub login (a bot's too) or `@me`. */
+/** An assignee or author filter of the issue and pull request browsers: a GitHub login (a bot's too) or `@me`. */
 export const LOGIN_FILTER = /^(@me|[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?)$/;
 
-/** A qualifier in the issue browser's text that would widen its search beyond the repos it names. */
+/** A qualifier in a browser's search text that would widen its search beyond the repos it names. */
 export const SCOPE_QUALIFIER = /(?:^|[^\w-])-?(?:repo|org|user|owner):/i;
 
-/** One page of the issue browser. */
-export interface IssueSearchPage {
-  /** Issues matching the search, of which GitHub hands out the first 1000 at most. */
+/** One page of the issue or pull request browser. */
+export interface SearchPage<Item> {
+  /** Matches of the search, of which GitHub hands out the first 1000 at most. */
   total: number;
-  items: FoundIssue[];
+  items: Item[];
   /** Another page can be read; worked out from what GitHub counts, not from `items`. */
   hasMore: boolean;
-  /** GitHub ran out of time and the results may miss some issues. */
+  /** GitHub ran out of time and the results may miss some matches. */
   incomplete: boolean;
 }
+export type IssueSearchPage = SearchPage<FoundIssue>;
+export type PullSearchPage = SearchPage<FoundPull>;
 
 /** An issue or pull request that a "#" typed in a text box can refer to. */
 export interface Mention {
