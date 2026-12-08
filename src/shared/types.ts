@@ -501,6 +501,10 @@ export interface ActivityItem {
   /** A commit: its full sha and the board row key of its clone. */
   sha: string | null;
   key: string | null;
+  /** A commit: lines it added and deleted, and whether a remote-tracking branch has it. */
+  additions?: number;
+  deletions?: number;
+  pushed?: boolean;
 }
 
 export interface Activity {

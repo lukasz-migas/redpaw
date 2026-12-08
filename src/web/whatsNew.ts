@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "A summary of your activity",
+        text: "My activity now opens with cards for the range you pick: commits (and how many are pushed), lines added and deleted in your commits, pull requests opened, merged and reviewed, and issues opened and closed. Below them, a plot of the same counts per day (per hour for a single day) and one per repo; hover a bar to see what it holds.",
+      },
+      {
         title: "Needs attention is your inbox",
         text: "Needs attention now lists the open issues assigned to you, the pull requests waiting for your review and the open items that mention you, in every repository on the board, not only among the newest of each repository (the newest 100 of each kind). Each opens its page in the app and is marked seen; one that changed since you saw it has a dot and counts on the tab. Mark seen without opening, filter by reason, repository or Unseen only, and save a filter under a name for later triage.",
       },

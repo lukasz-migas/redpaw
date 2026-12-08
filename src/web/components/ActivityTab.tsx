@@ -1,6 +1,6 @@
 /**
  * What the user did in a day or a week, across every repo: their commits from the local clones and
- * their pull requests, reviews and issues on GitHub, with a standup to copy.
+ * their pull requests, reviews and issues on GitHub, with summary cards and plots and a standup to copy.
  */
 
 import { useMutation } from "@tanstack/react-query";
@@ -25,11 +25,13 @@ import {
   activityMarkdown,
   groupActivity,
   presetRange,
+  summarizeActivity,
 } from "../../shared/activity.ts";
 import { type ActivityItem, type ActivityKind, AI_PROVIDERS } from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { issueHref, pullHref, repoHref } from "../route.ts";
+import { ActivitySummaryPanel } from "./ActivitySummary.tsx";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
 
@@ -92,6 +94,7 @@ export function ActivityTab() {
   });
   const items = activity.data?.items ?? [];
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
+  const github = !activity.data?.problems.some((problem) => problem.startsWith("GitHub"));
 
   return (
     <section aria-label="My activity" className="space-y-3">
@@ -147,6 +150,10 @@ export function ActivityTab() {
           {problem}
         </p>
       ))}
+
+      {items.length > 0 && (
+        <ActivitySummaryPanel summary={summarizeActivity(items, range.from, range.to)} github={github} />
+      )}
 
       {standup.data && (
         <section className="space-y-2 rounded-lg border bg-card p-3">
