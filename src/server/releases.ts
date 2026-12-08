@@ -87,19 +87,22 @@ function tomlStrings(value: string): string[] {
 }
 
 /**
- * The name, version, required dependencies and the dependencies of every optional extra of a
- * pyproject.toml. Reads only what the release train needs, so not a full TOML parser: keys of
- * `[project]` and `[project.optional-dependencies]`, with string and array-of-string values.
+ * The name, version, Python requirement, required dependencies and the dependencies of every
+ * optional extra of a pyproject.toml. Reads only what the release train and the health checks
+ * need, so not a full TOML parser: keys of `[project]` and `[project.optional-dependencies]`,
+ * with string and array-of-string values.
  */
 export function parsePyproject(text: string): {
   name: string | null;
   version: string | null;
+  requiresPython: string | null;
   dependencies: string[];
   optional: string[];
 } {
   const result = {
     name: null as string | null,
     version: null as string | null,
+    requiresPython: null as string | null,
     dependencies: [] as string[],
     optional: [] as string[],
   };
@@ -122,6 +125,7 @@ export function parsePyproject(text: string): {
     if (table === "project") {
       if (key === "name") result.name = tomlStrings(value)[0] ?? null;
       else if (key === "version") result.version = tomlStrings(value)[0] ?? null;
+      else if (key === "requires-python") result.requiresPython = tomlStrings(value)[0] ?? null;
       else if (key === "dependencies") result.dependencies.push(...tomlStrings(value));
     } else if (table === "project.optional-dependencies") {
       result.optional.push(...tomlStrings(value));
@@ -362,7 +366,7 @@ export function releaseOrder(
 }
 
 /** A YAML line without its comment: a "#" at the start or after a space, outside quotes. */
-function stripYamlComment(line: string): string {
+export function stripYamlComment(line: string): string {
   let quote: string | null = null;
   for (let index = 0; index < line.length; index++) {
     const char = line[index];
@@ -637,7 +641,7 @@ async function lastFetch(cwd: string): Promise<string | null> {
 }
 
 /** The local copy of the default branch on origin, else HEAD; and the branch's name. */
-async function defaultRef(cwd: string, known: string | null): Promise<{ ref: string; branch: string | null }> {
+export async function defaultRef(cwd: string, known: string | null): Promise<{ ref: string; branch: string | null }> {
   const branch =
     known ??
     (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])

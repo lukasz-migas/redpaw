@@ -57,6 +57,7 @@ describe("reading manifests", () => {
     expect(parsePyproject(PYPROJECT)).toEqual({
       name: "imspy_multi",
       version: "0.4.0",
+      requiresPython: null,
       dependencies: ["PySPA>=0.3.1", "numpy", "koyo[extra] (>=1.2) ; python_version > '3.9'"],
       optional: ["qtextra>=0.2", "pytest"],
     });

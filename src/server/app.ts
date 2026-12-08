@@ -4,7 +4,7 @@
  *
  * This file is the app boundary: the checks every /api request passes, whatever route it is for.
  * The routes themselves are in routes/, one module per workflow (remote access, board, local git,
- * views across repos, release train, CI and test view, AI summaries, issues, pull requests, action
+ * views across repos, release train, repo health, CI and test view, AI summaries, issues, pull requests, action
  * history), with the board lookups and answer helpers they share in routes/shared.ts.
  */
 
@@ -22,6 +22,7 @@ import { DEVICE_COOKIE, type Remote } from "./remote.ts";
 import { boardRoutes } from "./routes/board.ts";
 import { ciRoutes } from "./routes/ci.ts";
 import { gitRoutes } from "./routes/git.ts";
+import { healthRoutes } from "./routes/health.ts";
 import { historyRoutes } from "./routes/history.ts";
 import { issueRoutes } from "./routes/issues.ts";
 import { overviewRoutes } from "./routes/overview.ts";
@@ -130,6 +131,7 @@ export function createApp(
   gitRoutes(app, context);
   overviewRoutes(app, context);
   releaseRoutes(app, context);
+  healthRoutes(app, context);
   ciRoutes(app, context);
   summaryRoutes(app, context);
   issueRoutes(app, context);

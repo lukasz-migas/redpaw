@@ -25,6 +25,7 @@ import { Remote } from "../src/server/remote.ts";
 import {
   type Config,
   DEFAULT_SHORTCUTS,
+  HEALTH_CHECKS,
   type JobSummary,
   type ReleaseRepo,
   type RunDetail,
@@ -68,6 +69,10 @@ describe("normaliseConfig", () => {
       forgottenDays: 14,
       forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
       attentionFilters: [],
+      healthChecks: [...HEALTH_CHECKS],
+      healthStaleMonths: 6,
+      healthPythonFloor: "",
+      healthNodeFloor: "",
     });
   });
 
@@ -342,6 +347,16 @@ const noCi: CiProvider = {
   rerun: async () => undefined,
   cancel: async () => undefined,
 };
+
+describe("repo health route", () => {
+  it("answers on its own path and leaves /api/health to the tray app", async () => {
+    const board = { snapshot: { local: [], remote: {} }, config: normaliseConfig({}) } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
+    expect(await (await get("/api/repo-health")).json()).toEqual([]);
+    expect(await (await get("/api/health")).json()).toMatchObject({ app: "redpaw" });
+  });
+});
 
 describe("write routes", () => {
   const refreshed: string[] = [];

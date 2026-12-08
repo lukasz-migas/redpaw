@@ -590,6 +590,24 @@ the next tag. redpaw still edits no files. Decided in ADR 0021.
 - [ ] Try it by hand on three libraries that depend on each other in a line, and on two that
       share one upstream
 
+## Step 17 - Repo health checks
+
+Keep an ecosystem of repos consistent: a Health column on the Repositories tab and a Health tab on
+the repo page. Decided in ADR 0022 (issue 108).
+
+- [x] Checks read with git from `origin/<default>` as last fetched, once per commit sha: license,
+      README, CI workflow, Dependabot or Renovate, `requires-python` and `engines.node` against
+      the board's most common floor (or one pinned in settings), a release workflow and a tag
+      newer than N months for repos that publish a package, actions on the board's newest major
+- [x] pass, warn, fail or n/a per check; the column shows the worst and a count, sortable; the
+      tab lists each check with a link to GitHub. Visible clones only; report only
+- [x] Settings, Repositories: a checkbox per check, the stale months, the Python and Node floors
+- [x] Tests: each check on fixtures, floors and baselines, `uses:` parsing, the summary and sort,
+      and the whole read against temporary git repos
+- [ ] Look at the column and the tab in a browser, at desktop and phone width
+- [ ] Later: GitHub-only repos through the contents API; branch protection where the token can
+      read it
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

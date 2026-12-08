@@ -44,6 +44,7 @@ import type {
   ReleaseRun,
   RemoteStatus,
   RepoCommitMatches,
+  RepoHealth,
   RepoRefs,
   RepoRun,
   RunDetail,
@@ -319,6 +320,43 @@ export function useReleases() {
     enabled: version !== undefined,
     placeholderData: keepPreviousData,
   });
+}
+
+/**
+ * The repo health checks (ADR 0022), by row key, and why they could not be read; read again when
+ * the board changes, and after the health settings are saved.
+ */
+export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+  });
+  // the settings are not part of the key: they change on the page before the server has them, so
+  // useSaveConfig refetches once the server answers
+  const { data, error } = useQuery({
+    queryKey: ["health", version],
+    queryFn: () => json<RepoHealth[]>("/api/repo-health"),
+    enabled: version !== undefined,
+    placeholderData: keepPreviousData,
+    select: healthByKey,
+  });
+  return { health: data, error };
+}
+
+/** Settings the health checks read; hiding a repo changes the board baselines too. */
+const HEALTH_SETTINGS: (keyof Config)[] = [
+  "healthChecks",
+  "healthStaleMonths",
+  "healthPythonFloor",
+  "healthNodeFloor",
+  "hidden",
+];
+
+/** Health by row key; outside the hook so the map is only built again when the answer changes. */
+function healthByKey(repos: RepoHealth[]): Map<string, RepoHealth> {
+  return new Map(repos.map((repo) => [repo.key, repo]));
 }
 
 /** The release run (ADR 0021), which comes with the board; null when there is none. */
@@ -701,7 +739,10 @@ export function useSaveConfig(): (config: Config) => void {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(changes),
       }),
-    onSuccess: (config) => client.setQueryData(["config"], config),
+    onSuccess: (config, changes) => {
+      client.setQueryData(["config"], config);
+      if (HEALTH_SETTINGS.some((key) => key in changes)) client.invalidateQueries({ queryKey: ["health"] });
+    },
     onError: () => client.invalidateQueries({ queryKey: ["config"] }),
   });
   return useCallback(

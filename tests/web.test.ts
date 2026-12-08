@@ -1031,6 +1031,26 @@ describe("repo table sorting", () => {
     ];
     expect(names(sortRows(dated, { key: "commit", descending: true }))).toEqual(["new", "old"]);
   });
+
+  it("sorts by health: failing first, then warning, then passing, more issues first, unchecked last", () => {
+    const rows = ["clean", "warned", "failed", "twice", "unchecked"].map((name) => row("a", name));
+    const result = (status: "pass" | "warn" | "fail") => ({ id: "license" as const, status, message: "" });
+    const health = new Map(
+      Object.entries({
+        clean: [result("pass")],
+        warned: [result("warn"), result("pass")],
+        failed: [result("fail")],
+        twice: [result("warn"), result("warn")],
+      }).map(([name, results]) => [`a/${name}`, { key: `a/${name}`, sha: "x", fromHead: false, results }]),
+    );
+    expect(names(sortRows(rows, { key: "health", descending: true }, health))).toEqual([
+      "failed",
+      "twice",
+      "warned",
+      "clean",
+      "unchecked",
+    ]);
+  });
 });
 
 describe("quick search", () => {

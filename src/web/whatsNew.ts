@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "Repo health at a glance",
+        text: "The Repositories tab has a Health column: for each clone, read from its default branch as last fetched, whether it has a license, a README, a CI workflow and Dependabot or Renovate, whether its requires-python or Node engines floor matches the rest of the board, whether a library has a release workflow and a recent tag, and whether its actions are on the newest major used anywhere on the board. Hover the column for what needs a look, sort by it, or open a repo's Health tab (h) for every check with a link to GitHub. Turn checks off, set when a release counts as stale, or pin the Python and Node floors in Settings, Repositories.",
+      },
+      {
         title: "Release by pushing a tag",
         text: "Most libraries release from CI when a version tag is pushed. The release train now reads each repo's workflows and, where CI makes the release, offers Push tag: a plain tag at the commit CI passed on, pushed after you confirm, so the release only appears once the workflow has tested and published it. Where no workflow releases on a tag, Draft release on GitHub is still the main button.",
       },

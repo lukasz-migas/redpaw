@@ -113,6 +113,7 @@ export const SHORTCUT_ACTIONS = {
   repoIssues: "Show Issues",
   repoActions: "Show Actions",
   repoRelease: "Show Release",
+  repoHealth: "Show Health",
   repoPull: "Pull the repository shown",
   repoPush: "Push the repository shown",
   repoFetch: "Fetch the repository shown",
@@ -182,6 +183,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   repoIssues: ["i"],
   repoActions: ["a"],
   repoRelease: ["t"],
+  repoHealth: ["h"],
   repoPull: [],
   repoPush: [],
   repoFetch: [],
@@ -483,6 +485,14 @@ export interface Config {
   forgottenKinds: ForgottenKind[];
   /** Saved filters of the attention tab, for triage. */
   attentionFilters: AttentionFilter[];
+  /** Repo health checks that run (ADR 0022). */
+  healthChecks: HealthCheckId[];
+  /** Months after the last tag at which a repo's release counts as stale. */
+  healthStaleMonths: number;
+  /** The `requires-python` every repo should ask for, such as ">=3.10"; empty to use the board's most common. */
+  healthPythonFloor: string;
+  /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
+  healthNodeFloor: string;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -687,6 +697,46 @@ export interface CommitReview {
 
 export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;
 export type ForgottenKind = (typeof FORGOTTEN_KINDS)[number];
+
+/** The repo health checks (ADR 0022), in the order they are listed. */
+export const HEALTH_CHECKS = [
+  "license",
+  "readme",
+  "ci",
+  "deps-bot",
+  "python",
+  "node",
+  "release-workflow",
+  "release-age",
+  "actions",
+] as const;
+export type HealthCheckId = (typeof HEALTH_CHECKS)[number];
+
+/** How a repo does on one health check; `n/a` when the check does not apply to it. */
+export type HealthStatus = "pass" | "warn" | "fail" | "n/a";
+
+/** The outcome of one health check on one repo. */
+export interface HealthResult {
+  id: HealthCheckId;
+  status: HealthStatus;
+  message: string;
+  /** Where to see it on GitHub, when the repo is there. */
+  url?: string;
+}
+
+/** The health checks of one clone, read from its default branch as last fetched. */
+export interface RepoHealth {
+  /** Board row key. */
+  key: string;
+  /** The commit read; null when the clone has none. */
+  sha: string | null;
+  /** Read from HEAD, since the clone has no `origin/<default>`. */
+  fromHead: boolean;
+  /** One per check that is turned on, in the order of HEALTH_CHECKS; none when `error` is set. */
+  results: HealthResult[];
+  /** Why the commit could not be read; it is read again on the next request. */
+  error?: string;
+}
 
 /** Work in one clone that is easy to forget. */
 export interface ForgottenRepo {
