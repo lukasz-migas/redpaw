@@ -5,7 +5,7 @@
  */
 
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { imageType, isSvg } from "../../shared/files.ts";
 
@@ -331,19 +331,13 @@ export function ImageDiff({ before, after }: { before: string | null; after: str
 
 function ModePicker({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => void }) {
   return (
-    <div className="flex flex-wrap gap-1">
-      {(Object.keys(MODE_LABEL) as Mode[]).map((candidate) => (
-        <Button
-          key={candidate}
-          variant={candidate === mode ? "secondary" : "ghost"}
-          size="xs"
-          aria-pressed={candidate === mode}
-          onClick={() => onChange(candidate)}
-        >
-          {MODE_LABEL[candidate]}
-        </Button>
-      ))}
-    </div>
+    <Segmented
+      label="Comparison"
+      value={mode}
+      options={(Object.entries(MODE_LABEL) as [Mode, string][]).map(([value, label]) => ({ value, label }))}
+      onChange={onChange}
+      className="flex-wrap"
+    />
   );
 }
 
@@ -367,18 +361,16 @@ export function PictureOrText({
   if (!isSvg(file)) return <ImageDiff before={before} after={after} />;
   return (
     <div>
-      <div className="flex gap-1 px-3 pt-2">
-        {(["Picture", "Text"] as const).map((label) => (
-          <Button
-            key={label}
-            variant={(label === "Text") === asText ? "secondary" : "ghost"}
-            size="xs"
-            aria-pressed={(label === "Text") === asText}
-            onClick={() => setAsText(label === "Text")}
-          >
-            {label}
-          </Button>
-        ))}
+      <div className="px-3 pt-2">
+        <Segmented
+          label="View"
+          value={asText}
+          options={[
+            { value: false, label: "Picture" },
+            { value: true, label: "Text" },
+          ]}
+          onChange={setAsText}
+        />
       </div>
       {asText ? text() : <ImageDiff before={before} after={after} />}
     </div>

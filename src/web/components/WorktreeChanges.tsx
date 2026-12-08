@@ -8,6 +8,7 @@ import { ScanSearch, Search, Sparkles } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
 import {
@@ -23,7 +24,7 @@ import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl }
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
-import { Diff, type DiffStyle } from "./Diff.tsx";
+import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
@@ -40,7 +41,6 @@ export const KIND: Record<FileChange["kind"], { letter: string; className: strin
 /** Diffs longer than this wait for a click, so a generated file does not freeze the page. */
 const LARGE_DIFF_LINES = 3000;
 const NO_THREADS: PullThread[] = [];
-export const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
 
 /** The commit message git expects: the title, then a blank line and the body when there is one. */
 export function commitMessage(title: string, body: string): string {
@@ -639,17 +639,7 @@ export function WorktreeChanges({
               <span className="hidden text-xs text-muted-foreground lg:inline" title="The file opens as it is now">
                 line numbers open the editor
               </span>
-              {DIFF_STYLES.map((style) => (
-                <Button
-                  key={style}
-                  variant={style === diffStyle ? "secondary" : "ghost"}
-                  size="xs"
-                  aria-pressed={style === diffStyle}
-                  onClick={() => setDiffStyle(style)}
-                >
-                  {style === "split" ? "Side by side" : "Unified"}
-                </Button>
-              ))}
+              <Segmented label="Diff layout" value={diffStyle} options={DIFF_STYLE_OPTIONS} onChange={setDiffStyle} />
             </div>
             <FileDiffView
               key={open.path}

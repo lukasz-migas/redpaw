@@ -5,7 +5,20 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ExternalLink, GitPullRequest, RefreshCw, Sparkles, Tag } from "lucide-react";
+import {
+  CircleQuestionMark,
+  CircleX,
+  ExternalLink,
+  GitPullRequest,
+  LoaderCircle,
+  type LucideIcon,
+  OctagonPause,
+  PackageCheck,
+  RefreshCw,
+  Rocket,
+  Sparkles,
+  Tag,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,25 +31,35 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
 import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleases } from "../api.ts";
 import { repoHref } from "../route.ts";
-import { FilterBox, FilterChip } from "./FilterBox.tsx";
+import { Counted, FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { ChecksLink } from "./status.tsx";
 
-const STATE: Record<ReleaseState, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  ready: { label: "ready to release", variant: "default" },
-  pending: { label: "CI running", variant: "secondary" },
-  blocked: { label: "blocked by upstream", variant: "secondary" },
-  failing: { label: "CI failing", variant: "destructive" },
-  released: { label: "released", variant: "outline" },
-  unknown: { label: "unknown", variant: "outline" },
+const STATE: Record<
+  ReleaseState,
+  { label: string; variant: "default" | "secondary" | "destructive" | "outline"; icon: LucideIcon; tone: string }
+> = {
+  ready: { label: "ready to release", variant: "default", icon: Rocket, tone: "text-ok" },
+  pending: { label: "CI running", variant: "secondary", icon: LoaderCircle, tone: "animate-spin text-warn" },
+  blocked: { label: "blocked by upstream", variant: "secondary", icon: OctagonPause, tone: "text-warn" },
+  failing: { label: "CI failing", variant: "destructive", icon: CircleX, tone: "text-bad" },
+  released: { label: "released", variant: "outline", icon: PackageCheck, tone: "text-muted-foreground" },
+  unknown: { label: "unknown", variant: "outline", icon: CircleQuestionMark, tone: "text-muted-foreground/60" },
 };
+
+/** The icon of a release state, coloured by how it stands. */
+function StateIcon({ state }: { state: ReleaseState }) {
+  const { icon: Icon, tone } = STATE[state];
+  return <Icon aria-hidden className={cn("size-3 shrink-0", tone)} />;
+}
 
 /** How a repo releases, and what happens once its tag is pushed. */
 const MODE: Record<ReleaseMode, { label: string; after: string }> = {
@@ -141,6 +164,7 @@ export function ReleaseCard({
           {release.name}
         </a>
         <Badge variant={state.variant} title={release.checksNote}>
+          <StateIcon state={release.state} />
           {state.label}
         </Badge>
         {release.cycle.length > 0 && (
@@ -334,22 +358,28 @@ export function ReleasesTab({ now }: { now: number }) {
   }
   const shown = filterReleases(releases.data, state, needle);
   const count = (name: ReleaseState) => releases.data.filter((release) => release.state === name).length;
-  const chip = (name: ReleaseState | "all", label: string, total: number) => (
-    <FilterChip
-      key={name}
-      pressed={state === name}
-      onClick={() => setState(state === name ? "all" : name)}
-      count={total}
-    >
-      {label}
-    </FilterChip>
-  );
   return (
     <section aria-label="Release train" className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <FilterBox value={needle} onChange={setNeedle} label="Filter libraries" className="sm:w-56" />
-        {chip("all", "all", releases.data.length)}
-        {STATES.filter((name) => count(name) > 0).map((name) => chip(name, STATE[name].label, count(name)))}
+        <Segmented
+          label="Release state"
+          value={state}
+          options={[
+            { value: "all", label: <Counted count={releases.data.length}>all</Counted> },
+            ...STATES.filter((name) => count(name) > 0).map((name) => ({
+              value: name,
+              label: (
+                <Counted count={count(name)}>
+                  <StateIcon state={name} />
+                  {STATE[name].label}
+                </Counted>
+              ),
+            })),
+          ]}
+          onChange={setState}
+          className="flex-wrap"
+        />
         <Button
           variant="outline"
           size="sm"

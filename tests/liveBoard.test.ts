@@ -70,6 +70,32 @@ describe("Board polling", () => {
     stop();
   });
 
+  it("reads GitHub every 10 minutes while every page is hidden, and at once when one is shown again", async () => {
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+    const shown = () => undefined;
+    const hidden = () => undefined;
+    const stopShown = board.subscribe(shown);
+    const stopHidden = board.subscribe(hidden);
+    board.setVisible(hidden, false);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2); // a page is shown: every 3 minutes
+
+    board.setVisible(shown, false);
+    await vi.advanceTimersByTimeAsync(400_000); // 600 seconds: still the last read at 180
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(3); // at 780 seconds, 10 minutes on
+
+    stopShown(); // a page that left does not count as shown
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(3);
+    board.setVisible(hidden, true); // more than 3 minutes since the last read: read at the next tick
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(4);
+    stopHidden();
+  });
+
   it("logs a failed scan and still fetches GitHub after it", async () => {
     git.scan.mockRejectedValue(new Error("disk gone"));
     const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), new Cache(":memory:"), ci);
@@ -290,6 +316,18 @@ describe("pin polling", () => {
       await board.run("pins"); // asked for, as after a rerun: every pin at once
       expect([count("busy"), count("idle")]).toEqual([11, 3]);
       expect(board.snapshot.pins.map((state) => state.runs[0]?.status)).toEqual(["in_progress", "completed"]);
+      stop();
+    });
+
+    it("polls an active pin once a minute while every page is hidden", async () => {
+      const pins: Pin[] = [{ id: "busy", slug: "o/r", workflowId: 1, workflowName: "busy", branch: "main" }];
+      const listRuns = vi.fn(async () => [run("in_progress", 1)]);
+      const board = new Board(normaliseConfig({ pins }), new Cache(":memory:"), { listRuns } as unknown as CiProvider);
+      const listener = () => undefined;
+      const stop = board.subscribe(listener);
+      board.setVisible(listener, false);
+      await vi.advanceTimersByTimeAsync(170_000);
+      expect(listRuns).toHaveBeenCalledTimes(3); // at 0, 60 and 120 seconds
       stop();
     });
 

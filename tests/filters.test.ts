@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type { IssueSummary, PinState, RunSummary } from "../src/shared/types.ts";
-import { reposNotShown, scopeIssues, searchFieldsProblem, searchFilters } from "../src/web/components/BoardTabs.tsx";
+import {
+  matchOptions,
+  reposNotShown,
+  scopeIssues,
+  searchFieldsProblem,
+  searchFilters,
+} from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
 
 function pinState(slug: string, workflowName: string, run?: Pick<RunSummary, "status" | "conclusion">): PinState {
@@ -100,5 +106,23 @@ describe("scopeIssues", () => {
   it("has nothing of the viewer's own before the viewer is known", () => {
     expect(scopeIssues(issues, "assigned", null)).toEqual([]);
     expect(numbers(scopeIssues(issues, "all", null))).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe("matchOptions", () => {
+  const options = ["bug", "Docs", "good first issue"];
+
+  it("offers every suggestion while the box is empty", () => {
+    expect(matchOptions(options, "  ")).toEqual(options);
+  });
+
+  it("keeps the suggestions that hold the text, ignoring case", () => {
+    expect(matchOptions(options, "DO")).toEqual(["Docs"]);
+    expect(matchOptions(options, "first")).toEqual(["good first issue"]);
+    expect(matchOptions(options, "nope")).toEqual([]);
+  });
+
+  it("offers every suggestion again once one is chosen", () => {
+    expect(matchOptions(options, "bug")).toEqual(options);
   });
 });

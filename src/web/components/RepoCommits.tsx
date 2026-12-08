@@ -22,6 +22,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { ALL_BRANCHES, parseCommitQuery } from "../../shared/commitSearch.ts";
 import { imageType } from "../../shared/files.ts";
@@ -44,11 +45,11 @@ import {
 } from "../api.ts";
 import { pullHref, type RepoParams } from "../route.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
-import type { DiffStyle } from "./Diff.tsx";
+import { DIFF_STYLE_OPTIONS, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { CheckIcon } from "./status.tsx";
-import { DIFF_STYLES, KIND, PatchView } from "./WorktreeChanges.tsx";
+import { KIND, PatchView } from "./WorktreeChanges.tsx";
 
 /** Commits added by each "show more". */
 const PAGE = 50;
@@ -325,17 +326,12 @@ function CommitView({
                   <span className="hidden text-xs text-muted-foreground lg:inline" title="The file opens as it is now">
                     line numbers open the editor
                   </span>
-                  {DIFF_STYLES.map((style) => (
-                    <Button
-                      key={style}
-                      variant={style === diffStyle ? "secondary" : "ghost"}
-                      size="xs"
-                      aria-pressed={style === diffStyle}
-                      onClick={() => setDiffStyle(style)}
-                    >
-                      {style === "split" ? "Side by side" : "Unified"}
-                    </Button>
-                  ))}
+                  <Segmented
+                    label="Diff layout"
+                    value={diffStyle}
+                    options={DIFF_STYLE_OPTIONS}
+                    onChange={setDiffStyle}
+                  />
                 </div>
                 <CommitFileDiff key={open.path} path={path} sha={detail.sha} file={open} diffStyle={diffStyle} />
               </>

@@ -816,6 +816,55 @@ export interface CacheStats {
   kinds: CacheKindStats[];
 }
 
+/** A GitHub rate limit as GitHub last reported it in an answer. */
+export interface RateLimitStatus {
+  /** GitHub's name of the limit: "core" (REST), "graphql", "search", ... */
+  resource: string;
+  limit: number;
+  remaining: number;
+  /** Used by the account in this window, by every app and token, not only this server. */
+  used: number;
+  /** ISO 8601. */
+  resetAt: string;
+}
+
+/** Requests of one kind this server sent in the last hour. */
+export interface RequestTally {
+  resource: string;
+  /** What asks, such as `GET /repos/:repo/actions/runs` or `graphql RepoOverview`. */
+  kind: string;
+  sent: number;
+  /** Answered "not modified", which does not count against the limit. */
+  free: number;
+  /** What they counted against the limit: one per REST answer, the query cost for GraphQL. */
+  points: number;
+}
+
+/** A request GitHub refused because of a rate limit. */
+export interface RateLimitRefusal {
+  /** ISO 8601. */
+  at: string;
+  /** When requests of this limit are sent again, ISO 8601. */
+  until: string;
+  /** The limit the request counts against. */
+  resource: string;
+  /** A secondary limit (too many requests at once or per minute), which holds back every request. */
+  secondary: boolean;
+  kind: string;
+  status: number;
+  /** GitHub's explanation. */
+  message: string;
+}
+
+/** How this server uses the GitHub rate limits, for the settings. */
+export interface GitHubUsage {
+  limits: RateLimitStatus[];
+  /** The last hour, most points first. */
+  requests: RequestTally[];
+  /** Newest first. */
+  refusals: RateLimitRefusal[];
+}
+
 /** One changed path in a worktree, as listed in the commit dialog. */
 export interface FileChange {
   path: string;

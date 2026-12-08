@@ -16,6 +16,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Segmented } from "@/components/ui/segmented";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
@@ -23,7 +24,7 @@ import { ago, post, pullBlobUrl, usePull } from "../api.ts";
 import { runHref, runIdOf } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
+import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -45,7 +46,6 @@ const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
 
 /** Diffs longer than this start collapsed, so a huge file does not bury the rest. */
 const LARGE_FILE_LINES = 400;
-const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
 /** One shared empty list, so a file without threads gets the same array on every render. */
 const NO_THREADS: PullThread[] = [];
 
@@ -423,19 +423,7 @@ export function PullPage({
             </>
           }
           aside={
-            <div className="flex gap-1">
-              {DIFF_STYLES.map((style) => (
-                <Button
-                  key={style}
-                  variant={style === diffStyle ? "secondary" : "ghost"}
-                  size="xs"
-                  aria-pressed={style === diffStyle}
-                  onClick={() => setDiffStyle(style)}
-                >
-                  {style === "split" ? "Side by side" : "Unified"}
-                </Button>
-              ))}
-            </div>
+            <Segmented label="Diff layout" value={diffStyle} options={DIFF_STYLE_OPTIONS} onChange={setDiffStyle} />
           }
         >
           {pull.files.map((file) => (

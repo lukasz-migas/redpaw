@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
@@ -990,6 +990,7 @@ describe("GET /api/events", () => {
       return () => listeners.delete(listener);
     },
     setConfig: () => undefined,
+    setVisible: vi.fn(),
   } as unknown as Board;
   const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
   const open = () => app.request("/api/events", { headers: { host: "localhost" } }, LOCAL);
@@ -1029,6 +1030,28 @@ describe("GET /api/events", () => {
     expect(text).toContain('event: patch\ndata: {"viewer":"new"}');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(listeners.size).toBe(0);
+  });
+
+  it("tells the board when the page of a stream is hidden or shown, by the id the snapshot carries", async () => {
+    const reader = (await open()).body!.getReader();
+    let text = "";
+    while (!text.includes("event: snapshot")) text += new TextDecoder().decode((await reader.read()).value);
+    const id = /event: snapshot\ndata: [^\n]*\nid: ([\w-]+)/.exec(text)?.[1];
+    const report = (body: unknown) =>
+      app.request(
+        "/api/events/visibility",
+        {
+          method: "POST",
+          headers: { host: "localhost", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+    expect((await report({ id, visible: false })).status).toBe(200);
+    expect(board.setVisible).toHaveBeenCalledWith(expect.any(Function), false);
+    expect((await report({ id: "nope", visible: true })).status).toBe(404);
+    expect((await report({ id })).status).toBe(400);
+    await reader.cancel();
   });
 
   it("sends the settings after the snapshot, and again when any page saves them", async () => {

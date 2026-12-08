@@ -13,7 +13,7 @@ const MAX_FILE_PAGES = 3;
 const MERGEABLE: ReadonlySet<unknown> = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
 
 const PULL_QUERY = `
-query($owner: String!, $name: String!, $number: Int!) {
+query PullPage($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
     pullRequest(number: $number) {
