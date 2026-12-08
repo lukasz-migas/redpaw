@@ -41,6 +41,7 @@ import type {
   PullFilters,
   PullPlan,
   ReleaseRepo,
+  ReleaseRun,
   RemoteStatus,
   RepoCommitMatches,
   RepoRefs,
@@ -317,6 +318,33 @@ export function useReleases() {
     queryFn: () => json<ReleaseRepo[]>("/api/releases"),
     enabled: version !== undefined,
     placeholderData: keepPreviousData,
+  });
+}
+
+/** The release run (ADR 0021), which comes with the board; null when there is none. */
+export function useReleaseRun(): ReleaseRun | null {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.releaseRun ?? null,
+  });
+  return data ?? null;
+}
+
+/**
+ * Ask the release run to do something: `path` is the action under /api/releases/run ("" starts a
+ * run). The answer is the run as it now is, which shows at once, before its patch comes.
+ */
+export function useRunAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) =>
+      post<ReleaseRun | null>(`/api/releases/run${path}`, body ?? {}),
+    onSuccess: (run) => {
+      client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, releaseRun: run } : old));
+    },
+    onError: (error) => showToast("error", errorMessage(error)),
   });
 }
 

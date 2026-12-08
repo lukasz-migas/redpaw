@@ -3,7 +3,7 @@
  * New alerts also show for a few seconds as toasts at the top right.
  */
 
-import { GitPullRequest, X } from "lucide-react";
+import { GitPullRequest, Rocket, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,6 +16,7 @@ const MARK_LABEL: Record<AlertMark, string> = {
   busy: "Running",
   off: "Finished",
   review: "Review requested",
+  release: "Release run",
 };
 
 /** The icon of an alert: the state of its run, or a pull request for a review request. */
@@ -23,6 +24,7 @@ function AlertIcon({ mark }: { mark: AlertMark }) {
   if (mark === "review") {
     return <GitPullRequest aria-label={MARK_LABEL.review} className="size-4 shrink-0 text-info" />;
   }
+  if (mark === "release") return <Rocket aria-label={MARK_LABEL.release} className="size-4 shrink-0 text-warn" />;
   return <ToneIcon tone={mark} label={MARK_LABEL[mark]} />;
 }
 
@@ -100,7 +102,8 @@ export function AlertsDialog({
         <DialogHeader>
           <DialogTitle>Alerts</DialogTitle>
           <DialogDescription>
-            Pinned workflows that started or finished and reviews requested from you, since this page was opened.
+            Pinned workflows that started or finished, reviews requested from you, and release run steps that need you,
+            since this page was opened.
           </DialogDescription>
         </DialogHeader>
         {alerts.length === 0 ? (

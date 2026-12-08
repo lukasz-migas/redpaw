@@ -1,6 +1,6 @@
 /** The release train: which clones publish a package, in what order, their release notes, and pushing a tag. */
 
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { stream } from "hono/streaming";
 import { buildRows, type RepoRow } from "../../shared/board.ts";
 import { tagRefusal } from "../../shared/releases.ts";
@@ -9,12 +9,13 @@ import type { AppEnv } from "../app.ts";
 import { rangeMessages } from "../commits.ts";
 import { fetchRepo, pushTag } from "../gitActions.ts";
 import { newBatch } from "../history.ts";
+import { RunError } from "../releaseRun.ts";
 import { newTagProblem, releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
 import { attempt, message, type RouteContext, readBody, worktreeFields } from "./shared.ts";
 
 /** Register the routes of the release train. */
-export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteContext): void {
+export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: RouteContext): void {
   /** The release train: every clone that publishes a package, upstream first. */
   app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
 
@@ -136,4 +137,66 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
       ),
     );
   });
+
+  /** Answer a release run request: the run as it now stands, or the refusal with its status. */
+  const runAnswer = async (c: Context<AppEnv>, work: () => Promise<unknown>) => {
+    try {
+      await work();
+      return c.json(runner.current);
+    } catch (error) {
+      return c.json({ error: message(error) }, error instanceof RunError ? error.status : 502);
+    }
+  };
+  const keyOf = (body: Record<string, unknown>) => (typeof body.key === "string" ? body.key : "");
+
+  /**
+   * Start a release run (ADR 0021) of `{ repos: [{ key, tag }] }`: one confirmation for every tag
+   * it lists. Refused (409) while another run is going, and (400) for a repo it cannot take.
+   */
+  app.post("/api/releases/run", async (c) => {
+    const body = await readBody(c);
+    const picks = (Array.isArray(body.repos) ? body.repos : []).flatMap((item: unknown) => {
+      const pick = item as { key?: unknown; tag?: unknown } | null;
+      return typeof pick?.key === "string" && typeof pick.tag === "string" ? [{ key: pick.key, tag: pick.tag }] : [];
+    });
+    return runAnswer(c, () => runner.start(picks, c.get("device")?.name ?? null));
+  });
+
+  /** Fetch a repo of the run and look again at what it waits for ("Check again"). */
+  app.post("/api/releases/run/check", async (c) => {
+    const key = keyOf(await readBody(c));
+    return runAnswer(c, () => runner.check(key));
+  });
+
+  /** Leave out a bump: `{ key, upstream }`. */
+  app.post("/api/releases/run/skip", async (c) => {
+    const body = await readBody(c);
+    const upstream = typeof body.upstream === "string" ? body.upstream : "";
+    return runAnswer(c, () => runner.skip(keyOf(body), upstream));
+  });
+
+  /** Say that the release of a repo released by hand is made. */
+  app.post("/api/releases/run/released", async (c) => {
+    const key = keyOf(await readBody(c));
+    return runAnswer(c, () => runner.released(key));
+  });
+
+  /** Run the step of a repo that failed again, checks included. */
+  app.post("/api/releases/run/retry", async (c) => {
+    const key = keyOf(await readBody(c));
+    return runAnswer(c, () => runner.retry(key));
+  });
+
+  /** Change the planned tag of a repo whose tag is not pushed yet: `{ key, tag }`. */
+  app.post("/api/releases/run/tag", async (c) => {
+    const body = await readBody(c);
+    const tag = typeof body.tag === "string" ? body.tag : "";
+    return runAnswer(c, () => runner.setTag(keyOf(body), tag));
+  });
+
+  /** Cancel the run: nothing starts after this, and nothing is undone. */
+  app.post("/api/releases/run/cancel", (c) => runAnswer(c, () => runner.cancel(c.get("device")?.name ?? null)));
+
+  /** Put away a run that has ended. */
+  app.post("/api/releases/run/dismiss", (c) => runAnswer(c, () => runner.dismiss()));
 }

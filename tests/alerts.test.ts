@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
-import type { Pin, PinState, PullSummary, RunSummary } from "../src/shared/types.ts";
+import type { Pin, PinState, PullSummary, ReleaseRun, RunBump, RunRepo, RunSummary } from "../src/shared/types.ts";
 import { diffAlerts } from "../src/web/alerts.ts";
+import { bumpMessage } from "../src/web/components/ReleaseRun.tsx";
 
 const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
 
@@ -84,5 +85,48 @@ describe("diffAlerts", () => {
       },
     ]);
     expect(diffAlerts(before, { pins: null, reviews: [] })).toEqual([]);
+  });
+});
+
+describe("release run alerts", () => {
+  const bump = { upstream: "org/core", package: "core", version: "0.4.0", file: "pyproject.toml", state: "todo" };
+  const repo = (fields: Partial<RunRepo>): RunRepo =>
+    ({
+      key: "org/app",
+      name: "app",
+      tag: "v1.0.0",
+      mode: "ci-release",
+      phase: "ready",
+      problem: null,
+      bumps: [],
+      ...fields,
+    }) as RunRepo;
+  const release = (repos: RunRepo[], state: ReleaseRun["state"] = "running"): ReleaseRun =>
+    ({ id: "r1", state, repos }) as ReleaseRun;
+  const watched = (run: ReleaseRun | null | undefined) => ({ pins: null, reviews: null, run });
+
+  it("alerts when a repo starts to need the user, once per wait", () => {
+    const waiting = release([repo({ phase: "waiting" })]);
+    const bumping = release([repo({ phase: "bump", bumps: [bump as RunBump] })]);
+    expect(diffAlerts(watched(undefined), watched(bumping))).toEqual([]); // there when the page opened
+    expect(diffAlerts(watched(waiting), watched(bumping))).toMatchObject([
+      { mark: "release", title: "Raise app's requirements", body: "core>=0.4.0 in pyproject.toml", href: "#/releases" },
+    ]);
+    expect(diffAlerts(watched(bumping), watched(bumping))).toEqual([]);
+    const failed = release([repo({ phase: "workflow", problem: { kind: "failed", message: "It failed" } })]);
+    expect(diffAlerts(watched(bumping), watched(failed))).toMatchObject([{ mark: "bad", body: "It failed" }]);
+  });
+
+  it("alerts for a run just started and for a finished run", () => {
+    const manual = release([repo({ phase: "workflow", mode: "manual" })]);
+    expect(diffAlerts(watched(null), watched(manual))).toMatchObject([{ title: "Release app v1.0.0 on GitHub" }]);
+    const done = release([repo({ phase: "done" })], "finished");
+    expect(diffAlerts(watched(manual), watched(done))).toMatchObject([{ mark: "ok", title: "Release run finished" }]);
+  });
+
+  it("writes the commit message of a bump", () => {
+    expect(bumpMessage([bump as RunBump, { ...bump, package: "util", version: "2.1" } as RunBump])).toBe(
+      "build: require core>=0.4.0, util>=2.1",
+    );
   });
 });

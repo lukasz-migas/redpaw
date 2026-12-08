@@ -17,6 +17,7 @@ import type { Board } from "./board.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { ActionHistory } from "./history.ts";
+import { ReleaseRunner } from "./releaseRun.ts";
 import { DEVICE_COOKIE, type Remote } from "./remote.ts";
 import { boardRoutes } from "./routes/board.ts";
 import { ciRoutes } from "./routes/ci.ts";
@@ -64,6 +65,7 @@ function hostOf(origin: string): string | null {
  * port for remote devices need the token of a paired device. Both kinds are checked so that other
  * web pages cannot call in. `ai` picks the summary provider for the current settings; tests pass
  * their own. `history` keeps the actions the routes take; without one, they are kept in memory.
+ * `runner` is the release run (ADR 0021); without one, a run is kept in memory only.
  */
 export function createApp(
   board: Board,
@@ -72,6 +74,7 @@ export function createApp(
   remote: Remote,
   ai: (choice: AiChoice) => AiProvider | null = aiProvider,
   history: ActionHistory = new ActionHistory(":memory:"),
+  runner: ReleaseRunner = new ReleaseRunner({ board, ci, history, file: null }),
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -121,7 +124,7 @@ export function createApp(
 
   // Registered after the checks above, so every route passes them. No two routes share a method
   // and path, and none has a parameter or wildcard, so the order of the modules does not matter.
-  const context = routeContext(board, cache, ci, remote, ai, history);
+  const context = routeContext(board, cache, ci, remote, ai, history, runner);
   remoteRoutes(app, context);
   boardRoutes(app, context);
   gitRoutes(app, context);

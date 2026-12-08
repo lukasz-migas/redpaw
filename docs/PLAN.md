@@ -542,6 +542,54 @@ the release before CI had run. The release train can now push the tag instead. D
       with `push.followTags` set, the mode read from origin's default branch
 - [ ] Try it by hand on a library with a release workflow, and on one without
 
+## Step 16 - Guided release runs
+
+Release a chain of libraries in order: redpaw waits for each release to reach PyPI or npm, tells
+the user what requirement to raise downstream, sees the change on GitHub, waits for CI and pushes
+the next tag. redpaw still edits no files. Decided in ADR 0021.
+
+- [x] "Plan release run" on the Release train tab: a dialog with a checkbox per repo, the order
+      from the train's graph, a warning for a ticked repo whose unticked upstream has commits since
+      its tag; repos in a cycle or with no slug cannot be ticked. The list shows each repo's state
+      pill, filters by name, sorts by release order, name or state, and can hide repos with nothing
+      since their tag
+- [x] One confirmation with every planned tag (from `nextTag`, editable) and every bump step; a
+      tag can be changed from the run until it is pushed, then it is fixed
+- [x] Steps per repo: bump (one per required upstream in the run), ready, tag, workflow, registry.
+      A repo starts when every required upstream in the run is on the registry; independent
+      branches run side by side. A repo with no commits since its tag has "nothing to release",
+      and downstream asks for its current tag
+- [x] Bump step: file and line with "Open in editor", the requirement as it is and as suggested
+      (lower bound raised, upper bound, extras and markers kept) with a copy button, `uv lock` or
+      `npm install` when a lock file is there, `version = "X"` for a static version, a warning when
+      the clone is off its default branch, "Commit and push" into the existing commit dialog with
+      the files ticked and the message filled in, and "Skip this bump"
+- [x] Bump done when the manifest on `origin/<default>` asks for a lower bound at least the
+      released version (PEP 508 `>=`, `>`, `==`, `~=`; npm `^`, `~`, `>=`, `>`, exact); checked
+      after each train fetch and from "Check again", which fetches first
+- [x] Workflow step: the tag's run read every 60 s through the CI provider; `manual` repos wait for
+      "It is released"
+- [x] Registry step: the PyPI simple JSON index and the npm abbreviated document per published
+      package, every 30 s; versions compared as
+      versions; a package never on the registry finishes with the workflow, with a note
+- [x] Waiting: user steps never time out; automated waits say "taking longer than usual" after
+      30 minutes; a failure stops that repo and its downstream only; nothing extra polled with no
+      run active
+- [x] An alert (bell and browser notification, step 11) and a tab badge when a step needs the user
+- [x] One run at a time, in the sidecar, saved to `release-run.json` in the config folder after each
+      change and resumed on start. A tag push cut off by a stop is "unknown" and settled by
+      `git ls-remote --tags origin`, never pushed again on its own
+- [x] "Retry" on a failed step (checks run again), "Cancel run" (undoes nothing); a card's own
+      "Push tag" and release page disabled while its repo is in the run
+- [x] Action history (ADR 0019): run start, end, cancel and each tag push, one batch id per run
+- [x] Tests: the step graph (order, side-by-side branches, a failure stopping only downstream,
+      nothing to release), bump detection from fixture manifests (PEP 508 and npm ranges, upper
+      bounds, extras, markers, no lower bound), the suggested requirement, version comparison,
+      the registry rules against a stub (found, not yet, never published), saving and resuming,
+      the unknown tag push settled by a bare origin, the card buttons disabled during a run
+- [ ] Try it by hand on three libraries that depend on each other in a line, and on two that
+      share one upstream
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

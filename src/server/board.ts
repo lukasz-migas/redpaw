@@ -1,6 +1,6 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
-import type { Config, PinState, RunSummary, Snapshot } from "../shared/types.ts";
+import type { Config, PinState, ReleaseRun, RunSummary, Snapshot } from "../shared/types.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
@@ -103,7 +103,14 @@ export class Board {
       localAt: null,
       remoteAt: saved?.remoteAt ?? null,
       pinsAt: saved?.pinsAt ?? null,
+      releaseRun: null,
     };
+  }
+
+  /** Put the release run (ADR 0021) in the snapshot and send it to every open page. */
+  setReleaseRun(run: ReleaseRun | null): void {
+    this.snapshot.releaseRun = run;
+    for (const listener of this.listeners) listener({ releaseRun: run });
   }
 
   /** Receive patches as slices change. Polling runs only while there is at least one listener. */
@@ -201,6 +208,22 @@ export class Board {
    */
   refreshLocal(paths: string[], scope: LocalScope): Promise<void> {
     return this.enqueue("local", async () => ({ local: await this.scanner.refresh(paths, scope) }), false);
+  }
+
+  /**
+   * Read only some repos from GitHub, as a release run waiting for their CI does (ADR 0021), and
+   * merge them into the board. One small query instead of the whole poll; like refreshLocal, it
+   * leaves the polling schedule and "updated ... ago" alone.
+   */
+  refreshRemote(slugs: string[]): Promise<void> {
+    return this.enqueue(
+      "remote",
+      async () => {
+        const { repos } = await fetchRepos(slugs, this.snapshot.remote);
+        return { remote: { ...this.snapshot.remote, ...repos } };
+      },
+      false,
+    );
   }
 
   private enqueue(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {

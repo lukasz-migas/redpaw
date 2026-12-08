@@ -24,6 +24,7 @@ export const ACTION_TYPES = [
   "git.prune",
   "git.start-work",
   "git.tag",
+  "git.release-run",
   "pull.create",
   "pull.comment",
   "pull.approve",

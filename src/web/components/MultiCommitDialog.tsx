@@ -166,18 +166,24 @@ export function outcomeText(outcome: MultiCommitOutcome): string {
 function Pick({
   candidate,
   choice,
+  prefer,
   onChange,
 }: {
   candidate: Candidate;
   choice: Choice | undefined;
+  /** The files to choose when the list arrives, instead of all of them. */
+  prefer?: string[];
   onChange: (choice: Choice | undefined) => void;
 }) {
   const changes = useChanges(choice ? candidate.path : null, candidate.stamp);
   const files = (changes.data ?? []).filter((file) => file.kind !== "conflicted");
   const loaded = changes.data !== undefined;
   useEffect(() => {
-    if (choice && choice.files === null && loaded) onChange({ ...choice, files: files.map((file) => file.path) });
-  }, [choice, loaded, files, onChange]);
+    if (choice && choice.files === null && loaded) {
+      const paths = files.map((file) => file.path);
+      onChange({ ...choice, files: prefer ? paths.filter((path) => prefer.includes(path)) : paths });
+    }
+  }, [choice, loaded, files, prefer, onChange]);
 
   return (
     <li className="space-y-1.5 px-3 py-2">
@@ -232,8 +238,28 @@ function Pick({
 /** Marks the commit-many mutation, so a dialog opened again sees one still running. */
 const COMMIT_MANY_KEY = ["commit-many"];
 
-/** The dialog that commits, and optionally pushes and opens pull requests, in several worktrees at once. */
-export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows: RepoRow[]; onClose: () => void }) {
+/** One worktree, its files and a message, chosen up front (a requirement bump of a release run). */
+export interface CommitPreset {
+  path: string;
+  files: string[];
+  message: string;
+}
+
+/**
+ * The dialog that commits, and optionally pushes and opens pull requests, in several worktrees at
+ * once. With a `preset`, it offers only that worktree, with its files and message chosen.
+ */
+export function MultiCommitDialog({
+  open,
+  rows,
+  preset = null,
+  onClose,
+}: {
+  open: boolean;
+  rows: RepoRow[];
+  preset?: CommitPreset | null;
+  onClose: () => void;
+}) {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -284,8 +310,16 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows change on every board refresh; only opening starts over
   useEffect(() => {
     if (!open) return;
-    setCandidates(commitCandidates(rows));
-    setChoices({});
+    const all = commitCandidates(rows);
+    setCandidates(preset ? all.filter((candidate) => candidate.path === preset.path) : all);
+    setChoices(preset ? { [preset.path]: { files: null, message: "" } } : {});
+    if (preset) {
+      // the run waits for the change on origin, so a requirement is always pushed
+      setTitle(preset.message);
+      setBody("");
+      setPush(true);
+      setPull(false);
+    }
     setConfirming(false);
     setBatch([]);
     setOutcomes({});
@@ -306,7 +340,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Commit in several repositories</DialogTitle>
+          <DialogTitle>{preset ? "Commit and push the requirement" : "Commit in several repositories"}</DialogTitle>
           <DialogDescription>
             {done
               ? `${batch.length - retry.length - unknown} succeeded, ${retry.length} failed${unknown ? `, ${unknown} unknown` : ""}.`
@@ -317,7 +351,11 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
         {!started && !confirming && (
           <div className="space-y-3">
             {candidates.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No worktree has changes to commit.</p>
+              <p className="text-sm text-muted-foreground">
+                {preset
+                  ? "The clone has no changes to commit yet. Edit the file first."
+                  : "No worktree has changes to commit."}
+              </p>
             ) : (
               <ul className="max-h-[45dvh] divide-y overflow-y-auto rounded-lg border">
                 {candidates.map((candidate) => (
@@ -325,6 +363,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
                     key={candidate.path}
                     candidate={candidate}
                     choice={choices[candidate.path]}
+                    prefer={preset?.path === candidate.path ? preset.files : undefined}
                     onChange={(choice) =>
                       setChoices((previous) => {
                         const next = { ...previous };

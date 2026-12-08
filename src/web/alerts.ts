@@ -1,16 +1,18 @@
 /**
- * Alerts: what changed on the board while the page was open (ADR 0012). They are worked out in the
- * browser from two looks at the board, so nothing is sent while the page is closed.
+ * Alerts: what changed on the board while the page was open (ADR 0012), and the steps of a release
+ * run that need the user (ADR 0021). They are worked out in the browser from two looks at the
+ * board, so nothing is sent while the page is closed.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attention } from "../shared/board.ts";
-import { APP_NAME, type PinState, type RunSummary } from "../shared/types.ts";
+import { waitingForYou } from "../shared/releaseRun.ts";
+import { APP_NAME, type PinState, type ReleaseRun, type RunRepo, type RunSummary } from "../shared/types.ts";
 import { runTone, type Tone } from "./components/status.tsx";
-import { pullHref, runHref } from "./route.ts";
+import { pullHref, runHref, tabHref } from "./route.ts";
 
-/** What an alert is about, for its icon: the state of a run, or a review request. */
-export type AlertMark = Tone | "review";
+/** What an alert is about, for its icon: the state of a run, a review request, or a release run step. */
+export type AlertMark = Tone | "review" | "release";
 
 export interface Alert {
   /** Also stops the browser from showing the same notification twice. */
@@ -31,6 +33,46 @@ export const ALERT_TOAST_MS = 8_000;
 export interface Watched {
   pins: PinState[] | null;
   reviews: Attention["reviewRequested"] | null;
+  /** The release run; null when there is none, undefined while the board has not loaded. */
+  run?: ReleaseRun | null;
+}
+
+/** What a repo of a run waits for the user to do, so the same wait alerts only once. */
+function waitKey(repo: RunRepo): string {
+  if (repo.problem) return `problem:${repo.problem.message}`;
+  if (repo.phase === "bump") {
+    const todo = repo.bumps.filter((bump) => bump.state === "todo").map((bump) => bump.upstream);
+    return `bump:${todo.join(",")}`;
+  }
+  return "manual";
+}
+
+/** The alert of a repo of a run that waits for the user. */
+function runAlert(run: ReleaseRun, repo: RunRepo): Alert {
+  const base = { id: `release:${run.id}:${repo.key}:${waitKey(repo)}`, href: tabHref("releases") };
+  if (repo.problem) {
+    return {
+      ...base,
+      mark: "bad",
+      title: `${repo.name}: ${repo.problem.kind === "failed" ? "a release step failed" : "check its tag push"}`,
+      body: repo.problem.message,
+    };
+  }
+  if (repo.phase === "bump") {
+    const todo = repo.bumps.filter((bump) => bump.state === "todo");
+    return {
+      ...base,
+      mark: "release",
+      title: `Raise ${repo.name}'s requirements`,
+      body: todo.map((bump) => `${bump.package}>=${bump.version} in ${bump.file}`).join(", "),
+    };
+  }
+  return {
+    ...base,
+    mark: "release",
+    title: `Release ${repo.name} ${repo.tag} on GitHub`,
+    body: "Then say it is released in the release run",
+  };
 }
 
 const OUTCOMES: Record<string, string> = { running: "started", success: "passed", failure: "failed" };
@@ -73,6 +115,24 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
         title: "Review requested",
         body: `${row.remote.slug} #${pull.number}: ${pull.title}`,
         href: pullHref(row.remote.slug, pull.number),
+      });
+    }
+  }
+  // a run that was just started alerts too, but not one already there when the page opened
+  if (before.run !== undefined && after.run) {
+    const run = after.run;
+    const same = before.run?.id === run.id ? before.run : null;
+    const was = new Map(waitingForYou(same).map((repo) => [repo.key, waitKey(repo)]));
+    for (const repo of waitingForYou(run)) {
+      if (was.get(repo.key) !== waitKey(repo)) alerts.push(runAlert(run, repo));
+    }
+    if (same?.state === "running" && run.state === "finished") {
+      alerts.push({
+        id: `release:${run.id}:finished`,
+        mark: "ok",
+        title: "Release run finished",
+        body: run.repos.map((repo) => repo.name).join(", "),
+        href: tabHref("releases"),
       });
     }
   }
@@ -124,9 +184,9 @@ export function useAlerts(watched: Watched): {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [toasts, setToasts] = useState<Alert[]>([]);
   const [notify, setNotifyState] = useState(wantsNotifications);
-  const previous = useRef<Watched>({ pins: null, reviews: null });
+  const previous = useRef<Watched>({ pins: null, reviews: null, run: undefined });
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const { pins, reviews } = watched;
+  const { pins, reviews, run } = watched;
 
   const dismissToast = useCallback((id: string) => {
     clearTimeout(timers.current.get(id));
@@ -135,8 +195,8 @@ export function useAlerts(watched: Watched): {
   }, []);
 
   useEffect(() => {
-    const fresh = diffAlerts(previous.current, { pins, reviews });
-    previous.current = { pins, reviews };
+    const fresh = diffAlerts(previous.current, { pins, reviews, run });
+    previous.current = { pins, reviews, run };
     if (fresh.length === 0) return;
     setAlerts((old) => [...fresh, ...old].slice(0, 50));
     setToasts((old) =>
@@ -150,7 +210,7 @@ export function useAlerts(watched: Watched): {
       );
     }
     if (notify) fresh.forEach(show);
-  }, [pins, reviews, notify, dismissToast]);
+  }, [pins, reviews, run, notify, dismissToast]);
 
   useEffect(() => {
     const pending = timers.current;
