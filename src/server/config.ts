@@ -280,7 +280,8 @@ export class Cache {
   private prunedAt = 0;
 
   constructor(file: string = path.join(homeDir(), "cache.db")) {
-    this.db = new DatabaseSync(file);
+    // another program reading the file (a backup, a database browser) is waited for, not an error
+    this.db = new DatabaseSync(file, { timeout: 5_000 });
     try {
       if (file !== ":memory:") chmodSync(file, 0o600);
     } catch {
@@ -295,12 +296,24 @@ export class Cache {
       this.db.exec("ALTER TABLE kv ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0");
       this.db.prepare("UPDATE kv SET written_at = ?").run(Date.now());
     }
-    this.prune();
-    if (this.db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum !== 2) {
+    // tidying up must never keep the server from starting; the next start tries again
+    this.tidy("prune", () => this.prune());
+    this.tidy("compact", () => {
+      if (this.db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum === 2) return;
       // incremental, so a prune can give space back to the file system; a file made before this
-      // only switches when it is rebuilt, which also drops the space pruned just now
+      // only switches when it is rebuilt (which needs free disk space as large as the file), and
+      // that also drops the space pruned just now
       this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
       this.db.exec("VACUUM");
+    });
+  }
+
+  /** Run a clean-up step, logging a failure instead of throwing it. */
+  private tidy(what: string, step: () => void): void {
+    try {
+      step();
+    } catch (error) {
+      console.error(`Could not ${what} the cache: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -316,7 +329,17 @@ export class Cache {
         "INSERT INTO kv (key, value, written_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, written_at = excluded.written_at",
       )
       .run(key, JSON.stringify(value), now);
-    if (now - this.prunedAt >= PRUNE_EVERY) this.prune(now);
+    // also when the clock went back past the last prune
+    if (now - this.prunedAt >= PRUNE_EVERY || now < this.prunedAt) this.tidy("prune", () => this.prune(now));
+  }
+
+  /**
+   * Mark an entry as still in use, as when GitHub answers that a response has not changed, so it
+   * is not pruned as old. Writes at most once a day per entry, so steady polling does not write.
+   */
+  touch(key: string): void {
+    const now = Date.now();
+    this.db.prepare("UPDATE kv SET written_at = ? WHERE key = ? AND written_at < ?").run(now, key, now - DAY);
   }
 
   /**
@@ -324,7 +347,7 @@ export class Cache {
    * space back to the file system.
    */
   prune(now: number = Date.now()): void {
-    this.prunedAt = now;
+    this.prunedAt = Date.now(); // not `now`: a later one would hold off pruning on a write until then
     const rows = this.db
       .prepare("SELECT key, written_at, octet_length(value) AS bytes FROM kv ORDER BY written_at DESC, key")
       .all();

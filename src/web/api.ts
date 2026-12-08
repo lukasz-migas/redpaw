@@ -481,12 +481,20 @@ export function useCacheStats() {
   return useQuery({ queryKey: ["cache"], queryFn: () => json<CacheStats>("/api/cache") });
 }
 
-/** Empty the response cache on the server; the settings then show its new size. */
+/**
+ * Empty the response cache on the server; the settings then show its new size, and the summaries
+ * and CI reports this page kept are read again rather than shown from before.
+ */
 export function useClearCache() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: () => post<CacheStats>("/api/cache/clear", {}),
-    onSuccess: (stats) => client.setQueryData(["cache"], stats),
+    onSuccess: (stats) => {
+      client.setQueryData(["cache"], stats);
+      for (const key of ["summary", "commit-explain", "job", "run-reports"]) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
+    },
   });
 }
 

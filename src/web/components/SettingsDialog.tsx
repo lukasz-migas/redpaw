@@ -365,6 +365,7 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
 function CacheSettings() {
   const { data, error } = useCacheStats();
   const clear = useClearCache();
+  const [confirming, setConfirming] = useState(false);
   const kinds = data?.kinds.filter((kind) => kind.entries > 0) ?? [];
   return (
     <Group
@@ -385,12 +386,34 @@ function CacheSettings() {
           ))}
         </ul>
       )}
-      <div className="flex items-center gap-3 pt-1">
-        <Button variant="outline" size="sm" disabled={!data || clear.isPending} onClick={() => clear.mutate()}>
-          <Trash2 /> Clear cache
-        </Button>
-        {data && <span className="text-xs text-muted-foreground">{formatBytes(data.bytes)} on disk</span>}
-      </div>
+      {confirming ? (
+        <div className="space-y-2 pt-1">
+          <p className="text-sm">
+            AI summaries and commit explanations are lost and must be asked for again, which uses the AI provider. CI
+            reports and GitHub responses are downloaded again when next needed.
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={clear.isPending}
+              onClick={() => clear.mutate(undefined, { onSettled: () => setConfirming(false) })}
+            >
+              <Trash2 /> Clear cache
+            </Button>
+            <Button variant="outline" size="sm" disabled={clear.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-3 pt-1">
+          <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
+            <Trash2 /> Clear cache
+          </Button>
+          {data && <span className="text-xs text-muted-foreground">{formatBytes(data.bytes)} on disk</span>}
+        </div>
+      )}
       <ErrorText error={error ?? clear.error} />
     </Group>
   );

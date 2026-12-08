@@ -70,6 +70,104 @@ describe("Cache retention", () => {
     expect(cache.get("summary:commit:abc")).not.toBeNull();
   });
 
+  it("keeps an entry that is still in use, recording that at most once a day", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = 1_000_000_000;
+    vi.setSystemTime(t0);
+    const cache = new Cache(":memory:");
+    cache.set("etag:/a", { etag: "x", body: 1 });
+    cache.set("etag:/b", { etag: "y", body: 2 });
+    vi.setSystemTime(t0 + 2 * DAY);
+    cache.touch("etag:/a");
+    vi.setSystemTime(t0 + 2 * DAY + 3_600_000);
+    cache.touch("etag:/a"); // within a day of the last: not written
+    cache.prune(t0 + 9 * DAY - 1_800_000);
+    expect(cache.get("etag:/a")).not.toBeNull(); // last used under 7 days ago
+    expect(cache.get("etag:/b")).toBeNull();
+    cache.prune(t0 + 9 * DAY + 1_800_000);
+    expect(cache.get("etag:/a")).toBeNull(); // the second touch did not move it
+  });
+
+  it("prunes on a write an hour after the last prune, even after one asked about a later time", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = 1_000_000_000;
+    vi.setSystemTime(t0);
+    const cache = new Cache(":memory:");
+    cache.prune(t0 + 100 * DAY);
+    const big = "x".repeat(4 * MB);
+    vi.setSystemTime(t0 + 1);
+    cache.set("other:a", big);
+    vi.setSystemTime(t0 + 2);
+    cache.set("other:b", big);
+    expect(cache.get("other:a")).not.toBeNull(); // no prune within the hour
+    vi.setSystemTime(t0 + 2 * 3_600_000);
+    cache.set("other:c", big);
+    expect(cache.get("other:a")).toBeNull(); // the "Other" kind keeps 10 MB
+    expect(cache.get("other:c")).not.toBeNull();
+  });
+
+  it("prunes on a write when the clock went back past the last prune", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = 1_000_000_000;
+    vi.setSystemTime(t0);
+    const cache = new Cache(":memory:");
+    const big = "x".repeat(4 * MB);
+    for (const [i, key] of ["other:a", "other:b", "other:c"].entries()) {
+      vi.setSystemTime(t0 + 1 + i);
+      cache.set(key, big);
+    }
+    expect(cache.get("other:a")).not.toBeNull();
+    vi.setSystemTime(t0 - DAY);
+    cache.set("summary:commit:abc", { text: "t" });
+    expect(cache.get("other:a")).toBeNull();
+  });
+
+  it("starts and writes even when tidying up fails", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const exec = DatabaseSync.prototype.exec;
+    const prepare = DatabaseSync.prototype.prepare;
+    let failing = true;
+    const fail = (sql: string) => {
+      if (failing && (sql === "VACUUM" || sql.startsWith("SELECT key, written_at"))) {
+        throw new Error("database or disk is full");
+      }
+    };
+    const execSpy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+      fail(sql);
+      return exec.call(this, sql);
+    });
+    const prepareSpy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      sql,
+      ...rest
+    ) {
+      fail(sql);
+      return prepare.call(this, sql, ...rest);
+    });
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(1_000_000_000);
+      const file = path.join(tempHome(), "cache.db");
+      const cache = new Cache(file); // both the prune and the switch to incremental vacuum fail
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("Could not prune the cache"));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("Could not compact the cache"));
+      vi.setSystemTime(1_000_000_000 + 2 * 3_600_000);
+      cache.set("etag:/a", { etag: "x", body: 1 }); // its hourly prune fails too
+      expect(cache.get("etag:/a")).toEqual({ etag: "x", body: 1 });
+      expect(error).toHaveBeenCalledTimes(3);
+
+      failing = false;
+      new Cache(file); // the next start switches the file
+      const check = new DatabaseSync(file);
+      expect(check.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum).toBe(2);
+      check.close();
+    } finally {
+      execSpy.mockRestore();
+      prepareSpy.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it("upgrades a file written before entries were dated, keeping its rows until they age", () => {
     const file = path.join(tempHome(), "cache.db");
     const old = new DatabaseSync(file);
