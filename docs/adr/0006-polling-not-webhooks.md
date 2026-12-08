@@ -8,12 +8,23 @@ date: 2026-12-05
 A server on a laptop cannot receive GitHub webhooks without a public tunnel, so redpaw polls: local
 git state every 30 seconds, the GitHub overview every 3 minutes, pinned workflows every 20 seconds.
 Polling runs only while at least one browser tab holds the event stream open, and changes are pushed
-to tabs as patches.
+to tabs as patches. While every open tab is hidden, GitHub is polled less often: the overview every
+10 minutes and no pinned workflow more often than once a minute.
 
 ## Consequences
 
 - REST calls revalidate with ETags, because a "not modified" answer does not count against the
-  GitHub rate limit. GraphQL calls cannot do this, so the overview interval stays long.
+  GitHub rate limit. Answers not worth keeping in `cache.db` (jobs of a run in flight, a pull
+  request's files) keep their ETag in memory instead. GraphQL calls cannot do this, so the overview
+  interval stays long.
+- A tab says when it is hidden or shown again (the Page Visibility API), by the id its event stream
+  got with the snapshot, so a forgotten background tab or a phone left on the page does not use up
+  the rate limit. Alerts still reach a hidden tab, only later. Saying so is allowed on a plain
+  remote connection too, as it changes nothing but the polling rate.
+- The rate limit is shared by everything signed in to the account (the gh CLI, agents, editors).
+  So the settings show each limit as GitHub last reported it, next to what this server sent in the
+  last hour by kind of request (GraphQL queries by their cost, which each query asks for), and the
+  latest refusals with the limit that refused and GitHub's message. A refusal is also logged.
 - With no tab open nothing is refreshed, so there can be no background alerts. Browser
   notifications work only while a tab is open; push to a closed phone is parked (see the plan).
 - The last GitHub snapshot is persisted so the board is populated immediately on start.

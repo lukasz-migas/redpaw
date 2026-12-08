@@ -1,6 +1,7 @@
 /**
- * Settings, in five categories: where repos come from and which of them the board shows, which
- * apps open them and forgotten work, keyboard shortcuts, AI summaries, and the look of the page.
+ * Settings, in six categories: where repos come from and which of them the board shows, which
+ * apps open them and forgotten work, keyboard shortcuts, AI summaries, the look of the page, and
+ * maintenance (GitHub rate limits and the response cache).
  */
 
 import {
@@ -13,6 +14,7 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
@@ -51,7 +53,7 @@ import {
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
-import { useAiStatus, useCacheStats, useClearCache } from "../api.ts";
+import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage } from "../api.ts";
 import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
@@ -81,6 +83,7 @@ const CATEGORIES = {
   shortcuts: { label: "Shortcuts", icon: Keyboard },
   ai: { label: "AI", icon: Sparkles },
   appearance: { label: "Appearance", icon: Palette },
+  maintenance: { label: "Maintenance", icon: Wrench },
 } as const satisfies Record<string, { label: string; icon: LucideIcon }>;
 type Category = keyof typeof CATEGORIES;
 
@@ -358,8 +361,81 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
           ))}
         </div>
       </Group>
-      <CacheSettings />
     </>
+  );
+}
+
+/** How GitHub names its rate limits, as shown here. */
+const LIMIT_LABELS: Record<string, string> = {
+  core: "REST",
+  graphql: "GraphQL",
+  search: "Search",
+  code_search: "Code search",
+};
+
+function clockTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** The GitHub rate limits, what this server sent against them in the last hour, and recent refusals. */
+function GitHubUsageSettings() {
+  const { data, error } = useGitHubUsage();
+  const sentBy = (resource: string) =>
+    (data?.requests ?? []).filter((tally) => tally.resource === resource).reduce((sum, tally) => sum + tally.points, 0);
+  return (
+    <Group
+      title="GitHub rate limits"
+      help="Shared by everything signed in to your GitHub account, such as the gh CLI, agents and editors, so the account can use more than this server sent. Answers that GitHub says have not changed are free."
+    >
+      {data && data.limits.length === 0 && <p className="text-sm text-muted-foreground">No GitHub requests yet.</p>}
+      {data && data.limits.length > 0 && (
+        <ul className="space-y-0.5 text-sm">
+          {data.limits.map((limit) => (
+            <li key={limit.resource} className="flex justify-between gap-3">
+              <span>{LIMIT_LABELS[limit.resource] ?? limit.resource}</span>
+              <span className="text-muted-foreground tabular-nums">
+                {limit.used} of {limit.limit} used, {sentBy(limit.resource)} by {APP_NAME} in the last hour, resets{" "}
+                {clockTime(limit.resetAt)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data && data.requests.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">Requests in the last hour</summary>
+          <ul className="space-y-0.5 pt-1">
+            {data.requests.map((tally) => (
+              <li key={`${tally.resource} ${tally.kind}`} className="flex justify-between gap-3">
+                <span className="min-w-0 truncate font-mono text-xs" title={tally.kind}>
+                  {tally.kind}
+                </span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">
+                  {tally.points} {tally.resource === "graphql" ? "points" : "counted"}, {tally.sent} sent
+                  {tally.free > 0 && `, ${tally.free} free`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {data && data.refusals.length > 0 && (
+        <div className="space-y-0.5 pt-1 text-sm">
+          <p className="font-medium">Refused by GitHub</p>
+          <ul className="space-y-1">
+            {data.refusals.map((refusal) => (
+              <li key={`${refusal.at} ${refusal.kind}`}>
+                <span className="tabular-nums">{clockTime(refusal.at)}</span>{" "}
+                {refusal.secondary ? "secondary limit" : `${LIMIT_LABELS[refusal.resource] ?? refusal.resource} limit`},
+                paused until {clockTime(refusal.until)}: <span className="font-mono text-xs">{refusal.kind}</span>
+                {refusal.message && <p className="text-xs text-muted-foreground">{refusal.message}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <ErrorText error={error} />
+    </Group>
   );
 }
 
@@ -1097,6 +1173,12 @@ export function SettingsDialog({
             {category === "shortcuts" && <ShortcutSettings config={config} onSave={onSave} />}
             {category === "ai" && <AiSettings config={config} onSave={onSave} enabled={open} />}
             {category === "appearance" && <AppearanceSettings />}
+            {category === "maintenance" && (
+              <>
+                <GitHubUsageSettings />
+                <CacheSettings />
+              </>
+            )}
           </div>
         </div>
       </DialogContent>

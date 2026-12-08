@@ -29,6 +29,7 @@ import type {
   ForgottenRepo,
   FoundIssue,
   FoundPull,
+  GitHubUsage,
   InboxItem,
   IssueFilters,
   IssueLookup,
@@ -548,6 +549,15 @@ export function useRemote(enabled: boolean) {
   });
 }
 
+/** The GitHub rate limits and what the server sent against them, re-read while the settings are open. */
+export function useGitHubUsage() {
+  return useQuery({
+    queryKey: ["github-usage"],
+    queryFn: () => json<GitHubUsage>("/api/github-usage"),
+    refetchInterval: 15_000,
+  });
+}
+
 /** Size of the response cache on the server, for the settings. */
 export function useCacheStats() {
   return useQuery({ queryKey: ["cache"], queryFn: () => json<CacheStats>("/api/cache") });
@@ -588,7 +598,15 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
   useEffect(() => {
     let events: EventSource;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    /** The id of the open stream, by which the server hears that this page was hidden or shown. */
+    let streamId: string | null = null;
+    // while every page is hidden the server polls GitHub less often
+    const reportVisibility = () => {
+      if (streamId) post("/api/events/visibility", { id: streamId, visible: !document.hidden }).catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", reportVisibility);
     const connect = () => {
+      streamId = null;
       events = new EventSource("/api/events");
       events.onopen = () => setConnected(true);
       events.onerror = () => {
@@ -599,6 +617,9 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
       };
       events.addEventListener("snapshot", (event) => {
         client.setQueryData(["snapshot"], JSON.parse(event.data));
+        // the snapshot carries the id of the stream; a stream starts out as shown
+        streamId = event.lastEventId || null;
+        if (document.hidden) reportVisibility();
       });
       events.addEventListener("patch", (event) => {
         const patch = JSON.parse(event.data) as Partial<Snapshot>;
@@ -617,6 +638,7 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
     let historyTimer: ReturnType<typeof setTimeout> | undefined;
     connect();
     return () => {
+      document.removeEventListener("visibilitychange", reportVisibility);
       clearTimeout(historyTimer);
       clearTimeout(retry);
       events.close();

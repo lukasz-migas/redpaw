@@ -38,7 +38,7 @@ const TRIAGE = new Set(["TRIAGE", "WRITE", "MAINTAIN", "ADMIN"]);
 const WRITE = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
 
 const ISSUE_QUERY = `
-query($owner: String!, $name: String!, $number: Int!) {
+query IssuePage($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     viewerPermission
     issueOrPullRequest(number: $number) {
@@ -247,7 +247,7 @@ function normalise(text: unknown): string {
 }
 
 const LINKED_BRANCHES_QUERY = `
-query($owner: String!, $name: String!, $number: Int!) {
+query LinkedBranches($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     id
     issue(number: $number) { id linkedBranches(first: 100) { nodes { ref { name } } } }

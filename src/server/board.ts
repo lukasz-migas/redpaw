@@ -23,6 +23,13 @@ const PIN_QUIET_MS = 60 * 60_000;
  * an item that is left out of one read (a failed scan, a capped search) does not come back unseen.
  */
 const SEEN_KEEP_MS = 90 * 24 * 3_600_000;
+/**
+ * While every open page is hidden (a background tab, a phone left on the page), the overview is
+ * read this often and no pin more often than HIDDEN_PINS_EVERY_MS, so a forgotten tab does not use
+ * up the GitHub rate limit; alerts still come, only later.
+ */
+const HIDDEN_REMOTE_EVERY_MS = 10 * 60_000;
+const HIDDEN_PINS_EVERY_MS = 60_000;
 
 /**
  * How long to wait before reading a pin from GitHub again, from its runs as last read: every 20
@@ -56,6 +63,8 @@ export class Board {
   private readonly cache: Cache;
   private readonly ci: CiProvider;
   private readonly listeners = new Set<Listener>();
+  /** Listeners whose page is hidden; see HIDDEN_REMOTE_EVERY_MS. */
+  private readonly hidden = new Set<Listener>();
   private readonly busy = new Set<Slice>();
   private readonly lastRun: Record<Slice, number> = { local: 0, remote: 0, pins: 0 };
   private readonly queue: Record<Slice, Promise<void>> = {
@@ -106,6 +115,7 @@ export class Board {
     }
     return () => {
       this.listeners.delete(listener);
+      this.hidden.delete(listener);
       if (this.listeners.size === 0 && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
@@ -137,12 +147,28 @@ export class Board {
     if (failed) throw failed.reason;
   }
 
+  /**
+   * Say whether the page of a listener is shown. While no page is, GitHub is polled less often;
+   * once one is shown again, whatever is overdue is read at the next tick.
+   */
+  setVisible(listener: Listener, visible: boolean): void {
+    if (!this.listeners.has(listener)) return;
+    if (visible) this.hidden.delete(listener);
+    else this.hidden.add(listener);
+  }
+
+  /** Some open page is shown, so GitHub is polled at the full rate. */
+  private get seen(): boolean {
+    return this.hidden.size < this.listeners.size;
+  }
+
   private tick(): void {
     const now = Date.now();
     const due = (slice: Slice, every: number) => !this.busy.has(slice) && now - this.lastRun[slice] >= every;
+    const remoteEvery = this.seen ? REMOTE_EVERY_MS : HIDDEN_REMOTE_EVERY_MS;
     // remote reads its repo list from the local scan, so it waits while a scan is running or a
     // remote run is already queued behind one
-    const remoteDue = due("remote", REMOTE_EVERY_MS) && !this.busy.has("local") && !this.remoteQueued;
+    const remoteDue = due("remote", remoteEvery) && !this.busy.has("local") && !this.remoteQueued;
     if (due("local", LOCAL_EVERY_MS)) {
       if (remoteDue) this.remoteQueued = true;
       this.run("local")
@@ -277,13 +303,17 @@ export class Board {
     const now = Date.now();
     const ids = new Set(this.config.pins.map((pin) => pin.id));
     let read = false;
+    const seen = this.seen;
     for (const id of this.pinReadAt.keys()) if (!ids.has(id)) this.pinReadAt.delete(id);
     const pins = await Promise.all(
       this.config.pins.map(async (pin): Promise<PinState> => {
         const previous = this.snapshot.pins.find((state) => state.pin.id === pin.id);
         const readAt = this.pinReadAt.get(pin.id);
         // a tick of slack, so a pin due at the next pins run is not pushed back a whole round
-        if (!forced && previous && readAt !== undefined && now - readAt < pinInterval(previous.runs, now) - TICK_MS) {
+        const every = previous
+          ? Math.max(pinInterval(previous.runs, now), seen ? 0 : HIDDEN_PINS_EVERY_MS)
+          : PINS_EVERY_MS;
+        if (!forced && previous && readAt !== undefined && now - readAt < every - TICK_MS) {
           return { ...previous, pin };
         }
         this.pinReadAt.set(pin.id, now);
