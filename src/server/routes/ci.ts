@@ -10,7 +10,7 @@ import { compareAttempts, jobReport, runReports } from "../testview.ts";
 import { attempt, type RouteContext, readBody, unknownNumbered, unknownRepo } from "./shared.ts";
 
 /** Register the routes of CI and the test view. */
-export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, numbered }: RouteContext): void {
+export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, numbered, record }: RouteContext): void {
   // ---- CI ----
 
   /** Workflows and branches of one repo, for the pin picker. */
@@ -46,7 +46,12 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
     "rerun-failed": (slug, runId) => ci.rerun(slug, runId, true),
     cancel: (slug, runId) => ci.cancel(slug, runId),
   };
-  for (const [name, run] of Object.entries(runActions)) {
+  const runSummaries: Record<RunAction, (runId: number) => string> = {
+    rerun: (runId) => `Re-ran run ${runId}`,
+    "rerun-failed": (runId) => `Re-ran the failed jobs of run ${runId}`,
+    cancel: (runId) => `Cancelled run ${runId}`,
+  };
+  for (const [name, run] of Object.entries(runActions) as [RunAction, (typeof runActions)[RunAction]][]) {
     app.post(`/api/runs/${name}`, async (c) => {
       const body = await readBody(c);
       const slug = trackedSlug(body.slug);
@@ -55,8 +60,15 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
       if (typeof runId !== "number" || !Number.isSafeInteger(runId)) {
         return c.json({ error: "runId must be a number" }, 400);
       }
+      const fields = {
+        type: `ci.${name}` as const,
+        summary: runSummaries[name](runId),
+        repo: slug,
+        target: `run ${runId}`,
+        link: { page: "run" as const, slug, number: runId },
+      };
       return attempt(c, 502, async () => {
-        await run(slug, runId);
+        await record(c, fields, () => run(slug, runId));
         await board.run("pins");
       });
     });

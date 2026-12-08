@@ -6,6 +6,7 @@ import { ISSUE_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { openIn, startBranch } from "../gitActions.ts";
 import { createIssue, issueOptions, listMentions, searchIssues } from "../github.ts";
+import { headline } from "../history.ts";
 import {
   changeAssignees,
   changeLabels,
@@ -22,7 +23,7 @@ import { attempt, message, type RouteContext, readBody, searchRequest, strings, 
 /** Register the routes of issues. Every one names a repo on the board. */
 export function issueRoutes(
   app: Hono<AppEnv>,
-  { board, cache, findWorktree, trackedSlug, pullTarget }: RouteContext,
+  { board, cache, findWorktree, trackedSlug, pullTarget, record }: RouteContext,
 ): void {
   // ---- issues ----
 
@@ -53,13 +54,20 @@ export function issueRoutes(
     if (!slug) return unknownRepo(c);
     const title = typeof body.title === "string" ? body.title.trim() : "";
     if (!title) return c.json({ error: "The issue needs a title" }, 400);
+    const fields = { type: "issue.create" as const, summary: `Opened an issue: ${headline(title)}`, repo: slug };
     return attempt(c, 502, async () => {
-      const created = await createIssue({
-        slug,
-        title,
-        body: typeof body.body === "string" ? body.body : "",
-        labels: strings(body.labels),
-        assignees: strings(body.assignees),
+      const created = await record(c, fields, async (known) => {
+        const issue = await createIssue({
+          slug,
+          title,
+          body: typeof body.body === "string" ? body.body : "",
+          labels: strings(body.labels),
+          assignees: strings(body.assignees),
+        });
+        known.summary = `Opened #${issue.number}: ${headline(title)}`;
+        known.target = `#${issue.number}`;
+        known.link = { page: "issue", slug, number: issue.number };
+        return issue;
       });
       void board.run("remote").catch(() => undefined);
       return created;
@@ -105,13 +113,31 @@ export function issueRoutes(
       );
     },
   };
+  /** "+a, -b" for the labels or people a request adds and removes. */
+  const changes = (body: IssueBody): string =>
+    [...strings(body.add).map((name) => `+${name}`), ...strings(body.remove).map((name) => `-${name}`)].join(", ");
+  const issueSummaries: Record<string, (number: number, body: IssueBody) => string> = {
+    comment: (number) => `Commented on #${number}`,
+    close: (number, body) => `Closed #${number} as ${body.reason === "not_planned" ? "not planned" : "completed"}`,
+    reopen: (number) => `Reopened #${number}`,
+    labels: (number, body) => `Changed the labels of #${number} (${changes(body)})`,
+    assignees: (number, body) => `Changed the assignees of #${number} (${changes(body)})`,
+    edit: (number, body) => `Edited the ${body.field === "title" ? "title" : "description"} of #${number}`,
+  };
   for (const [name, run] of Object.entries(issueActions)) {
     app.post(`/api/issue/${name}`, async (c) => {
       const body = await readBody(c);
       const target = pullTarget(body.slug, body.number);
       if (!target) return unknownIssue(c);
+      const fields = {
+        type: `issue.${name}` as "issue.comment",
+        summary: issueSummaries[name]?.(target.number, body) ?? name,
+        repo: target.slug,
+        target: `#${target.number}`,
+        link: { page: "issue" as const, slug: target.slug, number: target.number },
+      };
       try {
-        await run(target.slug, target.number, body);
+        await record(c, fields, () => run(target.slug, target.number, body));
       } catch (error) {
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }
@@ -150,9 +176,23 @@ export function issueRoutes(
     }
     const base = board.snapshot.remote[target.slug.toLowerCase()]?.defaultBranch;
     if (!base) return c.json({ error: "The default branch of this repository is not known yet" }, 400);
+    const issueLink = { page: "issue" as const, slug: target.slug, number: target.number };
+    const fields = {
+      type: "git.start-work" as const,
+      summary: `Started ${branch} for #${target.number}${worktree ? "" : " in a new worktree"}`,
+      repo: target.slug,
+      branch,
+      path: worktree ?? clone,
+      target: `#${target.number}`,
+      link: issueLink,
+    };
     let started: { path: string; sha: string };
     try {
-      started = await startBranch(clone, worktree, branch, base);
+      started = await record(c, fields, async (known) => {
+        const result = await startBranch(clone, worktree, branch, base);
+        known.path = result.path;
+        return result;
+      });
     } catch (error) {
       return c.json({ error: message(error) }, 500);
     } finally {
@@ -161,7 +201,15 @@ export function issueRoutes(
     const warnings: string[] = [];
     if (body.link === true) {
       try {
-        await linkBranch(target.slug, target.number, branch, started.sha);
+        const linkFields = {
+          type: "issue.link" as const,
+          summary: `Linked ${branch} to #${target.number}`,
+          repo: target.slug,
+          branch,
+          target: `#${target.number}`,
+          link: issueLink,
+        };
+        await record(c, linkFields, () => linkBranch(target.slug, target.number, branch, started.sha));
         void board.run("remote").catch(() => undefined);
       } catch (error) {
         warnings.push(`The branch was made, but GitHub did not link it to the issue: ${message(error)}`);

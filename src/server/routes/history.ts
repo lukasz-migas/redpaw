@@ -1,0 +1,53 @@
+/** Action history (ADR 0019): the list of what redpaw did, one entry in full, and clearing it. */
+
+import type { Hono } from "hono";
+import { isActionCategory } from "../../shared/actions.ts";
+import type { AppEnv } from "../app.ts";
+import type { ActionFilters } from "../history.ts";
+import type { RouteContext } from "./shared.ts";
+
+/** A whole number from 0, or undefined when missing; NaN when it is something else. */
+const wholeNumber = (value: string | undefined): number | undefined => {
+  if (value === undefined || value === "") return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : Number.NaN;
+};
+
+/** Register the routes of the action history. */
+export function historyRoutes(app: Hono<AppEnv>, { history }: RouteContext): void {
+  /**
+   * A page of the history, newest first, narrowed by `q`, `category`, `repo`, `failed=1` and
+   * `since` (milliseconds); the next page is asked for with `before`, the last id of this one.
+   */
+  app.get("/api/actions", (c) => {
+    const { q, category, repo, failed } = c.req.query();
+    if (category && !isActionCategory(category)) return c.json({ error: "category is not known" }, 400);
+    const since = wholeNumber(c.req.query("since"));
+    const before = wholeNumber(c.req.query("before"));
+    if (Number.isNaN(since) || Number.isNaN(before)) {
+      return c.json({ error: "since and before must be whole numbers" }, 400);
+    }
+    const filters: ActionFilters = {
+      q: q || undefined,
+      category: isActionCategory(category) ? category : undefined,
+      repo: repo || undefined,
+      failed: failed === "1",
+      since,
+      before,
+    };
+    return c.json(history.list(filters));
+  });
+
+  /** One entry with its error and the commands it ran. */
+  app.get("/api/actions/detail", (c) => {
+    const id = wholeNumber(c.req.query("id"));
+    const detail = id === undefined || Number.isNaN(id) ? null : history.detail(id);
+    return detail ? c.json(detail) : c.json({ error: "No such entry" }, 404);
+  });
+
+  /** Forget every entry. */
+  app.post("/api/actions/clear", (c) => {
+    history.clear();
+    return c.json({ ok: true });
+  });
+}

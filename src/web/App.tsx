@@ -5,6 +5,7 @@ import {
   CirclePlus,
   CloudDownload,
   GitBranchMinus,
+  History,
   Moon,
   RefreshCw,
   Search,
@@ -118,6 +119,11 @@ function lazyDialog<P extends { open: boolean; onClose: () => void }>(
 const settings = lazyDialog(() => import("./components/SettingsDialog.tsx").then((m) => m.SettingsDialog), "settings");
 const newIssue = lazyDialog(() => import("./components/IssueDialog.tsx").then((m) => m.IssueDialog), "the issue form");
 const remote = lazyDialog(() => import("./components/RemoteDialog.tsx").then((m) => m.RemoteDialog), "remote access");
+const actionHistory = lazyDialog(
+  () => import("./components/ActionHistoryDialog.tsx").then((m) => m.ActionHistoryDialog),
+  "the action history",
+);
+const ActionHistoryDialog = actionHistory.Dialog;
 const SettingsDialog = settings.Dialog;
 const IssueDialog = newIssue.Dialog;
 const RemoteDialog = remote.Dialog;
@@ -193,6 +199,7 @@ function Board({
   const [commitMany, setCommitMany] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // the welcome tour opens by itself on the first visit to the board in this browser; a link to a
   // page leaves it for a later visit, as the user came to do something there
@@ -209,6 +216,7 @@ function Board({
   const settingsLoaded = useOpenedOnce(settingsOpen);
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
+  const historyLoaded = useOpenedOnce(historyOpen);
   // fetched once the board is up, so the first open rarely waits on the network
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -299,6 +307,7 @@ function Board({
       else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
+      else if (action === "actionHistory") setHistoryOpen(true);
       else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
       else if (action === "nextRow") moveRow(1);
       else if (action === "previousRow") moveRow(-1);
@@ -455,6 +464,15 @@ function Board({
               onClick={() => setPruning(true)}
             >
               <GitBranchMinus />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Action history"
+              title="Action history"
+              onClick={() => setHistoryOpen(true)}
+            >
+              <History />
             </Button>
             <Button
               variant="ghost"
@@ -714,6 +732,11 @@ function Board({
       {commitMany && (
         <Suspense fallback={null}>
           <MultiCommitDialog open rows={rows} onClose={() => setCommitMany(false)} />
+        </Suspense>
+      )}
+      {historyLoaded && (
+        <Suspense fallback={<DialogLoading />}>
+          <ActionHistoryDialog open={historyOpen} onClose={() => setHistoryOpen(false)} />
         </Suspense>
       )}
       <AlertsDialog

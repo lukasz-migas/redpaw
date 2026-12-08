@@ -25,6 +25,7 @@ import type {
 import { APP_NAME, INBOX_REASONS, ISSUE_PAGE_SIZE } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
 import { isSlug } from "./config.ts";
+import { noteCommand } from "./history.ts";
 
 const API = "https://api.github.com";
 const REPOS_PER_QUERY = 8;
@@ -245,7 +246,20 @@ export async function graphql(query: string, variables: Record<string, unknown> 
     if (!payload.data) throw new Error(payload.errors?.[0]?.message ?? "GitHub query failed");
     return payload;
   };
-  if (/^\s*mutation\b/.test(query)) return load();
+  if (/^\s*mutation\b/.test(query)) {
+    const field = /^\s*mutation\b[^{]*\{\s*(\w+)/.exec(query)?.[1] ?? "";
+    const done = noteCommand(() => `POST /graphql mutation ${field}`.trim());
+    return load().then(
+      (payload) => {
+        done(true);
+        return payload;
+      },
+      (error) => {
+        done(false);
+        throw error;
+      },
+    );
+  }
   return shared(`POST /graphql ${JSON.stringify([query, variables])}`, load);
 }
 
@@ -528,10 +542,18 @@ export async function restSend(
   pathname: string,
   body?: unknown,
 ): Promise<Json> {
-  const response = await request(`${API}${pathname}`, {
-    method,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const done = noteCommand(() => `${method} ${pathname}`);
+  let response: Response;
+  try {
+    response = await request(`${API}${pathname}`, {
+      method,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (error) {
+    done(false);
+    throw error;
+  }
+  done(response.ok);
   const payload = (await response.json().catch(() => null)) as Json;
   if (!response.ok) {
     throw new Error(payload?.message ?? `GitHub responded ${response.status} ${response.statusText}`);

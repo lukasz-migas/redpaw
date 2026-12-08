@@ -1,0 +1,66 @@
+---
+status: accepted
+date: 2026-12-08
+---
+
+# Action history
+
+redpaw runs git, `gh` and the GitHub API on the user's behalf: commits, pushes, merges, prunes,
+reruns. Nothing recorded what it ran, so "what did redpaw do to this repo an hour ago, and why
+did it fail" had no answer. Every change it makes is now recorded, and an "Action history"
+dialog lists the records (issue #73).
+
+## What is recorded
+
+- Every change to a repo or on GitHub:
+  - commit, push, pull, fetch (also Fetch all, Pull all and the release train's fetch)
+  - switch or create a branch, start work from an issue, prune
+  - pull request create, comment, review, merge and checkout
+  - issue create, comment, close, reopen, labels, assignees, edit and branch link
+  - CI rerun and cancel
+- Remote-access changes: pairing (with a wrong code recorded as failed), revoking a device,
+  turning LAN or Tailscale access on or off.
+- Not recorded: AI calls, opening the editor or terminal, refreshes, settings saves, clearing the
+  cache. They change nothing in a repo and would bury the entries that do.
+
+One entry per action, written when it ends, as done or failed with the error. An entry has:
+
+- time and duration
+- type, such as `git.push` or `pull.merge`
+- a one-line summary
+- repo (its slug, or the folder name of a clone not on GitHub), branch and path
+- the target, such as `#42` or a run, with a link to its page in the app
+- the paired device that asked, if any
+- a batch id shared by the entries of one bulk run, such as "Pull all"
+- the commands it ran
+
+## Commands
+
+A route wraps the work of one action in `ActionHistory.record`, which runs it in an
+`AsyncLocalStorage` context. The git runner, `restSend`, GraphQL mutations, `gh pr checkout` and
+the Tailscale CLI note each command into the action running in their context, so no parameter is
+passed through. Outside an action, as in background polling, nothing is noted.
+
+- git: every command the action ran, reads included, as they explain what prune or start work
+  decided. A commit message is cut to its first line and any argument to 200 characters.
+- GitHub: method and path of a write, and the field of a GraphQL mutation. Never a request body,
+  a header or a token. GET requests are not noted.
+
+Comment, issue and pull request bodies are never stored; a title is kept in the summary.
+
+## Storage
+
+`history.db` in the config folder, SQLite like the cache but a file of its own, so Clear cache
+never touches it. The newest 5,000 entries within 180 days are kept, pruned on every write. A
+history that cannot be written is logged to the console and never fails or blocks the action.
+
+## Consequences
+
+- `GET /api/actions` filters on the server (text, category, repo, failed, since) and pages 200
+  entries at a time by id; `GET /api/actions/detail?id=` gives one entry's commands and error;
+  `POST /api/actions/clear` empties it. Paired devices follow the same rules as for other writes.
+- A new entry sends an `action` event on `/api/events`; an open dialog reads its pages again.
+- The dialog opens from the header, the command palette, and a shortcut with no key by default.
+  It shows one 28px line per entry under day headings. A bulk run is one line that opens to its
+  entries, and an entry's commands are read only when it is opened. Rows off screen are left to
+  `content-visibility: auto` rather than a virtualised list; switch if profiling ever shows a need.

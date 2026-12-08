@@ -9,11 +9,13 @@ import { blobType } from "../../shared/files.ts";
 import type { AiChoice, LocalRepo, NewPull, SearchFilters, WorktreeState } from "../../shared/types.ts";
 import { LOGIN_FILTER, SCOPE_QUALIFIER } from "../../shared/types.ts";
 import type { AiProvider } from "../ai.ts";
+import type { AppEnv } from "../app.ts";
 import type { Board } from "../board.ts";
 import type { CiProvider } from "../ci.ts";
 import { MissingFile } from "../commits.ts";
 import type { Cache } from "../config.ts";
 import { isSlug } from "../config.ts";
+import type { ActionFields, ActionHistory } from "../history.ts";
 import type { Remote } from "../remote.ts";
 
 /** The services and board lookups every route module receives. */
@@ -31,6 +33,9 @@ export interface RouteContext {
   numbered: (slug: unknown, id: unknown) => { slug: string; id: number } | null;
   /** A repo on the board and a positive number, the shape of every pull request and issue request. */
   pullTarget: (slug: unknown, number: unknown) => { slug: string; number: number } | null;
+  history: ActionHistory;
+  /** Run the work of one action and keep it in the action history, with the paired device that asked. */
+  record: <T>(c: Context<AppEnv>, fields: ActionFields, work: (fields: ActionFields) => Promise<T>) => Promise<T>;
 }
 
 /** The context for the route modules of one app. */
@@ -40,6 +45,7 @@ export function routeContext(
   ci: CiProvider,
   remote: Remote,
   ai: (choice: AiChoice) => AiProvider | null,
+  history: ActionHistory,
 ): RouteContext {
   const findWorktree = (dir: unknown): { repo: LocalRepo; worktree: WorktreeState } | null => {
     for (const repo of board.snapshot.local) {
@@ -66,7 +72,20 @@ export function routeContext(
     return { slug: tracked, number: parsed };
   };
 
-  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget };
+  const record: RouteContext["record"] = (c, fields, work) =>
+    history.record({ ...fields, device: c.get("device")?.name ?? null }, work);
+
+  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget, history, record };
+}
+
+/** How the action history names a clone's repo: its slug, or its folder name when it is not on GitHub. */
+export function repoName(repo: LocalRepo): string {
+  return repo.slug ?? repo.name;
+}
+
+/** The action history fields of a worktree: its repo, branch and path. */
+export function worktreeFields(repo: LocalRepo, worktree: WorktreeState | null): Partial<ActionFields> {
+  return { repo: repoName(repo), branch: worktree?.branch ?? null, path: worktree?.path ?? repo.path };
 }
 
 /** The text of an error, whatever was thrown. */

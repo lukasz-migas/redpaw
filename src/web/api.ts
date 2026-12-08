@@ -10,6 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
+import type { ActionCategory, ActionDetail, ActionPage } from "../shared/actions.ts";
 import type {
   Activity,
   AiStatus,
@@ -528,6 +529,8 @@ export function useClearCache() {
 
 /** Wait before opening a new event stream after the server answered with an error. */
 const RECONNECT_MS = 5_000;
+/** How long the action history waits after a new entry before it reads its pages again. */
+const HISTORY_DELAY_MS = 500;
 
 /** The board snapshot, kept current by the server pushing patches. */
 export function useSnapshot(): { snapshot: Snapshot | undefined; connected: boolean } {
@@ -562,9 +565,16 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
       events.addEventListener("config", (event) => {
         client.setQueryData(["config"], JSON.parse(event.data));
       });
+      // an open action history reads its pages again, once for a burst such as "Pull all"
+      events.addEventListener("action", () => {
+        clearTimeout(historyTimer);
+        historyTimer = setTimeout(() => void client.invalidateQueries({ queryKey: ["actions"] }), HISTORY_DELAY_MS);
+      });
     };
+    let historyTimer: ReturnType<typeof setTimeout> | undefined;
     connect();
     return () => {
+      clearTimeout(historyTimer);
       clearTimeout(retry);
       events.close();
     };
@@ -668,4 +678,44 @@ export function ago(iso: string | null | undefined, now: number): string {
   if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h`;
   if (seconds < 86_400 * 60) return `${Math.floor(seconds / 86_400)}d`;
   return `${Math.floor(seconds / (86_400 * 30))}mo`;
+}
+
+/** What the action history dialog narrows its list to. */
+export interface HistoryFilters {
+  q: string;
+  category: ActionCategory | "";
+  repo: string;
+  failed: boolean;
+  /** Milliseconds since the epoch, or null for all of the history. */
+  since: number | null;
+}
+
+/** The action history, newest first, a page at a time as `fetchNextPage` asks for more. */
+export function useActionHistory(filters: HistoryFilters) {
+  return useInfiniteQuery({
+    queryKey: ["actions", filters],
+    queryFn: ({ pageParam }) => {
+      const query = new URLSearchParams();
+      if (filters.q.trim()) query.set("q", filters.q.trim());
+      if (filters.category) query.set("category", filters.category);
+      if (filters.repo) query.set("repo", filters.repo);
+      if (filters.failed) query.set("failed", "1");
+      if (filters.since !== null) query.set("since", String(filters.since));
+      if (pageParam !== null) query.set("before", String(pageParam));
+      return json<ActionPage>(`/api/actions?${query}`);
+    },
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => (last.more ? (last.entries.at(-1)?.id ?? undefined) : undefined),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** One action history entry with its error and commands, which never change once recorded. */
+export function useActionDetail(id: number | null) {
+  return useQuery({
+    queryKey: ["action", id],
+    queryFn: () => json<ActionDetail>(`/api/actions/detail?id=${id}`),
+    enabled: id !== null,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 }
