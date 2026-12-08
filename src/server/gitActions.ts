@@ -287,28 +287,17 @@ export async function pruneBranch(
   return worktree ? "Removed the worktree and the branch" : "Deleted the branch";
 }
 
-/** Fetch every remote of a repo. */
 /**
  * Push a lightweight tag at `sha` to origin, without making a local one (ADR 0020); the next fetch
- * brings it down. Refuses a name git would not take for a tag, and a tag that exists in the clone
- * or on origin. Never forces, so an existing tag on origin is never moved.
+ * brings it down. Only that tag: `--no-follow-tags` keeps `push.followTags` from sending other
+ * tags along. Never forces, so a tag already on origin is never moved. The checks on the name come
+ * first (newTagProblem in releases.ts).
  */
 export async function pushTag(cwd: string, sha: string, tag: string): Promise<void> {
-  const ref = `refs/tags/${tag}`;
-  try {
-    await git(cwd, ["check-ref-format", ref]);
-  } catch {
-    throw new Error(`${tag} is not a name git takes for a tag`);
-  }
-  if ((await git(cwd, ["rev-parse", "--verify", "--quiet", ref], { okCodes: [1] })).trim()) {
-    throw new Error(`${tag} already exists in the clone`);
-  }
-  if ((await write(cwd, ["ls-remote", "--tags", "origin", ref])).trim()) {
-    throw new Error(`${tag} already exists on origin`);
-  }
-  await write(cwd, ["push", "origin", `${sha}:${ref}`]);
+  await write(cwd, ["push", "--no-follow-tags", "origin", `${sha}:refs/tags/${tag}`]);
 }
 
+/** Fetch every remote of a repo. */
 export async function fetchRepo(cwd: string): Promise<void> {
   await write(cwd, ["fetch", "--all"]);
 }

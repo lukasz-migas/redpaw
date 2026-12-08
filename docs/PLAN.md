@@ -522,20 +522,24 @@ Most repos on the board release from CI on a pushed `v*` tag, and GitHub's relea
 the release before CI had run. The release train can now push the tag instead. Decided in ADR 0020.
 
 - [x] How each repo releases, read from `.github/workflows/*.yml` on `origin/<default>`:
-      `ci-release` (a workflow on a pushed tag makes the GitHub release), `ci-publish` (it only
-      publishes the package), `manual`; with the tag filters of those workflows
-- [x] "Push tag" on the release draft: a confirmation, then `git push origin <sha>:refs/tags/<tag>`,
-      a plain tag at the commit assessed, with no local tag. The main button for the two CI modes;
+      `ci-release` (a workflow on a pushed tag makes the GitHub release, itself or in a reusable
+      workflow of the repo it calls), `ci-publish` (it only publishes the package), `manual`; with
+      the tag filters of those workflows. Read once per commit sha
+- [x] "Push tag" on the release draft: a confirmation, then
+      `git push --no-follow-tags origin <sha>:refs/tags/<tag>`, a plain tag at the commit assessed,
+      alone, with no local tag. The main button for the two CI modes;
       the release page link stays on every card and is the main button for `manual`
-- [x] Refused unless the repo is ready and still at the commit the page showed, the tag is a valid
-      name that exists neither in the clone nor on origin, and, for the CI modes, a release workflow
-      runs on it. Never forced, moved or deleted
+- [x] Refused, and not recorded, unless the repo is ready and still at the commit the page showed
+      (hidden repos left out, as on the page), the tag is a valid name that exists neither in the
+      clone nor on origin, and, for the CI modes, a release workflow runs on it. Never forced,
+      moved or deleted
 - [x] Recorded in the action history (`git.tag`); after the push the clone is fetched, and the card
       links to the tag's workflow runs, and for `ci-publish` and `manual` to the release page with
       the pushed tag
-- [x] Tests: workflow triggers (block and flow lists, push with no filter, branches only,
-      `tags-ignore`, comments), the mode, GitHub tag patterns, the refusals, the route against a
-      bare origin, the mode read from origin's default branch
+- [x] Tests: workflow triggers (block and flow lists, also over several lines, push with no
+      filter, branches only, `tags-ignore`, comments), reusable workflows, the mode, GitHub tag
+      patterns (with `?` and `+` after a wildcard), the refusals, the route against a bare origin
+      with `push.followTags` set, the mode read from origin's default branch
 - [ ] Try it by hand on a library with a release workflow, and on one without
 
 ## Review findings (2026-12-05)

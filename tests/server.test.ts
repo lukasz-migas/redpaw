@@ -1143,11 +1143,15 @@ describe("release train tag", () => {
     );
     git(seed, "add", ".");
     git(seed, "commit", "-qm", "feat: first");
+    git(seed, "commit", "-qm", "fix: second", "--allow-empty");
     const upstream = path.join(root, "upstream.git");
     git(root, "clone", "-q", "--bare", seed, upstream);
     git(root, "clone", "-q", "upstream.git", "core");
     const clone = path.join(root, "core");
     const sha = git(clone, "rev-parse", "HEAD");
+    // an annotated tag only the clone has, which push.followTags would send along
+    git(clone, "config", "push.followTags", "true");
+    git(clone, "tag", "-a", "-m", "never pushed", "local-only", "HEAD~1");
 
     const remote = {
       slug: "o/core",
@@ -1162,12 +1166,13 @@ describe("release train tag", () => {
       issues: [],
       issueCount: 0,
     };
+    const config = { hidden: [] as string[] };
     const board = {
       snapshot: {
         local: [{ path: clone, name: "core", origin: "upstream", slug: "o/core", worktrees: [] }],
         remote: { "o/core": remote },
       },
-      config: { hidden: [] },
+      config,
     } as unknown as Board;
     const history = new ActionHistory(":memory:");
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), undefined, history);
@@ -1187,26 +1192,30 @@ describe("release train tag", () => {
     };
     expect(await refused({ key: "o/core", sha, tag: "release-1" }, 409)).toContain("No release workflow runs");
     expect(await refused({ key: "o/core", sha: "b".repeat(40), tag: "v0.1.0" }, 409)).toContain("has moved");
-    expect(await refused({ key: "o/core", sha, tag: "v0..1" }, 502)).toContain("not a name git takes");
+    expect(await refused({ key: "o/core", sha, tag: "v0..1" }, 400)).toContain("not a name git takes");
+    expect(await refused({ key: "o/core", sha, tag: "local-only" }, 409)).toContain("No release workflow runs");
     expect(await refused({ key: "o/other", sha, tag: "v0.1.0" }, 400)).toContain("not a clone");
     expect(git(upstream, "tag")).toBe("");
 
-    // pushed to origin at the commit assessed, with no tag left in the clone
+    // pushed to origin at the commit assessed, alone, with no tag made in the clone
     expect((await tag({ key: "o/core", sha, tag: "v0.1.0" })).status).toBe(200);
     expect(git(upstream, "rev-parse", "refs/tags/v0.1.0")).toBe(sha);
     expect(git(upstream, "cat-file", "-t", "v0.1.0")).toBe("commit"); // a plain tag, not annotated
-    expect(git(clone, "tag")).toBe("");
+    expect(git(upstream, "tag")).toBe("v0.1.0");
+    expect(git(clone, "tag")).toBe("local-only");
 
-    // never twice: the tag already on origin is not moved
-    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 502)).toContain("already exists on origin");
+    // never twice: the tag already on origin is not moved; refusals are not recorded
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 409)).toContain("already exists on origin");
     const pushes = history.list({ q: "Pushed tag" }).entries;
-    expect(pushes.map((entry) => [entry.type, entry.status, entry.target])).toEqual([
-      ["git.tag", "failed", "v0.1.0"],
-      ["git.tag", "ok", "v0.1.0"],
-      ["git.tag", "failed", "v0..1"],
-    ]);
+    expect(pushes.map((entry) => [entry.type, entry.status, entry.target])).toEqual([["git.tag", "ok", "v0.1.0"]]);
+
+    // a hidden repo is not on the train the page shows, so it is not tagged either
+    config.hidden = ["o/core"];
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.1" }, 400)).toContain("not on the release train");
+    config.hidden = [];
 
     // once fetched, the tag is the clone's too, and nothing is left to release
+    git(clone, "tag", "-d", "local-only");
     git(clone, "fetch", "-q", "--tags");
     const after = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
     expect(after.map((release) => [release.state, release.tag])).toEqual([["released", "v0.1.0"]]);

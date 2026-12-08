@@ -333,26 +333,46 @@ function yamlItems(value: string): string[] {
 const RELEASE_STEP = /action-gh-release|\bgh\s+release\s+create\b/;
 const PUBLISH_STEP = /pypi-publish|\btwine\s+upload\b|\buv\s+publish\b|\bnpm\s+publish\b/;
 
+/** Reusable workflows of the same repo that a workflow calls, by file name. */
+const LOCAL_CALL = /\buses:\s*["']?\.\/\.github\/workflows\/([^"'\s@]+)/g;
+
+/** A workflow as parseWorkflow reads it. */
+export interface Workflow {
+  /** The tag filter it runs on (GitHub patterns, "!" for one ignored; `**` for any tag), or null. */
+  tags: string[] | null;
+  /** It has a step that makes a GitHub release. */
+  release: boolean;
+  /** It has a step that publishes a package. */
+  publish: boolean;
+  /** The file names of the reusable workflows of the same repo it calls. */
+  calls: string[];
+}
+
 /**
- * Whether a GitHub Actions workflow runs on a pushed tag, as a tag filter (GitHub patterns, "!"
- * for one ignored; `**` for any tag), or null when it does not; and whether it has a step that
- * makes a GitHub release or publishes a package. Comments are ignored. Not a full YAML parser:
- * reads the `on:` trigger in block style, `on: push` and `on: [push, ...]`.
+ * Whether a GitHub Actions workflow runs on a pushed tag, which steps it has, and which reusable
+ * workflows of the repo it calls. Comments are ignored. Not a full YAML parser: reads the `on:`
+ * trigger in block style, `on: push` and `on: [push, ...]`; flow lists may span lines.
  */
-export function parseWorkflow(text: string): { tags: string[] | null; release: boolean; publish: boolean } {
+export function parseWorkflow(text: string): Workflow {
   const lines = text.split(/\r?\n/).map(stripYamlComment);
   const body = lines.join("\n");
   const found = { push: false, branches: false, tags: [] as string[], ignored: [] as string[] };
   const stack: { indent: number; key: string }[] = [];
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
     if (!line.trim()) continue;
     const indent = line.length - line.trimStart().length;
-    const content = line.trim();
+    let content = line.trim();
     // a list may sit at the same indent as its key
     const item = content.startsWith("- ");
     const parent = (top: { indent: number }) => top.indent < indent || (item && top.indent === indent);
     while (stack.length > 0 && !parent(stack.at(-1) ?? { indent: 0 })) stack.pop();
     const where = stack.map((entry) => entry.key).join(".");
+    // in the trigger, a flow list that does not close on its line goes on to the line that closes it
+    const inTrigger = where === "on" || where.startsWith("on.") || /^(["']?)on\1\s*:/.test(content);
+    if (inTrigger && /(^-\s+|:\s+)\[[^\]]*$/.test(content)) {
+      while (!content.includes("]") && index + 1 < lines.length) content += ` ${(lines[++index] ?? "").trim()}`;
+    }
     if (item) {
       const values = yamlItems(content.slice(2));
       if (where === "on" && values.includes("push")) found.push = true;
@@ -377,22 +397,56 @@ export function parseWorkflow(text: string): { tags: string[] | null; release: b
   else if (found.ignored.length > 0) tags = ["**", ...found.ignored.map((pattern) => `!${pattern}`)];
   // a push trigger with only a branch filter runs on no tag; with no filter, on every tag
   else if (found.push && !found.branches) tags = ["**"];
-  return { tags, release: RELEASE_STEP.test(body), publish: PUBLISH_STEP.test(body) };
+  const calls = [...body.matchAll(LOCAL_CALL)].map((match) => match[1] ?? "");
+  return { tags, release: RELEASE_STEP.test(body), publish: PUBLISH_STEP.test(body), calls };
 }
 
 /**
- * How a repo with these workflows releases (ADR 0020), and the tag filters of the workflows that
- * say so: `ci-release` when a workflow that runs on a pushed tag makes a GitHub release,
- * `ci-publish` when one only publishes a package, otherwise `manual`.
+ * How a repo with these workflows (file name and text) releases (ADR 0020), and the tag filters of
+ * the workflows that say so: `ci-release` when a workflow that runs on a pushed tag makes a GitHub
+ * release, itself or through a reusable workflow it calls; `ci-publish` when one only publishes a
+ * package; otherwise `manual`.
  */
-export function releaseMode(workflows: string[]): { mode: ReleaseMode; tagFilters: string[][] } {
-  const onTag = workflows.map(parseWorkflow).filter((workflow) => workflow.tags !== null);
-  const filters = (chosen: typeof onTag) => chosen.map((workflow) => workflow.tags ?? []);
-  const releasing = onTag.filter((workflow) => workflow.release);
+export function releaseMode(workflows: { name: string; text: string }[]): {
+  mode: ReleaseMode;
+  tagFilters: string[][];
+} {
+  const parsed = new Map(workflows.map((workflow) => [workflow.name, parseWorkflow(workflow.text)]));
+  const has = (name: string, step: "release" | "publish", seen: Set<string>): boolean => {
+    const workflow = parsed.get(name);
+    if (!workflow || seen.has(name)) return false;
+    seen.add(name);
+    return workflow[step] || workflow.calls.some((called) => has(called, step, seen));
+  };
+  const onTag = [...parsed].filter(([, workflow]) => workflow.tags !== null);
+  const filters = (chosen: typeof onTag) => chosen.map(([, workflow]) => workflow.tags ?? []);
+  const releasing = onTag.filter(([name]) => has(name, "release", new Set()));
   if (releasing.length > 0) return { mode: "ci-release", tagFilters: filters(releasing) };
-  const publishing = onTag.filter((workflow) => workflow.publish);
+  const publishing = onTag.filter(([name]) => has(name, "publish", new Set()));
   if (publishing.length > 0) return { mode: "ci-publish", tagFilters: filters(publishing) };
   return { mode: "manual", tagFilters: [] };
+}
+
+/**
+ * Why `tag` cannot be pushed from the clone at `cwd` (ADR 0020), or null when it can: a name git
+ * does not take for a tag (400), or a tag that exists in the clone or on origin (409). Throws when
+ * origin cannot be asked.
+ */
+export async function newTagProblem(cwd: string, tag: string): Promise<{ status: 400 | 409; error: string } | null> {
+  const ref = `refs/tags/${tag}`;
+  const valid = await git(cwd, ["check-ref-format", ref]).then(
+    () => true,
+    () => false,
+  );
+  if (!valid) return { status: 400, error: `${tag} is not a name git takes for a tag` };
+  if ((await git(cwd, ["rev-parse", "--verify", "--quiet", ref], { okCodes: [1] })).trim()) {
+    return { status: 409, error: `${tag} already exists in the clone` };
+  }
+  const remote = await git(cwd, ["ls-remote", "--tags", "origin", ref], {
+    timeout: 60_000,
+    env: { GIT_TERMINAL_PROMPT: "0" },
+  });
+  return remote.trim() ? { status: 409, error: `${tag} already exists on origin` } : null;
 }
 
 /**
@@ -495,12 +549,31 @@ async function fileAt(cwd: string, ref: string, file: string): Promise<string | 
   return git(cwd, ["cat-file", "blob", `${ref}:${file}`]).catch(() => null);
 }
 
-/** The workflow files of a commit; none when it has no `.github/workflows`. */
-async function workflowsAt(cwd: string, ref: string): Promise<string[]> {
-  const names = await git(cwd, ["ls-tree", "--name-only", `${ref}:.github/workflows`]).catch(() => "");
-  const files = names.split("\n").filter((name) => /\.ya?ml$/.test(name));
+/** The workflow files of a commit, by file name; none when it has no `.github/workflows`. */
+async function workflowsAt(cwd: string, ref: string): Promise<{ name: string; text: string }[]> {
+  const names = await git(cwd, ["ls-tree", "-z", "--name-only", `${ref}:.github/workflows`]).catch(() => "");
+  const files = names.split("\0").filter((name) => /\.ya?ml$/.test(name));
   const texts = await Promise.all(files.map((name) => fileAt(cwd, ref, `.github/workflows/${name}`)));
-  return texts.filter((text): text is string => text !== null);
+  return files.flatMap((name, index) => {
+    const text = texts[index];
+    return text == null ? [] : [{ name, text }];
+  });
+}
+
+/** How a commit releases, by its sha: a commit's workflows never change, so each is read once. */
+const modes = new Map<string, ReturnType<typeof releaseMode>>();
+const MAX_MODES = 1000;
+
+/** How the commit at `ref` (`sha` when known) releases, from its workflows. */
+async function releaseModeAt(cwd: string, ref: string, sha: string | null): Promise<ReturnType<typeof releaseMode>> {
+  const known = sha ? modes.get(sha) : undefined;
+  if (known) return known;
+  const mode = releaseMode(await workflowsAt(cwd, ref));
+  if (sha) {
+    if (modes.size >= MAX_MODES) modes.clear();
+    modes.set(sha, mode);
+  }
+  return mode;
 }
 
 /** When the clone was last fetched, from the time FETCH_HEAD was written; null when it never was. */
@@ -566,15 +639,17 @@ async function readRow(row: RepoRow): Promise<Read | null> {
   ]);
   const manifest = readManifest(row.key, pyproject, packageJson);
   if (manifest.packages.length === 0) return null;
-  const [sha, fetchedAt, workflows] = await Promise.all([
+  const [sha, fetchedAt] = await Promise.all([
     git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
       .then((out) => out.trim() || null)
       .catch(() => null),
     lastFetch(cwd),
-    workflowsAt(cwd, ref),
   ]);
-  const drift = await driftFrom(cwd, ref, sha, row.remote?.defaultBranchSha ?? null);
-  const read = { row, manifest, branch, sha, drift, fetchedAt, release: releaseMode(workflows) };
+  const [drift, release] = await Promise.all([
+    driftFrom(cwd, ref, sha, row.remote?.defaultBranchSha ?? null),
+    releaseModeAt(cwd, ref, sha),
+  ]);
+  const read = { row, manifest, branch, sha, drift, fetchedAt, release };
   try {
     return { ...read, since: await sinceTag(cwd, ref) };
   } catch (error) {

@@ -113,11 +113,12 @@ function patternRegex(pattern: string): RegExp | null {
   let source = "";
   for (let index = 0; index < pattern.length; index++) {
     const char = pattern[index] ?? "";
+    // each wildcard a group, so a "?" or "+" after it applies to all of it
     if (char === "*") {
       if (pattern[index + 1] === "*") {
-        source += ".*";
+        source += "(?:.*)";
         index++;
-      } else source += "[^/]*";
+      } else source += "(?:[^/]*)";
     } else if (char === "?" || char === "+") {
       // zero or one, or one or more, of the character before, as in a regular expression
       source += char;
@@ -162,7 +163,8 @@ export function tagRefusal(release: ReleaseRepo, tag: string, sha?: string): str
   if (!release.sha || (sha !== undefined && sha !== release.sha)) {
     return `${release.defaultBranch ?? "The default branch"} has moved since the page was read; look again`;
   }
-  if (!tag || /\s/.test(tag)) return "Give a tag without spaces";
+  if (!tag) return "Give a tag";
+  if (/\s/.test(tag)) return "Give a tag without spaces";
   if (release.mode !== "manual" && !release.tagFilters.some((filter) => matchesTagFilter(tag, filter))) {
     return `No release workflow runs on ${tag}; they run on ${release.tagFilters.map((filter) => filter.join(", ")).join(" or ")}`;
   }

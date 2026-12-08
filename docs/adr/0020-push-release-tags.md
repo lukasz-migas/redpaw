@@ -24,9 +24,10 @@ way the manifests are read. Commented lines are ignored. Like the pyproject read
 full YAML parser: it reads the `push: tags:` patterns and looks for known steps.
 
 - `ci-release`: a workflow runs on a pushed tag and has a step that creates a GitHub release
-  (`action-gh-release`, `gh release create`).
+  (`action-gh-release`, `gh release create`), itself or in a reusable workflow of the repo it
+  calls (`uses: ./.github/workflows/...`).
 - `ci-publish`: a workflow runs on a pushed tag and publishes a package (`pypi-publish`,
-  `twine upload`, `uv publish`, `npm publish`), but nothing creates a GitHub release.
+  `twine upload`, `uv publish`, `npm publish`), the same way, but nothing creates a GitHub release.
 - `manual`: anything else.
 
 The card shows the mode. Both actions stay available on every card; the mode only picks the main
@@ -35,11 +36,14 @@ button: "Push tag" for `ci-release` and `ci-publish`, the release page for `manu
 
 ## Write scope
 
-One write: `git push origin <sha>:refs/tags/<tag>`, run in the clone. This makes a lightweight tag
-on origin at the commit the card assesses, without a local tag; the next fetch brings it down. A
-push that fails leaves nothing behind to clean up.
+One write: `git push --no-follow-tags origin <sha>:refs/tags/<tag>`, run in the clone. This makes
+a lightweight tag on origin at the commit the card assesses, without a local tag; the next fetch
+brings it down. `--no-follow-tags` keeps a `push.followTags` setting from sending local annotated
+tags along, which could start release workflows of their own. A push that fails leaves nothing
+behind to clean up.
 
-Allowed only when all hold, checked again on the server against a fresh read of the train:
+Allowed only when all hold, checked again on the server against a fresh read of the train as the
+page reads it (hidden repos left out), before anything is recorded:
 
 - the repo's state is `ready`, and the commit assessed is GitHub's default-branch commit
   (`match` is `same`), so a stale clone is never tagged;

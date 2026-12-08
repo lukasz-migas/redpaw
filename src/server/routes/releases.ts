@@ -9,7 +9,7 @@ import type { AppEnv } from "../app.ts";
 import { rangeMessages } from "../commits.ts";
 import { fetchRepo, pushTag } from "../gitActions.ts";
 import { newBatch } from "../history.ts";
-import { releaseTrain } from "../releases.ts";
+import { newTagProblem, releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
 import { attempt, message, type RouteContext, readBody, worktreeFields } from "./shared.ts";
 
@@ -100,7 +100,9 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
   });
   /**
    * Push a plain tag at the commit the train assesses (ADR 0020). Refused (409) unless the repo is
-   * still ready at `sha` and, for a repo released by CI, a release workflow runs on the tag.
+   * still ready at `sha` on the train the page shows and, for a repo released by CI, a release
+   * workflow runs on the tag; refused before anything is recorded when git does not take the name
+   * (400) or the tag exists (409). Only the push itself is recorded.
    */
   app.post("/api/releases/tag", async (c) => {
     const body = await readBody(c);
@@ -111,13 +113,22 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record }: RouteCon
     if (!tag || typeof body.sha !== "string") return c.json({ error: "tag and sha are required" }, 400);
     let release: ReleaseRepo | undefined;
     try {
-      release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
+      // with the hidden repos left out, as the page reads it, so the states match
+      const train = await releaseTrain(board.snapshot, board.config.hidden);
+      release = train.find((candidate) => candidate.key === row.key);
     } catch (error) {
       return c.json({ error: message(error) }, 500);
     }
-    if (!release) return c.json({ error: `${row.name} publishes no package` }, 400);
+    if (!release) return c.json({ error: `${row.name} is not on the release train` }, 400);
     const refusal = tagRefusal(release, tag, body.sha);
     if (refusal) return c.json({ error: refusal }, 409);
+    let problem: Awaited<ReturnType<typeof newTagProblem>>;
+    try {
+      problem = await newTagProblem(local.path, tag);
+    } catch (error) {
+      return c.json({ error: `Could not ask origin about ${tag}: ${message(error)}` }, 502);
+    }
+    if (problem) return c.json({ error: problem.error }, problem.status);
     const sha = body.sha;
     return attempt(c, 502, () =>
       record(c, { type: "git.tag", summary: `Pushed tag ${tag}`, ...worktreeFields(local, null), target: tag }, () =>
