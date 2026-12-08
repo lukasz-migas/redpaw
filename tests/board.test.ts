@@ -65,6 +65,7 @@ const snapshot = (over: Partial<Snapshot>): Snapshot => ({
   remote: {},
   pins: [],
   inbox: [],
+  inboxLeftOut: 0,
   inboxError: null,
   inboxSeen: {},
   githubError: null,
@@ -250,6 +251,8 @@ describe("the inbox on the attention tab", () => {
     expect(isUnseen(item, {})).toBe(true);
     expect(isUnseen(item, { [item.url]: "2026-12-01T00:00:00Z" })).toBe(true);
     expect(isUnseen(item, { [item.url]: "2026-12-05T00:00:00Z" })).toBe(false);
+    // the same time written another way (with milliseconds) is no change
+    expect(isUnseen(item, { [item.url]: "2026-12-05T00:00:00.000Z" })).toBe(false);
   });
 
   it("narrows every list to the repos of a filter, and the inbox to its reasons and unseen items", () => {

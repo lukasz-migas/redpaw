@@ -955,10 +955,10 @@ describe("POST /api/inbox/seen", () => {
   it("marks the items it names, leaving out those without a url or a time", async () => {
     const url = "https://github.com/o/r/issues/1";
     const response = await post({
-      items: [{ url, updatedAt: "2026-12-01T00:00:00Z", extra: 1 }, { url }, { url, updatedAt: "soon" }, "x"],
+      items: [{ url, updatedAt: "2026-12-01T01:00:00+01:00", extra: 1 }, { url }, { url, updatedAt: "soon" }, "x"],
     });
     expect(response.status).toBe(200);
-    expect(marked).toEqual([[{ url, updatedAt: "2026-12-01T00:00:00Z" }]]);
+    expect(marked).toEqual([[{ url, updatedAt: "2026-12-01T00:00:00.000Z" }]]); // one way of writing a time
   });
 
   it("refuses a body that names no item", async () => {

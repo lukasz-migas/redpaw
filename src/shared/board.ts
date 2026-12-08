@@ -184,7 +184,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null, inbox: In
 /** True when the viewer has not seen an inbox item since it last changed. */
 export function isUnseen(item: InboxItem, seen: Record<string, string>): boolean {
   const at = seen[item.url];
-  return !at || at < item.updatedAt;
+  return !at || Date.parse(at) < Date.parse(item.updatedAt);
 }
 
 /** What a filter of the attention tab picks: the repos, inbox reasons and unseen state to show. */

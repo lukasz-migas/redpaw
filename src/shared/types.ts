@@ -1083,6 +1083,8 @@ export interface Snapshot {
    * for their review or mention them, newest first. Read with the GitHub overview.
    */
   inbox: InboxItem[];
+  /** Matches the inbox searches found past the newest they read, so `inbox` is missing some. */
+  inboxLeftOut: number;
   /** Set when the last inbox search failed; `inbox` is then from an earlier one. */
   inboxError: string | null;
   /** Inbox items the viewer has seen, by url: the item's `updatedAt` when it was seen. */

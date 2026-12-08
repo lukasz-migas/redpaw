@@ -147,7 +147,8 @@ Open items from step 4:
 - [x] Needs attention as a personal inbox (#37): open issues assigned to the viewer, pull requests
       waiting for their review and open items that mention them, from GitHub search
       (`assignee:@me`, `user-review-requested:@me`, `mentions:@me`) over the board repos, read with
-      the overview poll and revalidated by ETag. Each item opens its page in the app. Seen marks
+      the overview poll and revalidated by ETag, the newest 100 of each search (the tab says how
+      many more GitHub found). Each item opens its page in the app. Seen marks
       (kept by the server, so every device shares them) and saved filters of repos, reasons and
       unseen items (in the settings)
 - [ ] Look at the inbox in a browser and try it for real: seen marks across two tabs, a saved filter

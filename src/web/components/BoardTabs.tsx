@@ -208,12 +208,15 @@ export function AttentionTab({
   rows,
   seen,
   inboxError,
+  leftOut,
   now,
 }: {
   attention: Attention;
   rows: RepoRow[];
   seen: Record<string, string>;
   inboxError: string | null;
+  /** Matches the inbox searches found past what they read (see Snapshot). */
+  leftOut: number;
   now: number;
 }) {
   const config = useConfig();
@@ -355,6 +358,12 @@ export function AttentionTab({
           )}
         </>
       )}
+      {leftOut > 0 && (
+        <p className="text-xs text-muted-foreground">
+          The inbox shows the newest 100 of each kind; GitHub found {leftOut} more. Narrow it with the Issues or Pull
+          requests tab.
+        </p>
+      )}
       {inboxError && <p className="text-xs text-muted-foreground">Could not read your inbox: {inboxError}</p>}
     </div>
   );
@@ -407,7 +416,16 @@ function InboxRow({ item, isNew, now, onSeen }: { item: InboxItem; isNew: boolea
   );
 }
 
-/** The board's GitHub repos to tick, for the repos an attention filter shows. */
+/** The slugs of `chosen` that are not a GitHub repo among `rows`, whatever their case. */
+export function reposNotShown(chosen: string[], rows: RepoRow[]): string[] {
+  const shown = new Set(rows.flatMap((row) => (row.remote ? [row.key] : [])));
+  return chosen.filter((slug) => !shown.has(slug.toLowerCase()));
+}
+
+/**
+ * The board's GitHub repos to tick, for the repos an attention filter shows. Repos a saved filter
+ * names that are no longer shown on the board are listed too, so they can be unticked.
+ */
 function RepoPicker({
   rows,
   chosen,
@@ -425,6 +443,7 @@ function RepoPicker({
         : [...chosen, slug],
     );
   const count = chosen.length;
+  const gone = reposNotShown(chosen, rows);
   return (
     <details className="relative text-xs">
       <summary className="cursor-pointer rounded-md px-2 py-1 text-muted-foreground hover:bg-muted">
@@ -444,6 +463,12 @@ function RepoPicker({
             []
           ),
         )}
+        {gone.map((slug) => (
+          <label key={slug} className="flex items-center gap-2 py-0.5 text-muted-foreground">
+            <input type="checkbox" checked onChange={() => toggle(slug)} />
+            <span className="truncate">{slug} (not on the board)</span>
+          </label>
+        ))}
       </fieldset>
     </details>
   );

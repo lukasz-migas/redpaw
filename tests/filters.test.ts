@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type { IssueSummary, PinState, RunSummary } from "../src/shared/types.ts";
-import { scopeIssues, searchFieldsProblem, searchFilters } from "../src/web/components/BoardTabs.tsx";
+import { reposNotShown, scopeIssues, searchFieldsProblem, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
 
 function pinState(slug: string, workflowName: string, run?: Pick<RunSummary, "status" | "conclusion">): PinState {
@@ -58,6 +58,11 @@ describe("searchFilters", () => {
   it("searches the chosen repo, ignoring case, and every repo when it is not on the board", () => {
     expect(searchFilters(fields, "org/lib", rows).repos).toEqual(["Org/Lib"]);
     expect(searchFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
+  });
+
+  it("lists the repos of a saved filter that left the board, so they can be unticked", () => {
+    const chosen = ["org/app", "Gone/Away", "me/local-only"];
+    expect(reposNotShown(chosen, rows)).toEqual(["Gone/Away", "me/local-only"]);
   });
 });
 

@@ -994,19 +994,22 @@ describe("inboxPaths", () => {
     const queries = inboxPaths(["o/a", "o/b"]).map(({ reason, path }) => {
       const url = new URL(path, "https://api.github.com");
       expect(url.searchParams.get("sort")).toBe("updated");
+      expect(url.searchParams.get("per_page")).toBe("100");
       return [reason, url.searchParams.get("q")];
     });
+    // every query names is:issue or is:pr, which GitHub search requires, so mentions take two
     expect(queries).toEqual([
       ["assigned", "is:issue is:open archived:false assignee:@me repo:o/a repo:o/b"],
       ["review-requested", "is:pr is:open archived:false user-review-requested:@me repo:o/a repo:o/b"],
-      ["mentioned", "is:open archived:false mentions:@me repo:o/a repo:o/b"],
+      ["mentioned", "is:issue is:open archived:false mentions:@me repo:o/a repo:o/b"],
+      ["mentioned", "is:pr is:open archived:false mentions:@me repo:o/a repo:o/b"],
     ]);
   });
 
   it("splits a board too large for one address into several searches, each repo in one", () => {
     const repos = Array.from({ length: 400 }, (_, index) => `owner-${index}/repository-${index}`);
     const paths = inboxPaths(repos);
-    expect(paths.length).toBeGreaterThan(3);
+    expect(paths.length).toBeGreaterThan(4);
     expect(paths.every(({ path }) => path.length <= 7000)).toBe(true);
     const assigned = paths.filter(({ reason }) => reason === "assigned");
     const searched = assigned.flatMap(({ path }) =>
@@ -1043,10 +1046,13 @@ describe("fetchInbox", () => {
         ? [item(1, "2026-12-01T00:00:00Z"), item(9, "2026-12-09T00:00:00Z", "someone/secret")]
         : q.includes("review-requested")
           ? [item(2, "2026-12-03T00:00:00Z", "o/r", true)]
-          : [item(1, "2026-12-01T00:00:00Z"), item(3, "2026-11-01T00:00:00Z", "O/R")];
+          : q.includes("is:issue")
+            ? [item(1, "2026-12-01T00:00:00Z"), item(3, "2026-11-01T00:00:00Z", "O/R")]
+            : [item(4, "2026-12-02T10:00:00.500Z", "o/r", true)];
       return new Response(JSON.stringify({ total_count: items.length, items }));
     });
-    const inbox = await fetchInbox(new Cache(":memory:"), ["o/r"]);
+    const { items: inbox, leftOut } = await fetchInbox(new Cache(":memory:"), ["o/r"]);
+    expect(leftOut).toBe(0);
     expect(inbox).toEqual([
       {
         slug: "o/r",
@@ -1058,6 +1064,7 @@ describe("fetchInbox", () => {
         author: "them",
         reasons: ["review-requested"],
       },
+      expect.objectContaining({ number: 4, kind: "pull", reasons: ["mentioned"] }),
       expect.objectContaining({ number: 1, kind: "issue", reasons: ["assigned", "mentioned"] }),
       expect.objectContaining({ number: 3, slug: "O/R", reasons: ["mentioned"] }),
     ]);
@@ -1081,8 +1088,27 @@ describe("fetchInbox", () => {
   it("sends no request without repos", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    expect(await fetchInbox(new Cache(":memory:"), ["not a slug"])).toEqual([]);
+    expect(await fetchInbox(new Cache(":memory:"), ["not a slug"])).toEqual({ items: [], leftOut: 0 });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("counts the matches past the page each search reads", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const assigned = new URL(url).searchParams.get("q")?.includes("assignee");
+      const items = assigned ? [item(1, "2026-12-01T00:00:00Z")] : [];
+      return new Response(JSON.stringify({ total_count: assigned ? 130 : 0, items }));
+    });
+    const { items, leftOut } = await fetchInbox(new Cache(":memory:"), ["o/r"]);
+    expect(items).toHaveLength(1);
+    expect(leftOut).toBe(129);
+  });
+
+  it("fails as a whole when GitHub did not finish a search, so no item seems to have left", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const incomplete = new URL(url).searchParams.get("q")?.includes("mentions") ?? false;
+      return new Response(JSON.stringify({ total_count: 1, incomplete_results: incomplete, items: [] }));
+    });
+    await expect(fetchInbox(new Cache(":memory:"), ["o/r"])).rejects.toThrow(/ran out of time/);
   });
 });
 

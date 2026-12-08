@@ -573,6 +573,7 @@ function Board({
                     rows={shown}
                     seen={snapshot.inboxSeen}
                     inboxError={snapshot.inboxError}
+                    leftOut={snapshot.inboxLeftOut}
                     now={now}
                   />
                   <ForgottenWork now={now} />

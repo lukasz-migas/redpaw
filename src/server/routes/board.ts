@@ -69,7 +69,7 @@ export function boardRoutes(app: Hono<AppEnv>, { board, remote }: RouteContext):
       typeof item.url === "string" &&
       typeof item.updatedAt === "string" &&
       !Number.isNaN(Date.parse(item.updatedAt))
-        ? [{ url: item.url, updatedAt: item.updatedAt }]
+        ? [{ url: item.url, updatedAt: new Date(item.updatedAt).toISOString() }]
         : [],
     );
     if (items.length === 0) return c.json({ error: "items must list each item's url and updatedAt" }, 400);
