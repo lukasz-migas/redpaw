@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Cache } from "../src/server/config.ts";
-import { fetchRepos, graphql, RateLimitError, restGet, restSend } from "../src/server/github.ts";
+import {
+  fetchRepos,
+  githubUsage,
+  graphql,
+  RateLimitError,
+  requestKind,
+  restGet,
+  restSend,
+} from "../src/server/github.ts";
 import type { RemoteRepo } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
@@ -107,6 +115,17 @@ describe("GitHub request limits", () => {
     expect(touch).toHaveBeenCalledWith("etag:/repos/o/r/labels");
   });
 
+  it("revalidates reads not kept on disk by ETag from memory", async () => {
+    const sent: (string | undefined)[] = [];
+    handler = (_url, init) => {
+      sent.push((init.headers as Record<string, string>)["If-None-Match"]);
+      return sent.length === 1 ? { body: { n: 1 }, headers: { etag: '"v1"' } } : { status: 304 };
+    };
+    expect(await restGet(null, "/repos/o/r/actions/runs/1/jobs")).toEqual({ n: 1 });
+    expect(await restGet(null, "/repos/o/r/actions/runs/1/jobs")).toEqual({ n: 1 });
+    expect(sent).toEqual([undefined, '"v1"']);
+  });
+
   it("shares identical GraphQL queries but never mutations or REST writes", async () => {
     handler = () => ({ body: { data: { ok: true } } });
     await Promise.all([graphql("query { a }", { x: 1 }), graphql("query { a }", { x: 1 })]);
@@ -184,6 +203,88 @@ describe("GitHub rate limits", () => {
     await expect(restGet(null, "/repos/o/r")).rejects.toThrow("GitHub responded 403");
     await expect(restGet(null, "/repos/o/r")).rejects.toThrow("GitHub responded 403");
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("GitHub usage", () => {
+  it("names a request by what asks, without the parts that vary", () => {
+    const sha = "a".repeat(40);
+    expect(requestKind("GET", "https://api.github.com/repos/o/r/actions/runs/12/jobs?per_page=100")).toBe(
+      "GET /repos/:repo/actions/runs/:n/jobs",
+    );
+    expect(requestKind("GET", `https://api.github.com/repos/o/r/compare/${sha}...${sha}?per_page=1`)).toBe(
+      "GET /repos/:repo/compare/:range",
+    );
+    expect(requestKind("GET", "https://api.github.com/search/issues?q=x")).toBe("GET /search/issues");
+  });
+
+  it("counts the last hour by kind: not-modified answers free, GraphQL by what the query cost", async () => {
+    const limits = { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4000", "x-ratelimit-used": "1000" };
+    handler = (url, init): Answer => {
+      if (url.endsWith("/graphql")) {
+        const { query } = JSON.parse(String(init.body)) as { query: string };
+        expect(query).toBe("query Overview { a  rateLimit { cost } }"); // asks what it cost
+        return {
+          body: { data: { a: 1, rateLimit: { cost: 7 } } },
+          headers: { ...limits, "x-ratelimit-resource": "graphql", "x-ratelimit-reset": "2000000000" },
+        };
+      }
+      return calls.length === 2 ? { body: [], headers: { etag: '"v1"' } } : { status: 304 }; // after the query
+    };
+    expect((await graphql("query Overview { a }")).data).toEqual({ a: 1 }); // the cost is not handed out
+    await restGet(null, "/repos/o/r/actions/runs/5/jobs");
+    await restGet(null, "/repos/o/r/actions/runs/5/jobs");
+    const usage = githubUsage();
+    expect(usage.requests).toEqual([
+      { resource: "graphql", kind: "graphql Overview", sent: 1, free: 0, points: 7 },
+      { resource: "core", kind: "GET /repos/:repo/actions/runs/:n/jobs", sent: 2, free: 1, points: 1 },
+    ]);
+    expect(usage.limits.find((limit) => limit.resource === "graphql")).toEqual({
+      resource: "graphql",
+      limit: 5000,
+      remaining: 4000,
+      used: 1000,
+      resetAt: new Date(2_000_000_000_000).toISOString(),
+    });
+
+    vi.setSystemTime(clock + 3_600_001); // an hour later
+    expect(githubUsage().requests).toEqual([]);
+  });
+
+  it("names the limit that refused a request and keeps what GitHub said", async () => {
+    handler = () => ({
+      status: 403,
+      body: { message: "API rate limit exceeded for user." },
+      headers: {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(Math.floor(clock / 1000) + 60),
+        "x-ratelimit-resource": "search",
+      },
+    });
+    await expect(restGet(null, "/search/issues?q=x")).rejects.toThrow(/GitHub search rate limit reached/);
+    await expect(restGet(null, "/search/issues?q=y")).rejects.toThrow(/GitHub search rate limit reached/);
+    handler = () => ({ status: 403, body: { message: "You have exceeded a secondary rate limit." } });
+    await expect(restGet(null, "/repos/o/r")).rejects.toThrow(/GitHub secondary rate limit reached/);
+    expect(githubUsage().refusals.slice(0, 2)).toEqual([
+      {
+        at: new Date(clock).toISOString(),
+        until: new Date(clock + 60_000).toISOString(),
+        resource: "core",
+        secondary: true,
+        kind: "GET /repos/:repo",
+        status: 403,
+        message: "You have exceeded a secondary rate limit.",
+      },
+      {
+        at: new Date(clock).toISOString(),
+        until: new Date(clock + 60_000).toISOString(),
+        resource: "search",
+        secondary: false,
+        kind: "GET /search/issues",
+        status: 403,
+        message: "API rate limit exceeded for user.",
+      },
+    ]);
   });
 });
 

@@ -7,6 +7,7 @@ import type {
   CommitRemote,
   FoundIssue,
   FoundPull,
+  GitHubUsage,
   InboxItem,
   InboxReason,
   IssueFilters,
@@ -18,7 +19,10 @@ import type {
   PullFilters,
   PullSearchPage,
   PullSummary,
+  RateLimitRefusal,
+  RateLimitStatus,
   RemoteRepo,
+  RequestTally,
   SearchFilters,
   SearchPage,
 } from "../shared/types.ts";
@@ -85,14 +89,121 @@ function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
   return promise;
 }
 
-/** A request not sent, or refused, because a GitHub rate limit is used up until `until` (ms since epoch). */
+/** How a rate limit resource is named in messages. "all" is a secondary limit. */
+const LIMIT_NAMES: Record<string, string> = {
+  core: "REST",
+  graphql: "GraphQL",
+  search: "search",
+  code_search: "code search",
+  all: "secondary",
+};
+
+/**
+ * A request not sent, or refused, because the GitHub rate limit `resource` is used up until
+ * `until` (ms since epoch).
+ */
 export class RateLimitError extends Error {
   readonly until: number;
-  constructor(until: number) {
+  readonly resource: string;
+  constructor(until: number, resource: string) {
     const time = new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    super(`GitHub rate limit reached; trying again after ${time}`);
+    super(`GitHub ${LIMIT_NAMES[resource] ?? resource} rate limit reached; trying again after ${time}`);
     this.until = until;
+    this.resource = resource;
   }
+}
+
+/** How long requests are remembered for the usage overview. */
+const USAGE_WINDOW_MS = 3_600_000;
+/** Requests remembered at most, whatever their age, so a burst cannot grow the list without end. */
+const MAX_USAGE_RECORDS = 20_000;
+/** Rate limit refusals remembered for the usage overview. */
+const MAX_REFUSALS = 20;
+
+/** One request sent to the API, for the usage overview. */
+interface UsageRecord {
+  at: number;
+  resource: string;
+  kind: string;
+  /** What it counted against its limit: 0 for a 304, the query cost for GraphQL, else 1. */
+  points: number;
+}
+
+const usageRecords: UsageRecord[] = [];
+/** The record of each answer, so GraphQL can name its query and add its cost once the body is read. */
+const recordOf = new WeakMap<Response, UsageRecord>();
+/** The last state GitHub reported of each rate limit resource. */
+const limitStatus = new Map<string, RateLimitStatus>();
+const refusals: RateLimitRefusal[] = [];
+
+/**
+ * The kind of an API request, with what varies between calls left out, so requests can be
+ * counted by what asks for them: `GET /repos/:repo/actions/runs/:n/jobs`.
+ */
+export function requestKind(method: string, url: string): string {
+  const pathname = new URL(url).pathname
+    .replace(/^\/repos\/[^/]+\/[^/]+/, "/repos/:repo")
+    .replace(/\/compare\/[^/]+/, "/compare/:range")
+    .replace(/\/[0-9a-f]{40}(?=\/|$)/g, "/:sha")
+    .replace(/\/\d+(?=\/|$)/g, "/:n");
+  return `${method} ${pathname}`;
+}
+
+/** Count a request in the usage overview and keep the limit state its answer reports. */
+function noteUsage(response: Response, url: string, method: string): void {
+  const now = Date.now();
+  const { headers } = response;
+  const resource = headers.get("x-ratelimit-resource") ?? resourceOf(url);
+  const limit = Number(headers.get("x-ratelimit-limit"));
+  if (limit > 0) {
+    limitStatus.set(resource, {
+      resource,
+      limit,
+      remaining: Number(headers.get("x-ratelimit-remaining")) || 0,
+      used: Number(headers.get("x-ratelimit-used")) || 0,
+      resetAt: new Date(Number(headers.get("x-ratelimit-reset")) * 1000 || now).toISOString(),
+    });
+  }
+  const record = { at: now, resource, kind: requestKind(method, url), points: response.status === 304 ? 0 : 1 };
+  usageRecords.push(record);
+  recordOf.set(response, record);
+  while (usageRecords.length > MAX_USAGE_RECORDS || (usageRecords[0] && usageRecords[0].at < now - USAGE_WINDOW_MS)) {
+    usageRecords.shift();
+  }
+}
+
+/** GitHub's explanation in an error answer, cut short. */
+function errorMessage(text: string): string {
+  try {
+    const message = (JSON.parse(text) as Json)?.message;
+    if (typeof message === "string") return message.slice(0, 300);
+  } catch {
+    // not JSON: the text itself
+  }
+  return text.slice(0, 300);
+}
+
+/**
+ * The rate limits as GitHub last reported them, what this server sent in the last hour by kind
+ * (most points first), and the latest refusals (newest first).
+ */
+export function githubUsage(): GitHubUsage {
+  const since = Date.now() - USAGE_WINDOW_MS;
+  const tallies = new Map<string, RequestTally>();
+  for (const record of usageRecords) {
+    if (record.at < since) continue;
+    const key = `${record.resource} ${record.kind}`;
+    const tally = tallies.get(key) ?? { resource: record.resource, kind: record.kind, sent: 0, free: 0, points: 0 };
+    tally.sent += 1;
+    if (record.points === 0) tally.free += 1;
+    tally.points += record.points;
+    tallies.set(key, tally);
+  }
+  return {
+    limits: [...limitStatus.values()].sort((a, b) => a.resource.localeCompare(b.resource)),
+    requests: [...tallies.values()].sort((a, b) => b.points - a.points || b.sent - a.sent),
+    refusals: [...refusals].reverse(),
+  };
 }
 
 /** Without a reset time, GitHub asks to wait at least a minute after a rate limit refusal. */
@@ -115,10 +226,17 @@ function resourceOf(url: string): string {
   return "core";
 }
 
-/** When the limit a request to `url` counts against resets, or null when it may be sent now. */
-function pausedFor(url: string): number | null {
-  const until = Math.max(pausedUntil.get(resourceOf(url)) ?? 0, pausedUntil.get("all") ?? 0);
-  return until > Date.now() ? until : null;
+/**
+ * The used-up limit a request to `url` would count against, as the RateLimitError to throw, or
+ * null when it may be sent now.
+ */
+function pausedFor(url: string): RateLimitError | null {
+  const now = Date.now();
+  for (const resource of [resourceOf(url), "all"]) {
+    const until = pausedUntil.get(resource) ?? 0;
+    if (until > now) return new RateLimitError(until, resource);
+  }
+  return null;
 }
 
 function pause(resource: string, until: number): number {
@@ -129,37 +247,52 @@ function pause(resource: string, until: number): number {
 
 /**
  * Remember a used-up rate limit from GitHub's answer, so later requests wait for the reset instead
- * of being refused one by one. Returns when to try again if GitHub refused this request because of
- * a rate limit, else null.
+ * of being refused one by one. Returns the error to throw if GitHub refused this request because
+ * of a rate limit, else null. A refusal is also logged and kept for the usage overview.
  */
-async function noteRateLimit(response: Response, url: string): Promise<number | null> {
+async function noteRateLimit(response: Response, url: string, method: string): Promise<RateLimitError | null> {
   const { headers, status } = response;
   const now = Date.now();
   const resource = headers.get("x-ratelimit-resource") ?? resourceOf(url);
   const usedUp = headers.get("x-ratelimit-remaining") === "0";
   const reset = Number(headers.get("x-ratelimit-reset")) * 1000;
   const retryAfter = headers.get("retry-after");
-  let refused = status === 429 || (status === 403 && (usedUp || retryAfter !== null));
-  if (status === 403 && !refused) {
-    // a secondary limit can come without either header; only its message tells
-    const text = await response
-      .clone()
-      .text()
-      .catch(() => "");
-    refused = /rate limit/i.test(text);
-  }
+  const text =
+    status === 403 || status === 429
+      ? await response
+          .clone()
+          .text()
+          .catch(() => "")
+      : "";
+  // a secondary limit can come without either header; only its message tells
+  const refused = status === 429 || (status === 403 && (usedUp || retryAfter !== null || /rate limit/i.test(text)));
   if (!refused) {
     if (usedUp && reset > now) pause(resource, reset); // this answer was the last one allowed
     return null;
   }
   // retry-after marks a secondary limit, which counts every request, whatever its resource
-  const [key, until] =
+  const [key, wanted] =
     retryAfter !== null
       ? ["all", now + Number(retryAfter) * 1000]
       : usedUp
         ? [resource, reset]
         : ["all", now + DEFAULT_PAUSE_MS];
-  return pause(key, until > now ? until : now + DEFAULT_PAUSE_MS); // also when a header was not a number
+  const until = pause(key, wanted > now ? wanted : now + DEFAULT_PAUSE_MS); // also when a header was not a number
+  const refusal: RateLimitRefusal = {
+    at: new Date(now).toISOString(),
+    until: new Date(until).toISOString(),
+    resource,
+    secondary: key === "all",
+    kind: requestKind(method, url),
+    status,
+    message: errorMessage(text),
+  };
+  refusals.push(refusal);
+  if (refusals.length > MAX_REFUSALS) refusals.shift();
+  console.error(
+    `GitHub ${LIMIT_NAMES[key] ?? key} rate limit refused ${refusal.kind} (${resource}, ${status}) until ${refusal.until}: ${refusal.message}`,
+  );
+  return new RateLimitError(until, key);
 }
 
 /**
@@ -171,8 +304,9 @@ async function request(url: string, init: RequestInit = {}, onSlot?: () => void)
   return limited(async () => {
     onSlot?.();
     const api = url.startsWith(`${API}/`);
-    const waitUntil = api ? pausedFor(url) : null;
-    if (waitUntil) throw new RateLimitError(waitUntil);
+    const paused = api ? pausedFor(url) : null;
+    if (paused) throw paused;
+    const method = init.method ?? "GET";
     const response = await fetch(url, {
       ...init,
       headers: {
@@ -185,10 +319,12 @@ async function request(url: string, init: RequestInit = {}, onSlot?: () => void)
       signal: init.signal ?? AbortSignal.timeout(30_000),
     });
     if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
-    const refusedUntil = api ? await noteRateLimit(response, url) : null;
-    if (refusedUntil) {
+    if (!api) return response;
+    noteUsage(response, url, method);
+    const refused = await noteRateLimit(response, url, method);
+    if (refused) {
       await response.body?.cancel().catch(() => undefined);
-      throw new RateLimitError(refusedUntil);
+      throw refused;
     }
     return response;
   });
@@ -238,19 +374,28 @@ export type Json = any;
  * An identical query already in flight is shared; a mutation is always sent.
  */
 export async function graphql(query: string, variables: Record<string, unknown> = {}): Promise<Json> {
+  const mutation = /^\s*mutation\b/.test(query);
+  const field = /^\s*mutation\b[^{]*\{\s*(\w+)/.exec(query)?.[1] ?? "";
+  const name = /^\s*(?:query|mutation)\s+(\w+)/.exec(query)?.[1] ?? (mutation ? field : "query");
+  // a query also asks what it cost, for the usage overview; the field itself costs nothing
+  const sent = mutation ? query : query.replace(/\}\s*$/, " rateLimit { cost } }");
   const load = async (onSlot?: () => void): Promise<Json> => {
     const response = await request(
       `${API}/graphql`,
-      { method: "POST", body: JSON.stringify({ query, variables }) },
+      { method: "POST", body: JSON.stringify({ query: sent, variables }) },
       onSlot,
     );
+    const record = recordOf.get(response);
+    if (record) record.kind = `graphql ${name}`;
     if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
     const payload = (await response.json()) as Json;
+    const cost = payload.data?.rateLimit?.cost;
+    if (record && typeof cost === "number") record.points = cost;
+    if (payload.data) delete payload.data.rateLimit;
     if (!payload.data) throw new Error(payload.errors?.[0]?.message ?? "GitHub query failed");
     return payload;
   };
-  if (/^\s*mutation\b/.test(query)) {
-    const field = /^\s*mutation\b[^{]*\{\s*(\w+)/.exec(query)?.[1] ?? "";
+  if (mutation) {
     // noted once a request slot is free, so its time is GitHub's and not the queue's
     let done: (ok: boolean) => void = () => undefined;
     return load(() => {
@@ -373,7 +518,7 @@ export async function fetchRepos(
         return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {${REPO_FIELDS}}`;
       });
       try {
-        const payload = await graphql(`query { viewer { login } ${parts.join("\n")} }`);
+        const payload = await graphql(`query RepoOverview { viewer { login } ${parts.join("\n")} }`);
         viewer = payload.data.viewer.login;
         batch.forEach((slug, index) => {
           const node = payload.data[`r${index}`];
@@ -426,7 +571,7 @@ export async function commitInfo(slug: string, shas: string[]): Promise<Record<s
         (sha, index) => `c${index}: object(oid: "${sha}") { ... on Commit { ${COMMIT_FIELDS} } }`,
       );
       const payload = await graphql(
-        `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
+        `query CommitInfo($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
         { owner, name },
       );
       for (const node of Object.values<Json>(payload.data.repository ?? {})) {
@@ -463,7 +608,7 @@ export async function mergedPullHeads(slug: string, shas: string[], base: string
           `c${index}: object(oid: "${sha}") { ... on Commit { oid associatedPullRequests(first: ${PULLS_PER_COMMIT}) { nodes { number state baseRefName headRefOid } } } }`,
       );
     const payload = await graphql(
-      `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
+      `query MergedPullHeads($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${parts.join("\n")} } }`,
       { owner, name },
     );
     for (const node of Object.values<Json>(payload.data.repository ?? {})) {
@@ -477,26 +622,62 @@ export async function mergedPullHeads(slug: string, shas: string[], base: string
   return result;
 }
 
+/** Size of the answers kept in memory for revalidation, in characters of their JSON. */
+const MEMORY_ETAG_SIZE = 20_000_000;
+/** One answer larger than this is not kept in memory, so it cannot push out all the others. */
+const MAX_MEMORY_ETAG_ENTRY = 2_000_000;
+
+/**
+ * Answers of reads not worth keeping on disk (`restGet(null, ...)`), by path, least recently used
+ * first, so polling them again is revalidated by ETag too. Lost when the server stops.
+ */
+const memoryEtags = new Map<string, { etag: string; body: Json; size: number }>();
+let memoryEtagSize = 0;
+
+function forgetEtag(pathname: string): void {
+  const entry = memoryEtags.get(pathname);
+  if (!entry) return;
+  memoryEtags.delete(pathname);
+  memoryEtagSize -= entry.size;
+}
+
+/** Keep an answer in memory as the newest, dropping the least recently used beyond MEMORY_ETAG_SIZE. */
+function rememberEtag(pathname: string, entry: { etag: string; body: Json; size: number }): void {
+  forgetEtag(pathname);
+  if (entry.size > MAX_MEMORY_ETAG_ENTRY) return;
+  memoryEtags.set(pathname, entry);
+  memoryEtagSize += entry.size;
+  for (const oldest of memoryEtags.keys()) {
+    if (memoryEtagSize <= MEMORY_ETAG_SIZE) break;
+    forgetEtag(oldest);
+  }
+}
+
 /**
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
- * Pass null instead of a cache for responses that are not worth keeping. A GET of the same path
- * already in flight is shared, and its answer must not be changed by the caller.
+ * Pass null instead of a cache for responses that are not worth keeping on disk; those are kept
+ * in memory for a while instead. A GET of the same path already in flight is shared, and its
+ * answer must not be changed by the caller.
  */
 export async function restGet(cache: Cache | null, pathname: string): Promise<Json> {
   return shared(`GET ${pathname}`, async () => {
     const key = `etag:${pathname}`;
-    const cached = cache?.get<{ etag: string; body: Json }>(key) ?? null;
+    const cached = cache ? cache.get<{ etag: string; body: Json }>(key) : (memoryEtags.get(pathname) ?? null);
     const response = await request(`${API}${pathname}`, {
       headers: cached ? { "If-None-Match": cached.etag } : {},
     });
     if (response.status === 304 && cached) {
-      cache?.touch(key); // still in use, so not pruned as old
+      // still in use, so not pruned as old
+      if (cache) cache.touch(key);
+      else rememberEtag(pathname, cached as { etag: string; body: Json; size: number });
       return cached.body;
     }
     if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
-    const body = (await response.json()) as Json;
+    const text = await response.text();
+    const body = JSON.parse(text) as Json;
     const etag = response.headers.get("etag");
-    if (etag) cache?.set(key, { etag, body });
+    if (etag && cache) cache.set(key, { etag, body });
+    else if (etag) rememberEtag(pathname, { etag, body, size: text.length });
     return body;
   });
 }

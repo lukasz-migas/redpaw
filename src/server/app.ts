@@ -102,7 +102,8 @@ export function createApp(
     if (c.req.path === "/api/remote" || c.req.path.startsWith("/api/remote/")) {
       return c.json({ error: "Remote access is managed on the computer that runs the server" }, 403);
     }
-    if (changes && c.env?.plain === true) {
+    // saying that the page is hidden changes nothing but how often GitHub is polled
+    if (changes && c.env?.plain === true && c.req.path !== "/api/events/visibility") {
       return c.json(
         { error: "This connection is not encrypted, so it can only read. Use Tailscale to make changes." },
         403,

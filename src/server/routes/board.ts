@@ -1,16 +1,20 @@
 /** The board: its snapshot and live updates, the settings, the response cache, and a refresh. */
 
+import { randomUUID } from "node:crypto";
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { Config } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { isRecord, normaliseConfig } from "../config.ts";
+import { githubUsage } from "../github.ts";
 import { type RouteContext, readBody } from "./shared.ts";
 
 /** Register the routes of the board and its settings. */
 export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }: RouteContext): void {
   /** Open event streams, told when the settings change. */
   const configWatchers = new Set<(config: Config) => void>();
+  /** How to tell the board that the page of an open event stream (by id) was shown or hidden. */
+  const streams = new Map<string, (visible: boolean) => void>();
 
   app.get("/api/snapshot", (c) => c.json(board.snapshot));
 
@@ -25,9 +29,10 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
         if (device) unwatch = remote.onChange(() => !remote.has(device.id) && resolve());
       });
       // subscribed before the snapshot is sent, so no update falls between the two
-      const unsubscribe = board.subscribe((patch) => {
-        void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
-      });
+      const listener = (patch: object) => void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
+      const unsubscribe = board.subscribe(listener);
+      const id = randomUUID();
+      streams.set(id, (visible) => board.setVisible(listener, visible));
       const sendConfig = (config: Config) => void stream.writeSSE({ event: "config", data: JSON.stringify(config) });
       configWatchers.add(sendConfig);
       // only the id, null when the history was cleared: an open action history reads its page again
@@ -35,18 +40,38 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
         (entry) => void stream.writeSSE({ event: "action", data: JSON.stringify({ id: entry?.id ?? null }) }),
       );
       try {
-        await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot) });
+        // the event id is the stream's, by which the page reports when it is hidden or shown again
+        await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot), id });
         // also on every reconnect, so a page that slept never keeps settings older than the server's
         sendConfig(board.config);
         await closed;
       } finally {
         unwatch?.();
         unsubscribe();
+        streams.delete(id);
         unwatchHistory();
         configWatchers.delete(sendConfig);
       }
     }),
   );
+
+  /**
+   * Say that the page of the event stream `{ id }` is shown or hidden (`{ visible }`). While every
+   * page is hidden, GitHub is polled less often.
+   */
+  app.post("/api/events/visibility", async (c) => {
+    const body = await readBody(c);
+    if (typeof body.id !== "string" || typeof body.visible !== "boolean") {
+      return c.json({ error: "Expected { id, visible }" }, 400);
+    }
+    const set = streams.get(body.id);
+    if (!set) return c.json({ error: "No such event stream" }, 404);
+    set(body.visible);
+    return c.json({ ok: true });
+  });
+
+  /** The GitHub rate limits and what this server sent against them, for the settings. */
+  app.get("/api/github-usage", (c) => c.json(githubUsage()));
 
   app.get("/api/config", (c) => c.json(board.config));
 
