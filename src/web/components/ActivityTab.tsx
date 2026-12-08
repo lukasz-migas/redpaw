@@ -17,6 +17,7 @@ import {
 import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import {
   ACTIVITY_KIND_LABEL,
   ACTIVITY_PRESET_LABEL,
@@ -99,16 +100,16 @@ export function ActivityTab() {
   return (
     <section aria-label="My activity" className="space-y-3">
       <div className="flex flex-wrap items-center gap-1.5">
-        {ACTIVITY_PRESETS.map((name: ActivityPreset) => (
-          <Button
-            key={name}
-            variant={name === preset ? "secondary" : "ghost"}
-            size="xs"
-            onClick={() => choose(presetRange(name, new Date()))}
-          >
-            {ACTIVITY_PRESET_LABEL[name]}
-          </Button>
-        ))}
+        <Segmented
+          label="Period"
+          value={preset}
+          options={ACTIVITY_PRESETS.map((name: ActivityPreset) => ({
+            value: name,
+            label: ACTIVITY_PRESET_LABEL[name],
+          }))}
+          onChange={(name) => choose(presetRange(name, new Date()))}
+          className="flex-wrap"
+        />
         <Input
           type="date"
           aria-label="From"

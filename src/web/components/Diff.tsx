@@ -11,6 +11,7 @@ import {
   type ThemesType,
 } from "@pierre/diffs/react";
 import { type CSSProperties, useEffect, useMemo, useRef } from "react";
+import type { Segment } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
@@ -18,6 +19,12 @@ import { DIFF_CHANGES, DIFF_SYNTAX, DIFF_WORDS, useDark, useSetting } from "../t
 import { Markdown } from "./Markdown.tsx";
 
 export type DiffStyle = "unified" | "split";
+
+/** The diff layouts, for a segmented control. */
+export const DIFF_STYLE_OPTIONS: Segment<DiffStyle>[] = [
+  { value: "unified", label: "Unified" },
+  { value: "split", label: "Side by side" },
+];
 
 /** Sizes that match the rest of the page. */
 const STYLE = { "--diffs-font-size": "12px", "--diffs-line-height": "20px" } as CSSProperties;

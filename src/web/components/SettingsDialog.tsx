@@ -19,6 +19,7 @@ import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useState
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { commitChoice, effectiveEffort, effortsFor } from "../../shared/ai.ts";
 import { type RepoRow, slugFromInput } from "../../shared/board.ts";
@@ -208,35 +209,6 @@ function Choice<K extends string>({
         ))}
       </select>
     </Field>
-  );
-}
-
-/** Buttons for a few choices side by side, one of them pressed. */
-function Segmented<K extends string>({
-  label,
-  value,
-  choices,
-  onChange,
-}: {
-  label: string;
-  value: K;
-  choices: Record<K, string>;
-  onChange: (value: K) => void;
-}) {
-  return (
-    <fieldset aria-label={label} className="inline-flex min-w-0 gap-1 rounded-lg border p-0.5">
-      {(Object.entries(choices) as [K, string][]).map(([id, name]) => (
-        <Button
-          key={id}
-          size="sm"
-          variant={id === value ? "secondary" : "ghost"}
-          aria-pressed={id === value}
-          onClick={() => onChange(id)}
-        >
-          {name}
-        </Button>
-      ))}
-    </fieldset>
   );
 }
 
@@ -911,7 +883,12 @@ function SettingButtons<K extends string>({
   const value = useSetting(setting);
   return (
     <Group title={title} help={help}>
-      <Segmented label={title} value={value} choices={setting.labels} onChange={(next) => setSetting(setting, next)} />
+      <Segmented
+        label={title}
+        value={value}
+        options={(Object.entries(setting.labels) as [K, string][]).map(([id, name]) => ({ value: id, label: name }))}
+        onChange={(next) => setSetting(setting, next)}
+      />
     </Group>
   );
 }
