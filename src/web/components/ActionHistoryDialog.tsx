@@ -19,6 +19,7 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState }
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import {
   ACTION_CATEGORIES,
@@ -433,22 +434,15 @@ export function ActionHistoryDialog({
               className="h-8 pl-8"
             />
           </div>
-          <fieldset className="flex rounded-lg border p-0.5" aria-label="Time">
-            {(Object.entries(ACTION_PERIODS) as [ActionPeriod, string][]).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={period === value}
-                onClick={() => setPeriod(value)}
-                className={cn(
-                  "rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground",
-                  period === value && "bg-muted text-foreground",
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </fieldset>
+          <Segmented
+            label="Time"
+            value={period}
+            options={(Object.entries(ACTION_PERIODS) as [ActionPeriod, string][]).map(([value, label]) => ({
+              value,
+              label,
+            }))}
+            onChange={setPeriod}
+          />
           <select
             className={cn(SELECT, "w-auto")}
             aria-label="Kind of action"

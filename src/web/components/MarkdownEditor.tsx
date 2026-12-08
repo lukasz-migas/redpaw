@@ -1,11 +1,16 @@
 /** A markdown text box with Write and Preview tabs, as on GitHub. */
 
 import { type ComponentProps, type KeyboardEvent, type Ref, useContext, useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { TEXTAREA } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
+
+const EDITOR_MODES = [
+  { value: false, label: "Write" },
+  { value: true, label: "Preview" },
+];
 
 /** How `text` will look once posted, or a note that there is nothing to show. */
 export function MarkdownPreview({ text, images = true }: { text: string; images?: boolean }) {
@@ -62,21 +67,15 @@ export function MarkdownEditor({
     <div className="space-y-1" onKeyDown={onKeyDown}>
       <div className="flex items-center gap-1">
         <span className="mr-auto text-xs font-medium text-muted-foreground">{label}</span>
-        {(["Write", "Preview"] as const).map((name) => (
-          <Button
-            key={name}
-            type="button"
-            size="xs"
-            variant={(name === "Preview") === preview ? "secondary" : "ghost"}
-            aria-pressed={(name === "Preview") === preview}
-            onClick={() => {
-              setPreview(name === "Preview");
-              if (name === "Write") requestAnimationFrame(() => box.current?.focus());
-            }}
-          >
-            {name}
-          </Button>
-        ))}
+        <Segmented
+          label="Editor mode"
+          value={preview}
+          options={EDITOR_MODES}
+          onChange={(next) => {
+            setPreview(next);
+            if (!next) requestAnimationFrame(() => box.current?.focus());
+          }}
+        />
       </div>
       {preview && <MarkdownPreview text={value} images={images} />}
       <MentionTextarea

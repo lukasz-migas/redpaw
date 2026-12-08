@@ -2,10 +2,13 @@
 
 import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
 import {
+  AtSign,
+  BellDot,
   Check,
   CircleCheck,
   CircleDot,
   CircleX,
+  Eye,
   GitCommit,
   GitMerge,
   GitPullRequest,
@@ -13,12 +16,13 @@ import {
   GitPullRequestDraft,
   Inbox,
   type LucideIcon,
-  X,
+  UserCheck,
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork, isUnseen, scopeAttention } from "../../shared/board.ts";
@@ -52,7 +56,7 @@ import {
   useSearchRepo,
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
-import { ErrorText, SELECT } from "./form.tsx";
+import { ErrorText } from "./form.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -227,6 +231,14 @@ function pullLink(row: RepoRow, number: number, fallback: string): string {
 
 /** The scope of the attention tab when no filter is chosen: everything. */
 const EVERYTHING: AttentionScope = { repos: [], reasons: [], unseen: false };
+/** The icon of each reason an item is in the inbox. */
+const REASON_ICON: Record<InboxReason, LucideIcon> = {
+  assigned: UserCheck,
+  "review-requested": Eye,
+  mentioned: AtSign,
+};
+/** The key of Everything among the saved filters, whose names are never empty. */
+const EVERYTHING_NAME = "";
 
 /** True when two scopes show the same, whatever the order or case of their repos and reasons. */
 function sameScope(a: AttentionScope, b: AttentionScope): boolean {
@@ -274,55 +286,46 @@ export function AttentionTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <fieldset className="flex flex-wrap items-center gap-1">
-          <legend className="sr-only">Saved filters</legend>
-          <Button
-            type="button"
-            size="xs"
-            variant={sameScope(scope, EVERYTHING) ? "secondary" : "ghost"}
-            aria-pressed={sameScope(scope, EVERYTHING)}
-            onClick={() => setScope(EVERYTHING)}
-          >
-            Everything
-          </Button>
-          {saved.map((filter) => (
-            <span key={filter.name} className="flex items-center">
-              <Button
-                type="button"
-                size="xs"
-                variant={sameScope(scope, filter) ? "secondary" : "ghost"}
-                aria-pressed={sameScope(scope, filter)}
-                onClick={() => setScope({ repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen })}
-              >
-                {filter.name}
-              </Button>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={`Delete the filter ${filter.name}`}
-                title="Delete this filter"
-                onClick={() => saveFilters(saved.filter((other) => other.name !== filter.name))}
-              >
-                <X />
-              </Button>
-            </span>
-          ))}
-        </fieldset>
+        <Segmented
+          label="Saved filters"
+          value={
+            sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
+          }
+          options={[
+            { value: EVERYTHING_NAME, label: "Everything" },
+            ...saved.map((filter) => ({
+              value: filter.name,
+              label: filter.name,
+              remove: {
+                label: `Delete the filter ${filter.name}`,
+                onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
+              },
+            })),
+          ]}
+          onChange={(name) => {
+            const filter = saved.find((other) => other.name === name);
+            setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
+          }}
+          className="flex-wrap"
+        />
         <fieldset className="flex flex-wrap gap-1">
           <legend className="sr-only">Show</legend>
-          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => (
-            <Button
-              key={reason}
-              type="button"
-              size="xs"
-              variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
-              aria-pressed={scope.reasons.includes(reason)}
-              onClick={() => toggleReason(reason)}
-            >
-              {INBOX_REASONS[reason]}
-            </Button>
-          ))}
+          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
+            const Icon = REASON_ICON[reason];
+            return (
+              <Button
+                key={reason}
+                type="button"
+                size="xs"
+                variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
+                aria-pressed={scope.reasons.includes(reason)}
+                onClick={() => toggleReason(reason)}
+              >
+                <Icon aria-hidden />
+                {INBOX_REASONS[reason]}
+              </Button>
+            );
+          })}
           <Button
             type="button"
             size="xs"
@@ -330,6 +333,7 @@ export function AttentionTab({
             aria-pressed={scope.unseen}
             onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
           >
+            <BellDot aria-hidden />
             Unseen only
           </Button>
         </fieldset>
@@ -641,6 +645,19 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
   all: "All",
 };
 
+/** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
+const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
+  issues: {
+    open: <CircleDot aria-hidden className="size-3 shrink-0 text-green-600" />,
+    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-purple-600" />,
+  },
+  pulls: {
+    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-green-600" />,
+    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-purple-600" />,
+    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-red-600" />,
+  },
+};
+
 /**
  * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
  * ready, such as a half-typed filter) keeps the last settled one.
@@ -783,21 +800,20 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
     <section aria-label={TAB_LABEL[tab]} className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <FilterBox value={fields.text} onChange={(text) => set({ text })} label={`Search ${many} or #number`} />
-        <fieldset className="flex gap-1">
-          <legend className="sr-only">State</legend>
-          {states.map((state) => (
-            <Button
-              key={state}
-              type="button"
-              size="xs"
-              variant={state === fields.state ? "secondary" : "ghost"}
-              aria-pressed={state === fields.state}
-              onClick={() => set({ state } as Partial<SearchFields<State>>)}
-            >
-              {STATE_LABEL[state as keyof typeof STATE_LABEL]}
-            </Button>
-          ))}
-        </fieldset>
+        <Segmented
+          label="State"
+          value={fields.state}
+          options={states.map((state) => ({
+            value: state,
+            label: (
+              <>
+                {STATE_ICON[tab][state]}
+                {STATE_LABEL[state as keyof typeof STATE_LABEL]}
+              </>
+            ),
+          }))}
+          onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
+        />
         <fieldset className="flex gap-1">
           <legend className="sr-only">Mine</legend>
           <Button
@@ -821,23 +837,11 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
         </fieldset>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <select
-          className={cn(SELECT, "w-full sm:w-56")}
-          aria-label="Repository"
-          value={repo ?? ""}
-          onChange={(event) => chooseRepo(event.target.value)}
-        >
-          <option value="">All repositories</option>
-          {rows.flatMap((row) =>
-            row.remote ? (
-              <option key={row.key} value={row.remote.slug}>
-                {row.owner}/{row.name}
-              </option>
-            ) : (
-              []
-            ),
-          )}
-        </select>
+        <RepoFilter
+          repo={repo}
+          slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
+          onChoose={chooseRepo}
+        />
         <FilterInput label="Label" value={fields.label} onChange={(label) => set({ label })} options={suggest.labels} />
         <FilterInput
           label="Assignee"
@@ -891,7 +895,14 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   );
 }
 
-/** A small text box with suggestions, for one filter of a browser. */
+/** The suggestions that hold what was typed; all of them while the box is empty or holds one already. */
+export function matchOptions(options: string[], typed: string): string[] {
+  const query = typed.trim().toLowerCase();
+  if (!query || options.includes(typed.trim())) return options;
+  return options.filter((option) => option.toLowerCase().includes(query));
+}
+
+/** A small text box with suggestions, for one filter of a browser; any text is a filter. */
 function FilterInput({
   label,
   value,
@@ -903,23 +914,175 @@ function FilterInput({
   onChange: (value: string) => void;
   options: string[];
 }) {
-  const id = useId();
   return (
-    <>
+    <SuggestBox
+      label={label}
+      text={value}
+      options={options}
+      onType={onChange}
+      onPick={onChange}
+      className="w-full sm:w-36"
+    />
+  );
+}
+
+const ALL_REPOS = "All repositories";
+
+/** A searchable picker of the repo a browser shows; what is typed only narrows the list. */
+function RepoFilter({
+  repo,
+  slugs,
+  onChoose,
+}: {
+  repo: string | null;
+  slugs: string[];
+  onChoose: (slug: string) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <SuggestBox
+      label="Repository"
+      placeholder={ALL_REPOS}
+      text={draft ?? repo ?? ""}
+      selected={repo ?? ALL_REPOS}
+      options={[ALL_REPOS, ...slugs]}
+      strict
+      onType={setDraft}
+      onPick={(option) => {
+        setDraft(null);
+        onChoose(option === ALL_REPOS ? "" : option);
+      }}
+      onDismiss={() => setDraft(null)}
+      className="w-full sm:w-56"
+    />
+  );
+}
+
+/**
+ * A text box with a list of suggestions under it.
+ *
+ * A native datalist opens only on a second click in WebKit and Chromium, so the list is drawn here.
+ * A `strict` box highlights the first match while typing, so Enter picks it.
+ */
+function SuggestBox({
+  label,
+  placeholder = label,
+  text,
+  selected = text,
+  options,
+  strict = false,
+  onType,
+  onPick,
+  onDismiss,
+  className,
+}: {
+  label: string;
+  placeholder?: string;
+  text: string;
+  selected?: string;
+  options: string[];
+  strict?: boolean;
+  onType: (text: string) => void;
+  onPick: (option: string) => void;
+  onDismiss?: () => void;
+  className?: string;
+}) {
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const matches = open ? matchOptions(options, text) : [];
+  const shown = matches.length > 0;
+  // the list may have shrunk since a row was highlighted
+  const current = Math.min(active, matches.length - 1);
+  const optionId = (index: number) => `${listId}-${index}`;
+
+  useEffect(() => {
+    if (current >= 0) document.getElementById(optionId(current))?.scrollIntoView({ block: "nearest" });
+  });
+
+  const show = (highlight = -1) => {
+    setOpen(true);
+    setActive(highlight);
+  };
+  const close = () => {
+    setOpen(false);
+    onDismiss?.();
+  };
+  const choose = (option: string) => {
+    onPick(option);
+    setOpen(false);
+  };
+
+  return (
+    <div className={cn("relative", className)}>
       <Input
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={label}
+        value={text}
+        placeholder={placeholder}
         aria-label={label}
-        list={id}
-        className="h-8 w-full sm:w-36"
+        role="combobox"
+        autoComplete="off"
+        aria-autocomplete="list"
+        aria-expanded={shown}
+        aria-controls={shown ? listId : undefined}
+        aria-activedescendant={shown && current >= 0 ? optionId(current) : undefined}
+        className="h-8"
+        onMouseDown={() => !open && show()}
+        onBlur={close}
+        onChange={(event) => {
+          onType(event.target.value);
+          show(strict ? 0 : -1);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+          if (step) {
+            event.preventDefault();
+            if (!shown) return show();
+            const from = current < 0 ? (step > 0 ? -1 : 0) : current;
+            setActive((from + step + matches.length) % matches.length);
+          } else if (event.key === "Enter" && matches[current] !== undefined) {
+            event.preventDefault();
+            choose(matches[current]);
+          } else if (event.key === "Escape") {
+            if (shown) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+            close();
+          }
+        }}
       />
-      <datalist id={id}>
-        {options.map((option) => (
-          <option key={option} value={option} />
-        ))}
-      </datalist>
-    </>
+      {shown && (
+        <div
+          id={listId}
+          role="listbox"
+          aria-label={`${label} suggestions`}
+          className="absolute top-full left-0 z-50 mt-1 max-h-64 w-max min-w-full max-w-72 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
+        >
+          {matches.map((option, index) => (
+            <div
+              key={option}
+              id={optionId(index)}
+              role="option"
+              aria-selected={index === current}
+              tabIndex={-1}
+              // keeps the focus in the box, which would otherwise close the list before the click
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(option)}
+              onKeyDown={(event) => event.key === "Enter" && choose(option)}
+              onMouseEnter={() => setActive(index)}
+              className={cn(
+                "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs",
+                index === current && "bg-muted",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{option}</span>
+              {option === selected && <Check aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
