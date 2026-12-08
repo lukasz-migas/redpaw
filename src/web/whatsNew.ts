@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "Needs attention is your inbox",
+        text: "Needs attention now lists the open issues assigned to you, the pull requests waiting for your review and the open items that mention you, in every repository on the board, however old they are. Each opens its page in the app and is marked seen; one that changed since you saw it has a dot and counts on the tab. Mark seen without opening, filter by reason, repository or Unseen only, and save a filter under a name for later triage.",
+      },
+      {
         title: "Browse and search every pull request",
         text: "A new Pull requests tab on the board (press p) searches the pull requests of all repositories on the board, open, merged, closed or all, newest first, with the same filters as the Issues tab: repository, label, assignee, author, Assigned to me and Created by me. #12 finds pull request 12 of the repositories searched. Each opens its page in the app. Search all pull requests on a repository's Pull requests tab opens it for that repository.",
       },

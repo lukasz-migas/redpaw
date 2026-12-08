@@ -7,6 +7,8 @@ import {
   checkState,
   commitInfo,
   createIssue,
+  fetchInbox,
+  inboxPaths,
   issueSearchQuery,
   listMentions,
   mapRepository,
@@ -984,6 +986,103 @@ describe("searchIssues", () => {
       items: [expect.objectContaining({ number: 12 })],
     });
     expect((await searchIssues({ ...filters, text: "12" }, 2)).items).toEqual([]);
+  });
+});
+
+describe("inboxPaths", () => {
+  it("asks for assignments, review requests and mentions of the viewer in the repos given", () => {
+    const queries = inboxPaths(["o/a", "o/b"]).map(({ reason, path }) => {
+      const url = new URL(path, "https://api.github.com");
+      expect(url.searchParams.get("sort")).toBe("updated");
+      return [reason, url.searchParams.get("q")];
+    });
+    expect(queries).toEqual([
+      ["assigned", "is:issue is:open archived:false assignee:@me repo:o/a repo:o/b"],
+      ["review-requested", "is:pr is:open archived:false user-review-requested:@me repo:o/a repo:o/b"],
+      ["mentioned", "is:open archived:false mentions:@me repo:o/a repo:o/b"],
+    ]);
+  });
+
+  it("splits a board too large for one address into several searches, each repo in one", () => {
+    const repos = Array.from({ length: 400 }, (_, index) => `owner-${index}/repository-${index}`);
+    const paths = inboxPaths(repos);
+    expect(paths.length).toBeGreaterThan(3);
+    expect(paths.every(({ path }) => path.length <= 7000)).toBe(true);
+    const assigned = paths.filter(({ reason }) => reason === "assigned");
+    const searched = assigned.flatMap(({ path }) =>
+      (new URL(path, "https://api.github.com").searchParams.get("q") ?? "")
+        .split(" ")
+        .filter((part) => part.startsWith("repo:")),
+    );
+    expect(searched).toEqual(repos.map((slug) => `repo:${slug}`));
+  });
+
+  it("asks nothing for a board without GitHub repos", () => {
+    expect(inboxPaths([])).toEqual([]);
+  });
+});
+
+describe("fetchInbox", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const item = (number: number, updated: string, repo = "o/r", pull = false) => ({
+    number,
+    title: `Item ${number}`,
+    html_url: `https://github.com/${repo}/issues/${number}`,
+    repository_url: `https://api.github.com/repos/${repo}`,
+    updated_at: updated,
+    state: "open",
+    user: { login: "them" },
+    ...(pull ? { pull_request: { merged_at: null } } : {}),
+  });
+
+  it("lists each item once with all its reasons, newest first, only from the repos asked", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const q = new URL(url).searchParams.get("q") ?? "";
+      const items = q.includes("assignee:@me")
+        ? [item(1, "2026-12-01T00:00:00Z"), item(9, "2026-12-09T00:00:00Z", "someone/secret")]
+        : q.includes("review-requested")
+          ? [item(2, "2026-12-03T00:00:00Z", "o/r", true)]
+          : [item(1, "2026-12-01T00:00:00Z"), item(3, "2026-11-01T00:00:00Z", "O/R")];
+      return new Response(JSON.stringify({ total_count: items.length, items }));
+    });
+    const inbox = await fetchInbox(new Cache(":memory:"), ["o/r"]);
+    expect(inbox).toEqual([
+      {
+        slug: "o/r",
+        number: 2,
+        kind: "pull",
+        title: "Item 2",
+        url: "https://github.com/o/r/issues/2",
+        updatedAt: "2026-12-03T00:00:00Z",
+        author: "them",
+        reasons: ["review-requested"],
+      },
+      expect.objectContaining({ number: 1, kind: "issue", reasons: ["assigned", "mentioned"] }),
+      expect.objectContaining({ number: 3, slug: "O/R", reasons: ["mentioned"] }),
+    ]);
+  });
+
+  it("revalidates each search by ETag, so an unchanged inbox is read from the cache", async () => {
+    const sent: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const etag = (init.headers as Record<string, string>)["If-None-Match"] ?? null;
+      if (new URL(url).searchParams.get("q")?.includes("assignee")) sent.push(etag);
+      if (etag) return new Response(null, { status: 304 });
+      return new Response(JSON.stringify({ items: [item(1, "2026-12-01T00:00:00Z")] }), { headers: { etag: '"v1"' } });
+    });
+    const cache = new Cache(":memory:");
+    const first = await fetchInbox(cache, ["o/r"]);
+    const second = await fetchInbox(cache, ["o/r"]);
+    expect(sent).toEqual([null, '"v1"']);
+    expect(second).toEqual(first);
+  });
+
+  it("sends no request without repos", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    expect(await fetchInbox(new Cache(":memory:"), ["not a slug"])).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

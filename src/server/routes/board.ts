@@ -5,7 +5,7 @@ import { streamSSE } from "hono/streaming";
 import type { Config } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { isRecord, normaliseConfig } from "../config.ts";
-import type { RouteContext } from "./shared.ts";
+import { type RouteContext, readBody } from "./shared.ts";
 
 /** Register the routes of the board and its settings. */
 export function boardRoutes(app: Hono<AppEnv>, { board, remote }: RouteContext): void {
@@ -56,6 +56,25 @@ export function boardRoutes(app: Hono<AppEnv>, { board, remote }: RouteContext):
     board.setConfig(config);
     for (const watcher of configWatchers) watcher(config);
     return c.json(config);
+  });
+
+  /**
+   * Mark inbox items seen, as `{ items: [{ url, updatedAt }] }` with the time of the change the
+   * viewer saw. Every open page hears it.
+   */
+  app.post("/api/inbox/seen", async (c) => {
+    const body = await readBody(c);
+    const items = (Array.isArray(body.items) ? body.items : []).flatMap((item: unknown) =>
+      isRecord(item) &&
+      typeof item.url === "string" &&
+      typeof item.updatedAt === "string" &&
+      !Number.isNaN(Date.parse(item.updatedAt))
+        ? [{ url: item.url, updatedAt: item.updatedAt }]
+        : [],
+    );
+    if (items.length === 0) return c.json({ error: "items must list each item's url and updatedAt" }, 400);
+    board.markSeen(items);
+    return c.json({ ok: true });
   });
 
   app.post("/api/refresh", async (c) => {

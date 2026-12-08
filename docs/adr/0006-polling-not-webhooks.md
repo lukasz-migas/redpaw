@@ -25,3 +25,11 @@ to tabs as patches.
 - When GitHub reports a used-up rate limit, requests that count against it fail at once with a
   message until the reset, so polling stops reaching GitHub; the board shows why it is not updating.
 - When one query of the overview fails, only its repos keep their last data, marked out of date.
+- The inbox on the attention tab (assigned issues, review requests and mentions of the viewer) is
+  read with the overview: three GitHub searches with `@me`, over as many board repos as fit in one
+  address, revalidated by ETag. Search has its own rate limit (30 a minute), which one poll every
+  3 minutes stays far below. When the searches fail, the last inbox stays with the reason.
+- Which inbox items the viewer has seen is kept by the server in `cache.db`, not in the browser, so
+  a phone and a laptop agree. It is not a setting: marking an item seen must not save
+  `config.json` and refresh the board. Marks of items that left the inbox are dropped at the next
+  poll. Saved filters of the tab are settings and live in `config.json`.

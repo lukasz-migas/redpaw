@@ -316,6 +316,38 @@ export interface SearchPage<Item> {
 export type IssueSearchPage = SearchPage<FoundIssue>;
 export type PullSearchPage = SearchPage<FoundPull>;
 
+/** Why an item is in the viewer's inbox on the attention tab, with what the tab calls it. */
+export const INBOX_REASONS = {
+  assigned: "Assigned",
+  "review-requested": "Review requested",
+  mentioned: "Mentioned",
+} as const;
+export type InboxReason = keyof typeof INBOX_REASONS;
+
+/** An open issue or pull request of a repo on the board that asks something of the viewer. */
+export interface InboxItem {
+  slug: string;
+  number: number;
+  kind: "issue" | "pull";
+  title: string;
+  url: string;
+  updatedAt: string;
+  author: string | null;
+  /** Every reason it is in the inbox, in the order of INBOX_REASONS. */
+  reasons: InboxReason[];
+}
+
+/** A saved filter of the attention tab: repos and inbox reasons to show. */
+export interface AttentionFilter {
+  name: string;
+  /** Slugs of the repos it shows; empty for every repo. */
+  repos: string[];
+  /** Inbox reasons it shows; empty for every reason. */
+  reasons: InboxReason[];
+  /** Only inbox items not seen since they last changed. */
+  unseen: boolean;
+}
+
 /** An issue or pull request that a "#" typed in a text box can refer to. */
 export interface Mention {
   number: number;
@@ -447,6 +479,8 @@ export interface Config {
   forgottenDays: number;
   /** Kinds of forgotten work listed on the attention tab. */
   forgottenKinds: ForgottenKind[];
+  /** Saved filters of the attention tab, for triage. */
+  attentionFilters: AttentionFilter[];
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -1044,6 +1078,15 @@ export interface Snapshot {
   /** Keyed by lower-cased slug. */
   remote: Record<string, RemoteRepo>;
   pins: PinState[];
+  /**
+   * Open issues and pull requests of the repos on the board that are assigned to the viewer, wait
+   * for their review or mention them, newest first. Read with the GitHub overview.
+   */
+  inbox: InboxItem[];
+  /** Set when the last inbox search failed; `inbox` is then from an earlier one. */
+  inboxError: string | null;
+  /** Inbox items the viewer has seen, by url: the item's `updatedAt` when it was seen. */
+  inboxSeen: Record<string, string>;
   /** Set when GitHub cannot be reached at all (for example gh is not logged in). */
   githubError: string | null;
   localAt: string | null;

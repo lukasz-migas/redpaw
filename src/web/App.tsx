@@ -16,7 +16,7 @@ import {
 import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, localKey, pinId } from "../shared/board.ts";
+import { buildAttention, buildRows, isUnseen, localKey, pinId } from "../shared/board.ts";
 import {
   APP_NAME,
   EDITORS,
@@ -219,7 +219,10 @@ function Board({
   const rows = useMemo(() => (snapshot ? buildRows(snapshot) : []), [snapshot]);
   const hidden = useMemo(() => new Set(config?.hidden ?? []), [config]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
-  const attention = useMemo(() => buildAttention(shown, snapshot?.viewer ?? null), [shown, snapshot?.viewer]);
+  const attention = useMemo(
+    () => buildAttention(shown, snapshot?.viewer ?? null, snapshot?.inbox),
+    [shown, snapshot?.viewer, snapshot?.inbox],
+  );
   const tableRows = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     return (showHidden ? rows : shown).filter(
@@ -339,7 +342,10 @@ function Board({
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const signedIn = Boolean(snapshot.viewer);
   const counts: Partial<Record<Tab, number>> = {
-    attention: attention.failingCi.length + attention.myPulls.length,
+    attention:
+      attention.failingCi.length +
+      attention.myPulls.length +
+      attention.inbox.filter(({ item }) => isUnseen(item, snapshot.inboxSeen)).length,
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
     issues: scopeIssues(attention.issues, "assigned", snapshot.viewer).length,
@@ -562,7 +568,13 @@ function Board({
 
               {tab === "attention" && (
                 <div className="space-y-4">
-                  <AttentionTab attention={attention} now={now} />
+                  <AttentionTab
+                    attention={attention}
+                    rows={shown}
+                    seen={snapshot.inboxSeen}
+                    inboxError={snapshot.inboxError}
+                    now={now}
+                  />
                   <ForgottenWork now={now} />
                 </div>
               )}

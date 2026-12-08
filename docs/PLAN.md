@@ -144,6 +144,13 @@ Open items from step 4:
 - [x] Pull requests tab on the board (`p`): the issue browser's search over `is:pr`, open, merged,
       closed or all, each opening the pull request page (#26)
 - [ ] Look at the Pull requests tab in a browser and try a search for real
+- [x] Needs attention as a personal inbox (#37): open issues assigned to the viewer, pull requests
+      waiting for their review and open items that mention them, from GitHub search
+      (`assignee:@me`, `user-review-requested:@me`, `mentions:@me`) over the board repos, read with
+      the overview poll and revalidated by ETag. Each item opens its page in the app. Seen marks
+      (kept by the server, so every device shares them) and saved filters of repos, reasons and
+      unseen items (in the settings)
+- [ ] Look at the inbox in a browser and try it for real: seen marks across two tabs, a saved filter
 
 Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
 and every text diff of this repo's history draws in the browser. Binary files show "No text

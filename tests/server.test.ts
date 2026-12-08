@@ -63,7 +63,24 @@ describe("normaliseConfig", () => {
       shortcuts: DEFAULT_SHORTCUTS,
       forgottenDays: 14,
       forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
+      attentionFilters: [],
     });
+  });
+
+  it("keeps saved attention filters with a name, valid repos and known reasons, each name once", () => {
+    const { attentionFilters } = normaliseConfig({
+      attentionFilters: [
+        { name: " Work ", repos: ["o/a", "../x", "o/a"], reasons: ["mentioned", "spam", "assigned"], unseen: true },
+        { name: "Work", repos: [], reasons: [] },
+        { name: "  ", repos: ["o/b"] },
+        "junk",
+        { name: "Libs", repos: "o/c", reasons: "assigned", unseen: "yes" },
+      ],
+    });
+    expect(attentionFilters).toEqual([
+      { name: "Work", repos: ["o/a"], reasons: ["assigned", "mentioned"], unseen: true },
+      { name: "Libs", repos: [], reasons: [], unseen: false },
+    ]);
   });
 
   it("keeps valid shortcuts, each combo for one action only", () => {
@@ -917,6 +934,36 @@ describe("PUT /api/config", () => {
     });
     expect(saved.at(-1)).toMatchObject({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", hidden: ["o/r"] });
     board.config = {} as Config;
+  });
+});
+
+describe("POST /api/inbox/seen", () => {
+  const marked: unknown[] = [];
+  const board = { snapshot: {}, config: {}, markSeen: (items: unknown) => void marked.push(items) } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const post = (body: unknown) =>
+    app.request(
+      "/api/inbox/seen",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
+
+  it("marks the items it names, leaving out those without a url or a time", async () => {
+    const url = "https://github.com/o/r/issues/1";
+    const response = await post({
+      items: [{ url, updatedAt: "2026-12-01T00:00:00Z", extra: 1 }, { url }, { url, updatedAt: "soon" }, "x"],
+    });
+    expect(response.status).toBe(200);
+    expect(marked).toEqual([[{ url, updatedAt: "2026-12-01T00:00:00Z" }]]);
+  });
+
+  it("refuses a body that names no item", async () => {
+    for (const body of [{}, { items: [] }, { items: "x" }]) expect((await post(body)).status).toBe(400);
+    expect(marked).toHaveLength(1);
   });
 });
 
