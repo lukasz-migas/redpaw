@@ -21,7 +21,8 @@ import { type RepoRow, worktreeDir } from "../../shared/board.ts";
 import { EDITORS, type IssueDetail, type StartedWork, type WorktreeState } from "../../shared/types.ts";
 import { issueKey, post, useConfig } from "../api.ts";
 import { navigate, repoHref } from "../route.ts";
-import { ErrorText, Field, SELECT } from "./form.tsx";
+import { tracked } from "../toast.ts";
+import { Field, SELECT } from "./form.tsx";
 
 /** Longest branch name suggested; the user may type a longer one. */
 const MAX_BRANCH = 50;
@@ -72,14 +73,19 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
 
   const start = useMutation({
     mutationFn: () =>
-      post<StartedWork>("/api/issue/start", {
-        slug: issue.slug,
-        number: issue.number,
-        branch: branch.trim(),
-        worktree: where === NEW_WORKTREE ? null : where,
-        link,
-        open,
-      }),
+      tracked(
+        () =>
+          post<StartedWork>("/api/issue/start", {
+            slug: issue.slug,
+            number: issue.number,
+            branch: branch.trim(),
+            worktree: where === NEW_WORKTREE ? null : where,
+            link,
+            open,
+          }),
+        `Starting work on issue #${issue.number}`,
+        `Started work on issue #${issue.number} in ${branch.trim()}`,
+      ),
     onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
   });
   const done = start.data;
@@ -152,7 +158,6 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
               <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} />
               Open it in {editor}
             </label>
-            <ErrorText error={start.error} />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={onClose}>
                 Cancel

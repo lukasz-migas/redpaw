@@ -48,6 +48,7 @@ import type {
   TestReport,
   Workflow,
 } from "../shared/types.ts";
+import { tracked } from "./toast.ts";
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -299,9 +300,17 @@ export function useReleases() {
   });
 }
 
-/** Fetch the clones on the release train, or the one with `key`; the train reads itself again after. */
-export function useFetchReleases() {
-  return useMutation({ mutationFn: (key?: string) => post("/api/releases/fetch", key ? { key } : {}) });
+/**
+ * Fetch the clones on the release train, or the one with `key`; the train reads itself again after.
+ * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for.
+ */
+export function useFetchReleases(toast = false) {
+  return useMutation({
+    mutationFn: (key?: string) => {
+      const work = () => post("/api/releases/fetch", key ? { key } : {});
+      return toast ? tracked(work, "Fetching the release train", "Fetched the release train") : work();
+    },
+  });
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */

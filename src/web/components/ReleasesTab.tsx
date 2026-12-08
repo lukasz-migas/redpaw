@@ -221,7 +221,7 @@ export function ReleaseCard({
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
 export function ReleasesTab({ now }: { now: number }) {
   const releases = useReleases();
-  const fetchAll = useFetchReleases();
+  const fetchAll = useFetchReleases(true);
   const [state, setState] = useState<ReleaseState | "all">("all");
   const [needle, setNeedle] = useState("");
   if (releases.error) return <ErrorText error={releases.error} />;
@@ -262,7 +262,6 @@ export function ReleasesTab({ now }: { now: number }) {
           <RefreshCw className={cn(fetchAll.isPending && "animate-spin")} /> Fetch
         </Button>
       </div>
-      <ErrorText error={fetchAll.error} />
       <p className="text-xs text-muted-foreground">
         Upstream first, read from each default branch as last fetched; CI counts only when GitHub reports it for that
         same commit. Optional extras do not hold a release back. Tags and releases are made on GitHub.
