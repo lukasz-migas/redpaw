@@ -148,22 +148,17 @@ const PROMISES: { icon: LucideIcon; text: string }[] = [
  * A short tour of the app: a welcome page with the icon, then a few pages of features.
  *
  * Finishing or closing it marks it as seen in this browser. When no repositories are set up yet,
- * the last button opens the settings instead.
+ * the board behind it offers the folders of clones it found.
  */
 export function OnboardingDialog({
   open,
   dark,
-  unconfigured,
   onClose,
-  onAddRepos,
 }: {
   open: boolean;
   /** The page is dark, which picks the matching icon. */
   dark: boolean;
-  /** No repositories are set up yet. */
-  unconfigured: boolean;
   onClose: () => void;
-  onAddRepos: () => void;
 }) {
   const [step, setStep] = useState(0);
   const last = STEPS.length;
@@ -177,10 +172,6 @@ export function OnboardingDialog({
   const close = () => {
     markSeen();
     onClose();
-  };
-  const finish = () => {
-    close();
-    if (unconfigured) onAddRepos();
   };
   const go = (next: number) => setStep(Math.max(0, Math.min(last, next)));
 
@@ -216,7 +207,7 @@ export function OnboardingDialog({
                 {step === 0 ? "Take the tour" : "Next"} <ArrowRight />
               </Button>
             ) : (
-              <Button onClick={finish}>{unconfigured ? "Add your repositories" : "Go to the board"}</Button>
+              <Button onClick={close}>Go to the board</Button>
             )}
           </div>
         </div>

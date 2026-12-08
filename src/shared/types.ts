@@ -830,6 +830,22 @@ export interface AiStatus {
   ollamaModels: string[];
 }
 
+/** A folder of clones found in a common place, offered on first run. */
+export interface FolderSuggestion {
+  path: string;
+  /** Git repos directly inside it. */
+  repos: number;
+}
+
+/** The tools a first run needs, as found on the server's machine. */
+export interface SetupTools {
+  git: boolean;
+  gh: boolean;
+  /** `gh` has a token for github.com. */
+  ghLoggedIn: boolean;
+  ai: AiStatus;
+}
+
 /** A phone or other browser that was paired and may use the app from off this machine (ADR 0012). */
 export interface Device {
   id: string;

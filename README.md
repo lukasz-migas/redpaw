@@ -55,7 +55,10 @@ npm run build
 npm start
 ```
 
-Open http://127.0.0.1:4317 and add a folder of clones under the settings button.
+Open http://127.0.0.1:4317. On first run the board lists the folders of clones it found in common
+places (`~/Documents/GitHub`, `~/code`, `~/dev`, `~/src`, `~/projects`) and whether `git`, `gh`
+and the AI CLIs are set up; add the ticked folders in one click, or pick folders under the settings
+button.
 
 For development, `npm run dev` starts the API with reload and the Vite dev server on
 http://localhost:5173.
