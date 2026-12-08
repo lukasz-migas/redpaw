@@ -183,7 +183,7 @@ export function issueRoutes(
     } catch (error) {
       return c.json({ error: message(error) }, 500);
     } finally {
-      await board.run("local").catch(() => undefined);
+      await board.refreshLocal([clone], "layout").catch(() => undefined);
     }
     const warnings: string[] = [];
     if (body.link === true) {

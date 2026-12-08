@@ -130,7 +130,8 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
         await commit(path, strings(body.files), typeof body.message === "string" ? body.message : "");
         if (body.push === true) await push(path);
       } finally {
-        await board.run("local"); // also after a failure: the commit may have landed before the push failed
+        // also after a failure: the commit may have landed before the push failed
+        await board.refreshLocal([path], body.push === true ? "clone" : "worktree");
       }
     });
   });
@@ -228,7 +229,7 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
       if (!found) return unknownWorktree(c);
       return attempt(c, 500, async () => {
         await worktreeActions[name](found.worktree.path);
-        await board.run("local");
+        await board.refreshLocal([found.worktree.path], "clone");
       });
     });
   }
@@ -247,7 +248,8 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
       try {
         await switchBranch(found.worktree.path, branch, body.create === true);
       } finally {
-        await board.run("local"); // also after a failure: a post-checkout hook may fail after the switch
+        // also after a failure: a post-checkout hook may fail after the switch
+        await board.refreshLocal([found.worktree.path], "worktree");
       }
     });
   });
@@ -258,7 +260,7 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
     if (!found) return unknownWorktree(c);
     return attempt(c, 500, async () => {
       await fetchRepo(found.repo.path);
-      await board.run("local");
+      await board.refreshLocal([found.repo.path], "clone");
     });
   });
 
@@ -280,7 +282,12 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
       // the writes queue in order, so an outcome never waits for the next repo
       await bulk(action, repos, (result) => void send({ result }));
       // every outcome is sent; a failed refresh of the board only delays what it shows
-      await board.run("local").catch(() => undefined);
+      await board
+        .refreshLocal(
+          repos.map((repo) => repo.path),
+          "clone",
+        )
+        .catch(() => undefined);
     });
   });
 

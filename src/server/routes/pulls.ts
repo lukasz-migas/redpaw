@@ -79,7 +79,7 @@ export function pullRoutes(
         labels: strings(body.labels),
         assignees: strings(body.assignees),
       });
-      void board.run("local").catch(() => undefined);
+      void board.refreshLocal([source.path], "clone").catch(() => undefined);
       void board.run("remote").catch(() => undefined);
       return created;
     });
@@ -147,7 +147,7 @@ export function pullRoutes(
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
       await checkoutPull(clone.path, number);
-      await board.run("local");
+      await board.refreshLocal([clone.path], "layout");
     },
   };
   for (const [name, run] of Object.entries(pullActions)) {

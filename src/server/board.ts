@@ -4,11 +4,14 @@ import type { Config, PinState, RunSummary, Snapshot } from "../shared/types.ts"
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
-import { readLocalRepos } from "./git.ts";
+import { LocalScanner, type LocalScope } from "./git.ts";
 import { fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
+/** Status of every known worktree; the clone layout is reused unless something shows it changed. */
 const LOCAL_EVERY_MS = 30_000;
+/** Read every clone from scratch, for layout changes that leave no cheap trace (see LocalScanner). */
+const LOCAL_FULL_EVERY_MS = 300_000;
 const REMOTE_EVERY_MS = 180_000;
 const PINS_EVERY_MS = 20_000;
 /** A pin whose last run changed this recently still counts as active, since a follow-up run is likely. */
@@ -58,6 +61,10 @@ export class Board {
   private timer: NodeJS.Timeout | null = null;
   /** A remote run is waiting for the local scan in progress to supply the repo list. */
   private remoteQueued = false;
+  private readonly scanner = new LocalScanner();
+  private lastFullScan = 0;
+  /** The next local run reads every clone from scratch. */
+  private fullScanDue = true;
   /** When each pin (by id) was last read from GitHub, for the backoff of idle pins. */
   private readonly pinReadAt = new Map<string, number>();
   /** The next pins run reads every pin, not only those due: someone asked for it. */
@@ -109,6 +116,7 @@ export class Board {
    * slice runs even when an earlier one fails; the first failure is thrown at the end.
    */
   async refresh(): Promise<void> {
+    this.fullScanDue = true;
     const local = await Promise.allSettled([this.run("local")]);
     const rest = await Promise.allSettled([this.run("remote"), this.run("pins")]);
     const failed = [...local, ...rest].find((result) => result.status === "rejected");
@@ -143,16 +151,29 @@ export class Board {
    */
   run(slice: Slice, fromTick = false): Promise<void> {
     if (slice === "pins" && !fromTick) this.pinsForced = true;
-    const next = this.queue[slice].then(() => this.runNow(slice));
+    return this.enqueue(slice, () => this[slice](), true);
+  }
+
+  /**
+   * Refresh only the clones that own the given worktree or clone paths, after a local action, as
+   * far as `scope` says. It queues with the other local refreshes and leaves the polling schedule
+   * and "updated ... ago" alone, because the rest of the board was not looked at.
+   */
+  refreshLocal(paths: string[], scope: LocalScope): Promise<void> {
+    return this.enqueue("local", async () => ({ local: await this.scanner.refresh(paths, scope) }), false);
+  }
+
+  private enqueue(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
+    const next = this.queue[slice].then(() => this.runNow(slice, produce, scheduled));
     this.queue[slice] = next.catch(() => undefined);
     return next;
   }
 
-  private async runNow(slice: Slice): Promise<void> {
+  private async runNow(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
     this.busy.add(slice);
-    this.lastRun[slice] = Date.now();
+    if (scheduled) this.lastRun[slice] = Date.now();
     try {
-      const patch = await this[slice]();
+      const patch = await produce();
       const changed = (Object.keys(patch) as (keyof Snapshot)[]).some(
         (key) => !key.endsWith("At") && JSON.stringify(patch[key]) !== JSON.stringify(this.snapshot[key]),
       );
@@ -171,7 +192,11 @@ export class Board {
   }
 
   private async local(): Promise<Partial<Snapshot>> {
-    const local = await readLocalRepos(this.config.roots, this.config.repos, this.config.excluded);
+    const full = this.fullScanDue || Date.now() - this.lastFullScan >= LOCAL_FULL_EVERY_MS;
+    this.fullScanDue = false;
+    if (full) this.lastFullScan = Date.now();
+    const { roots, repos, excluded } = this.config;
+    const local = await this.scanner.scan(roots, repos, excluded, full);
     return { local, localAt: new Date().toISOString() };
   }
 

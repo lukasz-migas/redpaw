@@ -26,7 +26,10 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai }: RouteContext): v
         (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
       );
       const results = await Promise.allSettled(clones.map((row) => fetchRepo(row.local?.path ?? "")));
-      await board.run("local");
+      await board.refreshLocal(
+        clones.map((row) => row.local?.path ?? ""),
+        "clone",
+      );
       const failed = clones.filter((_, index) => results[index]?.status === "rejected").map((row) => row.name);
       if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
     });
