@@ -24,9 +24,10 @@ import type {
   TestChangeKind,
   TestReport,
 } from "../../shared/types.ts";
-import { ago, post, useAttemptComparison, useJob, useRun, useRunReports } from "../api.ts";
+import { ago, useAttemptComparison, useJob, useRun, useRunReports } from "../api.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
+import { runAction } from "./RunButtons.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { runLabel, runTone, ToneIcon } from "./status.tsx";
@@ -565,7 +566,7 @@ function AttemptChanges({ run }: { run: RunDetail }) {
 function RunActions({ run }: { run: RunDetail }) {
   const client = useQueryClient();
   const act = useMutation({
-    mutationFn: (action: RunAction) => post(`/api/runs/${action}`, { slug: run.slug, runId: run.run.id }),
+    mutationFn: (action: RunAction) => runAction(run.slug, run.run, action),
     onSuccess: () => client.invalidateQueries({ queryKey: ["run", run.slug.toLowerCase(), run.run.id] }),
   });
   const failed = runTone(run.run) === "bad";
@@ -587,7 +588,6 @@ function RunActions({ run }: { run: RunDetail }) {
           </Button>
         </>
       )}
-      <ErrorText error={act.error} />
     </div>
   );
 }

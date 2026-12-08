@@ -14,8 +14,8 @@ import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
 import { issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
+import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { ErrorText } from "./form.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
@@ -103,7 +103,12 @@ export function RepoPage({
   useShortcut("repoIssues", () => setTab("issues"));
   useShortcut("repoActions", () => setTab("actions"));
   useShortcut("repoRelease", () => setTab("release"));
-  const fetchRemotes = useMutation({ mutationFn: (path: string) => post("/api/git/fetch", { path }) });
+  const fetchRemotes = useMutation({
+    mutationFn: (path: string) => {
+      const name = row?.name ?? path;
+      return tracked(() => post("/api/git/fetch", { path }), `Fetching ${name}`, `Fetched ${name}`);
+    },
+  });
   const [pruning, setPruning] = useState(false);
   const back = <Breadcrumbs />;
   if (!row) {
@@ -178,7 +183,6 @@ export function RepoPage({
             {hidden ? <Eye /> : <EyeOff />} {hidden ? "Show on board" : "Hide from board"}
           </Button>
         </div>
-        <ErrorText error={fetchRemotes.error} />
         {pruning && local && (
           // one worktree of each clone on this row names that clone; a row can hold several clones
           <PruneDialog

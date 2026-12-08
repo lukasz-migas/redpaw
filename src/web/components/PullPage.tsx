@@ -21,6 +21,7 @@ import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull } from "../api.ts";
 import { runHref, runIdOf } from "../route.ts";
+import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
@@ -32,6 +33,15 @@ import { SummaryPanel } from "./Summary.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 
 type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
+
+/** What each action says in its toast, while it runs and once it is done. */
+const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
+  comment: { busy: "Commenting on", done: "Commented on" },
+  approve: { busy: "Approving", done: "Approved" },
+  "request-changes": { busy: "Requesting changes on", done: "Requested changes on" },
+  merge: { busy: "Merging", done: "Merged" },
+  checkout: { busy: "Checking out", done: "Checked out" },
+};
 
 /** Diffs longer than this start collapsed, so a huge file does not bury the rest. */
 const LARGE_FILE_LINES = 400;
@@ -215,14 +225,21 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
   const act = useMutation({
-    mutationFn: (action: PullAction) =>
-      post(`/api/pull/${action}`, {
-        slug: pull.slug,
-        number: pull.number,
-        body: text,
-        method,
-        headSha: pull.headSha,
-      }),
+    mutationFn: (action: PullAction) => {
+      const name = `pull request #${pull.number}`;
+      return tracked(
+        () =>
+          post(`/api/pull/${action}`, {
+            slug: pull.slug,
+            number: pull.number,
+            body: text,
+            method,
+            headSha: pull.headSha,
+          }),
+        `${ACTION_TEXT[action].busy} ${name}`,
+        `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}`,
+      );
+    },
     onSuccess: (_data, action) => {
       if (action === "checkout") return;
       setText("");
@@ -295,11 +312,6 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         </Button>
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
-
-      {act.isSuccess && act.variables === "checkout" && (
-        <p className="text-xs text-muted-foreground">Checked out in {clonePath}.</p>
-      )}
-      <ErrorText error={act.error} />
 
       <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
         <DialogContent className="sm:max-w-md">
