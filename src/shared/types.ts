@@ -932,6 +932,36 @@ export interface CreatedPull {
   url: string;
   /** Steps after creating it that failed, such as a reviewer GitHub refused. */
   warnings: string[];
+  /** True when the branch already had this open pull request, so none was opened. */
+  existing?: boolean;
+}
+
+/** One worktree of "commit in several repos", as sent to `POST /api/git/commit-many`. */
+export interface MultiCommitItem {
+  path: string;
+  files: string[];
+  message: string;
+  push: boolean;
+  /** The pull request to open after the push, or null for none. */
+  pull: NewPull | null;
+  /**
+   * On a retry, the commit an earlier attempt made here. HEAD must still be that commit, and
+   * nothing is committed again; null commits the files.
+   */
+  commit: string | null;
+}
+
+/** What happened in one worktree of "commit in several repos", streamed as soon as it is known. */
+export interface MultiCommitOutcome {
+  path: string;
+  /** The commit made, or found again on a retry; null when the commit step failed. */
+  commit: string | null;
+  /** Whether origin has the commit: pushed now, or found pushed already. */
+  pushed: boolean;
+  /** The pull request opened, or the open one the branch already had. */
+  pull: CreatedPull | null;
+  /** The step that failed and why; the steps after it did not run. */
+  failed: { step: "commit" | "push" | "pull"; error: string } | null;
 }
 
 export interface PullComment {

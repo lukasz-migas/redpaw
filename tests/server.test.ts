@@ -1097,6 +1097,115 @@ describe("bulk actions", () => {
     expect(outcomes).toEqual({ app: true, gone: false });
     expect(refreshed).toEqual([`clone ${clone},${missing}`]);
   });
+
+  it("commits in several worktrees, one failure stopping only its own, and refreshes them together at the end", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    const clones = ["app", "other"].map((name) => {
+      git(root, "clone", "-q", "upstream.git", name);
+      const clone = path.join(root, name);
+      git(clone, "config", "user.name", "t");
+      git(clone, "config", "user.email", "t@example.com");
+      git(clone, "config", "commit.gpgsign", "false");
+      writeFileSync(path.join(clone, `${name}.txt`), "one\n");
+      return clone;
+    });
+    const [app, other] = clones as [string, string];
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: {
+        local: clones.map((clone) => ({
+          path: clone,
+          name: "x",
+          origin: "upstream",
+          slug: null,
+          worktrees: [{ path: clone }],
+        })),
+        remote: {},
+      },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    } as unknown as Board;
+    const server = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = (items: unknown) =>
+      server.request(
+        "/api/git/commit-many",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify({ items }),
+        },
+        LOCAL,
+      );
+    const item = (dir: string, file: string) => ({
+      path: dir,
+      files: [file],
+      message: "first",
+      push: true,
+      pull: null,
+    });
+
+    const lines = async (items: unknown) =>
+      (await (await post(items)).text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+
+    // only a malformed body is refused as a whole
+    for (const items of [[], [{ path: app }], ["x"], [{ ...item(app, "app.txt"), push: "yes" }]]) {
+      expect((await post(items)).status).toBe(400);
+    }
+    expect(refreshed).toEqual([]);
+
+    const response = await post([
+      item("/etc", "passwd"),
+      item(other, "missing.txt"),
+      item(app, "app.txt"),
+      item(app, "app.txt"),
+    ]);
+    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+    const outcomes = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const failed = (dir: string, step: string, error: string) => ({
+      path: dir,
+      commit: null,
+      pushed: false,
+      pull: null,
+      failed: { step, error },
+    });
+    expect(outcomes).toEqual([
+      failed("/etc", "commit", "path is not a worktree on the board"),
+      failed(other, "commit", "Not a changed file: missing.txt"),
+      { path: app, commit: git(app, "rev-parse", "HEAD"), pushed: true, pull: null, failed: null },
+      failed(app, "commit", "This worktree is named twice in the batch"),
+    ]);
+    expect(git(app, "rev-parse", "@{upstream}")).toBe(git(app, "rev-parse", "HEAD"));
+    expect(refreshed).toEqual([`clone ${other},${app}`]);
+
+    // a bad sha is that entry's problem; a SHA-256 one is taken and checked against HEAD
+    expect(await lines([{ ...item(other, "other.txt"), commit: "HEAD" }])).toEqual([
+      failed(other, "commit", "commit must be a full commit sha"),
+    ]);
+
+    // a pull request that cannot be asked for fails its own step, after the commit and push
+    git(other, "checkout", "-q", "-b", "other-work");
+    const [noPull] = await lines([{ ...item(other, "other.txt"), pull: { base: "main", title: "t" } }]);
+    expect(noPull).toEqual({
+      path: other,
+      commit: git(other, "rev-parse", "HEAD"),
+      pushed: true,
+      pull: null,
+      failed: { step: "pull", error: "A pull request needs a repository on GitHub, a base branch and a title" },
+    });
+
+    const [sha256] = await lines([{ ...item(other, "other.txt"), commit: "a".repeat(64) }]);
+    expect(sha256).toMatchObject({ commit: "a".repeat(64), failed: { step: "commit" } });
+    expect(sha256.failed.error).toContain("HEAD moved away");
+  });
 });
 
 describe("local actions", () => {

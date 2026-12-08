@@ -12,7 +12,7 @@ import { attachmentLocation, searchPulls } from "../github.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
-import { attempt, blob, message, type RouteContext, readBody, searchRequest, sideOf, strings } from "./shared.ts";
+import { attempt, blob, message, newPullOf, type RouteContext, readBody, searchRequest, sideOf } from "./shared.ts";
 
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 
@@ -66,22 +66,10 @@ export function pullRoutes(
     const body = await readBody(c);
     const source = pullSource(body.path);
     if (!source) return unknownSource(c);
-    const { target, base } = wanted(body.target, body.base);
-    if (!base || typeof body.title !== "string" || !body.title.trim()) {
-      return c.json({ error: "A base branch and a title are needed" }, 400);
-    }
+    const request = newPullOf(body, source.path, source.slug);
+    if (!request) return c.json({ error: "A base branch and a title are needed" }, 400);
     return attempt(c, 502, async () => {
-      const created = await createPull(cache, source.path, source.slug, {
-        path: source.path,
-        target: target ?? source.slug,
-        base,
-        title: body.title as string,
-        body: typeof body.body === "string" ? body.body : "",
-        draft: body.draft === true,
-        reviewers: strings(body.reviewers),
-        labels: strings(body.labels),
-        assignees: strings(body.assignees),
-      });
+      const created = await createPull(cache, source.path, source.slug, request);
       void board.refreshLocal([source.path], "clone").catch(() => undefined);
       void board.run("remote").catch(() => undefined);
       return created;

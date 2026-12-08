@@ -9,6 +9,8 @@ import type {
   BulkEvent,
   CommitDraft,
   CommitReview,
+  MultiCommitItem,
+  MultiCommitOutcome,
   LocalRepo,
   PruneList,
   PruneRequest,
@@ -32,6 +34,7 @@ import {
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
+import { commitPushPull } from "../multiCommit.ts";
 import { listBranches, mergedPullHeads } from "../github.ts";
 import { pruneCandidates } from "../prune.ts";
 import {
@@ -48,10 +51,10 @@ import {
   summarise,
   withUserInstructions,
 } from "../summaries.ts";
-import { attempt, blob, message, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
+import { attempt, blob, newPullOf, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
 
 /** Register the routes of local git. Every one names a worktree on the board. */
-export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }: RouteContext): void {
+export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, trackedSlug }: RouteContext): void {
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -147,6 +150,111 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
     });
   });
 
+  /** A full commit sha: 40 hex digits, or 64 in a SHA-256 repo. */
+  const fullSha = (value: unknown): value is string =>
+    typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
+
+  /** Worktrees a batch of "commit in several repos" has claimed and not finished yet. */
+  const committing = new Set<string>();
+
+  /** An entry of "commit in several repos" with the types it needs, before it is checked further. */
+  const wellFormed = (entry: unknown): entry is Record<string, unknown> & { path: string; files: unknown[] } => {
+    const value = entry as Record<string, unknown> | null;
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      typeof value.path === "string" &&
+      Array.isArray(value.files) &&
+      typeof value.message === "string" &&
+      typeof value.push === "boolean" &&
+      (value.commit == null || typeof value.commit === "string") &&
+      (value.pull == null || typeof value.pull === "object")
+    );
+  };
+
+  /**
+   * "Commit in several repos": commit, push and open a pull request in each worktree in turn. The
+   * answer is JSON lines, one MultiCommitOutcome per entry as soon as it is known; a problem with
+   * one entry, or a failure in it, stops only that entry. A retry names the commit made before
+   * (see commitPushPull). A worktree another batch is still working in is left alone. The
+   * worktrees are refreshed together at the end.
+   */
+  app.post("/api/git/commit-many", async (c) => {
+    const raw = (await readBody(c)).items;
+    if (!Array.isArray(raw) || raw.length === 0 || !raw.every(wellFormed)) {
+      return c.json({ error: "items must be a list of worktrees with files, a message and push" }, 400);
+    }
+    type Planned = { item: MultiCommitItem; slug: string | null; problem: MultiCommitOutcome["failed"] };
+    const planned: Planned[] = [];
+    for (const entry of raw) {
+      const found = findWorktree(entry.path);
+      const path = found?.worktree.path ?? entry.path;
+      const slug = found ? trackedSlug(found.repo.slug) : null;
+      const pull = entry.pull && slug ? newPullOf(entry.pull as Record<string, unknown>, path, slug) : null;
+      const item: MultiCommitItem = {
+        path,
+        files: strings(entry.files),
+        message: entry.message as string,
+        push: entry.push as boolean,
+        pull,
+        commit: fullSha(entry.commit) ? entry.commit : null,
+      };
+      const problem = (step: "commit" | "pull", error: string) => ({ step, error });
+      planned.push({
+        item,
+        slug,
+        problem: !found
+          ? problem("commit", "path is not a worktree on the board")
+          : planned.some((known) => known.item.path === path)
+            ? problem("commit", "This worktree is named twice in the batch")
+            : entry.commit != null && !fullSha(entry.commit)
+              ? problem("commit", "commit must be a full commit sha")
+              : entry.pull != null && !pull
+                ? problem("pull", "A pull request needs a repository on GitHub, a base branch and a title")
+                : null,
+      });
+    }
+    // claimed now, so a second batch cannot start on one this batch has not reached yet
+    const claimed = new Set<string>();
+    for (const { item, problem } of planned) {
+      if (problem?.step !== "commit" && !committing.has(item.path)) {
+        committing.add(item.path);
+        claimed.add(item.path);
+      }
+    }
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      try {
+        // one at a time: worktrees of one repo share its refs and locks
+        for (const { item, slug, problem } of planned) {
+          let outcome: MultiCommitOutcome;
+          if (problem?.step === "commit") {
+            outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed: problem };
+          } else if (!claimed.has(item.path)) {
+            const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
+            outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
+          } else {
+            outcome = await commitPushPull(cache, slug, item);
+            // the commit and push went ahead; the pull request that could not be asked for is what failed
+            if (problem && !outcome.failed) outcome.failed = problem;
+            committing.delete(item.path);
+            claimed.delete(item.path);
+          }
+          await out.writeln(JSON.stringify(outcome));
+        }
+      } finally {
+        for (const path of claimed) committing.delete(path);
+      }
+      // every outcome is sent; a failed refresh of the board only delays what it shows
+      const paths = [
+        ...new Set(planned.filter(({ problem }) => problem?.step !== "commit").map(({ item }) => item.path)),
+      ];
+      const pushed = planned.some(({ item }) => item.push);
+      if (paths.length > 0) await board.refreshLocal(paths, pushed ? "clone" : "worktree").catch(() => undefined);
+      if (planned.some(({ item }) => item.pull)) void board.run("remote").catch(() => undefined);
+    });
+  });
+
   /** The chosen changed files of a worktree with as many of their diffs as can be sent. */
   const chosenDiffs = async (path: string, names: string[]): Promise<CommitFile[]> => {
     const chosen = new Set(names);
@@ -180,8 +288,6 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
       return { findings: parseFindings(answer, new Set(files.map((file) => file.path))), provider: provider.label };
     });
   });
-
-  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 
   /** The explanation of a commit written earlier, or null. */
   app.get("/api/git/explain", (c) => {
