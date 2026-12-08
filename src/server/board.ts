@@ -138,10 +138,11 @@ export class Board {
   /**
    * Refresh one slice, for example "local" after a commit. Calls for the same slice are
    * serialised, so a refresh always sees the latest config and the latest state on disk.
-   * Only a `scheduled` pins refresh skips the idle pins that are not due yet.
+   * Only a pins refresh `fromTick` (the polling timer) skips the idle pins that are not due yet;
+   * any other call reads every pin.
    */
-  run(slice: Slice, scheduled = false): Promise<void> {
-    if (slice === "pins" && !scheduled) this.pinsForced = true;
+  run(slice: Slice, fromTick = false): Promise<void> {
+    if (slice === "pins" && !fromTick) this.pinsForced = true;
     const next = this.queue[slice].then(() => this.runNow(slice));
     this.queue[slice] = next.catch(() => undefined);
     return next;
@@ -162,8 +163,8 @@ export class Board {
       }
       // an unchanged slice still reports its new timestamp, so "updated ... ago" stays truthful
       const timestamp = `${slice}At` as const;
-      const out = changed ? patch : { [timestamp]: patch[timestamp] };
-      for (const listener of this.listeners) listener(out);
+      const out = changed ? patch : timestamp in patch ? { [timestamp]: patch[timestamp] } : null;
+      if (out) for (const listener of this.listeners) listener(out);
     } finally {
       this.busy.delete(slice);
     }
@@ -192,6 +193,7 @@ export class Board {
     this.pinsForced = false;
     const now = Date.now();
     const ids = new Set(this.config.pins.map((pin) => pin.id));
+    let read = false;
     for (const id of this.pinReadAt.keys()) if (!ids.has(id)) this.pinReadAt.delete(id);
     const pins = await Promise.all(
       this.config.pins.map(async (pin): Promise<PinState> => {
@@ -202,6 +204,7 @@ export class Board {
           return { ...previous, pin };
         }
         this.pinReadAt.set(pin.id, now);
+        read = true;
         try {
           return { pin, runs: await this.ci.listRuns(pin.slug, pin.workflowId, pin.branch) };
         } catch (error) {
@@ -209,6 +212,7 @@ export class Board {
         }
       }),
     );
-    return { pins, pinsAt: new Date().toISOString() };
+    // "updated ... ago" moves only when GitHub was asked; a run that skipped every idle pin read nothing
+    return read || this.config.pins.length === 0 ? { pins, pinsAt: new Date().toISOString() } : { pins };
   }
 }

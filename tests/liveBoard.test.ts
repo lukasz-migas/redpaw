@@ -145,5 +145,22 @@ describe("pin polling", () => {
       expect(board.snapshot.pins.map((state) => state.runs[0]?.status)).toEqual(["in_progress", "completed"]);
       stop();
     });
+
+    it("moves pinsAt only when a pin was read, not when every idle pin was skipped", async () => {
+      const pins: Pin[] = [{ id: "idle", slug: "o/r", workflowId: 1, workflowName: "idle", branch: "main" }];
+      const listRuns = vi.fn(async () => [run("completed", 120)]);
+      const board = new Board(normaliseConfig({ pins }), new Cache(":memory:"), { listRuns } as unknown as CiProvider);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const first = board.snapshot.pinsAt;
+      expect(first).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(100_000); // pins runs at 20, 40, ... 100 seconds skip the idle pin
+      expect(listRuns).toHaveBeenCalledTimes(1);
+      expect(board.snapshot.pinsAt).toBe(first);
+      await vi.advanceTimersByTimeAsync(80_000); // 180 seconds: read again
+      expect(listRuns).toHaveBeenCalledTimes(2);
+      expect(board.snapshot.pinsAt).not.toBe(first);
+      stop();
+    });
   });
 });

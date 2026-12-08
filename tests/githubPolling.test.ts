@@ -57,6 +57,33 @@ describe("GitHub request limits", () => {
     expect(calls).toHaveLength(10);
   });
 
+  it("never runs more than six at once when new requests arrive while a waiting one is woken", async () => {
+    let active = 0;
+    let most = 0;
+    const waiting: (() => void)[] = [];
+    handler = async () => {
+      active += 1;
+      most = Math.max(most, active);
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      active -= 1;
+      return { body: [] };
+    };
+    const all: Promise<unknown>[] = Array.from({ length: 7 }, (_, i) => restGet(null, `/repos/o/a${i}`));
+    await settle();
+    // one finishes; a new request starts at each step of the microtask queue meanwhile
+    waiting.shift()?.();
+    for (let step = 0; step < 40; step += 1) {
+      all.push(restGet(null, `/repos/o/b${step}`));
+      await Promise.resolve();
+    }
+    while (waiting.length > 0 || active > 0) {
+      waiting.shift()?.();
+      await settle();
+    }
+    await Promise.all(all);
+    expect(most).toBe(6);
+  });
+
   it("shares an identical read in flight and asks again once it has finished", async () => {
     handler = () => ({ body: { n: calls.length } });
     const [a, b] = await Promise.all([restGet(null, "/repos/o/r/runs"), restGet(null, "/repos/o/r/runs")]);

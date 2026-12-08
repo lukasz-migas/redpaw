@@ -45,15 +45,19 @@ const MAX_REQUESTS = 6;
 let requestsRunning = 0;
 const requestsWaiting: (() => void)[] = [];
 
-/** Run a request once fewer than MAX_REQUESTS are running. */
+/**
+ * Run a request once fewer than MAX_REQUESTS are running. A finished request hands its slot
+ * straight to the next one waiting, so a new call cannot take the slot before the waiter resumes.
+ */
 async function limited<T>(run: () => Promise<T>): Promise<T> {
   if (requestsRunning >= MAX_REQUESTS) await new Promise<void>((resolve) => requestsWaiting.push(resolve));
-  requestsRunning += 1;
+  else requestsRunning += 1;
   try {
     return await run();
   } finally {
-    requestsRunning -= 1;
-    requestsWaiting.shift()?.();
+    const next = requestsWaiting.shift();
+    if (next) next();
+    else requestsRunning -= 1;
   }
 }
 
