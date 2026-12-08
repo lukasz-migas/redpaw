@@ -378,7 +378,6 @@ export function ReleasesTab({ now }: { now: number }) {
             })),
           ]}
           onChange={setState}
-          className="flex-wrap"
         />
         <Button
           variant="outline"

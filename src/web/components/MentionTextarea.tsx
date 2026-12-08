@@ -221,8 +221,8 @@ export function MentionTextarea({
                   onKeyDown={(event) => event.key === "Enter" && insert(mention)}
                   onMouseEnter={() => setActive(index)}
                   className={cn(
-                    "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs",
-                    index === current && "bg-muted",
+                    "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs pointer-coarse:min-h-11",
+                    index === current && "bg-muted ring-1 ring-foreground/50 ring-inset",
                   )}
                 >
                   <MentionIcon mention={mention} />

@@ -163,7 +163,6 @@ export function PinsTab({
                 })),
               ]}
               onChange={setTone}
-              className="flex-wrap"
             />
           </>
         )}

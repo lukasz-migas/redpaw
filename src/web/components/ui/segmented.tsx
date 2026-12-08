@@ -10,8 +10,10 @@ export interface Segment<T> {
   remove?: { label: string; onClick: () => void };
 }
 
-const SEGMENT =
-  "inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+// the outline is the foreground colour, as the shared ring is too faint to find on a light theme
+const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground";
+// a touch screen gets 44px targets; a mouse keeps the compact row
+const SEGMENT = `inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors pointer-coarse:h-11 pointer-coarse:px-3 ${FOCUS}`;
 
 /**
  * A row of exclusive choices drawn as one bordered control, with the chosen one filled.
@@ -36,7 +38,7 @@ function Segmented<T extends string | boolean>({
       aria-label={label}
       data-slot="segmented"
       className={cn(
-        "inline-flex shrink-0 items-center gap-0.5 rounded-lg border bg-background p-0.5 dark:bg-input/30",
+        "inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border bg-background p-0.5 dark:bg-input/30",
         className,
       )}
     >
@@ -67,9 +69,9 @@ function Segmented<T extends string | boolean>({
               aria-label={removeLabel}
               title={removeLabel}
               onClick={onClick}
-              className="mr-0.5 inline-flex size-5 items-center justify-center rounded opacity-60 outline-none hover:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50"
+              className={`mr-0.5 inline-flex size-5 cursor-pointer items-center justify-center rounded hover:bg-current/15 pointer-coarse:size-11 ${FOCUS}`}
             >
-              <X className="size-3" />
+              <X aria-hidden className="size-3" />
             </button>
           </span>
         );

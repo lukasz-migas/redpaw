@@ -58,7 +58,7 @@ export function FilterBox({
 export function Counted({ count, children }: { count: number; children: ReactNode }) {
   return (
     <>
-      {children} <span className="tabular-nums opacity-70">{count}</span>
+      {children} <span className="font-normal tabular-nums">{count}</span>
     </>
   );
 }

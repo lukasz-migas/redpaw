@@ -108,7 +108,6 @@ export function ActivityTab() {
             label: ACTIVITY_PRESET_LABEL[name],
           }))}
           onChange={(name) => choose(presetRange(name, new Date()))}
-          className="flex-wrap"
         />
         <Input
           type="date"

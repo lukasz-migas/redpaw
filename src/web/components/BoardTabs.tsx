@@ -306,7 +306,6 @@ export function AttentionTab({
             const filter = saved.find((other) => other.name === name);
             setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
           }}
-          className="flex-wrap"
         />
         <fieldset className="flex flex-wrap gap-1">
           <legend className="sr-only">Show</legend>
@@ -1072,8 +1071,8 @@ function SuggestBox({
               onKeyDown={(event) => event.key === "Enter" && choose(option)}
               onMouseEnter={() => setActive(index)}
               className={cn(
-                "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs",
-                index === current && "bg-muted",
+                "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs pointer-coarse:min-h-11",
+                index === current && "bg-muted ring-1 ring-foreground/50 ring-inset",
               )}
             >
               <span className="min-w-0 flex-1 truncate">{option}</span>
