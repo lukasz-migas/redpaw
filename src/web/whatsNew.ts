@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "Release by pushing a tag",
+        text: "Most libraries release from CI when a version tag is pushed. The release train now reads each repo's workflows and, where CI makes the release, offers Push tag: a plain tag at the commit CI passed on, pushed after you confirm, so the release only appears once the workflow has tested and published it. Where no workflow releases on a tag, Draft release on GitHub is still the main button.",
+      },
+      {
         title: "See everything redpaw ran",
         text: "Action history, the clock button in the header (or Open the action history in the palette), lists every commit, push, pull, fetch, merge, comment, rerun and prune redpaw made, from this computer or a paired device, with the time, repository and branch, and whether it worked. Open an entry for the git commands and GitHub requests it ran and the full error. Search, or narrow it to a time, kind, repository or failed only. Pull all and the like show as one line. Entries are kept for 180 days.",
       },

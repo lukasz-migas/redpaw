@@ -1,9 +1,10 @@
 /**
  * The only operations that change a clone: stage whole files and commit, push, fetch,
  * fast-forward pull, switching or creating a branch, starting an issue's branch (in a clean
- * worktree or a new one), checking out a pull request, and pruning a finished branch with its
- * worktree. Nothing here force-pushes or discards changes, a branch is deleted only once it is
- * known to have landed (ADR 0018), and none of it runs a command taken from a request (ADR 0007).
+ * worktree or a new one), checking out a pull request, pruning a finished branch with its
+ * worktree, and pushing a release tag (ADR 0020). Nothing here force-pushes or discards changes, a
+ * branch is deleted only once it is known to have landed (ADR 0018), and none of it runs a command
+ * taken from a request (ADR 0007).
  */
 
 import { execFile, spawn } from "node:child_process";
@@ -284,6 +285,16 @@ export async function pruneBranch(
   // in for git's own, and git still refuses a branch checked out in any worktree
   await write(clone, ["branch", "-D", branch]);
   return worktree ? "Removed the worktree and the branch" : "Deleted the branch";
+}
+
+/**
+ * Push a lightweight tag at `sha` to origin, without making a local one (ADR 0020); the next fetch
+ * brings it down. Only that tag: `--no-follow-tags` keeps `push.followTags` from sending other
+ * tags along. Never forces, so a tag already on origin is never moved. The checks on the name come
+ * first (newTagProblem in releases.ts).
+ */
+export async function pushTag(cwd: string, sha: string, tag: string): Promise<void> {
+  await write(cwd, ["push", "--no-follow-tags", "origin", `${sha}:refs/tags/${tag}`]);
 }
 
 /** Fetch every remote of a repo. */

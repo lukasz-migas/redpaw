@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,13 +10,23 @@ import {
   parseCount,
   parsePyproject,
   parseRequirement,
+  parseWorkflow,
   readManifest,
+  releaseMode,
   releaseOrder,
   releaseState,
   releaseTrain,
 } from "../src/server/releases.ts";
-import { changelog, newReleaseUrl, nextTag, parseConventional } from "../src/shared/releases.ts";
-import type { LocalRepo, RemoteRepo, Snapshot } from "../src/shared/types.ts";
+import {
+  changelog,
+  matchesTagFilter,
+  newReleaseUrl,
+  nextTag,
+  parseConventional,
+  tagRefusal,
+  tagRunsUrl,
+} from "../src/shared/releases.ts";
+import type { LocalRepo, ReleaseRepo, RemoteRepo, Snapshot } from "../src/shared/types.ts";
 
 const PYPROJECT = `
 [build-system]
@@ -304,6 +314,126 @@ describe("release drafts", () => {
   });
 });
 
+/** A workflow like most on the board: tests on main, and on a v* tag publishes and makes the release. */
+const CI_RELEASE = `
+name: CI
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*" # Push events to matching v*, i.e. v1.0
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    if: success() && startsWith(github.ref, 'refs/tags/')
+    steps:
+      - run: twine upload dist/*
+      - uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+`;
+
+describe("how a repo releases", () => {
+  it("reads the tags a workflow runs on, and whether it makes a release or publishes", () => {
+    expect(parseWorkflow(CI_RELEASE)).toEqual({ tags: ["v*"], release: true, publish: true, calls: [] });
+    // a list at the same indent as its key, a flow list, and quoted keys
+    expect(parseWorkflow("\"on\":\n  push:\n    tags:\n    - v*\n    - 'release-*'\n").tags).toEqual([
+      "v*",
+      "release-*",
+    ]);
+    expect(parseWorkflow("on:\n  push:\n    tags: [v*, 'x*']\n").tags).toEqual(["v*", "x*"]);
+    // a flow list over several lines, in the trigger only
+    expect(parseWorkflow('on:\n  push:\n    tags: [\n      "v*",\n      "x*"\n    ]\n').tags).toEqual(["v*", "x*"]);
+    expect(parseWorkflow("on: [\n  push\n]\n").tags).toEqual(["**"]);
+    const run = 'jobs:\n  x:\n    steps:\n      - run: echo [\non:\n  push:\n    tags: ["v*"]\n';
+    expect(parseWorkflow(run).tags).toEqual(["v*"]);
+  });
+
+  it("knows a push with no filter runs on every tag, and one with only branches on none", () => {
+    expect(parseWorkflow("on: push\n").tags).toEqual(["**"]);
+    expect(parseWorkflow("on: [push, pull_request]\n").tags).toEqual(["**"]);
+    expect(parseWorkflow("on:\n  - pull_request\n  - push\n").tags).toEqual(["**"]);
+    expect(parseWorkflow("on:\n  push:\n  pull_request:\n").tags).toEqual(["**"]);
+    expect(parseWorkflow("on:\n  push:\n    branches: [main]\n").tags).toBeNull();
+    expect(parseWorkflow("on:\n  push:\n    tags-ignore:\n      - 'nightly*'\n").tags).toEqual(["**", "!nightly*"]);
+    expect(parseWorkflow("on:\n  pull_request:\n  workflow_dispatch:\n").tags).toBeNull();
+    expect(parseWorkflow("on: workflow_dispatch\n").tags).toBeNull();
+  });
+
+  it("ignores commented-out steps and triggers", () => {
+    const commented =
+      "on:\n  push:\n    tags:\n#      - 'v*'\n      - 'x*'\n#  - uses: pypa/gh-action-pypi-publish@master\n";
+    expect(parseWorkflow(commented)).toEqual({ tags: ["x*"], release: false, publish: false, calls: [] });
+    expect(parseWorkflow("on: push # not on tags? it is\nrun: echo '#gh release create'\n").release).toBe(true);
+  });
+
+  it("is ci-release, ci-publish or manual by the workflows that run on a tag", () => {
+    const publish = "on:\n  push:\n    tags: ['v*']\njobs:\n  x:\n    steps:\n      - run: uv publish\n";
+    const releaseOnDispatch = "on: workflow_dispatch\njobs:\n  x:\n    steps:\n      - run: gh release create v1\n";
+    const files = (...texts: string[]) => texts.map((text, index) => ({ name: `w${index}.yml`, text }));
+    expect(releaseMode(files(CI_RELEASE, publish))).toEqual({ mode: "ci-release", tagFilters: [["v*"]] });
+    expect(releaseMode(files(publish, releaseOnDispatch))).toEqual({ mode: "ci-publish", tagFilters: [["v*"]] });
+    expect(releaseMode(files(releaseOnDispatch))).toEqual({ mode: "manual", tagFilters: [] });
+    expect(releaseMode([])).toEqual({ mode: "manual", tagFilters: [] });
+  });
+
+  it("follows the reusable workflows a tag workflow calls, and stops at a loop", () => {
+    const caller = "on:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    uses: ./.github/workflows/release.yml\n";
+    const callee =
+      "on: workflow_call\njobs:\n  x:\n    uses: './.github/workflows/ci.yml'\n    steps:\n      - uses: softprops/action-gh-release@v3\n";
+    expect(parseWorkflow(caller).calls).toEqual(["release.yml"]);
+    const workflows = [
+      { name: "ci.yml", text: caller },
+      { name: "release.yml", text: callee },
+    ];
+    expect(releaseMode(workflows)).toEqual({ mode: "ci-release", tagFilters: [["v*"]] });
+    expect(releaseMode([{ name: "ci.yml", text: caller }])).toEqual({ mode: "manual", tagFilters: [] });
+  });
+
+  it("matches tags as GitHub's filters do", () => {
+    expect(matchesTagFilter("v1.2.0", ["v*"])).toBe(true);
+    expect(matchesTagFilter("1.2.0", ["v*"])).toBe(false);
+    expect(matchesTagFilter("v1/beta", ["v*"])).toBe(false);
+    expect(matchesTagFilter("v1/beta", ["v**"])).toBe(true);
+    expect(matchesTagFilter("v1.2.0", ["v[0-9]+.[0-9]+.[0-9]+"])).toBe(true);
+    expect(matchesTagFilter("v1.2.0rc1", ["v[0-9]+.[0-9]+.[0-9]+"])).toBe(false);
+    expect(matchesTagFilter("v1.0-rc1", ["v*", "!v*-rc*"])).toBe(false);
+    expect(matchesTagFilter("nightly-1", ["**", "!nightly*"])).toBe(false);
+    // "?" and "+" after a wildcard apply to all of it
+    expect(matchesTagFilter("v1.0.0", ["v*+"])).toBe(true);
+    expect(matchesTagFilter("v1/0", ["v**+"])).toBe(true);
+    expect(matchesTagFilter("v", ["v*?"])).toBe(true);
+    expect(matchesTagFilter("v1", ["?v"])).toBe(false); // not a pattern git or GitHub can use
+    expect(matchesTagFilter("v1", [])).toBe(false);
+  });
+
+  it("allows a tag only for a ready repo still at the commit, and one a release workflow runs on", () => {
+    const ready = {
+      name: "core",
+      state: "ready",
+      sha: "a".repeat(40),
+      defaultBranch: "main",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    } as ReleaseRepo;
+    expect(tagRefusal(ready, "v1.0.0")).toBeNull();
+    expect(tagRefusal(ready, "v1.0.0", "a".repeat(40))).toBeNull();
+    expect(tagRefusal(ready, "v1.0.0", "b".repeat(40))).toContain("main has moved");
+    expect(tagRefusal({ ...ready, state: "pending" }, "v1.0.0")).toBe("core is not ready to release");
+    expect(tagRefusal(ready, "1.0.0")).toBe("No release workflow runs on 1.0.0; they run on v*");
+    expect(tagRefusal(ready, "v1 0")).toBe("Give a tag without spaces");
+    expect(tagRefusal(ready, "")).toBe("Give a tag");
+    expect(tagRefusal({ ...ready, mode: "manual", tagFilters: [] }, "1.0.0")).toBeNull();
+  });
+
+  it("links to the workflow runs of a tag", () => {
+    expect(tagRunsUrl("org/core", "v1.0.0")).toBe("https://github.com/org/core/actions?query=branch%3Av1.0.0");
+  });
+});
+
 describe("releaseTrain in real repos", () => {
   let root: string;
   const run = (cwd: string, ...args: string[]) =>
@@ -379,6 +509,7 @@ describe("releaseTrain in real repos", () => {
       ["app", "released", "v0.2.0", 0],
     ]);
     expect(train[0]?.checks).toBe("SUCCESS");
+    expect(train[0]).toMatchObject({ mode: "manual", tagFilters: [] });
     expect(train[0]).toMatchObject({
       neededBy: [{ key: "org/app", name: "app", spec: ">=1.0", optional: false }],
       nextTag: "v1.0.1",
@@ -413,6 +544,23 @@ describe("releaseTrain in real repos", () => {
       ["app", "ready"],
     ]);
     expect(behind[0]?.checksNote).toContain("fetch to compare");
+  });
+
+  it("reads how a repo releases from the workflows on origin's default branch", async () => {
+    const lib = clone("wf", '[project]\nname = "wf"\n');
+    mkdirSync(path.join(lib.path, ".github", "workflows"), { recursive: true });
+    // git quotes a name like this one unless asked for NUL-separated names
+    writeFileSync(path.join(lib.path, ".github", "workflows", "release-ü.yml"), CI_RELEASE);
+    writeFileSync(path.join(lib.path, ".github", "workflows", "notes.md"), "on: push\ngh release create\n");
+    run(lib.path, "add", ".");
+    run(lib.path, "commit", "-qm", "ci: release on tags");
+    const snapshot = { local: [lib], remote: {} } as unknown as Snapshot;
+    // not fetched yet: origin's default branch does not have the workflow
+    run(lib.path, "update-ref", "refs/remotes/origin/main", "HEAD~1");
+    run(lib.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    expect((await releaseTrain(snapshot, []))[0]).toMatchObject({ mode: "manual", tagFilters: [] });
+    fetched(lib);
+    expect((await releaseTrain(snapshot, []))[0]).toMatchObject({ mode: "ci-release", tagFilters: [["v*"]] });
   });
 
   it("does not call a repo ready when GitHub could not be read for its CI, and holds back what needs it", async () => {
