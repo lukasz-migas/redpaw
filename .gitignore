@@ -1,22 +1,22 @@
 # Agent worktrees (Claude Code, Orca, ...)
-.*/worktrees/*
+**/.claude/worktrees/
+**/.orca/worktrees/
 
-# Dependencies
-node_modules/
+# Dependencies (no trailing slash: worktrees symlink node_modules, and a symlink is a file)
+node_modules
 
 # Build output (vite, server bundle, single executable)
-dist/
-build/
+dist
+build
 *.tsbuildinfo
 
 # Tauri / Rust (src-tauri/.gitignore also covers these)
 src-tauri/target/
-src-tauri/gen/
+src-tauri/gen/schemas/
 src-tauri/binaries/
 
 # Tests and coverage
 coverage/
-.vitest-cache/
 
 # Logs
 *.log
@@ -25,8 +25,8 @@ npm-debug.log*
 
 # Environment and secrets
 .env
-.env.*
-!.env.example
+.env.local
+.env.*.local
 
 # Local tool settings
 .claude/settings.local.json
