@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "Repo health at a glance",
+        text: "The Repositories tab has a Health column: for each clone, read from its default branch as last fetched, whether it has a license, a README, a CI workflow and Dependabot or Renovate, whether its requires-python or Node engines floor matches the rest of the board, whether a library has a release workflow and a recent tag, and whether its actions are on the newest major used anywhere on the board. Hover the column for what needs a look, sort by it, or open a repo's Health tab (h) for every check with a link to GitHub. Turn checks off, set when a release counts as stale, or pin the Python and Node floors in Settings, Repositories.",
+      },
+      {
         title: "Merge dependency updates in a batch",
         text: "Dependency updates, a new board tab (u), lists the open Renovate and Dependabot pull requests of every repository on the board, grouped by package and version, such as hono 4.13.24: 7 repos, 6 green, 1 failing. Merge the green ones of a group in one confirmed batch: each is approved and merged with its repository's merge method, and one that moved, has conflicts or that branch protection blocks is left open and reported. Turn on auto-merge for the ones still running their checks. A failing one links to its run.",
       },

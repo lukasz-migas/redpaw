@@ -1,6 +1,6 @@
 /**
  * One repo on its own page, in tabs: worktrees with their changes and commit form, the commit history,
- * pull requests, issues, Actions runs and the release draft.
+ * pull requests, issues, Actions runs, the release draft and the health checks.
  */
 
 import { useMutation } from "@tanstack/react-query";
@@ -10,8 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
+import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
-import { ago, post, useConfig } from "../api.ts";
+import { ago, post, useConfig, useHealth } from "../api.ts";
 import { issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
@@ -21,6 +22,7 @@ import { PruneDialog } from "./PruneDialog.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
+import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink } from "./status.tsx";
@@ -32,7 +34,7 @@ const REVIEW_LABEL = {
   REVIEW_REQUIRED: "review required",
 } as const;
 
-type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release";
+type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
 
 /** The shortcut that shows each tab. */
 const TAB_SHORTCUT = {
@@ -42,6 +44,7 @@ const TAB_SHORTCUT = {
   issues: "repoIssues",
   actions: "repoActions",
   release: "repoRelease",
+  health: "repoHealth",
 } as const satisfies Record<RepoTab, ShortcutAction>;
 
 const TAB_LABEL: Record<RepoTab, string> = {
@@ -51,6 +54,7 @@ const TAB_LABEL: Record<RepoTab, string> = {
   issues: "Issues",
   actions: "Actions",
   release: "Release",
+  health: "Health",
 };
 
 function AllOnGitHub({ href, shown, total }: { href: string; shown: number; total: number }) {
@@ -103,6 +107,9 @@ export function RepoPage({
   useShortcut("repoIssues", () => setTab("issues"));
   useShortcut("repoActions", () => setTab("actions"));
   useShortcut("repoRelease", () => setTab("release"));
+  useShortcut("repoHealth", () => setTab("health"));
+  const { health: allHealth, error: healthError } = useHealth();
+  const health = allHealth?.get(repoKey);
   const fetchRemotes = useMutation({
     mutationFn: (path: string) => {
       const name = row?.name ?? path;
@@ -124,7 +131,7 @@ export function RepoPage({
   const tabs: RepoTab[] = [
     ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
-    ...(local ? (["release"] as const) : []),
+    ...(local ? (["release", "health"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
   const shown = tab && tabs.includes(tab) ? tab : tabs[0];
@@ -134,6 +141,7 @@ export function RepoPage({
     worktrees: local?.worktrees.length,
     pulls: onGitHub?.pullCount,
     issues: onGitHub?.issueCount,
+    health: health && healthSummary(health).issues.length,
   };
 
   return (
@@ -265,6 +273,12 @@ export function RepoPage({
       {shown === "release" && local && (
         <div role="tabpanel">
           <RepoRelease repoKey={repoKey} now={now} />
+        </div>
+      )}
+
+      {shown === "health" && local && (
+        <div role="tabpanel">
+          <RepoHealthPanel health={health} error={healthError} hidden={hidden} />
         </div>
       )}
 

@@ -1,0 +1,407 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { normaliseConfig } from "../src/server/config.ts";
+import {
+  baseline,
+  boardContext,
+  CHECKS,
+  type CheckInput,
+  type HealthFacts,
+  parseUses,
+  publishes,
+  readFacts,
+  repoHealth,
+} from "../src/server/health.ts";
+import {
+  compareVersions,
+  healthRank,
+  healthSummary,
+  nodeFloor,
+  pinnedFloor,
+  pythonFloor,
+} from "../src/shared/health.ts";
+import type { LocalRepo, RepoHealth, Snapshot } from "../src/shared/types.ts";
+
+const NOW = Date.parse("2026-12-08T12:00:00Z");
+
+/** Facts of a commit with nothing in it, changed by `over`. */
+const facts = (over: Partial<HealthFacts> = {}): HealthFacts => ({
+  root: [],
+  github: [],
+  workflowCount: 0,
+  uses: [],
+  releaseMode: "manual",
+  python: null,
+  node: null,
+  ...over,
+});
+
+/** The input of a check on `of`, with an empty board unless given. */
+const input = (of: HealthFacts, over: Partial<CheckInput> = {}): CheckInput => ({
+  facts: of,
+  board: { python: null, node: null, actions: new Map() },
+  tag: null,
+  staleMonths: 6,
+  now: NOW,
+  link: (file) => `https://github.com/o/r/blob/main/${file}`,
+  page: (name) => `https://github.com/o/r/${name}`,
+  ...over,
+});
+
+describe("version floors", () => {
+  it("reads the lowest Python a requires-python allows", () => {
+    expect(pythonFloor(">=3.10")).toBe("3.10");
+    expect(pythonFloor(">=3.9, <4")).toBe("3.9");
+    expect(pythonFloor("~=3.11")).toBe("3.11");
+    expect(pythonFloor("==3.12.*")).toBe("3.12");
+    expect(pythonFloor(">=3.8,>=3.9")).toBe("3.9");
+    expect(pythonFloor(">=3.10.0")).toBe("3.10");
+    expect(pythonFloor("<4")).toBeNull();
+    expect(pythonFloor("")).toBeNull();
+  });
+
+  it("reads the lowest Node an engines range allows, across every part of it", () => {
+    expect(nodeFloor(">=20")).toBe("20");
+    expect(nodeFloor(">=18.0.0")).toBe("18");
+    expect(nodeFloor("^20.11 || >=22")).toBe("20.11");
+    expect(nodeFloor("^22 || ^18.17.0")).toBe("18.17");
+    expect(nodeFloor("20.x")).toBe("20");
+    expect(nodeFloor("18 - 22")).toBe("18");
+    expect(nodeFloor("*")).toBeNull();
+    expect(nodeFloor("<20")).toBeNull();
+    expect(nodeFloor(">=18 || *")).toBeNull();
+  });
+
+  it("reads a floor pinned in settings, with or without an operator", () => {
+    expect(pinnedFloor("3.10", "python")).toBe("3.10");
+    expect(pinnedFloor(" >=3.11 ", "python")).toBe("3.11");
+    expect(pinnedFloor("v20.0", "node")).toBe("20");
+    expect(pinnedFloor("^18.17", "node")).toBe("18.17");
+    expect(pinnedFloor("", "python")).toBeNull();
+    expect(pinnedFloor("latest", "node")).toBeNull();
+  });
+
+  it("compares versions by their numbers", () => {
+    expect(compareVersions("3.10", "3.9")).toBeGreaterThan(0);
+    expect(compareVersions("18", "18.0.0")).toBe(0);
+    expect(compareVersions("20.1", "20.11")).toBeLessThan(0);
+  });
+});
+
+describe("board baselines", () => {
+  it("takes the most common floor once enough repos declare one and nothing ties it", () => {
+    expect(baseline(["3.10", "3.10", "3.9"], null)).toEqual({ floor: "3.10", source: "board", count: 2, of: 3 });
+    expect(baseline(["3.10", "3.10"], null)).toBeNull();
+    expect(baseline(["3.10", "3.10", "3.9", "3.9"], null)).toBeNull();
+  });
+
+  it("prefers a floor pinned in settings, counting the repos that already agree", () => {
+    expect(baseline(["3.10", "3.9"], "3.11")).toEqual({ floor: "3.11", source: "pinned", count: 0, of: 2 });
+  });
+
+  it("builds the board from every repo: floors, the newest major of each action, and pinned floors", () => {
+    const py = (requiresPython: string | null) => facts({ python: { name: "p", requiresPython } });
+    const all = [
+      py(">=3.10"),
+      py(">=3.10,<4"),
+      py(">=3.9"),
+      py(null),
+      facts({ uses: [{ action: "actions/checkout", major: 3 }] }),
+      facts({ uses: [{ action: "actions/checkout", major: 4 }] }),
+    ];
+    const board = boardContext(all, { healthPythonFloor: "", healthNodeFloor: "" });
+    expect(board.python).toEqual({ floor: "3.10", source: "board", count: 2, of: 3 });
+    expect(board.node).toBeNull();
+    expect(board.actions.get("actions/checkout")).toBe(4);
+    const pinned = boardContext(all, { healthPythonFloor: ">=3.11", healthNodeFloor: "nonsense" });
+    expect(pinned.python).toMatchObject({ floor: "3.11", source: "pinned" });
+    expect(pinned.node).toBeNull();
+  });
+});
+
+describe("workflow actions", () => {
+  it("reads actions at a version tag and leaves out local, Docker, SHA and branch pins", () => {
+    const workflow = [
+      "jobs:",
+      "  test:",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "      - uses: 'actions/setup-python@v5.1.0' # pinned",
+      "      - name: x",
+      "        uses: github/codeql-action/init@v3",
+      "      - uses: ./local-action",
+      "      - uses: docker://alpine:3",
+      "      - uses: owner/thing@0123456789abcdef0123456789abcdef01234567",
+      "      - uses: owner/other@main",
+      "      # - uses: actions/cache@v2",
+      "  call:",
+      "    uses: org/workflows/.github/workflows/ci.yml@v1",
+    ].join("\n");
+    expect(parseUses(workflow)).toEqual([
+      { action: "actions/checkout", major: 4 },
+      { action: "actions/setup-python", major: 5 },
+      { action: "github/codeql-action", major: 3 },
+      { action: "org/workflows", major: 1 },
+    ]);
+  });
+});
+
+describe("health checks", () => {
+  it("finds a license and a README at the root in any case, and fails without them", () => {
+    expect(CHECKS.license(input(facts({ root: ["LICENSE.md"] })))).toMatchObject({
+      status: "pass",
+      message: "LICENSE.md",
+    });
+    expect(CHECKS.license(input(facts({ root: ["licence"] })))).toMatchObject({ status: "pass" });
+    expect(CHECKS.license(input(facts({ root: ["COPYING"] })))).toMatchObject({ status: "pass" });
+    expect(CHECKS.license(input(facts({ root: ["src"] })))).toMatchObject({ status: "fail" });
+    expect(CHECKS.readme(input(facts({ root: ["readme.rst"] })))).toEqual({
+      status: "pass",
+      message: "readme.rst",
+      url: "https://github.com/o/r/blob/main/readme.rst",
+    });
+    expect(CHECKS.readme(input(facts({ root: ["READ.md"] })))).toMatchObject({ status: "fail" });
+  });
+
+  it("fails without a workflow", () => {
+    expect(CHECKS.ci(input(facts({ workflowCount: 2 })))).toMatchObject({ status: "pass", message: "2 workflows" });
+    expect(CHECKS.ci(input(facts()))).toMatchObject({ status: "fail" });
+  });
+
+  it("finds Dependabot or Renovate in any of their places, and warns without either", () => {
+    const check = (over: Partial<HealthFacts>) => CHECKS["deps-bot"](input(facts(over)));
+    expect(check({ github: ["dependabot.yml"] })).toMatchObject({ status: "pass", message: "Dependabot" });
+    expect(check({ root: [".renovaterc.json"] })).toMatchObject({ status: "pass", message: "Renovate" });
+    expect(check({ github: ["renovate.json5"] })).toEqual({
+      status: "pass",
+      message: "Renovate",
+      url: "https://github.com/o/r/blob/main/.github/renovate.json5",
+    });
+    expect(check({ node: { name: "x", private: false, engines: null, renovate: true } })).toMatchObject({
+      status: "pass",
+    });
+    expect(check({ root: ["renovate.txt"], github: ["workflows"] })).toMatchObject({ status: "warn" });
+  });
+
+  it("compares requires-python with the board", () => {
+    const board = {
+      python: { floor: "3.10", source: "board" as const, count: 7, of: 9 },
+      node: null,
+      actions: new Map(),
+    };
+    const check = (requiresPython: string | null, name: string | null = "p") =>
+      CHECKS.python(input(facts({ python: { name, requiresPython } }), { board }));
+    expect(check(">=3.10")).toMatchObject({
+      status: "pass",
+      message: 'requires-python ">=3.10", as the board (7 of 9 repos)',
+    });
+    expect(check(">=3.9")).toMatchObject({
+      status: "warn",
+      message: 'requires-python ">=3.9"; the board asks for >=3.10 (7 of 9 repos)',
+    });
+    expect(check(null)).toMatchObject({ status: "warn", message: "requires-python is not declared" });
+    expect(check("<4")).toMatchObject({ status: "warn" });
+    expect(CHECKS.python(input(facts()))).toMatchObject({ status: "n/a" });
+    // a pyproject.toml with only tool settings is no Python project
+    expect(CHECKS.python(input(facts({ python: { name: null, requiresPython: null } })))).toMatchObject({
+      status: "n/a",
+    });
+    // no baseline: nothing to compare with
+    expect(CHECKS.python(input(facts({ python: { name: "p", requiresPython: ">=3.9" } })))).toMatchObject({
+      status: "n/a",
+    });
+  });
+
+  it("compares engines.node with a pinned floor, for any package.json", () => {
+    const board = {
+      python: null,
+      node: { floor: "20", source: "pinned" as const, count: 1, of: 2 },
+      actions: new Map(),
+    };
+    const node = (engines: string | null) => ({ name: null, private: true, engines, renovate: false });
+    expect(CHECKS.node(input(facts({ node: node(">=20.0.0") }), { board }))).toMatchObject({
+      status: "pass",
+      message: 'engines.node ">=20.0.0", as the board (pinned in settings)',
+    });
+    expect(CHECKS.node(input(facts({ node: node("^18") }), { board }))).toMatchObject({ status: "warn" });
+    expect(CHECKS.node(input(facts(), { board }))).toMatchObject({ status: "n/a" });
+  });
+
+  it("checks releases only for repos that publish a package", () => {
+    const library = facts({ python: { name: "lib", requiresPython: null } });
+    const app = facts({ node: { name: "app", private: true, engines: null, renovate: false } });
+    expect(publishes(library)).toBe(true);
+    expect(publishes(app)).toBe(false);
+    expect(CHECKS["release-workflow"](input(app))).toMatchObject({ status: "n/a" });
+    expect(CHECKS["release-workflow"](input(library))).toMatchObject({ status: "warn" });
+    expect(CHECKS["release-workflow"](input({ ...library, releaseMode: "ci-publish" }))).toMatchObject({
+      status: "pass",
+      message: "CI publishes on a pushed tag",
+    });
+    expect(CHECKS["release-age"](input(app))).toMatchObject({ status: "n/a" });
+    expect(CHECKS["release-age"](input(library))).toMatchObject({ status: "warn", message: "Never tagged" });
+    const tagged = (date: string) => CHECKS["release-age"](input(library, { tag: { tag: "v1.2.0", date } }));
+    expect(tagged("2026-11-20T00:00:00Z")).toMatchObject({
+      status: "pass",
+      message: "Last tag v1.2.0 is less than a month old",
+    });
+    expect(tagged("2026-03-01T00:00:00Z")).toMatchObject({
+      status: "warn",
+      message: "Last tag v1.2.0 is 9 months old",
+    });
+    expect(
+      CHECKS["release-age"](input(library, { tag: { tag: "v1", date: "2026-03-01T00:00:00Z" }, staleMonths: 12 })),
+    ).toMatchObject({
+      status: "pass",
+    });
+  });
+
+  it("warns about actions behind the board's newest major, once per action", () => {
+    const board = {
+      python: null,
+      node: null,
+      actions: new Map([
+        ["actions/checkout", 4],
+        ["actions/setup-node", 4],
+      ]),
+    };
+    const uses = [
+      { action: "actions/checkout", major: 3 },
+      { action: "actions/checkout", major: 4 },
+      { action: "actions/setup-node", major: 4 },
+    ];
+    expect(CHECKS.actions(input(facts({ uses }), { board }))).toMatchObject({
+      status: "warn",
+      message: "actions/checkout@v3 (board uses v4)",
+    });
+    expect(CHECKS.actions(input(facts({ uses: uses.slice(1) }), { board }))).toMatchObject({
+      status: "pass",
+      message: "2 actions, all on the board's newest major",
+    });
+    expect(CHECKS.actions(input(facts()))).toMatchObject({ status: "n/a" });
+  });
+});
+
+describe("health summary", () => {
+  const health = (...statuses: ("pass" | "warn" | "fail" | "n/a")[]): RepoHealth => ({
+    key: "o/r",
+    sha: "x",
+    fromHead: false,
+    results: statuses.map((status) => ({ id: "license", status, message: status })),
+  });
+
+  it("gives the worst outcome and lists what fails before what warns", () => {
+    expect(healthSummary(health("warn", "pass", "fail"))).toMatchObject({
+      worst: "fail",
+      issues: [{ status: "fail" }, { status: "warn" }],
+    });
+    expect(healthSummary(health("pass", "n/a"))).toEqual({ worst: "pass", issues: [] });
+    expect(healthSummary(health("n/a"))).toEqual({ worst: null, issues: [] });
+    expect(healthSummary(undefined)).toEqual({ worst: null, issues: [] });
+  });
+
+  it("ranks failing above warning above passing, more issues higher, nothing to rank last", () => {
+    const rank = (...statuses: ("pass" | "warn" | "fail" | "n/a")[]) => healthRank(healthSummary(health(...statuses)));
+    expect(rank("fail") ?? 0).toBeGreaterThan(rank("warn", "warn") ?? 0);
+    expect(rank("warn", "warn") ?? 0).toBeGreaterThan(rank("warn") ?? 0);
+    expect(rank("warn") ?? 0).toBeGreaterThan(rank("pass") ?? 0);
+    expect(rank("n/a")).toBeNull();
+  });
+});
+
+describe("repoHealth in real repos", () => {
+  let root: string;
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", ...args], {
+      cwd,
+      stdio: "pipe",
+    })
+      .toString()
+      .trim();
+  const clone = (name: string, files: Record<string, string>): LocalRepo => {
+    const dir = path.join(root, name);
+    execFileSync("git", ["init", "-q", "-b", "main", dir]);
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), text);
+    }
+    run(dir, "add", ".");
+    run(dir, "commit", "-qm", "First");
+    return { path: dir, name, origin: null, slug: `org/${name}`, worktrees: [], lastCommit: null };
+  };
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-health-")));
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("reads each clone's default branch, compares it with the others and skips hidden repos", async () => {
+    const workflow = "on: push\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@v4\n";
+    const good = clone("good", {
+      LICENSE: "MIT\n",
+      "README.md": "# good\n",
+      ".github/workflows/ci.yml": workflow,
+      ".github/dependabot.yml": "version: 2\n",
+      "pyproject.toml": '[project]\nname = "good"\nrequires-python = ">=3.10"\n',
+    });
+    // the default branch as last fetched is what is read, not the working tree
+    run(good.path, "update-ref", "refs/remotes/origin/main", "HEAD");
+    run(good.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    run(good.path, "tag", "v1.0.0");
+    const bare = clone("bare", {
+      ".github/workflows/ci.yml": workflow.replace("@v4", "@v3"),
+      "pyproject.toml": '[project]\nname = "bare"\nrequires-python = ">=3.9"\n',
+    });
+    const hidden = clone("hidden", { "pyproject.toml": '[project]\nname = "hidden"\nrequires-python = ">=3.9"\n' });
+    run(good.path, "rm", "-q", "LICENSE");
+    run(good.path, "commit", "-qm", "Drop the license, not fetched");
+
+    const snapshot = { local: [good, bare, hidden], remote: {} } as unknown as Snapshot;
+    const config = normaliseConfig({ hidden: ["org/hidden"], healthPythonFloor: ">=3.10" });
+    const health = await repoHealth(snapshot, config, NOW);
+    expect(health.map((repo) => repo.key)).toEqual(["org/bare", "org/good"]);
+    const byKey = new Map(health.map((repo) => [repo.key, repo]));
+    const outcome = (key: string) =>
+      Object.fromEntries((byKey.get(key)?.results ?? []).map((result) => [result.id, result.status]));
+
+    expect(byKey.get("org/good")).toMatchObject({ fromHead: false });
+    expect(outcome("org/good")).toEqual({
+      license: "pass",
+      readme: "pass",
+      ci: "pass",
+      "deps-bot": "pass",
+      python: "pass",
+      node: "n/a",
+      "release-workflow": "warn",
+      "release-age": "pass",
+      actions: "pass",
+    });
+    expect(byKey.get("org/good")?.results[0]?.url).toBe("https://github.com/org/good/blob/main/LICENSE");
+
+    // no origin/main: read from HEAD, and links point at the commit read
+    expect(byKey.get("org/bare")).toMatchObject({ fromHead: true });
+    expect(outcome("org/bare")).toEqual({
+      license: "fail",
+      readme: "fail",
+      ci: "pass",
+      "deps-bot": "warn",
+      python: "warn",
+      node: "n/a",
+      "release-workflow": "warn",
+      "release-age": "warn",
+      actions: "warn",
+    });
+    const actions = byKey.get("org/bare")?.results.find((result) => result.id === "actions");
+    expect(actions?.message).toBe("actions/checkout@v3 (board uses v4)");
+
+    // a failed read throws rather than passing for a commit with no files
+    await expect(readFacts(good.path, "refs/remotes/origin/missing")).rejects.toThrow();
+
+    // checks turned off are left out
+    const some = await repoHealth(snapshot, { ...config, healthChecks: ["readme", "license"] }, NOW);
+    expect(some[0]?.results.map((result) => result.id)).toEqual(["license", "readme"]);
+  });
+});

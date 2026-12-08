@@ -7,12 +7,13 @@ import { ArrowDown, ArrowUp, CircleDot, EyeOff, GitPullRequest, Lock } from "luc
 import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals, type RepoRow } from "../../shared/board.ts";
-import type { CheckState } from "../../shared/types.ts";
-import { ago } from "../api.ts";
+import { HEALTH_LABEL, healthRank, healthSummary } from "../../shared/health.ts";
+import type { CheckState, RepoHealth } from "../../shared/types.ts";
+import { ago, useHealth } from "../api.ts";
 import { repoHref } from "../route.ts";
-import { ChecksLink, LocalSummary, StaleMark } from "./status.tsx";
+import { ChecksLink, HealthIcon, LocalSummary, StaleMark } from "./status.tsx";
 
-export type SortKey = "name" | "local" | "ci" | "pulls" | "issues" | "commit";
+export type SortKey = "name" | "local" | "ci" | "pulls" | "issues" | "health" | "commit";
 export interface Sort {
   key: SortKey;
   /** Largest, worst or newest first. */
@@ -29,7 +30,7 @@ const CHECK_RANK: Record<NonNullable<CheckState>, number> = {
 };
 
 /** The value a row is sorted by for a column; null sorts last whichever the direction. */
-function sortValue(row: RepoRow, key: SortKey): number | string | null {
+function sortValue(row: RepoRow, key: SortKey, health?: Map<string, RepoHealth>): number | string | null {
   switch (key) {
     case "name":
       return `${row.owner}/${row.name}`.toLowerCase();
@@ -44,26 +45,54 @@ function sortValue(row: RepoRow, key: SortKey): number | string | null {
       return row.remote ? row.remote.pullCount : null;
     case "issues":
       return row.remote ? row.remote.issueCount : null;
+    case "health":
+      return healthRank(healthSummary(health?.get(row.key)));
     case "commit":
       return row.local?.lastCommit ? Date.parse(row.local.lastCommit.date) : null;
   }
 }
 
 /** Rows in the order of a sort, ties broken by name. Does not change the input. */
-export function sortRows(rows: RepoRow[], sort: Sort): RepoRow[] {
+export function sortRows(rows: RepoRow[], sort: Sort, health?: Map<string, RepoHealth>): RepoRow[] {
   const byName = (a: RepoRow, b: RepoRow) => a.owner.localeCompare(b.owner) || a.name.localeCompare(b.name);
   return rows.toSorted((a, b) => {
-    const left = sortValue(a, sort.key);
-    const right = sortValue(b, sort.key);
+    const left = sortValue(a, sort.key, health);
+    const right = sortValue(b, sort.key, health);
     if (left === null || right === null) return left === right ? byName(a, b) : left === null ? 1 : -1;
     const order = typeof left === "string" ? left.localeCompare(right as string) : left - (right as number);
     return (sort.descending ? -order : order) || byName(a, b);
   });
 }
 
-// name | local state | CI + counts | last commit
+// name | local state | CI + counts | health | last commit
 const COLUMNS =
-  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.5fr)_7.5rem_4rem]";
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-3 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1.5fr)_7.5rem_3rem_4rem]";
+
+/** The worst health outcome of a repo and how many checks warn or fail; a dash when none applies. */
+function HealthCell({ health, compact, className }: { health?: RepoHealth; compact?: boolean; className?: string }) {
+  const { worst, issues } = healthSummary(health);
+  if (!worst) {
+    if (compact) return null;
+    return (
+      <span
+        title={health?.error ? `Health could not be read: ${health.error}` : undefined}
+        className={cn("justify-center text-xs text-muted-foreground/60", className)}
+      >
+        -
+      </span>
+    );
+  }
+  const label =
+    issues.length === 0
+      ? "Health: every check passes"
+      : issues.map((result) => `${HEALTH_LABEL[result.id]}: ${result.message}`).join("\n");
+  return (
+    <span title={label} className={cn("inline-flex items-center justify-center gap-1 text-xs tabular-nums", className)}>
+      <HealthIcon status={worst} label={issues.length === 0 ? label : `Health: ${issues.length} to look at`} />
+      {!compact && issues.length > 0 && issues.length}
+    </span>
+  );
+}
 
 function Count({ icon: Icon, value, label }: { icon: typeof CircleDot; value: number; label: string }) {
   return (
@@ -80,7 +109,19 @@ function Count({ icon: Icon, value, label }: { icon: typeof CircleDot; value: nu
   );
 }
 
-function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; now: number; withOwner: boolean }) {
+function Row({
+  row,
+  hidden,
+  now,
+  withOwner,
+  health,
+}: {
+  row: RepoRow;
+  hidden: boolean;
+  now: number;
+  withOwner: boolean;
+  health?: RepoHealth;
+}) {
   const main = row.local?.worktrees.find((worktree) => worktree.isMain) ?? row.local?.worktrees[0];
   return (
     <li>
@@ -116,6 +157,7 @@ function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; n
           )}
         </span>
         <span className="flex items-center justify-end gap-2">
+          <HealthCell health={health} compact className="md:hidden" />
           {row.remote ? (
             <>
               {row.remote.stale && <StaleMark reason={row.remote.stale} />}
@@ -127,6 +169,7 @@ function Row({ row, hidden, now, withOwner }: { row: RepoRow; hidden: boolean; n
             <span className="text-xs text-muted-foreground/60">{row.local?.slug ? "loading" : "local only"}</span>
           )}
         </span>
+        <HealthCell health={health} className="hidden md:flex" />
         <span
           className="hidden text-right text-xs text-muted-foreground md:block"
           title={row.local?.lastCommit?.subject}
@@ -174,12 +217,16 @@ function SortButton({
 
 export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<string>; now: number }) {
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
-  const sorted = sortRows(rows, sort);
+  const { health, error } = useHealth();
+  const sorted = sortRows(rows, sort, health);
   const grouped = sort.key === "name";
   const groups = grouped ? [...Map.groupBy(sorted, (row) => row.owner)] : [["", sorted] as const];
   const heading = { sort, onSort: setSort };
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
+      {error && (
+        <p className="border-b px-3 py-1.5 text-xs text-bad">Health checks could not be read: {error.message}</p>
+      )}
       <div className={cn(COLUMNS, "hidden border-b py-1.5 text-xs text-muted-foreground md:grid")}>
         <SortButton {...heading} column="name" label="name">
           Repository
@@ -198,6 +245,9 @@ export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<
             <CircleDot className="size-3.5" />
           </SortButton>
         </span>
+        <SortButton {...heading} column="health" label="health checks" className="justify-center">
+          Health
+        </SortButton>
         <SortButton {...heading} column="commit" label="last commit" className="justify-end">
           Commit
         </SortButton>
@@ -211,7 +261,14 @@ export function RepoTable({ rows, hidden, now }: { rows: RepoRow[]; hidden: Set<
           )}
           <ul className="divide-y border-b last:border-b-0">
             {group.map((row) => (
-              <Row key={row.key} row={row} hidden={hidden.has(row.key)} now={now} withOwner={!grouped} />
+              <Row
+                key={row.key}
+                row={row}
+                hidden={hidden.has(row.key)}
+                now={now}
+                withOwner={!grouped}
+                health={health?.get(row.key)}
+              />
             ))}
           </ul>
         </section>

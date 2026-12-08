@@ -31,6 +31,7 @@ import {
   DEFAULT_SHORTCUTS,
   EDITORS,
   FORGOTTEN_KINDS,
+  HEALTH_CHECKS,
   INBOX_REASONS,
   type InboxReason,
   MAX_INSTRUCTIONS,
@@ -149,9 +150,23 @@ export function normaliseConfig(input: unknown): Config {
       ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
       : [...FORGOTTEN_KINDS],
     attentionFilters: attentionFilters(raw.attentionFilters),
+    healthChecks: Array.isArray(raw.healthChecks)
+      ? HEALTH_CHECKS.filter((check) => (raw.healthChecks as unknown[]).includes(check))
+      : [...HEALTH_CHECKS],
+    healthStaleMonths:
+      typeof raw.healthStaleMonths === "number" && Number.isInteger(raw.healthStaleMonths)
+        ? Math.min(Math.max(raw.healthStaleMonths, 1), 120)
+        : 6,
+    healthPythonFloor: floor(raw.healthPythonFloor),
+    healthNodeFloor: floor(raw.healthNodeFloor),
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
+}
+
+/** A version floor typed in settings, such as ">=3.10": trimmed, short, empty when not a string. */
+function floor(value: unknown): string {
+  return typeof value === "string" ? value.trim().slice(0, 40) : "";
 }
 
 /** Longest name of a saved attention filter. */
