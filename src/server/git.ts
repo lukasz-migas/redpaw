@@ -434,8 +434,9 @@ export class LocalScanner {
     const targets = repo.worktrees.filter((worktree) => scope !== "worktree" || only.has(worktree.path));
     const [reads, last] = await Promise.all([
       Promise.all(targets.map((worktree) => readWorktree(worktree.path, worktree.isMain, repo.origin !== null))),
-      // a bare main clone has no status to follow its HEAD by, so its last commit is read each time
-      clone.bare && scope !== "worktree" ? readLastCommit(repo.path) : null,
+      // a bare main clone has no status to follow its HEAD by, so its last commit is read each time,
+      // also for one worktree: a commit there moves the branch the bare HEAD names, when it is that one
+      clone.bare ? readLastCommit(repo.path) : null,
     ]);
     const fresh = new Map(reads.map((read) => [read.state.path, read]));
     const main = fresh.get(repo.path);

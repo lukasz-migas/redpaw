@@ -119,6 +119,24 @@ describe("LocalScanner", () => {
     expect(repos.map((repo) => repo.name)).toEqual(["app", "second"]);
   });
 
+  it("follows the last commit of a bare clone after a commit in a worktree of its HEAD branch", async () => {
+    // the usual layout for bare clones: proj/.bare, a proj/.git file naming it, worktrees beside it
+    const proj = path.join(root, "proj");
+    git(root, "clone", "-q", "--bare", "upstream.git", "proj/.bare");
+    writeFileSync(path.join(proj, ".git"), "gitdir: ./.bare\n");
+    const main = path.join(proj, "main");
+    git(proj, "worktree", "add", "-q", main, "main");
+    const past = new Date(Date.now() - 3_600_000);
+    for (const name of ["worktrees", "config"]) utimesSync(path.join(proj, ".bare", name), past, past);
+    const scanner = new LocalScanner();
+    const [before] = await scanner.scan([], [proj], []);
+    expect(before?.lastCommit?.subject).toBe("first");
+
+    git(main, "commit", "-q", "--allow-empty", "-m", "from the worktree");
+    const [after] = await scanner.refresh([main], "worktree");
+    expect(after?.lastCommit?.subject).toBe("from the worktree");
+  });
+
   it("refreshes only the worktree, the clone or the layout an action touched", async () => {
     const scanner = new LocalScanner();
     git(root, "clone", "-q", "upstream.git", "repos/other");

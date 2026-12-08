@@ -1086,3 +1086,72 @@ describe("bulk actions", () => {
     expect(refreshed).toEqual([`clone ${clone},${missing}`]);
   });
 });
+
+describe("local actions", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-actions-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  // a full rescan after each action is what issue 40 removed; this fails if a route goes back to it
+  it("refresh only the worktree or clone they touched, never the whole board", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    const clone = path.join(root, "app");
+    for (const [key, value] of [
+      ["user.name", "t"],
+      ["user.email", "t@example.com"],
+      ["commit.gpgsign", "false"],
+    ]) {
+      git(clone, "config", key as string, value as string);
+    }
+    writeFileSync(path.join(clone, "a.txt"), "one\n");
+    git(clone, "add", ".");
+    git(clone, "commit", "-qm", "first");
+    git(clone, "push", "-q", "-u", "origin", "HEAD:main");
+
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: {
+        local: [{ path: clone, name: "app", origin: "upstream", slug: null, worktrees: [{ path: clone }] }],
+        remote: {},
+      },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = async (url: string, body: unknown) => {
+      refreshed.length = 0;
+      const response = await app.request(
+        url,
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+      expect(response.status, `${url}: ${await response.clone().text()}`).toBe(200);
+      return [...refreshed];
+    };
+
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    expect(await post("/api/git/commit", { path: clone, files: ["a.txt"], message: "second" })).toEqual([
+      `worktree ${clone}`,
+    ]);
+    writeFileSync(path.join(clone, "a.txt"), "three\n");
+    expect(await post("/api/git/commit", { path: clone, files: ["a.txt"], message: "third", push: true })).toEqual([
+      `clone ${clone}`,
+    ]);
+    expect(await post("/api/git/push", { path: clone })).toEqual([`clone ${clone}`]);
+    expect(await post("/api/git/pull", { path: clone })).toEqual([`clone ${clone}`]);
+    expect(await post("/api/git/fetch", { path: clone })).toEqual([`clone ${clone}`]);
+    expect(await post("/api/git/switch", { path: clone, branch: "topic", create: true })).toEqual([
+      `worktree ${clone}`,
+    ]);
+  });
+});
