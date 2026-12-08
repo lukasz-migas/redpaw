@@ -55,6 +55,8 @@ const ARTIFACT_BYTES = 20_000_000;
 const REPORT_BYTES = 5_000_000;
 const MAX_ARTIFACTS = 5;
 const MAX_REPORTS = 20;
+/** Pages of 100 jobs read for one attempt at most: a thousand jobs. */
+const MAX_JOB_PAGES = 10;
 /** Runs listed on a repo page. */
 const REPO_RUNS = 20;
 
@@ -158,8 +160,14 @@ export function githubActions(cache: Cache): CiProvider {
     },
 
     async attemptJobs(slug, runId, attempt) {
-      const body = await restGet(null, `/repos/${slug}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
-      return (body.jobs ?? []).map((job: Json): AttemptJob => ({ ...mapJob(job), ranIn: job.run_attempt ?? attempt }));
+      const jobs: AttemptJob[] = [];
+      for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
+        const path = `/repos/${slug}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
+        const listed: Json[] = (await restGet(null, path)).jobs ?? [];
+        jobs.push(...listed.map((job): AttemptJob => ({ ...mapJob(job), ranIn: job.run_attempt ?? attempt })));
+        if (listed.length < 100) break;
+      }
+      return jobs;
     },
 
     async jobLog(slug, jobId) {

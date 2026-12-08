@@ -22,13 +22,20 @@ function message(error: unknown): string {
  * Log tail, annotations and parsed test results of one job. A finished job never changes (a rerun
  * makes a new job), so its report is kept in the cache once the log could be read. A job in
  * progress gets the log written so far, cut into steps, and is read again on every request.
+ * `known` is the job as the caller read it moments ago, which saves asking for it again.
  */
-export async function jobReport(ci: CiProvider, cache: Cache, slug: string, jobId: number): Promise<JobReport> {
+export async function jobReport(
+  ci: CiProvider,
+  cache: Cache,
+  slug: string,
+  jobId: number,
+  known?: JobSummary,
+): Promise<JobReport> {
   // "job3": reports kept earlier lack step logs, or cut them only by the second
   const key = `job3:${slug.toLowerCase()}:${jobId}`;
   const cached = cache.get<JobReport>(key);
   if (cached) return cached;
-  const job = await ci.getJob(slug, jobId);
+  const job = known ?? (await ci.getJob(slug, jobId));
   if (job.status !== "completed") {
     const empty: JobReport = { job, log: [], steps: [], logError: null, annotations: [], tests: [] };
     if (job.status !== "in_progress") return empty; // queued or waiting: nothing written yet
@@ -105,8 +112,12 @@ function noResult(side: Side, source: string, other: TestReport | undefined): st
   if (!side.job) return `no job of this name in ${where}`;
   if (!side.ran) return `the job was not run again in ${where}`;
   if (side.job.status !== "completed") return `the job has not finished in ${where}`;
-  if (!side.report) return `the log of ${where} could not be read`;
-  if (side.report.logError) return `the log of ${where} could not be read: ${side.report.logError}`;
+  if (side.job.conclusion === "skipped") return `the job was skipped in ${where}`;
+  if (!side.report || side.report.logError) {
+    // a job cancelled before it started wrote no log
+    if (side.job.conclusion === "cancelled") return `the job was cancelled in ${where}`;
+    return `the log of ${where} could not be read${side.report?.logError ? `: ${side.report.logError}` : ""}`;
+  }
   const tests = side.report.tests.find((report) => report.source === source);
   if (!tests) return `no ${source} results in the log of ${where}`;
   if (tests.failures.length < tests.failed) {
@@ -143,8 +154,33 @@ function jobRef(job: JobSummary | undefined, other: JobSummary | undefined): Att
 }
 
 /**
+ * The same job in two attempts, earlier one first; either is missing when the other attempt has no
+ * counterpart. A job carried over is the same job in both, by id. The others are matched by name
+ * and, when several jobs share a name (a reusable workflow called twice, say), by their order of
+ * id among them: GitHub creates the jobs of an attempt in the same order every time.
+ */
+function pairJobs(before: AttemptJob[], after: AttemptJob[]): [AttemptJob | undefined, AttemptJob | undefined][] {
+  const earlier = new Map(before.map((job) => [job.id, job]));
+  const pairs: [AttemptJob | undefined, AttemptJob | undefined][] = after
+    .filter((job) => earlier.has(job.id))
+    .map((job) => [earlier.get(job.id), job]);
+  const carried = new Set(pairs.map(([, job]) => job?.id));
+  const others = (jobs: AttemptJob[]) => jobs.filter((job) => !carried.has(job.id)).sort((a, b) => a.id - b.id);
+  const then = others(before);
+  const now = others(after);
+  for (const name of new Set([...now, ...then].map((job) => job.name))) {
+    const thenNamed = then.filter((job) => job.name === name);
+    const nowNamed = now.filter((job) => job.name === name);
+    for (let index = 0; index < Math.max(thenNamed.length, nowNamed.length); index += 1) {
+      pairs.push([thenNamed[index], nowNamed[index]]);
+    }
+  }
+  return pairs;
+}
+
+/**
  * Set the failed tests of attempt `attempt` against those of the attempt before, job by job (jobs
- * are matched by name, tests by tool and name). `reports` holds the job reports read, by job id.
+ * are paired by `pairJobs`, tests by tool and name). `reports` holds the job reports read, by job id.
  *
  * A test failing in both is still failing. One failing only in the later attempt is new, and one
  * failing only in the earlier attempt has recovered, but only when the other side shows it passing
@@ -159,9 +195,7 @@ export function compareTests(
 ): TestChange[] {
   const earlier = new Set(before.map((job) => job.id));
   const changes: TestChange[] = [];
-  for (const name of new Set([...after, ...before].map((job) => job.name))) {
-    const previousJob = before.find((job) => job.name === name);
-    const job = after.find((job) => job.name === name);
+  for (const [previousJob, job] of pairJobs(before, after)) {
     const ran = job !== undefined && job.ranIn === attempt && !earlier.has(job.id);
     // the earlier attempt counts with what it carried over: that is how it ended
     const then: Side = {
@@ -191,6 +225,9 @@ export function compareTests(
   return changes;
 }
 
+/** Job logs read at once when comparing attempts. */
+const LOG_READERS = 4;
+
 /**
  * Failed tests of one attempt of a run (2 or later) set against the attempt before it, from the
  * logs of the jobs that did not pass in either (see `compareTests`). Job reports come from the
@@ -210,14 +247,17 @@ export async function compareAttempts(
   const jobs = [...before, ...after].filter((job) => job.status === "completed" && job.conclusion !== "skipped");
   // only a job that did not pass can hold failed tests; its namesake in the other attempt is read too
   const failing = new Set(jobs.filter((job) => job.conclusion !== "success").map((job) => job.name));
-  const ids = new Set(jobs.filter((job) => failing.has(job.name)).map((job) => job.id));
+  const wanted = new Map(jobs.filter((job) => failing.has(job.name)).map(({ ranIn: _, ...job }) => [job.id, job]));
+  const queue = [...wanted.values()];
   const reports = new Map<number, JobReport>();
-  await Promise.all(
-    [...ids].map(async (id) => {
+  // a few logs at a time: each is a download of up to 2 MB
+  const reader = async (): Promise<void> => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
       // a log that cannot be read leaves the job without a report, which shows as unknown
-      const report = await jobReport(ci, cache, slug, id).catch(() => null);
-      if (report) reports.set(id, report);
-    }),
-  );
+      const report = await jobReport(ci, cache, slug, job.id, job).catch(() => null);
+      if (report) reports.set(job.id, report);
+    }
+  };
+  await Promise.all(Array.from({ length: LOG_READERS }, reader));
   return { attempt, previous: attempt - 1, tests: compareTests(attempt, before, after, reports) };
 }

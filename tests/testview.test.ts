@@ -527,6 +527,10 @@ describe("comparing attempts", () => {
       byId(report(before, pytest(9, "a"))),
     );
     expect(kinds(running)).toEqual([["unknown", "a", "the job has not finished in attempt 2"]]);
+    const ended = (conclusion: string) =>
+      compareTests(2, [before], [{ ...after, conclusion }], byId(report(before, pytest(9, "a"))))[0]?.reason;
+    expect(ended("skipped")).toBe("the job was skipped in attempt 2");
+    expect(ended("cancelled")).toBe("the job was cancelled in attempt 2");
     const gone = compareTests(2, [before], [], byId(report(before, pytest(9, "a"))));
     expect(kinds(gone)).toEqual([["unknown", "a", "no job of this name in attempt 2"]]);
     expect(gone[0]).toMatchObject({ job: null, previousJob: { id: 1 } });
@@ -567,6 +571,53 @@ describe("comparing attempts", () => {
     ]);
   });
 
+  it("pairs jobs that share a name by id when carried over, else by their order", () => {
+    // a reusable workflow called twice: both callers name their job "tests"
+    const first = job(1, "tests", "failure", 1);
+    const second = job(2, "tests", "success", 1);
+    const rerun = job(5, "tests", "success", 2);
+    const failedOnly = compareTests(
+      2,
+      [first, second],
+      // the carried over job is listed first, yet the rerun one stands for the first job
+      [second, rerun],
+      byId(report(first, pytest(9, "a")), report(second, pytest(5, "lenient")), report(rerun, pytest(10))),
+    );
+    expect(failedOnly.map((change) => [change.kind, change.name, change.job?.id, change.previousJob?.id])).toEqual([
+      ["unknown", "lenient", 2, 2],
+      ["recovered", "a", 5, 1],
+    ]);
+
+    const old = [job(1, "tests", "failure", 1), job(2, "tests", "failure", 1)] as const;
+    const now = [job(4, "tests", "failure", 2), job(3, "tests", "success", 2)] as const;
+    const full = compareTests(
+      2,
+      [...old],
+      [...now],
+      byId(
+        report(old[0], pytest(9, "a")),
+        report(old[1], pytest(9, "b")),
+        report(now[0], pytest(9, "b")),
+        report(now[1], pytest(10)),
+      ),
+    );
+    // none of either is dropped, and each pairs with the job created in the same place
+    expect(full.map((change) => [change.kind, change.name, change.job?.id, change.previousJob?.id])).toEqual([
+      ["recovered", "a", 3, 1],
+      ["still", "b", 4, 2],
+    ]);
+    const fewer = compareTests(
+      2,
+      [...old],
+      [now[1]],
+      byId(report(old[0], pytest(9, "a")), report(old[1], pytest(9, "b")), report(now[1], pytest(10))),
+    );
+    expect(kinds(fewer)).toEqual([
+      ["recovered", "a", null],
+      ["unknown", "b", "no job of this name in attempt 2"],
+    ]);
+  });
+
   it("reads the logs of jobs that did not pass in either attempt, and of their namesakes", async () => {
     const lint = job(10, "lint", "success", 1);
     const jobs = [
@@ -586,14 +637,18 @@ describe("comparing attempts", () => {
     const ci = {
       attemptJobs: async (_slug: string, _runId: number, attempt: number) =>
         jobs.filter((entry) => entry === lint || entry.ranIn === attempt),
-      getJob: async (_slug: string, id: number) => jobs.find((entry) => entry.id === id),
+      // the jobs of an attempt are known already, so they are not asked for again
+      getJob: async () => {
+        throw new Error("not expected");
+      },
       jobLog: async (_slug: string, id: number) => {
         read.push(id);
         return logs[id] ?? "";
       },
       annotations: async () => [],
     } as unknown as CiProvider;
-    const comparison = await compareAttempts(ci, new Cache(":memory:"), "o/r", 1, 2);
+    const cache = new Cache(":memory:");
+    const comparison = await compareAttempts(ci, cache, "o/r", 1, 2);
     expect(read.sort()).toEqual([11, 12, 13, 14]);
     expect(comparison).toMatchObject({ attempt: 2, previous: 1 });
     expect(comparison.tests.map((change) => [change.kind, change.name, change.message])).toEqual([
@@ -601,5 +656,26 @@ describe("comparing attempts", () => {
       ["still", "tests/a.py::test_b", "boom again"],
       ["new", "tests/d.py::test_d", "broken link"],
     ]);
+    // the report kept for the run page holds the job as a job summary, without the attempt
+    expect((await jobReport(ci, cache, "o/r", 12)).job).not.toHaveProperty("ranIn");
+  });
+
+  it("reads a few logs at a time", async () => {
+    const jobs = Array.from({ length: 10 }, (_, index) => job(index + 1, `tests ${index}`, "failure", 2));
+    let reading = 0;
+    let most = 0;
+    const ci = {
+      attemptJobs: async (_slug: string, _runId: number, attempt: number) => (attempt === 2 ? jobs : []),
+      jobLog: async () => {
+        reading += 1;
+        most = Math.max(most, reading);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        reading -= 1;
+        return "";
+      },
+      annotations: async () => [],
+    } as unknown as CiProvider;
+    await compareAttempts(ci, new Cache(":memory:"), "o/r", 1, 2);
+    expect(most).toBe(4);
   });
 });

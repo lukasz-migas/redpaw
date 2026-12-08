@@ -49,7 +49,9 @@ for any language on day one without editing each repo's workflow, so it is built
 ## Comparing attempts (2026-12-08, #44)
 
 - A rerun's run page sets the failed tests of the attempt on show (the latest one, N) against
-  attempt N-1, never an older one. Jobs are matched by name, tests by tool and name within a job.
+  attempt N-1, never an older one. A carried over job is matched by its id, other jobs by name,
+  and jobs that share a name by their order of id, as GitHub creates them in the same order on
+  every attempt. Tests are matched by tool and name within a job.
 - The data is the job logs (layer 2), read for every job that did not pass in either attempt and
   for its namesake in the other one. JUnit reports are left out: they belong to the run, not a job,
   and a rerun replaces them, so they cannot tell a job that ran again from one carried over.

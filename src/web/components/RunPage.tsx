@@ -511,10 +511,17 @@ function AttemptJobLink({ job }: { job: AttemptJobRef }) {
 /** Failed tests of a rerun set against the attempt before it, grouped by how they changed. */
 function AttemptChanges({ run }: { run: RunDetail }) {
   const { data: comparison, error } = useAttemptComparison(run);
-  if (error) return <ErrorText error={error} />;
+  const title = `Tests against attempt ${run.attempt - 1}`;
+  if (error) {
+    return (
+      <Section title={title}>
+        <ErrorText error={error} />
+      </Section>
+    );
+  }
   if (!comparison || comparison.tests.length === 0) return null;
   return (
-    <Section title={`Tests against attempt ${comparison.previous}`}>
+    <Section title={title}>
       {CHANGE_GROUPS.map(({ kind, title, tone }) => {
         const tests = comparison.tests.filter((test) => test.kind === kind);
         if (tests.length === 0) return null;
