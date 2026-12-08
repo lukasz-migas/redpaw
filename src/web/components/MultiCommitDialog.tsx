@@ -1,11 +1,12 @@
 /**
  * The same change in many repos: choose worktrees with uncommitted changes and their files, write
  * one commit message (or one per repo), then commit, push and optionally open a pull request in
- * each, after one confirmation. Uses only the whole-file commit and push of ADR 0007.
+ * each, after one confirmation. Uses only the whole-file commit and push of ADR 0007. Each repo
+ * reports its steps apart, and a failed one can be retried from the step that failed.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { CircleCheck, CircleX } from "lucide-react";
+import { CircleCheck, CircleHelp, CircleX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,8 +20,8 @@ import {
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
-import type { CreatedPull, NewPull } from "../../shared/types.ts";
-import { post, useChanges } from "../api.ts";
+import type { MultiCommitItem, MultiCommitOutcome, NewPull } from "../../shared/types.ts";
+import { postLines, useChanges } from "../api.ts";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { commitMessage, KIND } from "./WorktreeChanges.tsx";
 
@@ -50,15 +51,6 @@ export interface Step {
   message: string;
   push: boolean;
   pull: NewPull | null;
-}
-
-export interface StepResult {
-  /** The worktree, which names the result. */
-  path: string;
-  label: string;
-  committed: boolean;
-  error: string | null;
-  pull: CreatedPull | null;
 }
 
 /**
@@ -120,34 +112,52 @@ export function multiCommitSteps(
   });
 }
 
-/** Commit (and push, and open a pull request) in each worktree in turn; one failure stops only its own repo. */
-async function runSteps(steps: Step[], progress: (results: StepResult[]) => void): Promise<StepResult[]> {
-  const results: StepResult[] = [];
-  const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
-  for (const step of steps) {
-    const result: StepResult = {
-      path: step.candidate.path,
-      label: step.candidate.label,
-      committed: false,
-      error: null,
-      pull: null,
-    };
-    try {
-      await post("/api/git/commit", {
-        path: step.candidate.path,
-        files: step.files,
-        message: step.message,
-        push: step.push,
-      });
-      result.committed = true;
-      if (step.pull) result.pull = await post<CreatedPull>("/api/pull/create", step.pull);
-    } catch (error) {
-      result.error = result.committed ? `Committed, but the pull request failed: ${text(error)}` : text(error);
-    }
-    results.push(result);
-    progress([...results]);
-  }
-  return results;
+const itemOf = (step: Step, commit: string | null): MultiCommitItem => ({
+  path: step.candidate.path,
+  files: step.files,
+  message: step.message,
+  push: step.push,
+  pull: step.pull,
+  commit,
+});
+
+/** What to send for the first run: every step, with nothing committed yet. */
+export function multiCommitItems(steps: Step[]): MultiCommitItem[] {
+  return steps.map((step) => itemOf(step, null));
+}
+
+/**
+ * What to send for a retry: the steps that failed, each with the commit made before, so the server
+ * checks that commit and goes on from the step that failed instead of committing again. A step
+ * with no answer is left out: the server may still be working on it, so it needs a new batch once
+ * the board shows what happened.
+ */
+export function retryItems(steps: Step[], outcomes: Record<string, MultiCommitOutcome>): MultiCommitItem[] {
+  return steps.flatMap((step) => {
+    const outcome = outcomes[step.candidate.path];
+    return outcome?.failed ? [itemOf(step, outcome.commit)] : [];
+  });
+}
+
+/** The outcomes with a new one, which keeps the commit an earlier attempt recorded if it has none. */
+export function recordOutcome(
+  outcomes: Record<string, MultiCommitOutcome>,
+  outcome: MultiCommitOutcome,
+): Record<string, MultiCommitOutcome> {
+  const commit = outcome.commit ?? outcomes[outcome.path]?.commit ?? null;
+  return { ...outcomes, [outcome.path]: { ...outcome, commit } };
+}
+
+const STEP_NAME = { commit: "Commit", push: "Push", pull: "Pull request" } as const;
+
+/** What happened in one worktree, step by step, up to the step that failed and why. */
+export function outcomeText(outcome: MultiCommitOutcome): string {
+  const done = [outcome.commit && `Committed ${outcome.commit.slice(0, 7)}`, outcome.pushed && "pushed"]
+    .filter(Boolean)
+    .join(", ");
+  if (!outcome.failed) return done;
+  const failed = `${STEP_NAME[outcome.failed.step]} failed: ${outcome.failed.error}`;
+  return done ? `${done}. ${failed}` : failed;
 }
 
 /** One worktree: a checkbox, then its changed files and its own message once chosen. */
@@ -225,10 +235,21 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
   const [push, setPush] = useState(true);
   const [pull, setPull] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  const [progress, setProgress] = useState<StepResult[]>([]);
   // the list is fixed while the dialog is open, so a commit does not remove a repo mid-way
   const [candidates, setCandidates] = useState<Candidate[]>([]);
-  const run = useMutation({ mutationFn: (steps: Step[]) => runSteps(steps, setProgress) });
+  // the steps confirmed, kept for retries, and the latest outcome of each worktree
+  const [batch, setBatch] = useState<Step[]>([]);
+  const [outcomes, setOutcomes] = useState<Record<string, MultiCommitOutcome>>({});
+  const [answered, setAnswered] = useState(0);
+  const run = useMutation({
+    mutationFn: (items: MultiCommitItem[]) => {
+      setAnswered(0);
+      return postLines<MultiCommitOutcome>("/api/git/commit-many", { items }, (outcome) => {
+        setOutcomes((previous) => recordOutcome(previous, outcome));
+        setAnswered((count) => count + 1);
+      });
+    },
+  });
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows change on every board refresh; only opening starts over
   useEffect(() => {
@@ -236,16 +257,20 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
     setCandidates(commitCandidates(rows));
     setChoices({});
     setConfirming(false);
-    setProgress([]);
+    setBatch([]);
+    setOutcomes({});
     run.reset();
   }, [open]);
 
   const steps = multiCommitSteps(candidates, choices, commitMessage(title, body), { push, pull });
   const missing = steps.some((step) => !step.message);
   const pulls = steps.filter((step) => step.pull).length;
-  const done = run.isSuccess;
-  const results = done ? (run.data ?? []) : progress;
-  const failed = results.filter((result) => result.error).length;
+  const started = batch.length > 0;
+  const done = started && (run.isSuccess || run.isError);
+  const retry = retryItems(batch, outcomes);
+  // steps the server never answered for, because the connection broke
+  const unknown = done ? batch.filter((step) => !outcomes[step.candidate.path]).length : 0;
+  const running = run.variables?.length ?? 0;
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !run.isPending && onClose()}>
@@ -254,12 +279,12 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
           <DialogTitle>Commit in several repositories</DialogTitle>
           <DialogDescription>
             {done
-              ? `${results.length - failed} succeeded, ${failed} failed.`
+              ? `${batch.length - retry.length - unknown} succeeded, ${retry.length} failed${unknown ? `, ${unknown} unknown` : ""}.`
               : "The same change in many repos: choose the files of each, write one message, commit them all."}
           </DialogDescription>
         </DialogHeader>
 
-        {run.isIdle && !confirming && (
+        {!started && !confirming && (
           <div className="space-y-3">
             {candidates.length === 0 ? (
               <p className="text-sm text-muted-foreground">No worktree has changes to commit.</p>
@@ -313,7 +338,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
           </div>
         )}
 
-        {run.isIdle && confirming && (
+        {!started && confirming && (
           <ul className="divide-y rounded-lg border text-sm">
             {steps.map((step) => (
               <li key={step.candidate.path} className="space-y-0.5 px-3 py-2">
@@ -331,49 +356,90 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
           </ul>
         )}
 
-        {run.isPending && <Progress value={results.length} max={Math.max(steps.length, 1)} aria-label="Committing" />}
-        {!run.isIdle && (
+        {run.isPending && <Progress value={answered} max={Math.max(running, 1)} aria-label="Committing" />}
+        {started && (
           <ul className="divide-y rounded-lg border">
-            {results.map((result) => (
-              <li key={result.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
-                {result.error ? (
-                  <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
-                ) : (
-                  <CircleCheck aria-label="Succeeded" className="mt-0.5 size-4 shrink-0 text-ok" />
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{result.label}</span>
-                  <span className="block text-xs whitespace-pre-wrap break-words text-muted-foreground">
-                    {result.error ??
-                      (result.pull ? (
-                        <a href={result.pull.url} target="_blank" rel="noreferrer" className="underline">
-                          Pull request #{result.pull.number}
-                        </a>
-                      ) : (
-                        "Committed"
-                      ))}
+            {batch.map(({ candidate }) => {
+              const outcome = outcomes[candidate.path];
+              if (!outcome && !done) return null;
+              if (!outcome) {
+                return (
+                  <li key={candidate.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
+                    <CircleHelp aria-label="Unknown" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{candidate.label}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        Result unknown: the connection broke before this repo answered. Refresh the board and check it,
+                        then commit what is left in a new batch.
+                      </span>
+                    </span>
+                  </li>
+                );
+              }
+              return (
+                <li key={candidate.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
+                  {outcome.failed ? (
+                    <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
+                  ) : (
+                    <CircleCheck aria-label="Succeeded" className="mt-0.5 size-4 shrink-0 text-ok" />
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{candidate.label}</span>
+                    <span className="block text-xs whitespace-pre-wrap break-words text-muted-foreground">
+                      {outcomeText(outcome)}
+                      {outcome.pull && (
+                        <>
+                          {". "}
+                          <a href={outcome.pull.url} target="_blank" rel="noreferrer" className="underline">
+                            Pull request #{outcome.pull.number}
+                          </a>
+                          {outcome.pull.existing ? " was already open" : ""}
+                        </>
+                      )}
+                    </span>
                   </span>
-                </span>
-              </li>
-            ))}
+                </li>
+              );
+            })}
             {run.isPending && (
               <li className="px-3 py-1.5 text-sm text-muted-foreground">
-                Working on {results.length + 1} of {steps.length}
+                Working on {Math.min(answered + 1, running)} of {running}
               </li>
             )}
           </ul>
+        )}
+        {done && retry.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            A retry checks what each repo already did, then goes on from the step that failed: a commit that landed is
+            not made again, and an open pull request is not opened twice.
+          </p>
         )}
         <ErrorText error={run.error} />
 
         <DialogFooter>
           {done ? (
-            <Button onClick={onClose}>Close</Button>
+            <>
+              <Button variant={retry.length > 0 ? "outline" : "default"} onClick={onClose}>
+                Close
+              </Button>
+              {retry.length > 0 && (
+                <Button onClick={() => run.mutate(retry)}>
+                  Retry {retry.length} failed repo{retry.length === 1 ? "" : "s"}
+                </Button>
+              )}
+            </>
           ) : confirming ? (
             <>
               <Button variant="outline" disabled={run.isPending} onClick={() => setConfirming(false)}>
                 Back
               </Button>
-              <Button disabled={run.isPending} onClick={() => run.mutate(steps)}>
+              <Button
+                disabled={run.isPending}
+                onClick={() => {
+                  setBatch(steps);
+                  run.mutate(multiCommitItems(steps));
+                }}
+              >
                 {run.isPending
                   ? "Committing"
                   : `Commit in ${steps.length} repo${steps.length === 1 ? "" : "s"}${push ? " and push" : ""}${pulls ? `, open ${pulls} pull request${pulls === 1 ? "" : "s"}` : ""}`}

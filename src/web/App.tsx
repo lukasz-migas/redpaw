@@ -4,6 +4,7 @@ import {
   Bell,
   CirclePlus,
   CloudDownload,
+  GitBranchMinus,
   Moon,
   RefreshCw,
   Search,
@@ -55,6 +56,7 @@ import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
+import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
@@ -187,6 +189,7 @@ function Board({
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
+  const [pruning, setPruning] = useState(false);
   const [commitMany, setCommitMany] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -446,6 +449,16 @@ function Board({
             <Button
               variant="ghost"
               size="icon-sm"
+              aria-label="Prune worktrees and branches"
+              title="Prune worktrees and branches"
+              disabled={bulkCount === 0}
+              onClick={() => setPruning(true)}
+            >
+              <GitBranchMinus />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
               className="relative"
               aria-label={alerts.length > 0 ? `Alerts, ${alerts.length} new` : "Alerts"}
               title="Alerts"
@@ -697,6 +710,7 @@ function Board({
         </Suspense>
       )}
       <BulkDialog action={bulk} count={bulkCount} onClose={() => setBulk(null)} />
+      {pruning && <PruneDialog paths={null} onClose={() => setPruning(false)} />}
       {commitMany && (
         <Suspense fallback={null}>
           <MultiCommitDialog open rows={rows} onClose={() => setCommitMany(false)} />

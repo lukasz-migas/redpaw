@@ -99,7 +99,8 @@ Open items from step 3:
       only run against a stubbed server
 - [ ] Try a pull request summary for real; only the run summary has been through the `claude` CLI
 - [ ] Try the run page on a run that is still in flight (polling, a job finishing while open)
-- [ ] The cache gains a row per opened job and per summary and nothing removes them
+- [x] The cache gains a row per opened job and per summary and nothing removes them: entries are
+      dropped by age and size per kind, and the settings show the cache size and can clear it (#45)
 - [x] Zip and JUnit reading moved to `fflate` and `fast-xml-parser`
 
 ## Step 4 - Remote access (built)
@@ -152,6 +153,15 @@ Open items from step 4:
       (kept by the server, so every device shares them) and saved filters of repos, reasons and
       unseen items (in the settings)
 - [ ] Look at the inbox in a browser and try it for real: seen marks across two tabs, a saved filter
+- [x] Run page of a rerun: failed tests set against the attempt before, as newly failing, still
+      failing, passed on rerun, or not run or unknown, each linked to its job and step (#44,
+      ADR 0009)
+- [ ] Try the attempt comparison on a real rerun of failed jobs, and check that GitHub lists the
+      jobs it carried over with their old `run_attempt`
+- [x] Prune finished worktrees (#61, ADR 0018): branches merged into the default branch, or the
+      head of a merged pull request, listed with check boxes and removed with their worktrees;
+      from a repo's Worktrees tab or the board header for every repo
+- [ ] Try prune once for real: a merge-commit branch, a squash-merged one, one with changes
 
 Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
 and every text diff of this repo's history draws in the browser. Binary files show "No text
@@ -294,9 +304,17 @@ Same change in many repos:
 - [x] One confirmation, then a result per repo as in "pull all"; a failure in one repo does not
       stop the others
 - [x] Uses only the existing whole-file commit and push (ADR 0007); redpaw does not edit files
+- [x] Each repo reports its commit (with the sha), push and pull request apart, and a failed repo
+      can be retried from the step that failed. A retry checks HEAD is still the commit made, skips
+      a push origin already has, and takes the branch's open pull request instead of opening a
+      second (only into the same base), so nothing is committed or opened twice. A worktree
+      another batch is still working in is left alone, and one whose answer was lost shows as
+      unknown instead of being retried. The worktrees are refreshed together when the batch ends
+      (#36)
 - Notes: "Commit in several repos" on the uncommitted tab; worktrees with conflicts are left out.
   A pull request takes its title and description from the commit message and goes to the
-  default branch
+  default branch. The whole batch is one request, `POST /api/git/commit-many`, answered as JSON
+  lines like "pull all"
 
 My day and my week:
 
@@ -557,7 +575,7 @@ Both need a hosted component, which ADR 0002 rules out for now.
 - Local commit handling, left to GitHub Desktop or the terminal (decided 2026-12-06): deleting
   branches, discarding changes, undoing or amending commits, staging part of a file, tags, cloning,
   rebase, conflict resolution. Switching and creating branches came back in on 2026-12-07
-  (ADR 0016)
+  (ADR 0016), and pruning finished branches with their worktrees on 2026-12-08 (ADR 0018)
 - Force-push
 - Creating releases or tags on GitHub; the release train in step 7 links to GitHub's own page
 - Running tests from the dashboard

@@ -13,6 +13,8 @@ import { useCallback, useEffect, useState } from "react";
 import type {
   Activity,
   AiStatus,
+  AttemptComparison,
+  CacheStats,
   CommitDetail,
   CommitLog,
   CommitRemote,
@@ -27,6 +29,7 @@ import type {
   IssueOptions,
   JobReport,
   Mention,
+  PruneList,
   PullDetail,
   PullFilters,
   PullPlan,
@@ -256,6 +259,20 @@ export function useForgotten(enabled: boolean) {
   });
 }
 
+/**
+ * Finished branches and their worktrees, for the prune dialog: of the clones that own the given
+ * worktrees, or of every clone not hidden when it is null. Read each time the dialog opens.
+ */
+export function usePruneList(paths: string[] | null) {
+  const query = paths ? `?${new URLSearchParams(paths.map((path) => ["path", path]))}` : "";
+  return useQuery({
+    queryKey: ["prune", paths],
+    queryFn: () => json<PruneList>(`/api/git/prune${query}`),
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
+
 /** The user's activity between two dates (YYYY-MM-DD), read when the activity tab shows it. */
 export function useActivity(from: string, to: string) {
   return useQuery({
@@ -436,6 +453,17 @@ export function useRunReports(run: RunDetail) {
   });
 }
 
+/** Failed tests of a finished rerun set against the attempt before it; off for a first attempt. */
+export function useAttemptComparison(run: RunDetail) {
+  const query = `slug=${encodeURIComponent(run.slug)}&runId=${run.run.id}&attempt=${run.attempt}`;
+  return useQuery({
+    queryKey: ["run-compare", run.slug.toLowerCase(), run.run.id, run.attempt],
+    queryFn: () => json<AttemptComparison>(`/api/run/compare?${query}`),
+    enabled: run.run.status === "completed" && run.attempt > 1,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
 /** Which AI providers the server's machine has, for the settings dialog. */
 export function useAiStatus(enabled: boolean) {
   return useQuery({ queryKey: ["ai"], queryFn: () => json<AiStatus>("/api/ai"), enabled, staleTime: 30_000 });
@@ -473,6 +501,28 @@ export function useRemote(enabled: boolean) {
     queryFn: () => json<RemoteStatus>("/api/remote"),
     enabled,
     refetchInterval: enabled ? 5_000 : false,
+  });
+}
+
+/** Size of the response cache on the server, for the settings. */
+export function useCacheStats() {
+  return useQuery({ queryKey: ["cache"], queryFn: () => json<CacheStats>("/api/cache") });
+}
+
+/**
+ * Empty the response cache on the server; the settings then show its new size, and the summaries
+ * and CI reports this page kept are read again rather than shown from before.
+ */
+export function useClearCache() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => post<CacheStats>("/api/cache/clear", {}),
+    onSuccess: (stats) => {
+      client.setQueryData(["cache"], stats);
+      for (const key of ["summary", "commit-explain", "job", "run-reports"]) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
+    },
   });
 }
 

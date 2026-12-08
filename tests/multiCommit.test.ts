@@ -1,7 +1,33 @@
-import { describe, expect, it } from "vitest";
+import * as childProcess from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Cache } from "../src/server/config.ts";
+import { commitPushPull } from "../src/server/multiCommit.ts";
 import type { RepoRow } from "../src/shared/board.ts";
-import type { WorktreeState } from "../src/shared/types.ts";
-import { commitCandidates, multiCommitSteps } from "../src/web/components/MultiCommitDialog.tsx";
+import type { MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/shared/types.ts";
+import {
+  commitCandidates,
+  multiCommitItems,
+  multiCommitSteps,
+  outcomeText,
+  recordOutcome,
+  retryItems,
+} from "../src/web/components/MultiCommitDialog.tsx";
+
+// the token normally comes from `gh auth token`; git itself still runs
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFile: (file: string, ...rest: unknown[]) => {
+      if (file !== "gh") return (actual.execFile as (...args: unknown[]) => unknown)(file, ...rest);
+      const done = rest.at(-1) as (error: null, out: string, err: string) => void;
+      done(null, "test-token\n", "");
+    },
+  };
+});
 
 const worktree = (branch: string, extra: Partial<WorktreeState> = {}): WorktreeState => ({
   path: `/code/${branch}`,
@@ -90,5 +116,205 @@ describe("committing in several repos", () => {
       { push: false, pull: true },
     );
     expect(steps.map((step) => [step.candidate.path, step.push, step.pull])).toEqual([["/code/feature", false, null]]);
+  });
+});
+
+describe("retrying commit in several repos", () => {
+  const outcome = (extra: Partial<MultiCommitOutcome>): MultiCommitOutcome => ({
+    path: "/code/main",
+    commit: null,
+    pushed: false,
+    pull: null,
+    failed: null,
+    ...extra,
+  });
+  const steps = multiCommitSteps(
+    commitCandidates(rows),
+    { "/code/main": { files: ["a"], message: "" }, "/code/feature": { files: ["b"], message: "" } },
+    "Fix",
+    { push: true, pull: true },
+  );
+
+  it("sends every step first, then only those that failed, with the commit made before", () => {
+    expect(multiCommitItems(steps).map((item) => [item.path, item.commit])).toEqual([
+      ["/code/main", null],
+      ["/code/feature", null],
+    ]);
+    const sha = "a".repeat(40);
+    const retry = retryItems(steps, {
+      "/code/main": outcome({ commit: "b".repeat(40), pushed: true }),
+      "/code/feature": outcome({ path: "/code/feature", commit: sha, failed: { step: "push", error: "denied" } }),
+    });
+    expect(retry).toEqual([
+      { path: "/code/feature", files: ["b"], message: "Fix", push: true, pull: steps[1]?.pull, commit: sha },
+    ]);
+  });
+
+  it("leaves out a step the server never answered for, since it may still be running", () => {
+    expect(retryItems(steps, { "/code/main": outcome({ failed: { step: "commit", error: "no" } }) })).toHaveLength(1);
+    expect(retryItems(steps, {})).toEqual([]);
+  });
+
+  it("keeps the commit recorded before when a later answer has none", () => {
+    const sha = "c".repeat(40);
+    const first = recordOutcome({}, outcome({ commit: sha, failed: { step: "push", error: "denied" } }));
+    const again = recordOutcome(first, outcome({ failed: { step: "commit", error: "HEAD moved" } }));
+    expect(again["/code/main"]?.commit).toBe(sha);
+    expect(retryItems(steps, again)[0]?.commit).toBe(sha);
+  });
+
+  it("says how far each worktree got and which step failed", () => {
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(outcomeText(outcome({ commit: sha, pushed: true }))).toBe("Committed 0123456, pushed");
+    expect(outcomeText(outcome({ commit: sha, failed: { step: "push", error: "denied" } }))).toBe(
+      "Committed 0123456. Push failed: denied",
+    );
+    expect(outcomeText(outcome({ failed: { step: "commit", error: "hook said no" } }))).toBe(
+      "Commit failed: hook said no",
+    );
+  });
+});
+
+describe("commit, push and pull request in one worktree, resumed after a failure", () => {
+  let root: string;
+  let dir: string;
+  let bare: string;
+  let posts: string[];
+  let existing: unknown[];
+  let opened: unknown;
+  const cache = new Cache(":memory:");
+  const git = (cwd: string, ...args: string[]) =>
+    childProcess.execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const item = (extra: Partial<MultiCommitItem> = {}): MultiCommitItem => ({
+    path: dir,
+    files: ["b.txt"],
+    message: "Add b",
+    push: true,
+    pull: {
+      path: dir,
+      target: "org/app",
+      base: "main",
+      title: "Add b",
+      body: "",
+      draft: false,
+      reviewers: [],
+      labels: [],
+      assignees: [],
+    },
+    commit: null,
+    ...extra,
+  });
+  const breakPush = () => git(dir, "remote", "set-url", "--push", "origin", path.join(root, "missing.git"));
+  const fixPush = () => git(dir, "remote", "set-url", "--push", "origin", bare);
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-multicommit-")));
+    dir = path.join(root, "work");
+    bare = path.join(root, "remote.git");
+    git(root, "init", "-q", "--bare", bare);
+    git(root, "init", "-q", "-b", "main", dir);
+    for (const [key, value] of [
+      ["user.name", "t"],
+      ["user.email", "t@example.com"],
+      ["commit.gpgsign", "false"],
+    ] as const) {
+      git(dir, "config", key, value);
+    }
+    writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "First");
+    // GitHub's address for reads, the local bare repo for pushes
+    git(dir, "remote", "add", "origin", "https://github.com/org/app.git");
+    fixPush();
+    git(dir, "push", "-q", "origin", "main");
+    git(dir, "checkout", "-q", "-b", "feature");
+    writeFileSync(path.join(dir, "b.txt"), "b\n");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  beforeEach(() => {
+    posts = [];
+    existing = [];
+    opened = { number: 42, html_url: "https://github.com/org/app/pull/42" };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      const { pathname } = new URL(url);
+      const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      if (pathname === "/graphql") return reply({ data: { repository: null } });
+      if (method === "GET" && pathname === "/repos/org/app") return reply({ default_branch: "main", parent: null });
+      if (pathname.endsWith("/branches")) return reply([{ name: "main" }]);
+      if (method === "GET" && pathname.endsWith("/pulls")) return reply(existing);
+      if (method === "POST" && pathname.endsWith("/pulls")) {
+        posts.push(pathname);
+        return reply(opened, 201);
+      }
+      return reply({}, 201);
+    });
+  });
+
+  it("reports the commit when the push fails, and a retry pushes it without committing again", async () => {
+    breakPush();
+    const first = await commitPushPull(cache, "org/app", item());
+    fixPush();
+    const head = git(dir, "rev-parse", "HEAD");
+    expect(first).toMatchObject({ commit: head, pushed: false, pull: null, failed: { step: "push" } });
+    expect(git(dir, "log", "-1", "--format=%s")).toBe("Add b");
+
+    const retry = await commitPushPull(cache, "org/app", item({ commit: first.commit }));
+    expect(retry).toEqual({
+      path: dir,
+      commit: head,
+      pushed: true,
+      pull: { slug: "org/app", number: 42, url: "https://github.com/org/app/pull/42", warnings: [] },
+      failed: null,
+    });
+    expect(git(dir, "rev-list", "--count", "HEAD")).toBe("2");
+    expect(git(bare, "rev-parse", "feature")).toBe(head);
+    expect(posts).toEqual(["/repos/org/app/pulls"]);
+  });
+
+  it("takes the pull request a failed attempt opened after all, instead of opening a second", async () => {
+    writeFileSync(path.join(dir, "c.txt"), "c\n");
+    // GitHub opens it, but its answer does not say which
+    opened = { html_url: "https://github.com/org/app/pull/43" };
+    const first = await commitPushPull(cache, "org/app", item({ files: ["c.txt"], message: "Add c" }));
+    expect(first).toMatchObject({ pushed: true, pull: null, failed: { step: "pull" } });
+    expect(posts).toHaveLength(1);
+
+    // origin has the commit, so a push that would fail now is not tried
+    breakPush();
+    existing = [{ number: 43, html_url: "https://github.com/org/app/pull/43", base: { ref: "main" } }];
+    const retry = await commitPushPull(cache, "org/app", item({ files: ["c.txt"], commit: first.commit }));
+    fixPush();
+    expect(retry).toMatchObject({
+      commit: first.commit,
+      pushed: true,
+      pull: { number: 43, url: "https://github.com/org/app/pull/43", existing: true },
+      failed: null,
+    });
+    expect(posts).toHaveLength(1);
+  });
+
+  it("does not take an open pull request into another base as its own", async () => {
+    existing = [{ number: 44, html_url: "https://github.com/org/app/pull/44", base: { ref: "dev" } }];
+    const head = git(dir, "rev-parse", "HEAD");
+    const retry = await commitPushPull(cache, "org/app", item({ commit: head }));
+    expect(retry).toMatchObject({ commit: head, pushed: true, pull: null, failed: { step: "pull" } });
+    expect(retry.failed?.error).toContain("already has a pull request: #44");
+    expect(posts).toEqual([]);
+  });
+
+  it("refuses to go on when HEAD is no longer the commit made before", async () => {
+    const before = git(dir, "rev-parse", "HEAD");
+    writeFileSync(path.join(dir, "d.txt"), "d\n");
+    git(dir, "add", "d.txt");
+    git(dir, "commit", "-qm", "Made by hand");
+    const retry = await commitPushPull(cache, "org/app", item({ commit: before }));
+    // the commit made before stays recorded, so the next retry does not commit the files again
+    expect(retry).toMatchObject({ commit: before, pushed: false, failed: { step: "commit" } });
+    expect(retry.failed?.error).toContain(`HEAD moved away from ${before.slice(0, 7)}`);
+    expect(git(bare, "rev-parse", "feature")).toBe(before);
+    expect(posts).toEqual([]);
   });
 });

@@ -673,6 +673,45 @@ export interface JobReport {
   tests: TestReport[];
 }
 
+/**
+ * How a test fared from one attempt of a run to the next (ADR 0009): failing in the later one only
+ * (new), in both (still), failing before and seen passing after (recovered), or not known because
+ * one side has no result for it (unknown).
+ */
+export type TestChangeKind = "new" | "still" | "recovered" | "unknown";
+
+/** A job of one attempt, and the step a comparison points at in it when there is one. */
+export interface AttemptJobRef {
+  id: number;
+  name: string;
+  url: string;
+  step: { number: number; name: string } | null;
+}
+
+/** One test that failed in either of two attempts of a run. */
+export interface TestChange {
+  kind: TestChangeKind;
+  /** The test as its tool printed it. */
+  name: string;
+  /** The tool the result was read from, for example "pytest". */
+  source: string;
+  /** The failure message, from the later attempt when the test failed there. */
+  message: string;
+  /** The job in the later attempt; null when that attempt has no job of that name. */
+  job: AttemptJobRef | null;
+  /** The job in the earlier attempt; null when that attempt has no job of that name. */
+  previousJob: AttemptJobRef | null;
+  /** Why the change is unknown; null when it is not. */
+  reason: string | null;
+}
+
+/** Failed tests of one attempt of a run set against the attempt before it. */
+export interface AttemptComparison {
+  attempt: number;
+  previous: number;
+  tests: TestChange[];
+}
+
 /** What an AI summary is about: a pull request, a failed run, or one failed step of a job. */
 export type SummaryKind = "pull" | "run" | "step";
 
@@ -740,6 +779,23 @@ export interface RemoteStatus {
   /** Why the port for remote devices could not be opened, if it could not. */
   doorError: string | null;
   devices: Device[];
+}
+
+/** One kind of entry in the response cache (cache.db) and how long it is kept. */
+export interface CacheKindStats {
+  label: string;
+  entries: number;
+  /** Bytes of the stored values. */
+  bytes: number;
+  /** Days an entry is kept after it was written, or null when it is kept until replaced. */
+  keepDays: number | null;
+}
+
+/** Size of the response cache, for the settings. */
+export interface CacheStats {
+  /** Size of the database file. */
+  bytes: number;
+  kinds: CacheKindStats[];
 }
 
 /** One changed path in a worktree, as listed in the commit dialog. */
@@ -854,6 +910,45 @@ export interface BulkResult {
  */
 export type BulkEvent = { total: number } | { result: BulkResult };
 
+/**
+ * A local branch whose work has landed, with the worktree it is checked out in, offered for
+ * removal (ADR 0018). The main clone's branch and the default branch are never offered.
+ */
+export interface PruneCandidate {
+  /** Main path of the clone. */
+  clone: string;
+  /** Name of the clone's repo, for showing. */
+  repo: string;
+  branch: string;
+  /** Full sha of the branch tip that was checked. A prune is refused when the branch has moved. */
+  sha: string;
+  /** Linked worktree the branch is checked out in, or null. */
+  worktree: string | null;
+  /** The default branch on origin it landed in. */
+  base: string;
+  /** The merged pull request it was the head of, or null when its tip is in the default branch itself. */
+  pull: number | null;
+  /** Committer date of the branch tip. */
+  date: string;
+  /** Changed, untracked and conflicted files in its worktree. A worktree with any is not removed. */
+  changes: number;
+  /** Why it may still be in use, or null. Such a branch is listed but starts unchecked. */
+  doubt: string | null;
+}
+
+/** What the prune dialog lists, with what could not be checked (a GitHub error). */
+export interface PruneList {
+  candidates: PruneCandidate[];
+  warnings: string[];
+}
+
+/** One branch to prune, as the dialog saw it. */
+export interface PruneRequest {
+  clone: string;
+  branch: string;
+  sha: string;
+}
+
 export type RunAction = "rerun" | "rerun-failed" | "cancel";
 
 /** Labels and people that can be put on a new issue. */
@@ -927,6 +1022,36 @@ export interface CreatedPull {
   url: string;
   /** Steps after creating it that failed, such as a reviewer GitHub refused. */
   warnings: string[];
+  /** True when the branch already had this open pull request, so none was opened. */
+  existing?: boolean;
+}
+
+/** One worktree of "commit in several repos", as sent to `POST /api/git/commit-many`. */
+export interface MultiCommitItem {
+  path: string;
+  files: string[];
+  message: string;
+  push: boolean;
+  /** The pull request to open after the push, or null for none. */
+  pull: NewPull | null;
+  /**
+   * On a retry, the commit an earlier attempt made here. HEAD must still be that commit, and
+   * nothing is committed again; null commits the files.
+   */
+  commit: string | null;
+}
+
+/** What happened in one worktree of "commit in several repos", streamed as soon as it is known. */
+export interface MultiCommitOutcome {
+  path: string;
+  /** The commit made, or found again on a retry; null when the commit step failed. */
+  commit: string | null;
+  /** Whether origin has the commit: pushed now, or found pushed already. */
+  pushed: boolean;
+  /** The pull request opened, or the open one the branch already had. */
+  pull: CreatedPull | null;
+  /** The step that failed and why; the steps after it did not run. */
+  failed: { step: "commit" | "push" | "pull"; error: string } | null;
 }
 
 export interface PullComment {

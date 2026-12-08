@@ -5,7 +5,17 @@ import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
 import { localKey } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
-import type { BulkEvent, CommitDraft, CommitReview, Summary } from "../../shared/types.ts";
+import type {
+  BulkEvent,
+  CommitDraft,
+  CommitReview,
+  MultiCommitItem,
+  MultiCommitOutcome,
+  LocalRepo,
+  PruneList,
+  PruneRequest,
+  Summary,
+} from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { commitBlob, commitDetail, commitFileDiff, listCommits, listRefs } from "../commits.ts";
@@ -18,11 +28,15 @@ import {
   listChanges,
   openAtLine,
   openIn,
+  pruneBranch,
   pull,
   push,
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
+import { commitPushPull } from "../multiCommit.ts";
+import { listBranches, mergedPullHeads } from "../github.ts";
+import { pruneCandidates } from "../prune.ts";
 import {
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
@@ -37,10 +51,10 @@ import {
   summarise,
   withUserInstructions,
 } from "../summaries.ts";
-import { attempt, blob, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
+import { attempt, blob, newPullOf, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
 
 /** Register the routes of local git. Every one names a worktree on the board. */
-export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }: RouteContext): void {
+export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, trackedSlug }: RouteContext): void {
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -136,6 +150,111 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
     });
   });
 
+  /** A full commit sha: 40 hex digits, or 64 in a SHA-256 repo. */
+  const fullSha = (value: unknown): value is string =>
+    typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
+
+  /** Worktrees a batch of "commit in several repos" has claimed and not finished yet. */
+  const committing = new Set<string>();
+
+  /** An entry of "commit in several repos" with the types it needs, before it is checked further. */
+  const wellFormed = (entry: unknown): entry is Record<string, unknown> & { path: string; files: unknown[] } => {
+    const value = entry as Record<string, unknown> | null;
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      typeof value.path === "string" &&
+      Array.isArray(value.files) &&
+      typeof value.message === "string" &&
+      typeof value.push === "boolean" &&
+      (value.commit == null || typeof value.commit === "string") &&
+      (value.pull == null || typeof value.pull === "object")
+    );
+  };
+
+  /**
+   * "Commit in several repos": commit, push and open a pull request in each worktree in turn. The
+   * answer is JSON lines, one MultiCommitOutcome per entry as soon as it is known; a problem with
+   * one entry, or a failure in it, stops only that entry. A retry names the commit made before
+   * (see commitPushPull). A worktree another batch is still working in is left alone. The
+   * worktrees are refreshed together at the end.
+   */
+  app.post("/api/git/commit-many", async (c) => {
+    const raw = (await readBody(c)).items;
+    if (!Array.isArray(raw) || raw.length === 0 || !raw.every(wellFormed)) {
+      return c.json({ error: "items must be a list of worktrees with files, a message and push" }, 400);
+    }
+    type Planned = { item: MultiCommitItem; slug: string | null; problem: MultiCommitOutcome["failed"] };
+    const planned: Planned[] = [];
+    for (const entry of raw) {
+      const found = findWorktree(entry.path);
+      const path = found?.worktree.path ?? entry.path;
+      const slug = found ? trackedSlug(found.repo.slug) : null;
+      const pull = entry.pull && slug ? newPullOf(entry.pull as Record<string, unknown>, path, slug) : null;
+      const item: MultiCommitItem = {
+        path,
+        files: strings(entry.files),
+        message: entry.message as string,
+        push: entry.push as boolean,
+        pull,
+        commit: fullSha(entry.commit) ? entry.commit : null,
+      };
+      const problem = (step: "commit" | "pull", error: string) => ({ step, error });
+      planned.push({
+        item,
+        slug,
+        problem: !found
+          ? problem("commit", "path is not a worktree on the board")
+          : planned.some((known) => known.item.path === path)
+            ? problem("commit", "This worktree is named twice in the batch")
+            : entry.commit != null && !fullSha(entry.commit)
+              ? problem("commit", "commit must be a full commit sha")
+              : entry.pull != null && !pull
+                ? problem("pull", "A pull request needs a repository on GitHub, a base branch and a title")
+                : null,
+      });
+    }
+    // claimed now, so a second batch cannot start on one this batch has not reached yet
+    const claimed = new Set<string>();
+    for (const { item, problem } of planned) {
+      if (problem?.step !== "commit" && !committing.has(item.path)) {
+        committing.add(item.path);
+        claimed.add(item.path);
+      }
+    }
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      try {
+        // one at a time: worktrees of one repo share its refs and locks
+        for (const { item, slug, problem } of planned) {
+          let outcome: MultiCommitOutcome;
+          if (problem?.step === "commit") {
+            outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed: problem };
+          } else if (!claimed.has(item.path)) {
+            const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
+            outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
+          } else {
+            outcome = await commitPushPull(cache, slug, item);
+            // the commit and push went ahead; the pull request that could not be asked for is what failed
+            if (problem && !outcome.failed) outcome.failed = problem;
+            committing.delete(item.path);
+            claimed.delete(item.path);
+          }
+          await out.writeln(JSON.stringify(outcome));
+        }
+      } finally {
+        for (const path of claimed) committing.delete(path);
+      }
+      // every outcome is sent; a failed refresh of the board only delays what it shows
+      const paths = [
+        ...new Set(planned.filter(({ problem }) => problem?.step !== "commit").map(({ item }) => item.path)),
+      ];
+      const pushed = planned.some(({ item }) => item.push);
+      if (paths.length > 0) await board.refreshLocal(paths, pushed ? "clone" : "worktree").catch(() => undefined);
+      if (planned.some(({ item }) => item.pull)) void board.run("remote").catch(() => undefined);
+    });
+  });
+
   /** The chosen changed files of a worktree with as many of their diffs as can be sent. */
   const chosenDiffs = async (path: string, names: string[]): Promise<CommitFile[]> => {
     const chosen = new Set(names);
@@ -169,8 +288,6 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
       return { findings: parseFindings(answer, new Set(files.map((file) => file.path))), provider: provider.label };
     });
   });
-
-  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 
   /** The explanation of a commit written earlier, or null. */
   app.get("/api/git/explain", (c) => {
@@ -288,6 +405,119 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
           "clone",
         )
         .catch(() => undefined);
+    });
+  });
+
+  /** The finished branches of one clone, asking GitHub only about a repo on the board. */
+  const prunableOf = (repo: LocalRepo) => {
+    const remote = repo.slug ? board.snapshot.remote[repo.slug.toLowerCase()] : undefined;
+    const slug = remote?.slug;
+    return pruneCandidates(
+      repo,
+      remote?.defaultBranch ?? null,
+      slug
+        ? {
+            pullHeads: (shas, base) => mergedPullHeads(slug, shas, base),
+            branches: () => listBranches(cache, slug),
+          }
+        : null,
+    );
+  };
+
+  /**
+   * Finished branches and their worktrees, for the prune dialog (ADR 0018): of the clones that own
+   * the worktrees named by `path` (repeated for a row of several clones), or of every clone not
+   * hidden when there is none.
+   */
+  app.get("/api/git/prune", async (c) => {
+    const paths = c.req.queries("path") ?? [];
+    let repos: LocalRepo[];
+    if (paths.length > 0) {
+      const found = paths.map((path) => findWorktree(path));
+      if (found.some((entry) => !entry)) return unknownWorktree(c);
+      repos = [...new Map(found.flatMap((entry) => (entry ? [[entry.repo.path, entry.repo]] : []))).values()];
+    } else {
+      const hidden = new Set(board.config.hidden);
+      repos = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
+    }
+    return attempt(c, 500, async (): Promise<PruneList> => {
+      const lists = await Promise.all(repos.map(prunableOf));
+      return {
+        candidates: lists.flatMap((list) => list.candidates),
+        warnings: lists.flatMap((list) => list.warnings),
+      };
+    });
+  });
+
+  const isPruneRequest = (value: unknown): value is PruneRequest => {
+    const item = value as Record<string, unknown> | null;
+    return (
+      typeof item === "object" &&
+      item !== null &&
+      typeof item.clone === "string" &&
+      typeof item.branch === "string" &&
+      typeof item.sha === "string"
+    );
+  };
+
+  /**
+   * Remove the chosen finished branches with their worktrees. Each is checked again first: it must
+   * still be finished, at the commit the dialog showed, with nothing uncommitted in its worktree.
+   * One failure never stops the rest. The answer is JSON lines (see BulkEvent), each branch's
+   * outcome sent as soon as it is known so the dialog can show progress.
+   */
+  app.post("/api/git/prune", async (c) => {
+    const body = await readBody(c);
+    const items = (Array.isArray(body.items) ? body.items : []).filter(isPruneRequest);
+    if (items.length === 0) return c.json({ error: "items must name the branches to prune" }, 400);
+    const repos = board.snapshot.local.filter((repo) => items.some((item) => item.clone === repo.path));
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
+      const report = (item: PruneRequest, ok: boolean, text: string) =>
+        void send({ result: { path: item.clone, name: item.branch, ok, message: text } });
+      await send({ total: items.length });
+      for (const item of items) {
+        if (!repos.some((repo) => repo.path === item.clone)) report(item, false, "Not a clone on the board");
+      }
+      try {
+        await Promise.all(
+          repos.map(async (repo) => {
+            const mine = items.filter((entry) => entry.clone === repo.path);
+            let listed: Awaited<ReturnType<typeof prunableOf>>;
+            try {
+              listed = await prunableOf(repo);
+            } catch (error) {
+              for (const item of mine) report(item, false, message(error));
+              return;
+            }
+            const { candidates, unchecked } = listed;
+            // one at a time per clone: removals share its refs and worktree list
+            for (const item of mine) {
+              const candidate = candidates.find((entry) => entry.branch === item.branch);
+              try {
+                // a branch left out because GitHub could not be asked is reported with that reason
+                if (!candidate) {
+                  throw new Error(unchecked ?? "Not finished any more, or checked out in the main clone");
+                }
+                if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
+                if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
+                report(item, true, await pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree));
+              } catch (error) {
+                report(item, false, message(error));
+              }
+            }
+          }),
+        );
+      } finally {
+        // a removed worktree changes the clone's layout
+        await board
+          .refreshLocal(
+            repos.map((repo) => repo.path),
+            "layout",
+          )
+          .catch(() => undefined);
+      }
     });
   });
 
