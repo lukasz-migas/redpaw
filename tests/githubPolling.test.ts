@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Cache } from "../src/server/config.ts";
 import { fetchRepos, graphql, RateLimitError, restGet, restSend } from "../src/server/github.ts";
 import type { RemoteRepo } from "../src/shared/types.ts";
 
@@ -30,7 +31,9 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     calls.push({ method: init.method ?? "GET", url, body: String(init.body ?? "") });
     const answer = await handler(url, init);
-    return new Response(JSON.stringify(answer.body ?? {}), { status: answer.status ?? 200, headers: answer.headers });
+    // a 304 has no body
+    const body = answer.status === 304 ? null : JSON.stringify(answer.body ?? {});
+    return new Response(body, { status: answer.status ?? 200, headers: answer.headers });
   });
 });
 
@@ -91,6 +94,17 @@ describe("GitHub request limits", () => {
     expect(a).toBe(b);
     await restGet(null, "/repos/o/r/runs");
     expect(calls).toHaveLength(2);
+  });
+
+  it("marks a cached response as still in use when GitHub answers that it has not changed", async () => {
+    const cache = new Cache(":memory:");
+    const touch = vi.spyOn(cache, "touch");
+    handler = () => ({ body: { n: 1 }, headers: { etag: '"v1"' } });
+    expect(await restGet(cache, "/repos/o/r/labels")).toEqual({ n: 1 });
+    expect(touch).not.toHaveBeenCalled();
+    handler = () => ({ status: 304 });
+    expect(await restGet(cache, "/repos/o/r/labels")).toEqual({ n: 1 });
+    expect(touch).toHaveBeenCalledWith("etag:/repos/o/r/labels");
   });
 
   it("shares identical GraphQL queries but never mutations or REST writes", async () => {

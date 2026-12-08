@@ -6,7 +6,7 @@
 
 import type { Context } from "hono";
 import { blobType } from "../../shared/files.ts";
-import type { AiChoice, LocalRepo, SearchFilters, WorktreeState } from "../../shared/types.ts";
+import type { AiChoice, LocalRepo, NewPull, SearchFilters, WorktreeState } from "../../shared/types.ts";
 import { LOGIN_FILTER, SCOPE_QUALIFIER } from "../../shared/types.ts";
 import type { AiProvider } from "../ai.ts";
 import type { Board } from "../board.ts";
@@ -77,6 +77,26 @@ export function message(error: unknown): string {
 /** The strings of a value that should be an array of strings; anything else is dropped. */
 export function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+}
+
+/**
+ * The pull request a request asks to open from the worktree at `path` of the repo `slug`, or null
+ * without a base branch and a title. The target is the repo itself unless the request names one.
+ */
+export function newPullOf(body: Record<string, unknown>, path: string, slug: string): NewPull | null {
+  const base = typeof body.base === "string" && body.base ? body.base : null;
+  if (!base || typeof body.title !== "string" || !body.title.trim()) return null;
+  return {
+    path,
+    target: typeof body.target === "string" && body.target ? body.target : slug,
+    base,
+    title: body.title,
+    body: typeof body.body === "string" ? body.body : "",
+    draft: body.draft === true,
+    reviewers: strings(body.reviewers),
+    labels: strings(body.labels),
+    assignees: strings(body.assignees),
+  };
 }
 
 /** The JSON object of a request body, or an empty object when the body is not one. */

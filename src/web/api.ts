@@ -14,6 +14,7 @@ import type {
   Activity,
   AiStatus,
   AttemptComparison,
+  CacheStats,
   CommitDetail,
   CommitLog,
   CommitRemote,
@@ -27,6 +28,7 @@ import type {
   IssueOptions,
   JobReport,
   Mention,
+  PruneList,
   PullDetail,
   PullFilters,
   PullPlan,
@@ -253,6 +255,20 @@ export function useForgotten(enabled: boolean) {
     enabled,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,
+  });
+}
+
+/**
+ * Finished branches and their worktrees, for the prune dialog: of the clones that own the given
+ * worktrees, or of every clone not hidden when it is null. Read each time the dialog opens.
+ */
+export function usePruneList(paths: string[] | null) {
+  const query = paths ? `?${new URLSearchParams(paths.map((path) => ["path", path]))}` : "";
+  return useQuery({
+    queryKey: ["prune", paths],
+    queryFn: () => json<PruneList>(`/api/git/prune${query}`),
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 
@@ -484,6 +500,28 @@ export function useRemote(enabled: boolean) {
     queryFn: () => json<RemoteStatus>("/api/remote"),
     enabled,
     refetchInterval: enabled ? 5_000 : false,
+  });
+}
+
+/** Size of the response cache on the server, for the settings. */
+export function useCacheStats() {
+  return useQuery({ queryKey: ["cache"], queryFn: () => json<CacheStats>("/api/cache") });
+}
+
+/**
+ * Empty the response cache on the server; the settings then show its new size, and the summaries
+ * and CI reports this page kept are read again rather than shown from before.
+ */
+export function useClearCache() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => post<CacheStats>("/api/cache/clear", {}),
+    onSuccess: (stats) => {
+      client.setQueryData(["cache"], stats);
+      for (const key of ["summary", "commit-explain", "job", "run-reports"]) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
+    },
   });
 }
 

@@ -31,7 +31,8 @@ It never forces.
   so. This keeps the preview fast and uses the same diff viewer as the commits tab.
 - Warnings do not block: the branch is behind the base, there are uncommitted changes, or an open
   pull request for the branch exists (the dialog links to it, and the server refuses to create a
-  second one).
+  second one). "Commit in several repos" takes that open pull request as its result instead, so
+  a retry after GitHub opened one without saying so never opens a second.
 - Reviewers, labels and assignees are set after the pull request exists. If GitHub refuses one of
   them, the pull request stays and the dialog shows what failed.
 - The AI draft uses the summary provider (ADR 0011) with the user's pull request instructions. It
