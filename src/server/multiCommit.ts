@@ -24,7 +24,14 @@ export async function commitPushPull(
   slug: string | null,
   item: MultiCommitItem,
 ): Promise<MultiCommitOutcome> {
-  const outcome: MultiCommitOutcome = { path: item.path, commit: null, pushed: false, pull: null, failed: null };
+  // a commit made before stays recorded whatever happens now, so no retry commits the files again
+  const outcome: MultiCommitOutcome = {
+    path: item.path,
+    commit: item.commit,
+    pushed: false,
+    pull: null,
+    failed: null,
+  };
   let step: "commit" | "push" | "pull" = "commit";
   try {
     if (item.commit) {
@@ -32,7 +39,7 @@ export async function commitPushPull(
       const head = await headOf(item.path);
       if (head !== item.commit) {
         throw new Error(
-          `HEAD is no longer ${item.commit.slice(0, 7)}, the commit made before. Look at the worktree before trying again.`,
+          `HEAD moved away from ${item.commit.slice(0, 7)}, the commit made before (after a rebase, for example). Push it by hand, or commit what is left in a new batch.`,
         );
       }
     } else {

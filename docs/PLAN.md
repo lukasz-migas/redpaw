@@ -289,8 +289,10 @@ Same change in many repos:
 - [x] Each repo reports its commit (with the sha), push and pull request apart, and a failed repo
       can be retried from the step that failed. A retry checks HEAD is still the commit made, skips
       a push origin already has, and takes the branch's open pull request instead of opening a
-      second, so nothing is committed or opened twice. The worktrees are refreshed together when
-      the batch ends (#36)
+      second (only into the same base), so nothing is committed or opened twice. A worktree
+      another batch is still working in is left alone, and one whose answer was lost shows as
+      unknown instead of being retried. The worktrees are refreshed together when the batch ends
+      (#36)
 - Notes: "Commit in several repos" on the uncommitted tab; worktrees with conflicts are left out.
   A pull request takes its title and description from the commit message and goes to the
   default branch. The whole batch is one request, `POST /api/git/commit-many`, answered as JSON

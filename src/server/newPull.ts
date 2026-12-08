@@ -121,6 +121,8 @@ async function localBase(cwd: string, slug: string, target: string, base: string
 interface Prepared extends PullPlan {
   /** The head branch as GitHub names it in the target: `branch`, or `owner:branch` from a fork. */
   headRef: string;
+  /** The base branch of the open pull request of the branch, when there is one. */
+  existingBase: string | null;
 }
 
 async function prepare(
@@ -164,6 +166,7 @@ async function prepare(
     head: state.branch,
     remoteBranch: state.remoteBranch,
     headRef,
+    existingBase: existing ? branchName(open[0]?.base?.ref) : null,
     baseBranches,
     base,
     mergeBase: since,
@@ -190,7 +193,7 @@ export async function planPull(
   slug: string,
   wanted: { target?: string; base?: string } = {},
 ): Promise<PullPlan> {
-  const { headRef: _headRef, ...plan } = await prepare(cache, cwd, slug, wanted);
+  const { headRef: _headRef, existingBase: _existingBase, ...plan } = await prepare(cache, cwd, slug, wanted);
   return plan;
 }
 
@@ -217,7 +220,7 @@ export async function pullDraftMaterial(cwd: string, plan: PullPlan): Promise<st
  * Push the worktree's branch when it needs it, open the pull request, then ask for the reviewers
  * and set the labels and assignees. Those last steps may fail without undoing the pull request;
  * each failure is reported as a warning. An open pull request of the branch is refused, or with
- * `reuseOpen` returned as it is, so a retry never opens a second one.
+ * `reuseOpen` returned as it is when it goes into the same base, so a retry never opens a second one.
  */
 export async function createPull(
   cache: Cache,
@@ -229,7 +232,7 @@ export async function createPull(
   const title = request.title.trim();
   if (!title) throw new Error("The pull request needs a title");
   const plan = await prepare(cache, cwd, slug, { target: request.target, base: request.base });
-  if (plan.existing && reuseOpen) {
+  if (plan.existing && reuseOpen && plan.existingBase === plan.base) {
     return { slug: plan.target, number: plan.existing.number, url: plan.existing.url, warnings: [], existing: true };
   }
   if (plan.existing) throw new Error(`${plan.head} already has a pull request: #${plan.existing.number}`);

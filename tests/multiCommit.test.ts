@@ -12,6 +12,8 @@ import {
   multiCommitItems,
   multiCommitSteps,
   outcomeText,
+  recordOutcome,
+  retryItems,
 } from "../src/web/components/MultiCommitDialog.tsx";
 
 // the token normally comes from `gh auth token`; git itself still runs
@@ -133,19 +135,32 @@ describe("retrying commit in several repos", () => {
     { push: true, pull: true },
   );
 
-  it("sends every step first, then only those not done, with the commit made before", () => {
-    expect(multiCommitItems(steps, {}).map((item) => [item.path, item.commit])).toEqual([
+  it("sends every step first, then only those that failed, with the commit made before", () => {
+    expect(multiCommitItems(steps).map((item) => [item.path, item.commit])).toEqual([
       ["/code/main", null],
       ["/code/feature", null],
     ]);
     const sha = "a".repeat(40);
-    const retry = multiCommitItems(steps, {
+    const retry = retryItems(steps, {
       "/code/main": outcome({ commit: "b".repeat(40), pushed: true }),
       "/code/feature": outcome({ path: "/code/feature", commit: sha, failed: { step: "push", error: "denied" } }),
     });
     expect(retry).toEqual([
       { path: "/code/feature", files: ["b"], message: "Fix", push: true, pull: steps[1]?.pull, commit: sha },
     ]);
+  });
+
+  it("leaves out a step the server never answered for, since it may still be running", () => {
+    expect(retryItems(steps, { "/code/main": outcome({ failed: { step: "commit", error: "no" } }) })).toHaveLength(1);
+    expect(retryItems(steps, {})).toEqual([]);
+  });
+
+  it("keeps the commit recorded before when a later answer has none", () => {
+    const sha = "c".repeat(40);
+    const first = recordOutcome({}, outcome({ commit: sha, failed: { step: "push", error: "denied" } }));
+    const again = recordOutcome(first, outcome({ failed: { step: "commit", error: "HEAD moved" } }));
+    expect(again["/code/main"]?.commit).toBe(sha);
+    expect(retryItems(steps, again)[0]?.commit).toBe(sha);
   });
 
   it("says how far each worktree got and which step failed", () => {
@@ -269,7 +284,7 @@ describe("commit, push and pull request in one worktree, resumed after a failure
 
     // origin has the commit, so a push that would fail now is not tried
     breakPush();
-    existing = [{ number: 43, html_url: "https://github.com/org/app/pull/43" }];
+    existing = [{ number: 43, html_url: "https://github.com/org/app/pull/43", base: { ref: "main" } }];
     const retry = await commitPushPull(cache, "org/app", item({ files: ["c.txt"], commit: first.commit }));
     fixPush();
     expect(retry).toMatchObject({
@@ -281,14 +296,24 @@ describe("commit, push and pull request in one worktree, resumed after a failure
     expect(posts).toHaveLength(1);
   });
 
+  it("does not take an open pull request into another base as its own", async () => {
+    existing = [{ number: 44, html_url: "https://github.com/org/app/pull/44", base: { ref: "dev" } }];
+    const head = git(dir, "rev-parse", "HEAD");
+    const retry = await commitPushPull(cache, "org/app", item({ commit: head }));
+    expect(retry).toMatchObject({ commit: head, pushed: true, pull: null, failed: { step: "pull" } });
+    expect(retry.failed?.error).toContain("already has a pull request: #44");
+    expect(posts).toEqual([]);
+  });
+
   it("refuses to go on when HEAD is no longer the commit made before", async () => {
     const before = git(dir, "rev-parse", "HEAD");
     writeFileSync(path.join(dir, "d.txt"), "d\n");
     git(dir, "add", "d.txt");
     git(dir, "commit", "-qm", "Made by hand");
     const retry = await commitPushPull(cache, "org/app", item({ commit: before }));
-    expect(retry).toMatchObject({ commit: null, pushed: false, failed: { step: "commit" } });
-    expect(retry.failed?.error).toContain(`HEAD is no longer ${before.slice(0, 7)}`);
+    // the commit made before stays recorded, so the next retry does not commit the files again
+    expect(retry).toMatchObject({ commit: before, pushed: false, failed: { step: "commit" } });
+    expect(retry.failed?.error).toContain(`HEAD moved away from ${before.slice(0, 7)}`);
     expect(git(bare, "rev-parse", "feature")).toBe(before);
     expect(posts).toEqual([]);
   });

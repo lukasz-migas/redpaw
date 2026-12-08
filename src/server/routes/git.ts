@@ -5,7 +5,14 @@ import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
 import { localKey } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
-import type { BulkEvent, CommitDraft, CommitReview, MultiCommitItem, Summary } from "../../shared/types.ts";
+import type {
+  BulkEvent,
+  CommitDraft,
+  CommitReview,
+  MultiCommitItem,
+  MultiCommitOutcome,
+  Summary,
+} from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { commitBlob, commitDetail, commitFileDiff, listCommits, listRefs } from "../commits.ts";
@@ -137,53 +144,108 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, t
     });
   });
 
-  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+  /** A full commit sha: 40 hex digits, or 64 in a SHA-256 repo. */
+  const fullSha = (value: unknown): value is string =>
+    typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
+
+  /** Worktrees a batch of "commit in several repos" has claimed and not finished yet. */
+  const committing = new Set<string>();
+
+  /** An entry of "commit in several repos" with the types it needs, before it is checked further. */
+  const wellFormed = (entry: unknown): entry is Record<string, unknown> & { path: string; files: unknown[] } => {
+    const value = entry as Record<string, unknown> | null;
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      typeof value.path === "string" &&
+      Array.isArray(value.files) &&
+      typeof value.message === "string" &&
+      typeof value.push === "boolean" &&
+      (value.commit == null || typeof value.commit === "string") &&
+      (value.pull == null || typeof value.pull === "object")
+    );
+  };
 
   /**
    * "Commit in several repos": commit, push and open a pull request in each worktree in turn. The
-   * answer is JSON lines, one MultiCommitOutcome per worktree as soon as it is known; a failure
-   * stops only its own worktree. A retry names the commit made before (see commitPushPull). The
+   * answer is JSON lines, one MultiCommitOutcome per entry as soon as it is known; a problem with
+   * one entry, or a failure in it, stops only that entry. A retry names the commit made before
+   * (see commitPushPull). A worktree another batch is still working in is left alone. The
    * worktrees are refreshed together at the end.
    */
   app.post("/api/git/commit-many", async (c) => {
     const raw = (await readBody(c)).items;
-    if (!Array.isArray(raw) || raw.length === 0) return c.json({ error: "items must be a list of worktrees" }, 400);
-    const items: { item: MultiCommitItem; slug: string | null }[] = [];
-    for (const entry of raw as Record<string, unknown>[]) {
-      const found = findWorktree(entry?.path);
-      if (!found) return unknownWorktree(c);
-      const { path } = found.worktree;
-      if (items.some((known) => known.item.path === path)) return c.json({ error: `${path} is named twice` }, 400);
-      if (entry.commit != null && !fullSha(entry.commit)) {
-        return c.json({ error: "commit must be a full commit sha" }, 400);
-      }
-      const slug = trackedSlug(found.repo.slug);
-      const asked = entry.pull && typeof entry.pull === "object" ? (entry.pull as Record<string, unknown>) : null;
-      const pull = asked && slug ? newPullOf(asked, path, slug) : null;
-      if (entry.pull != null && !pull) {
-        return c.json({ error: "A pull request needs a repository on GitHub, a base branch and a title" }, 400);
-      }
+    if (!Array.isArray(raw) || raw.length === 0 || !raw.every(wellFormed)) {
+      return c.json({ error: "items must be a list of worktrees with files, a message and push" }, 400);
+    }
+    type Planned = { item: MultiCommitItem; slug: string | null; problem: MultiCommitOutcome["failed"] };
+    const planned: Planned[] = [];
+    for (const entry of raw) {
+      const found = findWorktree(entry.path);
+      const path = found?.worktree.path ?? entry.path;
+      const slug = found ? trackedSlug(found.repo.slug) : null;
+      const pull = entry.pull && slug ? newPullOf(entry.pull as Record<string, unknown>, path, slug) : null;
       const item: MultiCommitItem = {
         path,
         files: strings(entry.files),
-        message: typeof entry.message === "string" ? entry.message : "",
-        push: entry.push === true,
+        message: entry.message as string,
+        push: entry.push as boolean,
         pull,
         commit: fullSha(entry.commit) ? entry.commit : null,
       };
-      items.push({ item, slug });
+      const problem = (step: "commit" | "pull", error: string) => ({ step, error });
+      planned.push({
+        item,
+        slug,
+        problem: !found
+          ? problem("commit", "path is not a worktree on the board")
+          : planned.some((known) => known.item.path === path)
+            ? problem("commit", "This worktree is named twice in the batch")
+            : entry.commit != null && !fullSha(entry.commit)
+              ? problem("commit", "commit must be a full commit sha")
+              : entry.pull != null && !pull
+                ? problem("pull", "A pull request needs a repository on GitHub, a base branch and a title")
+                : null,
+      });
+    }
+    // claimed now, so a second batch cannot start on one this batch has not reached yet
+    const claimed = new Set<string>();
+    for (const { item, problem } of planned) {
+      if (problem?.step !== "commit" && !committing.has(item.path)) {
+        committing.add(item.path);
+        claimed.add(item.path);
+      }
     }
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
-      // one at a time: worktrees of one repo share its refs and locks
-      for (const { item, slug } of items) {
-        await out.writeln(JSON.stringify(await commitPushPull(cache, slug, item)));
+      try {
+        // one at a time: worktrees of one repo share its refs and locks
+        for (const { item, slug, problem } of planned) {
+          let outcome: MultiCommitOutcome;
+          if (problem?.step === "commit") {
+            outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed: problem };
+          } else if (!claimed.has(item.path)) {
+            const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
+            outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
+          } else {
+            outcome = await commitPushPull(cache, slug, item);
+            // the commit and push went ahead; the pull request that could not be asked for is what failed
+            if (problem && !outcome.failed) outcome.failed = problem;
+            committing.delete(item.path);
+            claimed.delete(item.path);
+          }
+          await out.writeln(JSON.stringify(outcome));
+        }
+      } finally {
+        for (const path of claimed) committing.delete(path);
       }
       // every outcome is sent; a failed refresh of the board only delays what it shows
-      const paths = items.map(({ item }) => item.path);
-      const pushed = items.some(({ item }) => item.push);
-      await board.refreshLocal(paths, pushed ? "clone" : "worktree").catch(() => undefined);
-      if (items.some(({ item }) => item.pull)) void board.run("remote").catch(() => undefined);
+      const paths = [
+        ...new Set(planned.filter(({ problem }) => problem?.step !== "commit").map(({ item }) => item.path)),
+      ];
+      const pushed = planned.some(({ item }) => item.push);
+      if (paths.length > 0) await board.refreshLocal(paths, pushed ? "clone" : "worktree").catch(() => undefined);
+      if (planned.some(({ item }) => item.pull)) void board.run("remote").catch(() => undefined);
     });
   });
 

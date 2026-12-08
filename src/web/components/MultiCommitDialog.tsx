@@ -6,7 +6,7 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { CircleCheck, CircleX } from "lucide-react";
+import { CircleCheck, CircleHelp, CircleX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -112,27 +112,40 @@ export function multiCommitSteps(
   });
 }
 
+const itemOf = (step: Step, commit: string | null): MultiCommitItem => ({
+  path: step.candidate.path,
+  files: step.files,
+  message: step.message,
+  push: step.push,
+  pull: step.pull,
+  commit,
+});
+
+/** What to send for the first run: every step, with nothing committed yet. */
+export function multiCommitItems(steps: Step[]): MultiCommitItem[] {
+  return steps.map((step) => itemOf(step, null));
+}
+
 /**
- * What to send for the steps that have not succeeded yet: all of them on the first run, then the
- * failed ones and any the server never answered for. Each carries the commit made before, so the
- * server checks that commit and goes on from the step that failed instead of committing again.
+ * What to send for a retry: the steps that failed, each with the commit made before, so the server
+ * checks that commit and goes on from the step that failed instead of committing again. A step
+ * with no answer is left out: the server may still be working on it, so it needs a new batch once
+ * the board shows what happened.
  */
-export function multiCommitItems(steps: Step[], outcomes: Record<string, MultiCommitOutcome>): MultiCommitItem[] {
+export function retryItems(steps: Step[], outcomes: Record<string, MultiCommitOutcome>): MultiCommitItem[] {
   return steps.flatMap((step) => {
     const outcome = outcomes[step.candidate.path];
-    if (outcome && !outcome.failed) return [];
-    const { path } = step.candidate;
-    return [
-      {
-        path,
-        files: step.files,
-        message: step.message,
-        push: step.push,
-        pull: step.pull,
-        commit: outcome?.commit ?? null,
-      },
-    ];
+    return outcome?.failed ? [itemOf(step, outcome.commit)] : [];
   });
+}
+
+/** The outcomes with a new one, which keeps the commit an earlier attempt recorded if it has none. */
+export function recordOutcome(
+  outcomes: Record<string, MultiCommitOutcome>,
+  outcome: MultiCommitOutcome,
+): Record<string, MultiCommitOutcome> {
+  const commit = outcome.commit ?? outcomes[outcome.path]?.commit ?? null;
+  return { ...outcomes, [outcome.path]: { ...outcome, commit } };
 }
 
 const STEP_NAME = { commit: "Commit", push: "Push", pull: "Pull request" } as const;
@@ -232,7 +245,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
     mutationFn: (items: MultiCommitItem[]) => {
       setAnswered(0);
       return postLines<MultiCommitOutcome>("/api/git/commit-many", { items }, (outcome) => {
-        setOutcomes((previous) => ({ ...previous, [outcome.path]: outcome }));
+        setOutcomes((previous) => recordOutcome(previous, outcome));
         setAnswered((count) => count + 1);
       });
     },
@@ -254,7 +267,9 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
   const pulls = steps.filter((step) => step.pull).length;
   const started = batch.length > 0;
   const done = started && (run.isSuccess || run.isError);
-  const retry = multiCommitItems(batch, outcomes);
+  const retry = retryItems(batch, outcomes);
+  // steps the server never answered for, because the connection broke
+  const unknown = done ? batch.filter((step) => !outcomes[step.candidate.path]).length : 0;
   const running = run.variables?.length ?? 0;
 
   return (
@@ -264,7 +279,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
           <DialogTitle>Commit in several repositories</DialogTitle>
           <DialogDescription>
             {done
-              ? `${batch.length - retry.length} succeeded, ${retry.length} failed.`
+              ? `${batch.length - retry.length - unknown} succeeded, ${retry.length} failed${unknown ? `, ${unknown} unknown` : ""}.`
               : "The same change in many repos: choose the files of each, write one message, commit them all."}
           </DialogDescription>
         </DialogHeader>
@@ -346,7 +361,21 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
           <ul className="divide-y rounded-lg border">
             {batch.map(({ candidate }) => {
               const outcome = outcomes[candidate.path];
-              if (!outcome) return null;
+              if (!outcome && !done) return null;
+              if (!outcome) {
+                return (
+                  <li key={candidate.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
+                    <CircleHelp aria-label="Unknown" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{candidate.label}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        Result unknown: the connection broke before this repo answered. Refresh the board and check it,
+                        then commit what is left in a new batch.
+                      </span>
+                    </span>
+                  </li>
+                );
+              }
               return (
                 <li key={candidate.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
                   {outcome.failed ? (
@@ -408,7 +437,7 @@ export function MultiCommitDialog({ open, rows, onClose }: { open: boolean; rows
                 disabled={run.isPending}
                 onClick={() => {
                   setBatch(steps);
-                  run.mutate(multiCommitItems(steps, {}));
+                  run.mutate(multiCommitItems(steps));
                 }}
               >
                 {run.isPending
