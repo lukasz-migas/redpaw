@@ -21,7 +21,7 @@ import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull } from "../api.ts";
-import { runHref, runIdOf } from "../route.ts";
+import { type Route, runHref, runIdOf } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
@@ -348,8 +348,9 @@ export function PullPage({
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
-  const back = <Breadcrumbs slug={slug} repoTab="pulls" />;
-  if (isLoading) return <DetailLoading route={{ page: "pull", slug, number }} />;
+  const route: Route = { page: "pull", slug, number };
+  if (isLoading) return <DetailLoading route={route} />;
+  const back = <Breadcrumbs route={route} />;
   if (!pull) {
     return (
       <div className="space-y-3">

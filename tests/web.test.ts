@@ -68,6 +68,8 @@ import {
 } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
+import { RepoActions } from "../src/web/components/RepoActions.tsx";
+import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
@@ -618,6 +620,69 @@ describe("RunPage", () => {
   });
 });
 
+describe("Repository tab loading", () => {
+  it("shows commit placeholders while keeping the search and branch controls available", () => {
+    const repo: LocalRepo = {
+      name: "app",
+      path: "/r/app",
+      origin: null,
+      slug: null,
+      lastCommit: null,
+      worktrees: [
+        {
+          path: "/r/app",
+          branch: "main",
+          head: "abc1234",
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          changed: 0,
+          untracked: 0,
+          conflicted: 0,
+          isMain: true,
+        },
+      ],
+    };
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoCommits, { repo, githubSlug: null, now: 0, params: {}, onParams: () => {} }),
+      ),
+    );
+    expect(html).toContain('aria-label="Branch"');
+    expect(html).toContain('aria-label="Search commits"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading commits/);
+    expect(html).not.toContain("No commits yet.");
+  });
+
+  it("shows workflow run placeholders while keeping the GitHub link available", () => {
+    const remote: RemoteRepo = {
+      slug: "Org/App",
+      url: "https://github.com/Org/App",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchSha: null,
+      defaultBranchChecks: null,
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+    };
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoActions, { remote, now: 0, pinnedIds: new Set<string>(), onPin: () => {} }),
+      ),
+    );
+    expect(html).toContain('href="https://github.com/Org/App/actions"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading workflow runs/);
+    expect(html).not.toContain("No workflow runs yet.");
+  });
+});
+
 describe("ActivityTab", () => {
   it("keeps the date controls available and announces that results are loading", () => {
     const html = renderToString(
@@ -723,6 +788,7 @@ describe("PullPage", () => {
 
   it("renders checks, conversation, actions and the diff with its threads", () => {
     const html = render(pull);
+    expect(html).toContain('href="#/repo/org/app?tab=pulls"');
     expect(
       missing(html, [
         "Add the thing",

@@ -5,11 +5,11 @@ import { ACTIVITY_KINDS } from "../../shared/activity.ts";
 import type { Route } from "../route.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 
-const DETAILS: Record<Route["page"], { label: string; repoTab?: string }> = {
-  pull: { label: "pull request", repoTab: "pulls" },
-  issue: { label: "issue", repoTab: "issues" },
-  run: { label: "workflow run", repoTab: "actions" },
-  repo: { label: "repository" },
+const DETAIL_LABEL: Record<Route["page"], string> = {
+  pull: "pull request",
+  issue: "issue",
+  run: "workflow run",
+  repo: "repository",
 };
 
 function Skeleton({ className }: { className: string }) {
@@ -65,21 +65,25 @@ export function ListLoading({ label }: { label: string }) {
   );
 }
 
+/** Placeholder for release data on the board and repository pages. */
+export function ReleaseLoading() {
+  return <ListLoading label="Loading the release train" />;
+}
+
 /** Keeps the breadcrumb and reserves space for the heading, metadata and first detail section. */
 export function DetailLoading({ route }: { route: Route }) {
-  const { label, repoTab } = DETAILS[route.page];
   const number = "number" in route ? ` #${route.number}` : "";
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <Breadcrumbs slug={route.page === "repo" ? undefined : route.slug} repoTab={repoTab} />
+        <Breadcrumbs route={route} />
         <Skeleton className="h-6 w-3/4 max-w-xl" />
         <div className="flex h-5 items-center gap-2">
           <Skeleton className="h-4 w-12 shrink-0 rounded-full" />
           <Skeleton className="h-2.5 w-3/5 max-w-sm" />
         </div>
       </div>
-      <LoadingPanel label={`Loading ${label}${number}`}>
+      <LoadingPanel label={`Loading ${DETAIL_LABEL[route.page]}${number}`}>
         <div className="space-y-2.5 px-3 py-4">
           <Skeleton className="h-3 w-5/6 max-w-2xl" />
           <Skeleton className="h-3 w-3/5 max-w-lg" />

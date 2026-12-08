@@ -52,7 +52,7 @@ import {
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
-import { ActivityLoading, DetailLoading, ListLoading } from "./components/PageLoading.tsx";
+import { ActivityLoading, DetailLoading, ListLoading, ReleaseLoading } from "./components/PageLoading.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
@@ -620,11 +620,7 @@ function Board({
               {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
-                <Suspense
-                  fallback={
-                    tab === "activity" ? <ActivityLoading /> : <ListLoading label="Loading the release train" />
-                  }
-                >
+                <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
                   {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
                 </Suspense>
               )}

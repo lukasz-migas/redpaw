@@ -29,7 +29,7 @@ import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shar
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { isEditDraft, isText, useDraft } from "../drafts.ts";
-import { issueHref, navigate, pullHref, repoHref } from "../route.ts";
+import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
@@ -557,8 +557,9 @@ export function IssuePage({
     if (isPull) navigate(pullHref(slug, number), true);
   }, [isPull, slug, number]);
 
-  const back = <Breadcrumbs slug={slug} repoTab="issues" />;
-  if (isLoading || isPull) return <DetailLoading route={{ page: isPull ? "pull" : "issue", slug, number }} />;
+  const route: Route = { page: isPull ? "pull" : "issue", slug, number };
+  if (isLoading || isPull) return <DetailLoading route={route} />;
+  const back = <Breadcrumbs route={route} />;
   if (!data || !("issue" in data)) {
     return (
       <div className="space-y-3">

@@ -8,6 +8,7 @@ import type { Pin, RemoteRepo, RepoRun } from "../../shared/types.ts";
 import { ago, repoRunsKey, useRepoRuns } from "../api.ts";
 import { runHref } from "../route.ts";
 import { ErrorText } from "./form.tsx";
+import { ListLoading } from "./PageLoading.tsx";
 import { RunButtons } from "./RunButtons.tsx";
 import { Section } from "./Section.tsx";
 import { runLabel, runTone, ToneIcon } from "./status.tsx";
@@ -99,7 +100,7 @@ export function RepoActions({
           </a>
         }
       >
-        {runs.isLoading && <p className="text-sm text-muted-foreground">Loading runs</p>}
+        {runs.isLoading && <ListLoading label="Loading workflow runs" />}
         <ErrorText error={runs.error} className="text-sm" />
         {runs.data?.length === 0 && <p className="text-sm text-muted-foreground">No workflow runs yet.</p>}
         {runs.data && runs.data.length > 0 && (

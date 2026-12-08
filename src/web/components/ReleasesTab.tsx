@@ -41,7 +41,7 @@ import { Counted, FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
-import { ListLoading } from "./PageLoading.tsx";
+import { ReleaseLoading } from "./PageLoading.tsx";
 import { ChecksLink } from "./status.tsx";
 
 const STATE: Record<
@@ -349,7 +349,7 @@ export function ReleasesTab({ now }: { now: number }) {
   const [state, setState] = useState<ReleaseState | "all">("all");
   const [needle, setNeedle] = useState("");
   if (releases.error) return <ErrorText error={releases.error} />;
-  if (releases.isPending) return <ListLoading label="Loading the release train" />;
+  if (releases.isPending) return <ReleaseLoading />;
   if (releases.data.length === 0) {
     return (
       <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
@@ -415,7 +415,7 @@ export function ReleasesTab({ now }: { now: number }) {
 export function RepoRelease({ repoKey, now }: { repoKey: string; now: number }) {
   const releases = useReleases();
   if (releases.error) return <ErrorText error={releases.error} />;
-  if (releases.isPending) return <ListLoading label="Loading the release train" />;
+  if (releases.isPending) return <ReleaseLoading />;
   const release = releases.data.find((candidate) => candidate.key === repoKey);
   if (!release) {
     return (
