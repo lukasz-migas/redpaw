@@ -29,6 +29,8 @@ const DAY = 86_400_000;
 
 interface Running {
   commands: ActionCommand[];
+  /** Commands that have not finished yet, with when they started. */
+  unfinished: Map<ActionCommand, number>;
   done: boolean;
 }
 
@@ -41,10 +43,14 @@ const running = new AsyncLocalStorage<Running>();
 export function noteCommand(describe: () => string): (ok: boolean) => void {
   const action = running.getStore();
   if (!action || action.done) return () => undefined;
-  const started = performance.now();
   const command: ActionCommand = { text: describe(), ok: true, durationMs: 0 };
   action.commands.push(command);
+  action.unfinished.set(command, performance.now());
   return (ok) => {
+    const started = action.unfinished.get(command);
+    // a command that outlived its action was recorded as still running; that record stays
+    if (action.done || started === undefined) return;
+    action.unfinished.delete(command);
     command.ok = ok;
     command.durationMs = Math.round(performance.now() - started);
   };
@@ -185,6 +191,25 @@ export class ActionHistory {
       batch_label TEXT,
       commands TEXT NOT NULL
     )`);
+    // also on start, so a history nothing was added to for months does not keep old entries
+    try {
+      this.prune();
+    } catch (error) {
+      console.error(`Could not prune the action history: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The oldest time kept, in milliseconds since the epoch. */
+  private cutoff(): number {
+    return Date.now() - this.keepDays * DAY;
+  }
+
+  /** Drop the entries past the age limit, and the oldest beyond `maxEntries`. */
+  private prune(): void {
+    this.db.prepare("DELETE FROM actions WHERE at < ?").run(this.cutoff());
+    this.db
+      .prepare("DELETE FROM actions WHERE id <= (SELECT id FROM actions ORDER BY id DESC LIMIT 1 OFFSET ?)")
+      .run(this.maxEntries);
   }
 
   /**
@@ -194,10 +219,16 @@ export class ActionHistory {
    */
   async record<T>(start: ActionFields, work: (fields: ActionFields) => Promise<T>): Promise<T> {
     const fields: ActionFields = { ...start };
-    const action: Running = { commands: [], done: false };
+    const action: Running = { commands: [], unfinished: new Map(), done: false };
     const began = performance.now();
     const finish = (error: string | null) => {
       action.done = true;
+      const now = performance.now();
+      for (const [command, started] of action.unfinished) {
+        command.running = true;
+        command.ok = false;
+        command.durationMs = Math.round(now - started);
+      }
       try {
         this.add({
           at: Date.now(),
@@ -255,10 +286,7 @@ export class ActionHistory {
         entry.batchLabel,
         JSON.stringify(entry.commands),
       );
-    this.db.prepare("DELETE FROM actions WHERE at < ?").run(Date.now() - this.keepDays * DAY);
-    this.db
-      .prepare("DELETE FROM actions WHERE id <= (SELECT id FROM actions ORDER BY id DESC LIMIT 1 OFFSET ?)")
-      .run(this.maxEntries);
+    this.prune();
     const { error: _error, commands: _commands, ...listed } = entry;
     const stored: ActionEntry = { id: Number(lastInsertRowid), ...listed };
     for (const listener of this.listeners) listener(stored);
@@ -267,8 +295,9 @@ export class ActionHistory {
 
   /** A page of entries matching `filters`, newest first. */
   list(filters: ActionFilters): ActionPage {
-    const where: string[] = [];
-    const values: SQLInputValue[] = [];
+    // entries past the age limit are never listed, even before the next prune removes them
+    const where: string[] = ["at >= ?"];
+    const values: SQLInputValue[] = [this.cutoff()];
     if (filters.q?.trim()) {
       const columns = ["summary", "repo", "branch", "target", "device", "batch_label", "error"];
       where.push(`(${columns.map((column) => `${column} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
@@ -293,9 +322,7 @@ export class ActionHistory {
     }
     const limit = filters.limit ?? ACTION_PAGE_SIZE;
     const rows = this.db
-      .prepare(
-        `SELECT ${LIST_COLUMNS} FROM actions ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`,
-      )
+      .prepare(`SELECT ${LIST_COLUMNS} FROM actions WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT ?`)
       .all(...values, limit + 1);
     const repos = this.db
       .prepare("SELECT DISTINCT repo FROM actions WHERE repo IS NOT NULL ORDER BY repo")
@@ -326,6 +353,7 @@ export class ActionHistory {
     return () => this.listeners.delete(listener);
   }
 
+  /** Close the database file; for tests, and for a server that stops. */
   close(): void {
     this.db.close();
   }

@@ -2,14 +2,14 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { git } from "../src/server/git.ts";
-import { ActionHistory, commandText } from "../src/server/history.ts";
-import { Remote } from "../src/server/remote.ts";
+import { ActionHistory, commandText, noteCommand } from "../src/server/history.ts";
+import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
 import type { ActionDetail, ActionPage } from "../src/shared/actions.ts";
 
 const DAY = 86_400_000;
@@ -93,6 +93,34 @@ describe("ActionHistory store", () => {
     history.add(entry({ summary: "old", at: Date.now() - 11 * DAY }));
     for (let n = 1; n <= 4; n += 1) history.add(entry({ summary: `n${n}` }));
     expect(history.list({}).entries.map((item) => item.summary)).toEqual(["n4", "n3", "n2"]);
+  });
+
+  it("drops entries that grew too old while it was closed", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-file-"));
+    try {
+      const file = path.join(dir, "history.db");
+      const before = new ActionHistory(file, { keepDays: 365 });
+      before.add(entry({ summary: "old", at: Date.now() - 11 * DAY }));
+      before.close();
+      const after = new ActionHistory(file, { keepDays: 10 });
+      expect(after.list({}).entries).toEqual([]);
+      after.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves out entries past the age limit even before they are dropped", () => {
+    const history = new ActionHistory(":memory:", { keepDays: 10 });
+    history.add(entry({ summary: "new" }));
+    // the entry ages while the server runs and nothing new is added
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 11 * DAY);
+      expect(history.list({}).entries).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("clears everything, and tells subscribers about each new entry", () => {
@@ -181,6 +209,17 @@ describe("ActionHistory.record", () => {
     expect(history.list({}).entries[0]).toMatchObject({ summary: "Opened #7", status: "failed" });
   });
 
+  it("marks a command still running when its action ended, and ignores how it ends later", async () => {
+    const history = new ActionHistory(":memory:");
+    let late: (ok: boolean) => void = () => undefined;
+    await history.record({ type: "git.fetch", summary: "Fetched r" }, async () => {
+      late = noteCommand(() => "git fetch");
+    });
+    late(true);
+    const detail = history.detail(history.list({}).entries[0]?.id ?? 0);
+    expect(detail?.commands).toMatchObject([{ text: "git fetch", ok: false, running: true }]);
+  });
+
   it("still lets the action through when the history cannot be written", async () => {
     const history = new ActionHistory(":memory:");
     history.close();
@@ -236,7 +275,8 @@ describe("routes record actions", () => {
       refreshLocal: async () => undefined,
     } as unknown as Board;
     const history = new ActionHistory(":memory:");
-    const app = createApp(board, new Cache(":memory:"), noCi, new Remote(0, null), undefined, history);
+    const remote = new Remote(0, null);
+    const app = createApp(board, new Cache(":memory:"), noCi, remote, undefined, history);
     const send = (url: string, body: unknown) =>
       app.request(
         url,
@@ -252,7 +292,19 @@ describe("routes record actions", () => {
       expect(response.status).toBe(200);
       return (await response.json()) as T;
     };
-    return { history, send, read };
+    /** A request from a paired phone: through the remote port, so without the local flag. */
+    const phone = (url: string, body: unknown, cookie?: string) =>
+      app.request(url, {
+        method: "POST",
+        headers: {
+          host: "192.168.1.20:4318",
+          "content-type": "application/json",
+          "user-agent": "Mozilla/5.0 (iPhone) Safari/604.1",
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    return { history, remote, send, read, phone };
   };
 
   it("a push records one ok entry with the git commands it ran", async () => {
@@ -304,6 +356,35 @@ describe("routes record actions", () => {
     expect(history.list({}).entries).toHaveLength(1);
     expect((await send("/api/actions/clear", {})).status).toBe(200);
     expect((await read<ActionPage>("/api/actions")).entries).toEqual([]);
+  });
+
+  it("records a commit whose pull request was refused up front as failed, without claiming a push", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const items = [{ path: clone, files: ["a.txt"], message: "second", push: false, pull: { title: "x" } }];
+    await (await send("/api/git/commit-many", { items })).text();
+    const [only] = (await read<ActionPage>("/api/actions")).entries;
+    expect(only).toMatchObject({ type: "git.commit", status: "failed", summary: 'Committed "second"' });
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${only?.id}`);
+    expect(detail.error).toMatch(/^pull failed: /);
+  });
+
+  it("records a pairing only when the code was right", async () => {
+    const { phone, remote, history } = appWith([]);
+    expect((await phone("/api/pair", { code: "guess" })).status).toBe(400);
+    expect(history.list({}).entries).toEqual([]);
+    expect((await phone("/api/pair", { code: remote.startPairing().code })).status).toBe(200);
+    expect(history.list({}).entries).toMatchObject([{ type: "remote.pair", device: "iPhone, Safari" }]);
+  });
+
+  it("lets only this computer clear the history", async () => {
+    const { phone, remote, history } = appWith([]);
+    history.add(entry());
+    const token = remote.pair(remote.startPairing().code, "Phone") as string;
+    const response = await phone("/api/actions/clear", {}, `${DEVICE_COOKIE}=${token}`);
+    expect(response.status).toBe(403);
+    expect(history.list({}).entries).toHaveLength(1);
   });
 
   it("refuses filters it does not know", async () => {

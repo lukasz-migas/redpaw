@@ -45,8 +45,14 @@ export function historyRoutes(app: Hono<AppEnv>, { history }: RouteContext): voi
     return detail ? c.json(detail) : c.json({ error: "No such entry" }, 404);
   });
 
-  /** Forget every entry. */
+  /**
+   * Forget every entry. Only on this machine: a paired device could otherwise hide what it did,
+   * leaving no trace of it.
+   */
   app.post("/api/actions/clear", (c) => {
+    if (c.get("device")) {
+      return c.json({ error: "The history can only be cleared on the computer that runs the server" }, 403);
+    }
     history.clear();
     return c.json({ ok: true });
   });

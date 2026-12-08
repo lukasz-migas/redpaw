@@ -25,18 +25,13 @@ export function remoteRoutes(app: Hono<AppEnv>, { remote, history, record }: Rou
   app.post("/api/pair", async (c) => {
     const { code } = await readBody(c);
     const name = deviceName(c.req.header("user-agent") ?? "");
-    // recorded as the new device, which has no paired cookie yet; a wrong code is recorded too
-    const token = await history.record(
-      { type: "remote.pair", summary: `Paired ${name}`, device: name },
-      async (fields) => {
-        const paired = typeof code === "string" ? remote.pair(code, name) : null;
-        if (!paired) fields.error = "The pairing code was not valid";
-        return paired;
-      },
-    );
+    const token = typeof code === "string" ? remote.pair(code, name) : null;
+    // a wrong code is not recorded: anyone who reaches the port could flood out the real entries
     if (!token) {
       return c.json({ error: "This pairing code is not valid any more. Make a new one on your computer." }, 400);
     }
+    // recorded as the new device, which has no paired cookie yet
+    await history.record({ type: "remote.pair", summary: `Paired ${name}`, device: name }, async () => undefined);
     setCookie(c, DEVICE_COOKIE, token, {
       path: "/",
       httpOnly: true,

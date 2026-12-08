@@ -31,7 +31,7 @@ import {
   periodStart,
 } from "../../shared/actions.ts";
 import { type HistoryRow, historyRows, whereOf } from "../actionHistory.ts";
-import { post, useActionDetail, useActionHistory } from "../api.ts";
+import { post, useActionDetail, useActionHistory, useSession } from "../api.ts";
 import { issueHref, pullHref, runHref } from "../route.ts";
 import { showToast } from "../toast.ts";
 import { SELECT } from "./form.tsx";
@@ -105,7 +105,9 @@ function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
                 // commands repeat, so their place is part of the key
                 // biome-ignore lint/suspicious/noArrayIndexKey: a recorded list never changes order
                 <li key={index} className="flex gap-2">
-                  <span className={command.ok ? "text-ok" : "text-bad"}>{command.ok ? "ok" : "failed"}</span>
+                  <span className={command.running ? "text-warn" : command.ok ? "text-ok" : "text-bad"}>
+                    {command.running ? "running" : command.ok ? "ok" : "failed"}
+                  </span>
                   <span className="min-w-0 flex-1 break-all">{command.text}</span>
                   <span className="shrink-0 text-muted-foreground tabular-nums">{durationOf(command.durationMs)}</span>
                 </li>
@@ -226,8 +228,11 @@ interface Stop {
   toggle: () => void;
 }
 
+/** The action history dialog: filters above, and one line per entry or bulk run below. */
 export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const queryClient = useQueryClient();
+  // clearing is refused from paired devices, so they do not get the button
+  const local = useSession()?.local === true;
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
   const [period, setPeriod] = useState<ActionPeriod>("today");
@@ -250,7 +255,7 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
   // worked out when the preset is picked, so the list is not asked for again every render
   // biome-ignore lint/correctness/useExhaustiveDependencies: opening again starts the preset from now
   const since = useMemo(() => periodStart(period), [period, open]);
-  const history = useActionHistory({ q, category, repo, failed, since });
+  const history = useActionHistory({ q, category, repo, failed, since }, open);
   const { fetchNextPage, hasNextPage, isFetchingNextPage } = history;
   const entries = useMemo(() => history.data?.pages.flatMap((page) => page.entries) ?? [], [history.data]);
   const repos = history.data?.pages[0]?.repos ?? [];
@@ -292,6 +297,7 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
   }, [rows, openBatches, toggleEntry, toggleBatch]);
 
   // the next page loads as the end of the list scrolls into view
+  // biome-ignore lint/correctness/useExhaustiveDependencies: closing removes the end marker, and opening again makes a new one to watch
   useEffect(() => {
     const target = end.current;
     if (!target || !hasNextPage) return;
@@ -303,7 +309,7 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [open, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   useEffect(() => {
     if (!selected) return;
@@ -429,7 +435,7 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
             <input type="checkbox" checked={failed} onChange={(event) => setFailed(event.target.checked)} />
             Failed only
           </label>
-          <div className="ml-auto flex items-center gap-1">
+          <div className={cn("ml-auto items-center gap-1", local ? "flex" : "hidden")}>
             {confirmClear ? (
               <>
                 <Button variant="destructive" size="sm" onClick={() => void clear()}>

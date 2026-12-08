@@ -69,6 +69,8 @@ export interface ActionCommand {
   text: string;
   ok: boolean;
   durationMs: number;
+  /** Still running when the action ended, so how it went is not known; `ok` is then false. */
+  running?: boolean;
 }
 
 /** One recorded action, as the history list shows it. */

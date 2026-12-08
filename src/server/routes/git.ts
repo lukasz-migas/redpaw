@@ -158,14 +158,16 @@ export function gitRoutes(
     const text = typeof body.message === "string" ? body.message : "";
     const fields = {
       type: "git.commit" as const,
-      summary: `Committed "${headline(text)}"${body.push === true ? " and pushed" : ""}`,
+      summary: `Committed "${headline(text)}"`,
       ...worktreeFields(found.repo, found.worktree),
     };
     return attempt(c, 500, async () => {
       try {
-        await record(c, fields, async () => {
+        await record(c, fields, async (known) => {
           await commit(path, strings(body.files), text);
-          if (body.push === true) await push(path);
+          if (body.push !== true) return;
+          await push(path);
+          known.summary += " and pushed";
         });
       } finally {
         // also after a failure: the commit may have landed before the push failed
@@ -275,6 +277,8 @@ export function gitRoutes(
                 fields.link = { page: "pull", slug: result.pull.slug, number: result.pull.number };
               }
               if (result.failed) fields.error = `${result.failed.step} failed: ${result.failed.error}`;
+              // a pull request refused before the batch started fails the item once the rest is done
+              else if (problem) fields.error = `${problem.step} failed: ${problem.error}`;
               return result;
             });
             // the commit and push went ahead; the pull request that could not be asked for is what failed

@@ -690,8 +690,11 @@ export interface HistoryFilters {
   since: number | null;
 }
 
-/** The action history, newest first, a page at a time as `fetchNextPage` asks for more. */
-export function useActionHistory(filters: HistoryFilters) {
+/**
+ * The action history, newest first, a page at a time as `fetchNextPage` asks for more. Read only
+ * while `enabled` (the dialog is open), so new actions do not read it again in the background.
+ */
+export function useActionHistory(filters: HistoryFilters, enabled: boolean) {
   return useInfiniteQuery({
     queryKey: ["actions", filters],
     queryFn: ({ pageParam }) => {
@@ -707,6 +710,7 @@ export function useActionHistory(filters: HistoryFilters) {
     initialPageParam: null as number | null,
     getNextPageParam: (last) => (last.more ? (last.entries.at(-1)?.id ?? undefined) : undefined),
     placeholderData: keepPreviousData,
+    enabled,
   });
 }
 

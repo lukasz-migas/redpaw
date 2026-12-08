@@ -179,7 +179,7 @@ export function issueRoutes(
     const issueLink = { page: "issue" as const, slug: target.slug, number: target.number };
     const fields = {
       type: "git.start-work" as const,
-      summary: `Started ${branch} for #${target.number}${worktree ? "" : " in a new worktree"}`,
+      summary: `Started ${branch} for #${target.number}`,
       repo: target.slug,
       branch,
       path: worktree ?? clone,
@@ -191,6 +191,7 @@ export function issueRoutes(
       started = await record(c, fields, async (known) => {
         const result = await startBranch(clone, worktree, branch, base);
         known.path = result.path;
+        if (!worktree) known.summary += " in a new worktree";
         return result;
       });
     } catch (error) {
