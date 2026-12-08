@@ -75,6 +75,8 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote }: RouteCo
     if (items.length === 0) return c.json({ error: "items must list each item's url and updatedAt" }, 400);
     board.markSeen(items);
     return c.json({ ok: true });
+  });
+
   /** Size of the response cache, by kind of entry. */
   app.get("/api/cache", (c) => c.json(cache.stats()));
 

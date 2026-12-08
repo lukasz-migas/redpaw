@@ -9,9 +9,9 @@ import type {
   BulkEvent,
   CommitDraft,
   CommitReview,
+  LocalRepo,
   MultiCommitItem,
   MultiCommitOutcome,
-  LocalRepo,
   PruneList,
   PruneRequest,
   Summary,
@@ -34,8 +34,8 @@ import {
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
-import { commitPushPull } from "../multiCommit.ts";
 import { listBranches, mergedPullHeads } from "../github.ts";
+import { commitPushPull } from "../multiCommit.ts";
 import { pruneCandidates } from "../prune.ts";
 import {
   COMMIT_DIFF_BUDGET,
@@ -51,7 +51,17 @@ import {
   summarise,
   withUserInstructions,
 } from "../summaries.ts";
-import { attempt, blob, newPullOf, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
+import {
+  attempt,
+  blob,
+  message,
+  newPullOf,
+  type RouteContext,
+  readBody,
+  sideOf,
+  strings,
+  unknownWorktree,
+} from "./shared.ts";
 
 /** Register the routes of local git. Every one names a worktree on the board. */
 export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, trackedSlug }: RouteContext): void {
