@@ -26,6 +26,7 @@ import type {
   IssueOptions,
   JobReport,
   Mention,
+  PruneList,
   PullDetail,
   PullFilters,
   PullPlan,
@@ -252,6 +253,20 @@ export function useForgotten(enabled: boolean) {
     enabled,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,
+  });
+}
+
+/**
+ * Finished branches and their worktrees, for the prune dialog: of the clones that own the given
+ * worktrees, or of every clone not hidden when it is null. Read each time the dialog opens.
+ */
+export function usePruneList(paths: string[] | null) {
+  const query = paths ? `?${new URLSearchParams(paths.map((path) => ["path", path]))}` : "";
+  return useQuery({
+    queryKey: ["prune", paths],
+    queryFn: () => json<PruneList>(`/api/git/prune${query}`),
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 

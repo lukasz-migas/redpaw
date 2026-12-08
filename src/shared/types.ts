@@ -820,6 +820,45 @@ export interface BulkResult {
  */
 export type BulkEvent = { total: number } | { result: BulkResult };
 
+/**
+ * A local branch whose work has landed, with the worktree it is checked out in, offered for
+ * removal (ADR 0018). The main clone's branch and the default branch are never offered.
+ */
+export interface PruneCandidate {
+  /** Main path of the clone. */
+  clone: string;
+  /** Name of the clone's repo, for showing. */
+  repo: string;
+  branch: string;
+  /** Full sha of the branch tip that was checked. A prune is refused when the branch has moved. */
+  sha: string;
+  /** Linked worktree the branch is checked out in, or null. */
+  worktree: string | null;
+  /** The default branch on origin it landed in. */
+  base: string;
+  /** The merged pull request it was the head of, or null when its tip is in the default branch itself. */
+  pull: number | null;
+  /** Committer date of the branch tip. */
+  date: string;
+  /** Changed, untracked and conflicted files in its worktree. A worktree with any is not removed. */
+  changes: number;
+  /** Why it may still be in use, or null. Such a branch is listed but starts unchecked. */
+  doubt: string | null;
+}
+
+/** What the prune dialog lists, with what could not be checked (a GitHub error). */
+export interface PruneList {
+  candidates: PruneCandidate[];
+  warnings: string[];
+}
+
+/** One branch to prune, as the dialog saw it. */
+export interface PruneRequest {
+  clone: string;
+  branch: string;
+  sha: string;
+}
+
 export type RunAction = "rerun" | "rerun-failed" | "cancel";
 
 /** Labels and people that can be put on a new issue. */
