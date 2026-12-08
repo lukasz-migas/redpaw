@@ -71,14 +71,14 @@ import {
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
   issueHref,
-  issuesHref,
-  issuesRepo,
   parseRoute,
   parseTab,
   pullHref,
   repoHref,
   runHref,
   runIdOf,
+  searchHref,
+  searchRepo,
   TABS,
   tabHref,
 } from "../src/web/route.ts";
@@ -289,13 +289,16 @@ describe("routes", () => {
     expect(parseTab("#/pull/Org/app/1")).toBe("attention");
   });
 
-  it("keeps the repo of the Issues tab in its address", () => {
-    const href = issuesHref("Org/my.app");
-    expect(parseTab(href)).toBe("issues");
-    expect(parseRoute(href)).toBe(null);
-    expect(issuesRepo(href)).toBe("Org/my.app");
-    expect(issuesRepo("#/issues")).toBe(null);
-    expect(issuesRepo("#/repos?repo=Org/app")).toBe(null);
+  it("keeps the repo of the Issues and Pull requests tabs in their address", () => {
+    for (const tab of ["issues", "pulls"] as const) {
+      const href = searchHref(tab, "Org/my.app");
+      expect(parseTab(href)).toBe(tab);
+      expect(parseRoute(href)).toBe(null);
+      expect(searchRepo(tab, href)).toBe("Org/my.app");
+      expect(searchRepo(tab, `#/${tab}`)).toBe(null);
+      expect(searchRepo(tab, "#/repos?repo=Org/app")).toBe(null);
+    }
+    expect(searchRepo("issues", searchHref("pulls", "Org/app"))).toBe(null);
   });
 
   it("round-trips a run link, and finds the run in a GitHub address", () => {
@@ -1060,8 +1063,8 @@ describe("shortcut combos", () => {
   });
 
   it("picks the shortcut that works on the current page", () => {
-    const shortcuts = { ...DEFAULT_SHORTCUTS, goPins: ["p"] };
-    expect(actionFor(shortcuts, "p", "board")).toBe("goPins");
+    const shortcuts = DEFAULT_SHORTCUTS;
+    expect(actionFor(shortcuts, "p", "board")).toBe("goPulls");
     expect(actionFor(shortcuts, "p", "repo")).toBe("repoPulls");
     expect(actionFor(shortcuts, "w", "board")).toBeNull();
     expect(actionFor(shortcuts, "n", "repo")).toBe("newIssue");
@@ -1070,7 +1073,7 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "a", "issue")).toBe("issueAssignees");
     expect(actionFor(shortcuts, "a", "repo")).toBe("repoActions");
     expect(actionFor(shortcuts, "e", "board")).toBeNull();
-    expect(actionFor(shortcuts, "p", "issue")).toBe("goPins");
+    expect(actionFor(shortcuts, "p", "issue")).toBe("goPulls");
     expect(shortcutsClash("goPins", "issueLabels")).toBe(true);
     expect(shortcutsClash("repoActions", "issueAssignees")).toBe(false);
   });

@@ -6,7 +6,8 @@
 
 import type { Context } from "hono";
 import { blobType } from "../../shared/files.ts";
-import type { AiChoice, LocalRepo, WorktreeState } from "../../shared/types.ts";
+import type { AiChoice, LocalRepo, SearchFilters, WorktreeState } from "../../shared/types.ts";
+import { LOGIN_FILTER, SCOPE_QUALIFIER } from "../../shared/types.ts";
 import type { AiProvider } from "../ai.ts";
 import type { Board } from "../board.ts";
 import type { CiProvider } from "../ci.ts";
@@ -122,3 +123,32 @@ export const blob = async (c: Context, file: string, immutable: boolean, read: (
 /** The side of a diff a request names, or null. */
 export const sideOf = (value: unknown): "before" | "after" | null =>
   value === "before" || value === "after" ? value : null;
+
+/**
+ * The filters and page of a request to the issue or pull request browser (repos as `repo`,
+ * repeated), or the answer that refuses it. `states` are the states that browser shows.
+ */
+export function searchRequest<State extends string>(
+  c: Context,
+  states: readonly State[],
+  trackedSlug: RouteContext["trackedSlug"],
+): { filters: SearchFilters<State>; page: number } | Response {
+  const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
+  if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c);
+  const state = states.find((name) => name === (c.req.query("state") ?? "open"));
+  if (!state) return c.json({ error: `state must be ${states.join(", ")}` }, 400);
+  const assignee = c.req.query("assignee")?.trim() ?? "";
+  const author = c.req.query("author")?.trim() ?? "";
+  for (const login of [assignee, author]) {
+    if (login && !LOGIN_FILTER.test(login)) return c.json({ error: `${login} is not a GitHub login` }, 400);
+  }
+  const text = c.req.query("q") ?? "";
+  // the repos on the board are all a search may read; the repository filter picks among them
+  if (SCOPE_QUALIFIER.test(text)) {
+    return c.json({ error: "repo:, org:, user: and owner: are not allowed; use the repository filter" }, 400);
+  }
+  const page = Number(c.req.query("page") ?? 1);
+  if (!Number.isInteger(page) || page < 1) return c.json({ error: "page must be a whole number from 1" }, 400);
+  const label = c.req.query("label") ?? "";
+  return { filters: { repos: slugs as string[], state, text, label, assignee, author }, page };
+}

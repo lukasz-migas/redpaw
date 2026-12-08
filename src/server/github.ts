@@ -6,14 +6,19 @@ import type {
   CheckState,
   CommitRemote,
   FoundIssue,
+  FoundPull,
   IssueFilters,
   IssueOptions,
   IssueSearchPage,
   IssueSummary,
   Mention,
   NewIssue,
+  PullFilters,
+  PullSearchPage,
   PullSummary,
   RemoteRepo,
+  SearchFilters,
+  SearchPage,
 } from "../shared/types.ts";
 import { APP_NAME, ISSUE_PAGE_SIZE } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
@@ -533,17 +538,16 @@ const SEARCH_LIMIT = 1000;
  */
 const MAX_SEARCH_PATH = 7000;
 
-/** Free text that asks for one issue by number: `12` or `#12`. */
+/** Free text that asks for one issue or pull request by number: `12` or `#12`. */
 const ISSUE_NUMBER = /^#?(\d{1,9})$/;
 
 /**
- * The GitHub search query behind the issue browser. `is:issue` keeps pull requests out on GitHub's
- * side, so they take no room in a page. Logins are expected to match LOGIN_FILTER and the text not
- * to hold SCOPE_QUALIFIER.
+ * A GitHub search query: `type` (`is:issue` or `is:pr`, so the other kind takes no room in a page),
+ * the repos, `state` and the filters. Logins are expected to match LOGIN_FILTER and the text not to
+ * hold SCOPE_QUALIFIER.
  */
-export function issueSearchQuery(filters: IssueFilters): string {
-  const parts = ["is:issue", ...filters.repos.map((slug) => `repo:${slug}`)];
-  if (filters.state !== "all") parts.push(`state:${filters.state}`);
+function searchQuery(type: string, state: string[], filters: SearchFilters<string>): string {
+  const parts = [type, ...filters.repos.map((slug) => `repo:${slug}`), ...state];
   const label = filters.label.trim().replaceAll('"', "");
   if (label) parts.push(`label:"${label}"`);
   if (filters.assignee.trim()) parts.push(`assignee:${filters.assignee.trim()}`);
@@ -552,19 +556,42 @@ export function issueSearchQuery(filters: IssueFilters): string {
   return parts.join(" ");
 }
 
-/** A REST issue (from search or read by number) as the browser lists it. */
-function foundIssue(item: Json): FoundIssue {
+/** The GitHub search query behind the issue browser. */
+export function issueSearchQuery(filters: IssueFilters): string {
+  return searchQuery("is:issue", filters.state === "all" ? [] : [`state:${filters.state}`], filters);
+}
+
+/** The GitHub search query behind the pull request browser; "closed" means closed without merging. */
+export function pullSearchQuery(filters: PullFilters): string {
+  const state = { open: ["state:open"], merged: ["is:merged"], closed: ["state:closed", "is:unmerged"], all: [] };
+  return searchQuery("is:pr", state[filters.state], filters);
+}
+
+/** The fields an issue and a pull request share, from a REST issue (from search or read by number). */
+function foundItem(item: Json): Omit<FoundIssue, "state"> {
   return {
     slug: String(item.repository_url).replace(/^https:\/\/api\.github\.com\/repos\//, ""),
     number: item.number,
     title: item.title,
     url: item.html_url,
     updatedAt: item.updated_at,
-    state: item.state === "closed" ? "closed" : "open",
     author: item.user?.login ?? null,
     assignees: (item.assignees ?? []).map((user: Json) => user.login),
     labels: (item.labels ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
   };
+}
+
+/** A REST issue as the issue browser lists it, or null when it is a pull request. */
+function foundIssue(item: Json): FoundIssue | null {
+  if (item.pull_request) return null;
+  return { ...foundItem(item), state: item.state === "closed" ? "closed" : "open" };
+}
+
+/** A REST issue that is a pull request as the pull request browser lists it, or null when it is not one. */
+function foundPull(item: Json): FoundPull | null {
+  if (!item.pull_request) return null;
+  const state = item.pull_request.merged_at ? "merged" : item.state === "closed" ? "closed" : "open";
+  return { ...foundItem(item), state, isDraft: Boolean(item.draft) };
 }
 
 /**
@@ -573,24 +600,38 @@ function foundIssue(item: Json): FoundIssue {
  * GitHub search does not match numbers. Search results are not cached: nearly every search is a
  * new address, so they would only fill the cache.
  */
-export async function searchIssues(filters: IssueFilters, page: number): Promise<IssueSearchPage> {
+export function searchIssues(filters: IssueFilters, page: number): Promise<IssueSearchPage> {
+  return search(issueSearchQuery(filters), filters, page, foundIssue);
+}
+
+/** One page of the pull requests matching `filters`, as `searchIssues` reads issues. */
+export function searchPulls(filters: PullFilters, page: number): Promise<PullSearchPage> {
+  return search(pullSearchQuery(filters), filters, page, foundPull);
+}
+
+/** A page of the search `query`, keeping what `read` turns into an item of the repos of `filters`. */
+async function search<Item extends { slug: string }>(
+  query: string,
+  filters: SearchFilters<string>,
+  page: number,
+  read: (item: Json) => Item | null,
+): Promise<SearchPage<Item>> {
   const number = ISSUE_NUMBER.exec(filters.text.trim())?.[1];
   if (number) {
     if (page > 1) return { total: 0, items: [], hasMore: false, incomplete: false };
-    const found = await Promise.all(filters.repos.map((slug) => issueByNumber(slug, Number(number))));
-    const items = found.filter((issue): issue is FoundIssue => issue !== null);
+    const found = await Promise.all(filters.repos.map((slug) => itemByNumber(slug, Number(number), read)));
+    const items = found.filter((item) => item !== null);
     return { total: items.length, items, hasMore: false, incomplete: false };
   }
-  const q = encodeURIComponent(issueSearchQuery(filters));
+  const q = encodeURIComponent(query);
   const path = `/search/issues?q=${q}&sort=updated&order=desc&per_page=${ISSUE_PAGE_SIZE}&page=${page}`;
   if (path.length > MAX_SEARCH_PATH) throw new Error("Too many repositories for one search; pick a repository");
   const body = await restGet(null, path);
   const asked = new Set(filters.repos.map((slug) => slug.toLowerCase()));
   const items = ((body.items ?? []) as Json[])
-    .filter((item) => !item.pull_request)
-    .map(foundIssue)
-    // whatever the text holds, only issues of the repos asked for are handed out
-    .filter((issue) => asked.has(issue.slug.toLowerCase()));
+    .map(read)
+    // whatever the text holds, only items of the asked kind and repos are handed out
+    .filter((item): item is Item => item !== null && asked.has(item.slug.toLowerCase()));
   const total: number = body.total_count ?? 0;
   return {
     total,
@@ -601,13 +642,16 @@ export async function searchIssues(filters: IssueFilters, page: number): Promise
   };
 }
 
-/** Issue `number` of the repo `slug`, or null when there is none or it is a pull request. */
-async function issueByNumber(slug: string, number: number): Promise<FoundIssue | null> {
+/** Issue `number` of the repo `slug` as `read` takes it, or null when there is none or `read` refuses it. */
+async function itemByNumber<Item>(
+  slug: string,
+  number: number,
+  read: (item: Json) => Item | null,
+): Promise<Item | null> {
   const response = await request(`${API}/repos/${slug}/issues/${number}`);
   if (response.status === 404 || response.status === 410) return null;
   if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
-  const item = (await response.json()) as Json;
-  return item.pull_request ? null : foundIssue(item);
+  return read((await response.json()) as Json);
 }
 
 /** Pages of 100 issues and pull requests read for "#" mentions: the newest 300 at most. */

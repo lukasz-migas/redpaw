@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig } from "../api.ts";
-import { issueHref, issuesHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
+import { issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
@@ -253,7 +253,14 @@ export function RepoPage({
         <div role="tabpanel">
           <Section
             title={`Open pull requests ${remote.pullCount}`}
-            aside={<AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />}
+            aside={
+              <div className="flex items-center gap-3">
+                <a className="text-xs text-muted-foreground hover:underline" href={searchHref("pulls", remote.slug)}>
+                  search all pull requests
+                </a>
+                <AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />
+              </div>
+            }
           >
             {remote.pulls.length === 0 ? (
               <p className="text-sm text-muted-foreground">No open pull requests.</p>
@@ -290,7 +297,7 @@ export function RepoPage({
             title={`Open issues ${remote.issueCount}`}
             aside={
               <div className="flex items-center gap-3">
-                <a className="text-xs text-muted-foreground hover:underline" href={issuesHref(remote.slug)}>
+                <a className="text-xs text-muted-foreground hover:underline" href={searchHref("issues", remote.slug)}>
                   search all issues
                 </a>
                 <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>

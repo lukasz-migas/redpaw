@@ -62,3 +62,5 @@ sub-issues. They stay on github.com.
   12 of each repo searched, since GitHub search does not match numbers. One search names every
   board repo; GitHub skips repos it cannot see, and a board too large for one request address
   (some 250 repos) is asked to pick a repository.
+- The board's Pull requests tab is the same browser with `is:pr`, under the same rules. It adds a
+  Merged state (`is:merged`); Closed means closed without merging (`state:closed is:unmerged`).

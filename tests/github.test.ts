@@ -10,8 +10,10 @@ import {
   issueSearchQuery,
   listMentions,
   mapRepository,
+  pullSearchQuery,
   restDownload,
   searchIssues,
+  searchPulls,
 } from "../src/server/github.ts";
 import {
   changeAssignees,
@@ -27,7 +29,7 @@ import {
   reopenIssue,
 } from "../src/server/issues.ts";
 import { commentOnPull, mapPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
-import { type IssueFilters, LOGIN_FILTER, SCOPE_QUALIFIER } from "../src/shared/types.ts";
+import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -982,5 +984,89 @@ describe("searchIssues", () => {
       items: [expect.objectContaining({ number: 12 })],
     });
     expect((await searchIssues({ ...filters, text: "12" }, 2)).items).toEqual([]);
+  });
+});
+
+describe("pullSearchQuery", () => {
+  const filters: PullFilters = { repos: ["o/a"], state: "open", text: "", label: "", assignee: "", author: "" };
+
+  it("asks for pull requests only, telling merged ones from those closed without merging", () => {
+    expect(pullSearchQuery(filters)).toBe("is:pr repo:o/a state:open");
+    expect(pullSearchQuery({ ...filters, state: "merged" })).toBe("is:pr repo:o/a is:merged");
+    expect(pullSearchQuery({ ...filters, state: "closed" })).toBe("is:pr repo:o/a state:closed is:unmerged");
+    expect(pullSearchQuery({ ...filters, state: "all" })).toBe("is:pr repo:o/a");
+  });
+
+  it("adds the label, the people and the free text as the issue query does", () => {
+    expect(pullSearchQuery({ ...filters, text: "fix", label: "deps", assignee: "@me", author: "renovate[bot]" })).toBe(
+      'is:pr repo:o/a state:open label:"deps" assignee:@me author:renovate[bot] fix',
+    );
+  });
+});
+
+describe("searchPulls", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const item = (number: number, pull: { merged_at: string | null } | null, extra: object = {}) => ({
+    number,
+    title: `Item ${number}`,
+    html_url: `https://github.com/o/r/pull/${number}`,
+    repository_url: "https://api.github.com/repos/o/r",
+    updated_at: "2026-12-01T00:00:00Z",
+    state: "open",
+    user: { login: "me" },
+    assignees: [],
+    labels: [],
+    ...(pull ? { pull_request: pull } : {}),
+    ...extra,
+  });
+  const filters: PullFilters = { repos: ["o/r"], state: "all", text: "", label: "", assignee: "", author: "" };
+
+  it("maps open, draft, merged and closed pull requests and leaves out issues", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      const items = [
+        item(5, { merged_at: null }),
+        item(4, { merged_at: null }, { draft: true }),
+        item(3, { merged_at: "2026-11-30T00:00:00Z" }, { state: "closed" }),
+        item(2, { merged_at: null }, { state: "closed" }),
+        item(1, null),
+      ];
+      return new Response(JSON.stringify({ total_count: 5, items }));
+    });
+
+    const page = await searchPulls(filters, 1);
+
+    expect(new URL(urls[0] as string).searchParams.get("q")).toBe("is:pr repo:o/r");
+    expect(page.items.map((pull) => [pull.number, pull.state, pull.isDraft])).toEqual([
+      [5, "open", false],
+      [4, "open", true],
+      [3, "merged", false],
+      [2, "closed", false],
+    ]);
+    expect(page.items[0]).toEqual({
+      slug: "o/r",
+      number: 5,
+      title: "Item 5",
+      url: "https://github.com/o/r/pull/5",
+      updatedAt: "2026-12-01T00:00:00Z",
+      state: "open",
+      isDraft: false,
+      author: "me",
+      assignees: [],
+      labels: [],
+    });
+  });
+
+  it("reads pull request #N of each repo when the text is a number, leaving out issues", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.includes("/repos/o/issues/")
+        ? new Response(JSON.stringify(item(7, null)))
+        : new Response(JSON.stringify(item(7, { merged_at: null }))),
+    );
+    const page = await searchPulls({ ...filters, repos: ["o/r", "o/issues"], text: "#7" }, 1);
+    expect(page.items.map((pull) => pull.number)).toEqual([7]);
+    expect(page.total).toBe(1);
   });
 });

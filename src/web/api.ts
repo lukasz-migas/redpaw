@@ -19,13 +19,15 @@ import type {
   Config,
   FileChange,
   ForgottenRepo,
+  FoundIssue,
+  FoundPull,
   IssueFilters,
   IssueLookup,
   IssueOptions,
-  IssueSearchPage,
   JobReport,
   Mention,
   PullDetail,
+  PullFilters,
   PullPlan,
   ReleaseRepo,
   RemoteStatus,
@@ -33,6 +35,8 @@ import type {
   RepoRefs,
   RepoRun,
   RunDetail,
+  SearchFilters,
+  SearchPage,
   Session,
   Snapshot,
   Summary,
@@ -288,8 +292,17 @@ export function useFetchReleases() {
  * `fetchNextPage`. Asked for only when `enabled` and there is a repo to search.
  */
 export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
+  return useBoardSearch<FoundIssue>("issues", filters, enabled);
+}
+
+/** The pull request browser, as `useIssueSearch`. */
+export function usePullSearch(filters: PullFilters, enabled: boolean) {
+  return useBoardSearch<FoundPull>("pulls", filters, enabled);
+}
+
+function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<string>, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: ["issue-search", filters],
+    queryKey: [`${kind}-search`, filters],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({
         state: filters.state,
@@ -300,7 +313,7 @@ export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
         page: String(pageParam),
       });
       for (const slug of filters.repos) query.append("repo", slug);
-      return json<IssueSearchPage>(`/api/issues/search?${query}`);
+      return json<SearchPage<Item>>(`/api/${kind}/search?${query}`);
     },
     initialPageParam: 1,
     getNextPageParam: (last, pages) => (last.hasMore ? pages.length + 1 : undefined),

@@ -1,15 +1,18 @@
-/** Pull requests: opening one from a worktree (ADR 0013), and one pull request and its actions (ADR 0010). */
+/**
+ * Pull requests: opening one from a worktree (ADR 0013), the pull request browser, and one pull
+ * request and its actions (ADR 0010).
+ */
 
 import type { Context, Hono } from "hono";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
-import type { MergeMethod } from "../../shared/types.ts";
+import { type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { checkoutPull } from "../gitActions.ts";
-import { attachmentLocation } from "../github.ts";
+import { attachmentLocation, searchPulls } from "../github.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
-import { attempt, blob, message, type RouteContext, readBody, sideOf, strings } from "./shared.ts";
+import { attempt, blob, message, type RouteContext, readBody, searchRequest, sideOf, strings } from "./shared.ts";
 
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 
@@ -86,6 +89,13 @@ export function pullRoutes(
   });
 
   // ---- pull requests ----
+
+  /** A page of the pull request browser, as the issue browser's. */
+  app.get("/api/pulls/search", async (c) => {
+    const asked = searchRequest(c, PULL_STATES, trackedSlug);
+    if (asked instanceof Response) return asked;
+    return attempt(c, 502, () => searchPulls(asked.filters, asked.page));
+  });
 
   const unknownPull = (c: Context) =>
     c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);

@@ -1,6 +1,17 @@
 /** The tab bar of the board and the list behind each "needs you" tab. */
 
-import { CircleCheck, CircleDot, CircleX, GitCommit, GitPullRequest, type LucideIcon } from "lucide-react";
+import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
+import {
+  CircleCheck,
+  CircleDot,
+  CircleX,
+  GitCommit,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  type LucideIcon,
+} from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,23 +21,28 @@ import type { Attention, RepoRow } from "../../shared/board.ts";
 import { hasLocalWork } from "../../shared/board.ts";
 import {
   type FoundIssue,
+  type FoundPull,
   ISSUE_PAGE_SIZE,
-  type IssueFilters,
+  ISSUE_STATES,
   LOGIN_FILTER,
+  PULL_STATES,
   SCOPE_QUALIFIER,
+  type SearchFilters,
+  type SearchPage,
   type ShortcutAction,
 } from "../../shared/types.ts";
-import { ago, useConfig, useIssueSearch } from "../api.ts";
+import { ago, useConfig, useIssueSearch, usePullSearch } from "../api.ts";
 import {
   issueHref,
-  issuesHref,
   navigate,
   pullHref,
   repoHref,
+  type SearchTab,
+  searchHref,
   TABS,
   type Tab,
   tabHref,
-  useIssuesRepo,
+  useSearchRepo,
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
@@ -37,6 +53,7 @@ const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
   local: "Uncommitted or unpushed",
   reviews: "Reviews",
+  pulls: "Pull requests",
   issues: "Issues",
   repos: "Repositories",
   pins: "Pinned workflows",
@@ -49,6 +66,7 @@ export const TAB_SHORTCUT = {
   attention: "goAttention",
   local: "goLocal",
   reviews: "goReviews",
+  pulls: "goPulls",
   issues: "goIssues",
   repos: "goRepos",
   pins: "goPins",
@@ -287,12 +305,15 @@ export function scopeIssues(
   );
 }
 
-/** The issue browser's filters apart from the repos, as typed. */
-type IssueFields = Omit<IssueFilters, "repos">;
+/** A browser's filters apart from the repos, as typed. */
+type SearchFields<State extends string> = Omit<SearchFilters<State>, "repos">;
 
-const STATE_LABEL: Record<IssueFilters["state"], string> = { open: "Open", closed: "Closed", all: "All" };
-
-const FIRST_FIELDS: IssueFields = { state: "open", text: "", label: "", assignee: "", author: "" };
+const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
+  open: "Open",
+  merged: "Merged",
+  closed: "Closed",
+  all: "All",
+};
 
 /**
  * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
@@ -315,16 +336,20 @@ function chosenRepo(repo: string | null, rows: RepoRow[]): string | null {
 }
 
 /**
- * The search GitHub runs for the browser: the repo `repo` when it is on the board, otherwise
+ * The search GitHub runs for a browser: the repo `repo` when it is on the board, otherwise
  * every repo of `rows` that is on GitHub.
  */
-export function issueFilters(fields: IssueFields, repo: string | null, rows: RepoRow[]): IssueFilters {
+export function searchFilters<State extends string>(
+  fields: SearchFields<State>,
+  repo: string | null,
+  rows: RepoRow[],
+): SearchFilters<State> {
   const chosen = chosenRepo(repo, rows);
   return { ...fields, repos: chosen ? [chosen] : rows.flatMap((row) => (row.remote ? [row.remote.slug] : [])) };
 }
 
 /** Why the filters cannot be searched as typed, or null when they can. */
-export function issueFieldsProblem(fields: IssueFields): string | null {
+export function searchFieldsProblem(fields: SearchFields<string>): string | null {
   if (SCOPE_QUALIFIER.test(fields.text)) return "Choose repositories with the repository filter, not repo: or org:";
   for (const [name, value] of [
     ["Assignee", fields.assignee],
@@ -341,17 +366,67 @@ export function issueFieldsProblem(fields: IssueFields): string | null {
  * lives in the address, so back, reload and links from a repo page pick it.
  */
 export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
-  const [fields, setFields] = useState<IssueFields>(FIRST_FIELDS);
-  const repo = chosenRepo(useIssuesRepo(), rows);
-  const problem = issueFieldsProblem(fields);
+  return (
+    <SearchBrowser
+      tab="issues"
+      noun={["issue", "issues"]}
+      states={ISSUE_STATES}
+      useSearch={useIssueSearch}
+      rows={rows}
+      signedIn={signedIn}
+      list={(issues) => <IssueList issues={issues} now={now} />}
+    />
+  );
+}
+
+/** Pull requests of the repos on the board, open, merged or closed, searched as the Issues tab searches issues. */
+export function PullsTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
+  return (
+    <SearchBrowser
+      tab="pulls"
+      noun={["pull request", "pull requests"]}
+      states={PULL_STATES}
+      useSearch={usePullSearch}
+      rows={rows}
+      signedIn={signedIn}
+      list={(pulls) => <PullList pulls={pulls} now={now} />}
+    />
+  );
+}
+
+/** What a browser's search hook hands back (see `useIssueSearch`). */
+type SearchResult<Item> = UseInfiniteQueryResult<InfiniteData<SearchPage<Item>>>;
+
+/** The issue or pull request browser of the board; `useSearch` must be the same hook on every render. */
+function SearchBrowser<State extends string, Item extends { url: string }>({
+  tab,
+  noun: [one, many],
+  states,
+  useSearch,
+  rows,
+  signedIn,
+  list,
+}: {
+  tab: SearchTab;
+  noun: [string, string];
+  states: readonly [State, ...State[]];
+  useSearch: (filters: SearchFilters<State>, enabled: boolean) => SearchResult<Item>;
+  rows: RepoRow[];
+  signedIn: boolean;
+  list: (items: Item[]) => ReactNode;
+}) {
+  const [first] = useState<SearchFields<State>>({ state: states[0], text: "", label: "", assignee: "", author: "" });
+  const [fields, setFields] = useState(first);
+  const repo = chosenRepo(useSearchRepo(tab), rows);
+  const problem = searchFieldsProblem(fields);
   // a half-typed filter is not searched for; the last search stays up meanwhile
   const settled = useSettled(problem ? null : JSON.stringify(fields), 300);
   const filters = useMemo(
-    () => issueFilters(settled ? (JSON.parse(settled) as IssueFields) : FIRST_FIELDS, repo, rows),
-    [settled, repo, rows],
+    () => searchFilters(settled ? (JSON.parse(settled) as SearchFields<State>) : first, repo, rows),
+    [settled, first, repo, rows],
   );
-  const search = useIssueSearch(filters, signedIn);
-  // suggestions from the open issues the board polls
+  const search = useSearch(filters, signedIn);
+  // suggestions from the open issues and pull requests the board polls
   const suggest = useMemo(() => {
     const labels = new Set<string>();
     const people = new Set<string>();
@@ -360,39 +435,40 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
         for (const label of issue.labels) labels.add(label.name);
         for (const login of [issue.author, ...issue.assignees]) if (login) people.add(login);
       }
+      for (const pull of row.remote?.pulls ?? []) if (pull.author) people.add(pull.author);
     }
     return { labels: [...labels].sort(), people: [...people].sort() };
   }, [rows]);
 
-  if (!signedIn) return <Empty>Sign in to GitHub to see issues</Empty>;
+  if (!signedIn) return <Empty>Sign in to GitHub to see {many}</Empty>;
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
-  const set = (change: Partial<IssueFields>) => setFields((current) => ({ ...current, ...change }));
-  const chooseRepo = (slug: string) => navigate(slug ? issuesHref(slug) : tabHref("issues"), true);
+  const set = (change: Partial<SearchFields<State>>) => setFields((current) => ({ ...current, ...change }));
+  const chooseRepo = (slug: string) => navigate(slug ? searchHref(tab, slug) : tabHref(tab), true);
   const toggleMe = (field: "assignee" | "author") => set({ [field]: fields[field] === "@me" ? "" : "@me" });
 
   const pages = search.data?.pages ?? [];
-  // an issue updated between two pages moves and can come back on the next one
+  // an item updated between two pages moves and can come back on the next one
   const seen = new Set<string>();
-  const issues = pages.flatMap((page) => page.items).filter((issue) => !seen.has(issue.url) && seen.add(issue.url));
+  const items = pages.flatMap((page) => page.items).filter((item) => !seen.has(item.url) && seen.add(item.url));
   const last = pages.at(-1);
   const total = pages[0]?.total ?? 0;
   return (
-    <section aria-label="Issues" className="space-y-2">
+    <section aria-label={TAB_LABEL[tab]} className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <FilterBox value={fields.text} onChange={(text) => set({ text })} label="Search issues or #number" />
+        <FilterBox value={fields.text} onChange={(text) => set({ text })} label={`Search ${many} or #number`} />
         <fieldset className="flex gap-1">
           <legend className="sr-only">State</legend>
-          {(Object.keys(STATE_LABEL) as IssueFilters["state"][]).map((state) => (
+          {states.map((state) => (
             <Button
               key={state}
               type="button"
               size="xs"
               variant={state === fields.state ? "secondary" : "ghost"}
               aria-pressed={state === fields.state}
-              onClick={() => set({ state })}
+              onClick={() => set({ state } as Partial<SearchFields<State>>)}
             >
-              {STATE_LABEL[state]}
+              {STATE_LABEL[state as keyof typeof STATE_LABEL]}
             </Button>
           ))}
         </fieldset>
@@ -456,18 +532,18 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
         </p>
       )}
       {search.isPending ? (
-        <Empty>Searching issues</Empty>
-      ) : issues.length === 0 && !search.error ? (
-        <Empty>No issue matches the search</Empty>
+        <Empty>Searching {many}</Empty>
+      ) : items.length === 0 && !search.error ? (
+        <Empty>No {one} matches the search</Empty>
       ) : (
-        issues.length > 0 && <IssueList issues={issues} now={now} />
+        items.length > 0 && list(items)
       )}
       {last && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <p aria-live="polite">
-            {issues.length} of {total} {total === 1 ? "issue" : "issues"}
+            {items.length} of {total} {total === 1 ? one : many}
             {total > 1000 && ". GitHub search hands out the first 1000; narrow the search to see the others"}
-            {last.incomplete && ". GitHub ran out of time, so some issues may be missing"}
+            {last.incomplete && `. GitHub ran out of time, so some ${many} may be missing`}
           </p>
           {search.hasNextPage && (
             <Button
@@ -478,7 +554,7 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
               onClick={() => search.fetchNextPage()}
             >
               {search.isFetchingNextPage
-                ? "Loading issues"
+                ? `Loading ${many}`
                 : `Load ${Math.min(ISSUE_PAGE_SIZE, Math.min(total, 1000) - pages.length * ISSUE_PAGE_SIZE)} more`}
             </Button>
           )}
@@ -489,7 +565,7 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
   );
 }
 
-/** A small text box with suggestions, for one filter of the issue browser. */
+/** A small text box with suggestions, for one filter of a browser. */
 function FilterInput({
   label,
   value,
@@ -521,6 +597,19 @@ function FilterInput({
   );
 }
 
+function Labels({ labels }: { labels: FoundIssue["labels"] }) {
+  return (
+    <span className="hidden shrink-0 gap-1 sm:flex">
+      {labels.map((label) => (
+        <Badge key={label.name} variant="outline">
+          <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
+          {label.name}
+        </Badge>
+      ))}
+    </span>
+  );
+}
+
 function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
   return (
     <List>
@@ -535,14 +624,36 @@ function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
             title={issue.title}
             detail={`${issue.slug} #${issue.number} by ${issue.author ?? "unknown"}, updated ${ago(issue.updatedAt, now)} ago`}
           />
-          <span className="hidden shrink-0 gap-1 sm:flex">
-            {issue.labels.map((label) => (
-              <Badge key={label.name} variant="outline">
-                <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
-                {label.name}
-              </Badge>
-            ))}
-          </span>
+          <Labels labels={issue.labels} />
+        </Item>
+      ))}
+    </List>
+  );
+}
+
+function PullStateIcon({ pull }: { pull: FoundPull }) {
+  if (pull.state === "merged") return <GitMerge className="size-4 shrink-0 text-purple-600" aria-label="Merged" />;
+  if (pull.state === "closed") {
+    return <GitPullRequestClosed className="size-4 shrink-0 text-red-600" aria-label="Closed" />;
+  }
+  if (pull.isDraft) {
+    return <GitPullRequestDraft className="size-4 shrink-0 text-muted-foreground" aria-label="Draft" />;
+  }
+  return <GitPullRequest className="size-4 shrink-0 text-green-600" aria-label="Open" />;
+}
+
+function PullList({ pulls, now }: { pulls: FoundPull[]; now: number }) {
+  return (
+    <List>
+      {pulls.map((pull) => (
+        <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
+          <PullStateIcon pull={pull} />
+          <Lines
+            title={pull.title}
+            detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago`}
+          />
+          {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
+          <Labels labels={pull.labels} />
         </Item>
       ))}
     </List>

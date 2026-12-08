@@ -4,7 +4,7 @@ redpaw is a free, MIT-licensed, local-first dashboard for managing many git repo
 The reasons behind the design are in [docs/adr](./adr). This file is the build order and the list of
 what is deliberately left out.
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-08.
 
 redpaw is not a replacement for a desktop git client. Local commit handling (branches, discard,
 undo, amend, tags, partial staging, clone) stays in GitHub Desktop or the terminal; redpaw is for
@@ -141,6 +141,9 @@ Open items from step 4:
 - [x] App icons and logos, Biome lint, a CI workflow
 - [x] Repo page tabs with keyboard shortcuts; log search in the CI job view; diff syntax theme and
       colour-blind change colours in the settings
+- [x] Pull requests tab on the board (`p`): the issue browser's search over `is:pr`, open, merged,
+      closed or all, each opening the pull request page (#26)
+- [ ] Look at the Pull requests tab in a browser and try a search for real
 
 Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
 and every text diff of this repo's history draws in the browser. Binary files show "No text
