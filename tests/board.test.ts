@@ -44,6 +44,7 @@ const remote = (over: Partial<RemoteRepo> = {}): RemoteRepo => ({
   isPrivate: true,
   isArchived: false,
   defaultBranch: "main",
+  defaultBranchSha: null,
   defaultBranchChecks: "SUCCESS",
   pulls: [],
   pullCount: 0,

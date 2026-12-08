@@ -263,6 +263,15 @@ Release train, for a set of libraries that depend on each other:
   fetched; development dependencies (npm `devDependencies`) do not count. Failing CI wins over
   blocked; "CI running" is its own state. The suggested tag is the manifest version when it is
   newer than the tag, otherwise a semver bump from the conventional-commit types
+- [x] CI counts only for the exact commit assessed: the GitHub poll also reads the default
+      branch's commit. A clone at a different commit is "unknown", with why (behind GitHub, ahead
+      of the last poll, diverged, or no origin ref), as is a repo GitHub has not reported; a
+      commit GitHub reports with no checks at all (no CI) can be ready. Each card shows the commit
+      and when the clone was last fetched (FETCH_HEAD). A required upstream blocks only while it
+      has commits since its tag. Fetching from the train also polls GitHub again
+- [x] Optional extras (npm `optionalDependencies` and optional peers) are shown apart from
+      required dependencies and neither order nor block a release; a repo in a dependency cycle
+      shows its loop, and a cycle comes after whatever it needs outside itself
 
 Same change in many repos:
 

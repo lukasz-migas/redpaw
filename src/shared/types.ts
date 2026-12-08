@@ -312,6 +312,8 @@ export interface RemoteRepo {
   isPrivate: boolean;
   isArchived: boolean;
   defaultBranch: string | null;
+  /** The commit at the tip of the default branch on GitHub, which `defaultBranchChecks` belong to. */
+  defaultBranchSha: string | null;
   defaultBranchChecks: CheckState;
   /** Most recently updated open PRs (capped); pullCount is the true total. */
   pulls: PullSummary[];
@@ -456,8 +458,9 @@ export interface Activity {
 
 /**
  * Where a repo stands in the release train: nothing since its tag, ready to tag, waiting for CI,
- * CI failing, waiting for an upstream repo it needs to be released first, or not known because its
- * history or its CI could not be read (`error` says why).
+ * CI failing, waiting for an upstream repo it needs to be released first, or unknown because its
+ * history could not be read (`error` says why), the clone is not at GitHub's commit, or no checks
+ * are known for the commit it is at (`checksNote` says why).
  */
 export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked" | "unknown";
 
@@ -474,6 +477,8 @@ export interface ReleaseLink {
   name: string;
   /** The version constraint, such as ">=0.3"; empty when any version will do. */
   spec: string;
+  /** Only an optional extra (or npm optional dependency), so it neither orders nor blocks a release. */
+  optional: boolean;
 }
 
 /** One repo of the release train, in the order the train lists them: upstream first. */
@@ -488,18 +493,28 @@ export interface ReleaseRepo {
   /** Repos on the board that depend on this one, with the version each asks for. */
   neededBy: ReleaseLink[];
   defaultBranch: string | null;
+  /** The commit of the default branch as last fetched, which the train assesses. */
+  sha: string | null;
+  /** When the clone was last fetched (FETCH_HEAD), or null when it never was. */
+  fetchedAt: string | null;
   /** The newest tag reachable from the default branch. */
   tag: string | null;
   tagDate: string | null;
   /** Commits on the default branch since the tag, newest first (capped). */
   commits: { sha: string; subject: string }[];
   commitCount: number;
+  /** CI on `sha`; null when GitHub reports none or reports them for a different commit. */
   checks: CheckState;
+  /** Why CI is not known for `sha` (the state is then "unknown"), or that it has no checks at all. */
+  checksNote?: string;
   /** Open pull requests into the default branch, among those the board shows. */
   openPulls: number;
   state: ReleaseState;
-  /** Part of a dependency cycle, so its place in the order is only a guess. */
-  cycle: boolean;
+  /**
+   * Repo names of a dependency loop through this repo, starting and ending with it, such as
+   * ["a", "b", "a"]; empty when it is in none. Its place in the order is then only a guess.
+   */
+  cycle: string[];
   /** Suggested next tag. */
   nextTag: string;
   error?: string;
