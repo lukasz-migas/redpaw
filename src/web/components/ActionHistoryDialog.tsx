@@ -47,9 +47,15 @@ const CATEGORY_ICON: Record<ActionCategory, LucideIcon> = {
 /** How long typing in the search box waits before asking the server. */
 const SEARCH_DELAY_MS = 250;
 
-/** The fixed columns of a line: status, time, kind, summary, and from sm up repo and branch. */
+/**
+ * The fixed columns of a line: open or closed, status, time, kind, summary, and from sm up repo
+ * and branch. The same on every line, so the columns line up down the list.
+ */
 const LINE_GRID =
-  "grid h-7 min-w-0 flex-1 grid-cols-[0.5rem_2.75rem_1rem_minmax(0,1fr)] items-center gap-2 px-2 text-left sm:grid-cols-[0.5rem_2.75rem_1rem_minmax(0,1fr)_minmax(0,14rem)]";
+  "group grid h-7 min-w-0 flex-1 grid-cols-[0.875rem_0.5rem_4rem_0.875rem_minmax(0,1fr)] items-center gap-2 rounded-md px-2 text-left hover:bg-muted/60 sm:grid-cols-[0.875rem_0.5rem_4rem_0.875rem_minmax(0,1fr)_minmax(0,14rem)]";
+
+/** The time column: never wrapped, so a 12-hour clock stays on one line. */
+const TIME = "whitespace-nowrap text-xs text-muted-foreground tabular-nums";
 
 /** Rows off screen are skipped by the browser until scrolled near. */
 const OFFSCREEN = "[content-visibility:auto] [contain-intrinsic-size:auto_1.75rem]";
@@ -61,6 +67,20 @@ function hrefOf(link: ActionLink): string {
   if (link.page === "pull") return pullHref(link.slug, link.number);
   if (link.page === "issue") return issueHref(link.slug, link.number);
   return runHref(link.slug, link.number);
+}
+
+/** Shows that a line opens; on a plain entry only while it is hovered or open. */
+function Chevron({ open, always }: { open: boolean; always: boolean }) {
+  return (
+    <ChevronRight
+      aria-hidden
+      className={cn(
+        "size-3.5 text-muted-foreground transition-transform",
+        open && "rotate-90",
+        !always && !open && "opacity-0 group-hover:opacity-100",
+      )}
+    />
+  );
 }
 
 function StatusDot({ failed }: { failed: boolean }) {
@@ -78,7 +98,7 @@ function StatusDot({ failed }: { failed: boolean }) {
 function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
   const { data, error, isPending } = useActionDetail(id);
   return (
-    <div className={cn("space-y-2 border-l-2 py-2 pr-2 pl-3 text-xs", indent ? "ml-9" : "ml-4")}>
+    <div className={cn("my-1 space-y-2 border-l-2 py-1 pr-2 pl-3 text-xs", indent ? "ml-16" : "ml-11")}>
       {isPending ? (
         <p className="text-muted-foreground">Loading</p>
       ) : error ? (
@@ -145,11 +165,12 @@ function EntryLine({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className={cn(LINE_GRID, "rounded-md hover:bg-muted/60")}
+        className={LINE_GRID}
         title={new Date(entry.at).toLocaleString()}
       >
+        <Chevron open={open} always={false} />
         <StatusDot failed={entry.status === "failed"} />
-        <span className="text-xs text-muted-foreground tabular-nums">{timeOf(entry.at)}</span>
+        <span className={TIME}>{timeOf(entry.at)}</span>
         <Icon className="size-3.5 text-muted-foreground" aria-label={ACTION_CATEGORIES[actionCategory(entry.type)]} />
         <span className="truncate">{entry.summary}</span>
         <span className="hidden truncate text-xs text-muted-foreground sm:block" title={where}>
@@ -198,24 +219,20 @@ function BatchLine({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className={cn(LINE_GRID, "rounded-md hover:bg-muted/60")}
+        className={LINE_GRID}
         title={new Date(newest.at).toLocaleString()}
       >
+        <Chevron open={open} always />
         <StatusDot failed={row.failed > 0} />
-        <span className="text-xs text-muted-foreground tabular-nums">{timeOf(newest.at)}</span>
+        <span className={TIME}>{timeOf(newest.at)}</span>
         <Icon className="size-3.5 text-muted-foreground" aria-hidden />
-        <span className="flex min-w-0 items-center gap-1">
-          <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} aria-hidden />
-          <span className="truncate">
-            {row.label}
-            <span className="text-muted-foreground">
-              {" "}
-              - {row.entries.length} {noun}
-              {row.failed > 0 && <span className="text-bad">, {row.failed} failed</span>}
-            </span>
+        <span className="flex min-w-0 items-baseline gap-2 whitespace-nowrap">
+          <span className="truncate">{row.label}</span>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {row.entries.length} {noun}
           </span>
+          {row.failed > 0 && <span className="text-xs text-bad tabular-nums">{row.failed} failed</span>}
         </span>
-        <span className="hidden sm:block" />
       </button>
     </div>
   );
@@ -468,10 +485,13 @@ export function ActionHistoryDialog({ open, onClose }: { open: boolean; onClose:
                 return (
                   <h3
                     key={row.key}
-                    className="sticky top-0 z-[1] bg-popover px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground"
+                    className="sticky top-0 z-[1] flex items-baseline gap-2 bg-popover px-2 pt-3 pb-1 text-xs font-medium"
                   >
-                    {row.label} - {row.count.toLocaleString()}
-                    {row.key === lastDay && hasNextPage ? "+" : ""}
+                    {row.label}
+                    <span className="font-normal text-muted-foreground tabular-nums">
+                      {row.count.toLocaleString()}
+                      {row.key === lastDay && hasNextPage ? "+" : ""}
+                    </span>
                   </h3>
                 );
               }
