@@ -5,7 +5,7 @@ import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
 import { localKey } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
-import type { BulkEvent, CommitDraft, CommitReview, Summary } from "../../shared/types.ts";
+import type { BulkEvent, CommitDraft, CommitReview, MultiCommitItem, Summary } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { commitBlob, commitDetail, commitFileDiff, listCommits, listRefs } from "../commits.ts";
@@ -23,6 +23,7 @@ import {
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
+import { commitPushPull } from "../multiCommit.ts";
 import {
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
@@ -37,10 +38,10 @@ import {
   summarise,
   withUserInstructions,
 } from "../summaries.ts";
-import { attempt, blob, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
+import { attempt, blob, newPullOf, type RouteContext, readBody, sideOf, strings, unknownWorktree } from "./shared.ts";
 
 /** Register the routes of local git. Every one names a worktree on the board. */
-export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }: RouteContext): void {
+export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree, trackedSlug }: RouteContext): void {
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -136,6 +137,56 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
     });
   });
 
+  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+
+  /**
+   * "Commit in several repos": commit, push and open a pull request in each worktree in turn. The
+   * answer is JSON lines, one MultiCommitOutcome per worktree as soon as it is known; a failure
+   * stops only its own worktree. A retry names the commit made before (see commitPushPull). The
+   * worktrees are refreshed together at the end.
+   */
+  app.post("/api/git/commit-many", async (c) => {
+    const raw = (await readBody(c)).items;
+    if (!Array.isArray(raw) || raw.length === 0) return c.json({ error: "items must be a list of worktrees" }, 400);
+    const items: { item: MultiCommitItem; slug: string | null }[] = [];
+    for (const entry of raw as Record<string, unknown>[]) {
+      const found = findWorktree(entry?.path);
+      if (!found) return unknownWorktree(c);
+      const { path } = found.worktree;
+      if (items.some((known) => known.item.path === path)) return c.json({ error: `${path} is named twice` }, 400);
+      if (entry.commit != null && !fullSha(entry.commit)) {
+        return c.json({ error: "commit must be a full commit sha" }, 400);
+      }
+      const slug = trackedSlug(found.repo.slug);
+      const asked = entry.pull && typeof entry.pull === "object" ? (entry.pull as Record<string, unknown>) : null;
+      const pull = asked && slug ? newPullOf(asked, path, slug) : null;
+      if (entry.pull != null && !pull) {
+        return c.json({ error: "A pull request needs a repository on GitHub, a base branch and a title" }, 400);
+      }
+      const item: MultiCommitItem = {
+        path,
+        files: strings(entry.files),
+        message: typeof entry.message === "string" ? entry.message : "",
+        push: entry.push === true,
+        pull,
+        commit: fullSha(entry.commit) ? entry.commit : null,
+      };
+      items.push({ item, slug });
+    }
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      // one at a time: worktrees of one repo share its refs and locks
+      for (const { item, slug } of items) {
+        await out.writeln(JSON.stringify(await commitPushPull(cache, slug, item)));
+      }
+      // every outcome is sent; a failed refresh of the board only delays what it shows
+      const paths = items.map(({ item }) => item.path);
+      const pushed = items.some(({ item }) => item.push);
+      await board.refreshLocal(paths, pushed ? "clone" : "worktree").catch(() => undefined);
+      if (items.some(({ item }) => item.pull)) void board.run("remote").catch(() => undefined);
+    });
+  });
+
   /** The chosen changed files of a worktree with as many of their diffs as can be sent. */
   const chosenDiffs = async (path: string, names: string[]): Promise<CommitFile[]> => {
     const chosen = new Set(names);
@@ -169,8 +220,6 @@ export function gitRoutes(app: Hono<AppEnv>, { board, cache, ai, findWorktree }:
       return { findings: parseFindings(answer, new Set(files.map((file) => file.path))), provider: provider.label };
     });
   });
-
-  const fullSha = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
 
   /** The explanation of a commit written earlier, or null. */
   app.get("/api/git/explain", (c) => {

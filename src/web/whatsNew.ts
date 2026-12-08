@@ -31,6 +31,10 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
+        title: "Retry commit in several repos from the step that failed",
+        text: "Commit in several repos now shows each repository's commit (with its sha), push and pull request apart. When a push or a pull request fails after the commit landed, Retry goes on from that step: it checks the commit is still there, skips a push origin already has, and takes an open pull request of the branch instead of opening a second. Repositories that succeeded are left alone, and the board refreshes them all once the batch ends.",
+      },
+      {
         title: "Browse and search every pull request",
         text: "A new Pull requests tab on the board (press p) searches the pull requests of all repositories on the board, open, merged, closed or all, newest first, with the same filters as the Issues tab: repository, label, assignee, author, Assigned to me and Created by me. #12 finds pull request 12 of the repositories searched. Each opens its page in the app. Search all pull requests on a repository's Pull requests tab opens it for that repository.",
       },

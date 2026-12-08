@@ -216,12 +216,22 @@ export async function pullDraftMaterial(cwd: string, plan: PullPlan): Promise<st
 /**
  * Push the worktree's branch when it needs it, open the pull request, then ask for the reviewers
  * and set the labels and assignees. Those last steps may fail without undoing the pull request;
- * each failure is reported as a warning.
+ * each failure is reported as a warning. An open pull request of the branch is refused, or with
+ * `reuseOpen` returned as it is, so a retry never opens a second one.
  */
-export async function createPull(cache: Cache, cwd: string, slug: string, request: NewPull): Promise<CreatedPull> {
+export async function createPull(
+  cache: Cache,
+  cwd: string,
+  slug: string,
+  request: NewPull,
+  { reuseOpen = false }: { reuseOpen?: boolean } = {},
+): Promise<CreatedPull> {
   const title = request.title.trim();
   if (!title) throw new Error("The pull request needs a title");
   const plan = await prepare(cache, cwd, slug, { target: request.target, base: request.base });
+  if (plan.existing && reuseOpen) {
+    return { slug: plan.target, number: plan.existing.number, url: plan.existing.url, warnings: [], existing: true };
+  }
   if (plan.existing) throw new Error(`${plan.head} already has a pull request: #${plan.existing.number}`);
   // the pull request comes from the branch on origin, which may have another name than the local one
   if (plan.target === slug && plan.remoteBranch === plan.base) throw new Error("The branch is the base branch");

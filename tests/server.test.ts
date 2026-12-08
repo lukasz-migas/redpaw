@@ -1097,6 +1097,83 @@ describe("bulk actions", () => {
     expect(outcomes).toEqual({ app: true, gone: false });
     expect(refreshed).toEqual([`clone ${clone},${missing}`]);
   });
+
+  it("commits in several worktrees, one failure stopping only its own, and refreshes them together at the end", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    const clones = ["app", "other"].map((name) => {
+      git(root, "clone", "-q", "upstream.git", name);
+      const clone = path.join(root, name);
+      git(clone, "config", "user.name", "t");
+      git(clone, "config", "user.email", "t@example.com");
+      git(clone, "config", "commit.gpgsign", "false");
+      writeFileSync(path.join(clone, `${name}.txt`), "one\n");
+      return clone;
+    });
+    const [app, other] = clones as [string, string];
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: {
+        local: clones.map((clone) => ({
+          path: clone,
+          name: "x",
+          origin: "upstream",
+          slug: null,
+          worktrees: [{ path: clone }],
+        })),
+        remote: {},
+      },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    } as unknown as Board;
+    const server = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = (items: unknown) =>
+      server.request(
+        "/api/git/commit-many",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify({ items }),
+        },
+        LOCAL,
+      );
+    const item = (dir: string, file: string) => ({
+      path: dir,
+      files: [file],
+      message: "first",
+      push: true,
+      pull: null,
+    });
+
+    // refused before anything runs
+    for (const items of [[], [item("/etc", "passwd")], [item(app, "app.txt"), item(app, "app.txt")]]) {
+      expect((await post(items)).status).toBe(400);
+    }
+    expect((await post([{ ...item(app, "app.txt"), commit: "HEAD" }])).status).toBe(400);
+    expect((await post([{ ...item(app, "app.txt"), pull: { base: "main", title: "t" } }])).status).toBe(400);
+    expect(refreshed).toEqual([]);
+
+    const response = await post([item(other, "missing.txt"), item(app, "app.txt")]);
+    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+    const outcomes = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    expect(outcomes).toEqual([
+      {
+        path: other,
+        commit: null,
+        pushed: false,
+        pull: null,
+        failed: { step: "commit", error: "Not a changed file: missing.txt" },
+      },
+      { path: app, commit: git(app, "rev-parse", "HEAD"), pushed: true, pull: null, failed: null },
+    ]);
+    expect(git(app, "rev-parse", "@{upstream}")).toBe(git(app, "rev-parse", "HEAD"));
+    expect(refreshed).toEqual([`clone ${other},${app}`]);
+  });
 });
 
 describe("local actions", () => {
