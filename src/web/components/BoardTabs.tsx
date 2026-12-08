@@ -401,8 +401,8 @@ export function AttentionTab({
       )}
       {leftOut > 0 && (
         <p className="text-xs text-muted-foreground">
-          The inbox shows the newest 100 of each kind; GitHub found {leftOut} more. Narrow it with the Issues or Pull
-          requests tab.
+          The inbox reads the newest 100 of each kind from all of GitHub; {leftOut} more matched, some perhaps in repos
+          not on the board. Narrow it with the Issues or Pull requests tab.
         </p>
       )}
       {inboxError && <p className="text-xs text-muted-foreground">Could not read your inbox: {inboxError}</p>}

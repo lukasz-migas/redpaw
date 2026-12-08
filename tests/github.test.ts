@@ -1019,8 +1019,8 @@ describe("searchIssues", () => {
 });
 
 describe("inboxPaths", () => {
-  it("asks for assignments, review requests and mentions of the viewer in the repos given", () => {
-    const queries = inboxPaths(["o/a", "o/b"]).map(({ reason, path }) => {
+  it("asks for assignments, review requests and mentions of the viewer anywhere, without naming repos", () => {
+    const queries = inboxPaths().map(({ reason, path }) => {
       const url = new URL(path, "https://api.github.com");
       expect(url.searchParams.get("sort")).toBe("updated");
       expect(url.searchParams.get("per_page")).toBe("100");
@@ -1028,29 +1028,11 @@ describe("inboxPaths", () => {
     });
     // every query names is:issue or is:pr, which GitHub search requires, so mentions take two
     expect(queries).toEqual([
-      ["assigned", "is:issue is:open archived:false assignee:@me repo:o/a repo:o/b"],
-      ["review-requested", "is:pr is:open archived:false user-review-requested:@me repo:o/a repo:o/b"],
-      ["mentioned", "is:issue is:open archived:false mentions:@me repo:o/a repo:o/b"],
-      ["mentioned", "is:pr is:open archived:false mentions:@me repo:o/a repo:o/b"],
+      ["assigned", "is:issue is:open archived:false assignee:@me"],
+      ["review-requested", "is:pr is:open archived:false user-review-requested:@me"],
+      ["mentioned", "is:issue is:open archived:false mentions:@me"],
+      ["mentioned", "is:pr is:open archived:false mentions:@me"],
     ]);
-  });
-
-  it("splits a board too large for one address into several searches, each repo in one", () => {
-    const repos = Array.from({ length: 400 }, (_, index) => `owner-${index}/repository-${index}`);
-    const paths = inboxPaths(repos);
-    expect(paths.length).toBeGreaterThan(4);
-    expect(paths.every(({ path }) => path.length <= 7000)).toBe(true);
-    const assigned = paths.filter(({ reason }) => reason === "assigned");
-    const searched = assigned.flatMap(({ path }) =>
-      (new URL(path, "https://api.github.com").searchParams.get("q") ?? "")
-        .split(" ")
-        .filter((part) => part.startsWith("repo:")),
-    );
-    expect(searched).toEqual(repos.map((slug) => `repo:${slug}`));
-  });
-
-  it("asks nothing for a board without GitHub repos", () => {
-    expect(inboxPaths([])).toEqual([]);
   });
 });
 
