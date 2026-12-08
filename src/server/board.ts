@@ -212,14 +212,15 @@ export class Board {
 
   /**
    * Read only some repos from GitHub, as a release run waiting for their CI does (ADR 0021), and
-   * merge them into the board. One small query instead of the whole poll; like refreshLocal, it
-   * leaves the polling schedule and "updated ... ago" alone.
+   * merge them into the board. One small query instead of the whole poll, without the fingerprint
+   * query first, since a change is expected; like refreshLocal, it leaves the polling schedule and
+   * "updated ... ago" alone.
    */
   refreshRemote(slugs: string[]): Promise<void> {
     return this.enqueue(
       "remote",
       async () => {
-        const { repos } = await fetchRepos(slugs, this.snapshot.remote);
+        const { repos } = await fetchRepos(slugs, this.snapshot.remote, false);
         return { remote: { ...this.snapshot.remote, ...repos } };
       },
       false,
