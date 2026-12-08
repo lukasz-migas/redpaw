@@ -84,3 +84,109 @@ export function activityMarkdown(items: ActivityItem[]): string {
     })
     .join("\n\n");
 }
+
+/** The kinds in the order the summary counts, stacks and colors them. */
+export const ACTIVITY_KINDS: readonly ActivityKind[] = [
+  "commit",
+  "pull-opened",
+  "pull-merged",
+  "review",
+  "issue-opened",
+  "issue-closed",
+];
+
+/** Repos the summary shows by name; the rest are one "Other" row. */
+export const MAX_SUMMARY_REPOS = 8;
+
+export type ActivityCounts = Record<ActivityKind, number>;
+
+/** Counts of one day, one hour or one repo. */
+export interface ActivityBar {
+  /** YYYY-MM-DD for a day, "00" to "23" for an hour, the repo (or "Other") for a repo. */
+  key: string;
+  counts: ActivityCounts;
+  total: number;
+}
+
+/** Totals and breakdowns of the activity in a range, for the cards and plots of the activity tab. */
+export interface ActivitySummary {
+  counts: ActivityCounts;
+  /** Commits on a remote-tracking branch. */
+  pushed: number;
+  additions: number;
+  deletions: number;
+  /** "hour" when the range is a single day. */
+  unit: "day" | "hour";
+  /** Every day from `from` to `to`, or every hour of the one day, in order, empty ones too. */
+  timeline: ActivityBar[];
+  /** Most active first, at most MAX_SUMMARY_REPOS and an "Other" row for the rest. */
+  repos: ActivityBar[];
+}
+
+function noCounts(): ActivityCounts {
+  return Object.fromEntries(ACTIVITY_KINDS.map((kind) => [kind, 0])) as ActivityCounts;
+}
+
+function emptyBar(key: string): ActivityBar {
+  return { key, counts: noCounts(), total: 0 };
+}
+
+function add(bar: ActivityBar, kind: ActivityKind): void {
+  bar.counts[kind] += 1;
+  bar.total += 1;
+}
+
+/** Count `items` by kind, by day (by hour for a single day) and by repo, local time. */
+export function summarizeActivity(items: ActivityItem[], from: string, to: string): ActivitySummary {
+  const unit = from === to ? "hour" : "day";
+  const timeline = new Map<string, ActivityBar>();
+  if (unit === "hour") {
+    for (let hour = 0; hour < 24; hour++) {
+      const key = String(hour).padStart(2, "0");
+      timeline.set(key, emptyBar(key));
+    }
+  } else {
+    for (let day = new Date(`${from}T12:00:00`); localDate(day) <= to; day = shifted(day, 1)) {
+      timeline.set(localDate(day), emptyBar(localDate(day)));
+    }
+  }
+
+  const summary: ActivitySummary = {
+    counts: noCounts(),
+    pushed: 0,
+    additions: 0,
+    deletions: 0,
+    unit,
+    timeline: [...timeline.values()],
+    repos: [],
+  };
+  const repos = new Map<string, ActivityBar>();
+  for (const item of items) {
+    summary.counts[item.kind] += 1;
+    if (item.kind === "commit") {
+      summary.additions += item.additions ?? 0;
+      summary.deletions += item.deletions ?? 0;
+      if (item.pushed) summary.pushed += 1;
+    }
+    const when = new Date(item.date);
+    const slot = timeline.get(unit === "hour" ? String(when.getHours()).padStart(2, "0") : localDate(when));
+    // GitHub dates a result in UTC, so one can fall just outside the local range
+    if (slot) add(slot, item.kind);
+    const repo = repos.get(item.repo) ?? emptyBar(item.repo);
+    repos.set(item.repo, repo);
+    add(repo, item.kind);
+  }
+
+  const ranked = [...repos.values()].sort((a, b) => b.total - a.total || a.key.localeCompare(b.key));
+  summary.repos = ranked.slice(0, MAX_SUMMARY_REPOS);
+  const rest = ranked.slice(MAX_SUMMARY_REPOS);
+  if (rest.length > 0) {
+    const other = emptyBar("Other");
+    for (const repo of rest) {
+      for (const kind of ACTIVITY_KINDS) other.counts[kind] += repo.counts[kind];
+      other.total += repo.total;
+    }
+    summary.repos.push(other);
+  }
+  return summary;
+}

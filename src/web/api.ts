@@ -279,7 +279,8 @@ export function useActivity(from: string, to: string) {
   return useQuery({
     queryKey: ["activity", from, to],
     queryFn: () => json<Activity>(`/api/activity?from=${from}&to=${to}`),
-    staleTime: 60_000,
+    // a partial answer (GitHub could not be read, e.g. its search limit was hit) is asked for again next time
+    staleTime: (query) => (query.state.data?.problems.length ? 0 : 60_000),
   });
 }
 
