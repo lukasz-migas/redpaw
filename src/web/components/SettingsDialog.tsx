@@ -1,7 +1,7 @@
 /**
  * Settings, in six categories: where repos come from, which of them the board shows and their
  * health checks, which apps open them and forgotten work, keyboard shortcuts, AI summaries, the look of the page, and
- * maintenance (GitHub rate limits and the response cache).
+ * maintenance (whether git and gh are set up, GitHub rate limits and the response cache).
  */
 
 import {
@@ -17,7 +17,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -48,6 +48,7 @@ import {
   type ForgottenKind,
   HEALTH_CHECKS,
   MAX_INSTRUCTIONS,
+  type RootStatus,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
   type ShortcutScope,
@@ -56,7 +57,7 @@ import {
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
-import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage } from "../api.ts";
+import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage, useSetupRoots } from "../api.ts";
 import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
@@ -77,6 +78,7 @@ import {
 } from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
 import { formatBytes } from "./ImageDiff.tsx";
+import { rootNote, ToolChecks } from "./SetupPanel.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "excluded";
 
@@ -116,6 +118,7 @@ function EditableList({
   removeLabel = "Remove",
   onAdd,
   onRemove,
+  note,
 }: {
   title: string;
   help: string;
@@ -129,6 +132,8 @@ function EditableList({
   invalid?: string;
   onAdd?: (value: string) => void;
   onRemove: (value: string) => void;
+  /** A short note shown next to an item, such as what scanning it found. */
+  note?: (item: string) => ReactNode;
 }) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -153,6 +158,7 @@ function EditableList({
               <span className="min-w-0 flex-1 truncate font-mono text-xs" title={item}>
                 {item}
               </span>
+              {note?.(item)}
               <Button
                 variant="ghost"
                 size="icon-xs"
@@ -248,10 +254,29 @@ const FORGOTTEN_LABEL: Record<ForgottenKind, string> = {
   merged: "Merged branches",
 };
 
+/** What scanning a folder found: its repo count, or in red why it shows none. */
+function RootNote({ path, roots }: { path: string; roots: RootStatus[] | undefined }): ReactElement | null {
+  const status = roots?.find((root) => root.path === path);
+  if (!status) return null; // not read yet, or added and not saved yet
+  const note = rootNote(status);
+  return (
+    <span
+      className={cn(
+        "max-w-[50%] shrink-0 truncate text-xs",
+        note.tone === "bad" ? "text-bad" : "text-muted-foreground",
+      )}
+      title={note.text}
+    >
+      {note.text}
+    </span>
+  );
+}
+
 function RepositorySettings({ config, onSave, rows }: CategoryProps & { rows: RepoRow[] }) {
   const add = (key: ListKey) => (value: string) => onSave({ ...config, [key]: [...new Set([...config[key], value])] });
   const remove = (key: ListKey) => (value: string) =>
     onSave({ ...config, [key]: config[key].filter((item) => item !== value) });
+  const { data: roots } = useSetupRoots(config.roots.length > 0);
   return (
     <>
       <EditableList
@@ -261,6 +286,7 @@ function RepositorySettings({ config, onSave, rows }: CategoryProps & { rows: Re
         items={config.roots}
         onAdd={add("roots")}
         onRemove={remove("roots")}
+        note={(path) => <RootNote path={path} roots={roots} />}
       />
       <EditableList
         title="Individual repositories"
@@ -1296,6 +1322,9 @@ export function SettingsDialog({
             {category === "appearance" && <AppearanceSettings />}
             {category === "maintenance" && (
               <>
+                <Group title="Tools" help="Found on the machine that runs the server. git and gh are required.">
+                  <ToolChecks />
+                </Group>
                 <GitHubUsageSettings />
                 <CacheSettings />
               </>

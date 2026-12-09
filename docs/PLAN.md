@@ -449,7 +449,9 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [x] PATH from the login shell at startup, in the single executable only. Tried with a Finder-like
       environment: `claude`, `codex` and `copilot` were found
 - [x] Onboarding lists missing tools (`git`, `gh` required): the empty board shows them, with the
-      folders of clones found in common places, ticked, to add in one click (#102)
+      folders of clones found in common places, ticked, to add in one click (#102). Settings,
+      Maintenance shows the same checks; each folder to scan shows its repo count or why it has
+      none, in the settings and on a board that found nothing (#101)
 - [x] Logs to `~/.config/redpaw/logs/server.log`, moved to `server.log.1` past 5 MB when the
       server starts (not while it runs)
 - [x] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance. Built on macOS

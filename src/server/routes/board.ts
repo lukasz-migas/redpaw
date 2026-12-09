@@ -6,6 +6,7 @@ import { streamSSE } from "hono/streaming";
 import type { Config } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { isRecord, normaliseConfig } from "../config.ts";
+import { rootStatus } from "../git.ts";
 import { githubUsage } from "../github.ts";
 import { setupTools, suggestFolders } from "../setup.ts";
 import { attempt, type RouteContext, readBody } from "./shared.ts";
@@ -82,6 +83,11 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
    */
   app.get("/api/setup/folders", (c) => attempt(c, 500, () => suggestFolders()));
   app.get("/api/setup/tools", (c) => attempt(c, 500, setupTools));
+  /** Each folder to scan from the settings, with how many of its repos reach the board or why none. */
+  app.get("/api/setup/roots", (c) => {
+    const { roots, excluded } = board.config;
+    return attempt(c, 500, () => Promise.all(roots.map((root) => rootStatus(root, excluded))));
+  });
 
   /**
    * Change the settings the body names and keep the rest, so a page with an old copy of the

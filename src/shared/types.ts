@@ -902,6 +902,15 @@ export interface FolderSuggestion {
   repos: number;
 }
 
+/** A folder to scan from the settings, with what scanning it found. */
+export interface RootStatus {
+  path: string;
+  /** Git repos directly inside it that are not removed from the board. */
+  repos: number;
+  /** Why it shows no repos (cannot be read, holds no clones, all removed, is a clone itself), or null. */
+  problem: string | null;
+}
+
 /** The tools a first run needs, as found on the server's machine. */
 export interface SetupTools {
   git: boolean;

@@ -94,6 +94,7 @@ import {
 } from "../src/web/components/WorktreeChanges.tsx";
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
+  canGoBack,
   issueHref,
   parseRoute,
   parseTab,
@@ -106,6 +107,7 @@ import {
   searchRepo,
   TABS,
   tabHref,
+  trackHistoryDepth,
 } from "../src/web/route.ts";
 import { stepRow } from "../src/web/rowNav.ts";
 import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
@@ -2557,5 +2559,73 @@ describe("MergeBadge", () => {
   it("shows nothing while GitHub has not said", () => {
     expect(badge("UNKNOWN")).toBe("");
     expect(badge(undefined)).toBe("");
+  });
+});
+
+/**
+ * A window with just enough of the History API for `trackHistoryDepth`: entries with a state,
+ * opening a page (a hash link), and back, each telling the hashchange listeners.
+ */
+function fakeHistoryWindow() {
+  const entries: { state: unknown }[] = [{ state: null }];
+  let index = 0;
+  const listeners = new Set<() => void>();
+  const fire = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    history: {
+      get state() {
+        return entries[index]?.state ?? null;
+      },
+      replaceState(state: unknown) {
+        (entries[index] as { state: unknown }).state = state;
+      },
+      back() {
+        index -= 1;
+        fire();
+      },
+    },
+    addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    open() {
+      entries.splice(index + 1, entries.length, { state: null });
+      index += 1;
+      fire();
+    },
+  };
+}
+
+describe("canGoBack", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("goes back only to a page of the app", () => {
+    const win = fakeHistoryWindow();
+    vi.stubGlobal("window", win);
+    const stop = trackHistoryDepth();
+    // the page the app opened on: back would leave it
+    expect(canGoBack()).toBe(false);
+    win.open();
+    win.open();
+    expect(canGoBack()).toBe(true);
+    win.history.back();
+    expect(canGoBack()).toBe(true);
+    win.history.back();
+    expect(canGoBack()).toBe(false);
+    // a new page from the first one is one page in again
+    win.open();
+    expect(canGoBack()).toBe(true);
+    stop();
+  });
+
+  it("keeps the number of a page across a reload", () => {
+    const win = fakeHistoryWindow();
+    vi.stubGlobal("window", win);
+    trackHistoryDepth()();
+    win.open();
+    expect(canGoBack()).toBe(false); // not tracked any more
+    win.history.replaceState({ redpawDepth: 2 });
+    trackHistoryDepth()();
+    expect(canGoBack()).toBe(true);
   });
 });
