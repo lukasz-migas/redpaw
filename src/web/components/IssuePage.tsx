@@ -24,6 +24,7 @@ import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { type Segment, Segmented } from "@/components/ui/segmented";
 import type { RepoRow } from "../../shared/board.ts";
 import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shared/types.ts";
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
@@ -33,7 +34,7 @@ import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { ErrorText, SELECT, Toggles, toggled } from "./form.tsx";
+import { ErrorText, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
@@ -57,6 +58,26 @@ const REASON: Record<string, string> = {
   NOT_PLANNED: "not planned",
   DUPLICATE: "duplicate",
 };
+
+/** The two ways to close an issue, as a toggle beside the close button. */
+const CLOSE_REASONS: Segment<CloseReason>[] = [
+  {
+    value: "completed",
+    label: (
+      <>
+        <CircleCheck className="size-3.5" /> Completed
+      </>
+    ),
+  },
+  {
+    value: "not_planned",
+    label: (
+      <>
+        <CircleSlash className="size-3.5" /> Not planned
+      </>
+    ),
+  },
+];
 
 /** Where a draft of one part of an issue is kept in the browser. */
 function draftKey(issue: IssueDetail, part: "title" | "body" | "comment"): string {
@@ -110,10 +131,31 @@ function LinkTo({ link, children }: { link: IssueLink; children?: ReactNode }) {
   );
 }
 
+/** Whether a close reason counts as done: completed, or no reason given (older issues). */
+function isCompleted(reason: string | null): boolean {
+  return reason === null || reason === "COMPLETED";
+}
+
+/** Open, closed as completed, or closed otherwise, each with its own icon and colour. */
 function StateBadge({ issue }: { issue: IssueDetail }) {
-  if (issue.state === "OPEN") return <Badge>open</Badge>;
+  if (issue.state === "OPEN") {
+    return (
+      <Badge variant="outline" className="border-ok/30 bg-ok/10 text-ok">
+        <CircleDot /> open
+      </Badge>
+    );
+  }
   const reason = issue.stateReason ? REASON[issue.stateReason] : null;
-  return <Badge variant="outline">closed{reason ? ` as ${reason}` : ""}</Badge>;
+  const completed = isCompleted(issue.stateReason);
+  return (
+    <Badge
+      variant="outline"
+      className={completed ? "border-merged/30 bg-merged/10 text-merged" : "bg-muted text-muted-foreground"}
+    >
+      {completed ? <CircleCheck /> : <CircleSlash />}
+      closed{reason ? ` as ${reason}` : ""}
+    </Badge>
+  );
 }
 
 /** The title, with an in-place editor when the viewer may change it. */
@@ -260,10 +302,12 @@ function Description({ issue }: { issue: IssueDetail }) {
 /** One line of the timeline for an event that is not a comment. */
 function EventLine({ event, now }: { event: Exclude<IssueEvent, { kind: "comment" }>; now: number }) {
   let icon: LucideIcon;
+  let tone = "";
   let what: ReactNode;
   switch (event.kind) {
     case "closed":
-      icon = event.reason === "NOT_PLANNED" ? CircleSlash : CircleCheck;
+      icon = isCompleted(event.reason) ? CircleCheck : CircleSlash;
+      tone = isCompleted(event.reason) ? "text-merged" : "";
       what = (
         <>
           closed this{event.reason && REASON[event.reason] ? ` as ${REASON[event.reason]}` : ""}
@@ -278,6 +322,7 @@ function EventLine({ event, now }: { event: Exclude<IssueEvent, { kind: "comment
       break;
     case "reopened":
       icon = RotateCcw;
+      tone = "text-ok";
       what = "reopened this";
       break;
     case "labeled":
@@ -310,7 +355,7 @@ function EventLine({ event, now }: { event: Exclude<IssueEvent, { kind: "comment
   const Icon = icon;
   return (
     <li className="flex flex-wrap items-center gap-x-1.5 gap-y-1 px-1 text-xs text-muted-foreground">
-      <Icon className="size-3.5 shrink-0" />
+      <Icon className={`size-3.5 shrink-0 ${tone}`} />
       <span className="font-medium text-foreground">{event.actor ?? "unknown"}</span> {what}
       <span>, {ago(event.createdAt, now)} ago</span>
     </li>
@@ -334,7 +379,13 @@ function Timeline({ issue, now }: { issue: IssueDetail; now: number }) {
         event.kind === "comment" ? (
           <li key={event.url} className="space-y-1 rounded-lg border bg-card px-3 py-2">
             <p className="text-xs text-muted-foreground">
-              <span className="font-medium text-foreground">{event.actor ?? "unknown"}</span> commented,{" "}
+              <span className="font-medium text-foreground">{event.actor ?? "unknown"}</span>{" "}
+              {event.actor && event.actor === issue.author && (
+                <Badge variant="outline" className="mr-1 h-4 px-1.5 text-[10px] font-normal">
+                  author
+                </Badge>
+              )}
+              commented,{" "}
               <a href={event.url} target="_blank" rel="noreferrer" className="hover:underline">
                 {ago(event.createdAt, now)} ago
               </a>
@@ -349,6 +400,20 @@ function Timeline({ issue, now }: { issue: IssueDetail; now: number }) {
         index + 1 === issue.timelineGap?.after ? gap : null,
       ])}
     </ul>
+  );
+}
+
+/** "Conversation" with the issue's number of comments, when there are any. */
+function ConversationTitle({ issue }: { issue: IssueDetail }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      Conversation
+      {issue.commentCount > 0 && (
+        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+          {issue.commentCount}
+        </Badge>
+      )}
+    </span>
   );
 }
 
@@ -388,25 +453,17 @@ function Actions({ issue }: { issue: IssueDetail }) {
           </Button>
         )}
         {open && issue.can.close && (
-          <>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Segmented label="Close as" value={reason} options={CLOSE_REASONS} onChange={setReason} />
             <Button variant="outline" size="sm" disabled={busy} onClick={() => run("close", { reason })}>
-              {reason === "not_planned" ? <CircleSlash /> : <CircleCheck />}
+              {reason === "not_planned" ? <CircleSlash /> : <CircleCheck className="text-merged" />}
               {hasText ? "Close with comment" : "Close issue"}
             </Button>
-            <select
-              className={`${SELECT} h-7 w-auto text-xs`}
-              aria-label="Close as"
-              value={reason}
-              onChange={(event) => setReason(event.target.value as CloseReason)}
-            >
-              <option value="completed">as completed</option>
-              <option value="not_planned">as not planned</option>
-            </select>
-          </>
+          </div>
         )}
         {!open && issue.can.reopen && (
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => run("reopen")}>
-            <RotateCcw /> {hasText ? "Reopen with comment" : "Reopen issue"}
+          <Button variant="outline" size="sm" className="ml-auto" disabled={busy} onClick={() => run("reopen")}>
+            <RotateCcw className="text-ok" /> {hasText ? "Reopen with comment" : "Reopen issue"}
           </Button>
         )}
       </div>
@@ -596,7 +653,7 @@ export function IssuePage({
         <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
           <div className="space-y-6">
             <Description issue={issue} />
-            <Section title="Conversation">
+            <Section title={<ConversationTitle issue={issue} />}>
               <Timeline issue={issue} now={now} />
               <Actions issue={issue} />
             </Section>

@@ -1488,6 +1488,8 @@ export interface IssueDetail {
   timeline: IssueEvent[];
   /** Items between the first and the newest ones, not read: how many, and after which entry. */
   timelineGap: { after: number; count: number } | null;
+  /** How many comments the issue has, including any in the timeline gap. */
+  commentCount: number;
   /** Pull requests that close or closed it. */
   linkedPulls: IssueLink[];
   /** Branches linked to it under Development on GitHub, by name. */

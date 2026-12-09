@@ -51,6 +51,7 @@ query IssuePage($owner: String!, $name: String!, $number: Int!) {
         assignees(first: 100) { nodes { login } }
         closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { ${LINK_FIELDS} } }
         linkedBranches(first: 100) { nodes { ref { name } } }
+        comments { totalCount }
         head: timelineItems(first: ${TIMELINE_HEAD}, ${TIMELINE_TYPES}) {
           totalCount
           nodes { ${TIMELINE_NODES} }
@@ -153,6 +154,7 @@ export function mapIssue(slug: string, repository: Json): IssueDetail {
     labels: (issue.labels?.nodes ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
     assignees: (issue.assignees?.nodes ?? []).map((user: Json) => user.login),
     ...mapTimeline(issue.head, issue.tail),
+    commentCount: issue.comments?.totalCount ?? 0,
     linkedPulls: (issue.closedByPullRequestsReferences?.nodes ?? []).map((node: Json) =>
       mapLink({ ...node, __typename: "PullRequest" }),
     ),
