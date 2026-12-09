@@ -73,6 +73,23 @@ describe("normaliseConfig", () => {
       healthStaleMonths: 6,
       healthPythonFloor: "",
       healthNodeFloor: "",
+      worktreeFarBehind: 25,
+      worktreeStaleDays: 30,
+    });
+  });
+
+  it("keeps the worktree thresholds whole and in range", () => {
+    expect(normaliseConfig({ worktreeFarBehind: 100, worktreeStaleDays: 7 })).toMatchObject({
+      worktreeFarBehind: 100,
+      worktreeStaleDays: 7,
+    });
+    expect(normaliseConfig({ worktreeFarBehind: 0, worktreeStaleDays: 9999 })).toMatchObject({
+      worktreeFarBehind: 1,
+      worktreeStaleDays: 365,
+    });
+    expect(normaliseConfig({ worktreeFarBehind: 2.5, worktreeStaleDays: "30" })).toMatchObject({
+      worktreeFarBehind: 25,
+      worktreeStaleDays: 30,
     });
   });
 

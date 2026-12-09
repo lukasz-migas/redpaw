@@ -449,6 +449,11 @@ export interface Workflow {
 }
 
 /** User settings, stored as JSON in the config folder. */
+/** Default of `Config.worktreeFarBehind`. */
+export const DEFAULT_FAR_BEHIND = 25;
+/** Default of `Config.worktreeStaleDays`. */
+export const DEFAULT_STALE_DAYS = 30;
+
 export interface Config {
   /** Folders whose direct children are scanned for git repos. */
   roots: string[];
@@ -495,6 +500,10 @@ export interface Config {
   healthPythonFloor: string;
   /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
   healthNodeFloor: string;
+  /** Commits behind the default branch from which a worktree is marked as falling far behind. */
+  worktreeFarBehind: number;
+  /** Days without a commit after which a linked worktree is marked stale. */
+  worktreeStaleDays: number;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -1059,6 +1068,22 @@ export interface RepoRefs {
   local: string[];
   /** Remote branches as "origin/name". */
   remote: string[];
+}
+
+/** A worktree's HEAD counted and compared with the repo's default branch, for the worktrees tab. */
+export interface BranchStats {
+  /** Commits reachable from HEAD. */
+  commits: number;
+  /** Subject and committer date of HEAD. */
+  last: { subject: string; date: string } | null;
+  /** The default branch as compared with: "origin/main", or "main" when origin has no copy; null when none was found. */
+  base: string | null;
+  /** The default branch's own name, such as "main"; null when none was found. */
+  baseBranch: string | null;
+  /** Commits on HEAD that are not on `base`. */
+  ahead: number;
+  /** Commits on `base` that are not on HEAD. */
+  behind: number;
 }
 
 /** Commits of one repo that matched a search across every repo. */

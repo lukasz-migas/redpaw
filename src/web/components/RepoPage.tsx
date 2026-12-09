@@ -3,13 +3,13 @@
  * pull requests, issues, Actions runs, the release draft and the health checks.
  */
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CirclePlus, ExternalLink, Eye, EyeOff, GitBranchMinus, Pin, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { canOpenPull, type RepoRow } from "../../shared/board.ts";
+import type { RepoRow } from "../../shared/board.ts";
 import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig, useHealth } from "../api.ts";
@@ -23,16 +23,10 @@ import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { RepoHealthPanel } from "./RepoHealth.tsx";
+import { clonePaths, RepoWorktrees } from "./RepoWorktrees.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
-import { CheckIcon, ChecksLink } from "./status.tsx";
-import { WorktreeRow } from "./WorktreeRow.tsx";
-
-const REVIEW_LABEL = {
-  APPROVED: "approved",
-  CHANGES_REQUESTED: "changes requested",
-  REVIEW_REQUIRED: "review required",
-} as const;
+import { CheckIcon, ChecksLink, REVIEW_LABEL } from "./status.tsx";
 
 type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
 
@@ -108,12 +102,17 @@ export function RepoPage({
   useShortcut("repoActions", () => setTab("actions"));
   useShortcut("repoRelease", () => setTab("release"));
   useShortcut("repoHealth", () => setTab("health"));
+  const queryClient = useQueryClient();
   const { health: allHealth, error: healthError } = useHealth();
   const health = allHealth?.get(repoKey);
   const fetchRemotes = useMutation({
     mutationFn: (path: string) => {
       const name = row?.name ?? path;
       return tracked(() => post("/api/git/fetch", { path }), `Fetching ${name}`, `Fetched ${name}`, { history: true });
+    },
+    // the default branch may have moved on origin
+    onSuccess: () => {
+      for (const key of ["branch-stats", "finished"]) void queryClient.invalidateQueries({ queryKey: [key] });
     },
   });
   const [pruning, setPruning] = useState(false);
@@ -194,8 +193,11 @@ export function RepoPage({
         {pruning && local && (
           // one worktree of each clone on this row names that clone; a row can hold several clones
           <PruneDialog
-            paths={[...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()]}
-            onClose={() => setPruning(false)}
+            paths={clonePaths(local)}
+            onClose={() => {
+              setPruning(false);
+              void queryClient.invalidateQueries({ queryKey: ["finished"] });
+            }}
           />
         )}
         {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
@@ -234,20 +236,14 @@ export function RepoPage({
       {shown === "worktrees" && local && (
         <div role="tabpanel" className="space-y-2">
           {local.error && <p className="text-sm text-bad">{local.error}</p>}
-          <ul className="divide-y rounded-lg border">
-            {local.worktrees.map((worktree) => (
-              <WorktreeRow
-                key={worktree.path}
-                repo={local}
-                worktree={worktree}
-                onCreatePull={
-                  canOpenPull(local, worktree, onGitHub)
-                    ? () => navigate(repoHref(repoKey, { ...params, newPull: worktree.path }))
-                    : undefined
-                }
-              />
-            ))}
-          </ul>
+          <RepoWorktrees
+            repoKey={repoKey}
+            local={local}
+            onGitHub={onGitHub}
+            params={params}
+            now={now}
+            onPrune={() => setPruning(true)}
+          />
         </div>
       )}
 

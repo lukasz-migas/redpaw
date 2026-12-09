@@ -28,7 +28,9 @@ import {
   CODEX_MODELS,
   COPILOT_MODELS,
   type Config,
+  DEFAULT_FAR_BEHIND,
   DEFAULT_SHORTCUTS,
+  DEFAULT_STALE_DAYS,
   EDITORS,
   FORGOTTEN_KINDS,
   HEALTH_CHECKS,
@@ -159,9 +161,16 @@ export function normaliseConfig(input: unknown): Config {
         : 6,
     healthPythonFloor: floor(raw.healthPythonFloor),
     healthNodeFloor: floor(raw.healthNodeFloor),
+    worktreeFarBehind: wholeIn(raw.worktreeFarBehind, 1, 10_000, DEFAULT_FAR_BEHIND),
+    worktreeStaleDays: wholeIn(raw.worktreeStaleDays, 1, 365, DEFAULT_STALE_DAYS),
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
+}
+
+/** A whole number kept between `min` and `max`, or `fallback` when it is not one. */
+function wholeIn(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isInteger(value) ? Math.min(Math.max(value, min), max) : fallback;
 }
 
 /** A version floor typed in settings, such as ">=3.10": trimmed, short, empty when not a string. */

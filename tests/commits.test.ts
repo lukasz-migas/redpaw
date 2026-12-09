@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  branchStats,
   commitBlob,
   commitDetail,
   commitFileDiff,
@@ -143,6 +144,90 @@ describe("commit history of a real repo", () => {
     git(empty, "init", "-q");
     expect(await listCommits(empty, 10, false)).toEqual({ commits: [], more: false });
     rmSync(empty, { recursive: true, force: true });
+  });
+
+  it("counts the commits of HEAD and compares them with origin's copy of the default branch", async () => {
+    // main is one commit ahead of origin/main, which the base is
+    expect(await branchStats(dir, null)).toEqual({
+      commits: 2,
+      last: { subject: "second", date: expect.any(String) },
+      base: "origin/main",
+      baseBranch: "main",
+      ahead: 1,
+      behind: 0,
+    });
+    git(dir, "switch", "-q", "-c", "side", "HEAD~1");
+    try {
+      writeFileSync(path.join(dir, "side.txt"), "side\n");
+      git(dir, "add", "side.txt");
+      commitAll("side one");
+      writeFileSync(path.join(dir, "side.txt"), "side two\n");
+      commitAll("side two");
+      git(dir, "push", "-q", "origin", "main");
+      // origin/main now has "second", which side lacks
+      expect(await branchStats(dir, "main")).toMatchObject({
+        commits: 3,
+        last: { subject: "side two" },
+        base: "origin/main",
+        ahead: 2,
+        behind: 1,
+      });
+      // a default branch named by GitHub that this clone does not have falls back to main
+      expect(await branchStats(dir, "trunk")).toMatchObject({ baseBranch: "main", ahead: 2, behind: 1 });
+      // leaving out the default branch's commits keeps only the branch's own, also of another branch
+      const own = await listCommits(dir, 10, true, { exclude: "refs/remotes/origin/main" });
+      expect(own.commits.map((commit) => [commit.subject, commit.unpushed])).toEqual([
+        ["side two", true],
+        ["side one", true],
+      ]);
+      const ofMain = await listCommits(dir, 10, true, { ref: "main", exclude: "refs/remotes/origin/main" });
+      expect(ofMain.commits).toEqual([]);
+    } finally {
+      git(dir, "switch", "-q", "main");
+    }
+  });
+
+  it("compares with the local default branch when there is no remote, and counts nothing without commits", async () => {
+    const local = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-local-")));
+    const commitEmpty = (message: string) =>
+      git(
+        local,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@x",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        message,
+      );
+    try {
+      git(local, "init", "-q", "-b", "master");
+      expect(await branchStats(local, null)).toEqual({
+        commits: 0,
+        last: null,
+        base: null,
+        baseBranch: null,
+        ahead: 0,
+        behind: 0,
+      });
+      commitEmpty("root");
+      git(local, "switch", "-q", "-c", "topic");
+      commitEmpty("topic");
+      expect(await branchStats(local, null)).toEqual({
+        commits: 2,
+        last: { subject: "topic", date: expect.any(String) },
+        base: "master",
+        baseBranch: "master",
+        ahead: 1,
+        behind: 0,
+      });
+    } finally {
+      rmSync(local, { recursive: true, force: true });
+    }
   });
 });
 

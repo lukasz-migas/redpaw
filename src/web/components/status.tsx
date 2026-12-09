@@ -75,6 +75,13 @@ export function HealthIcon({ status, label, className }: { status: HealthStatus;
   return <Icon aria-label={label} className={cn("size-4 shrink-0", tone, className)} />;
 }
 
+/** The review decision of a pull request in words. */
+export const REVIEW_LABEL = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes requested",
+  REVIEW_REQUIRED: "review required",
+} as const;
+
 /** Marks GitHub data that the last refresh could not update, with the reason in its label. */
 export function StaleMark({ reason }: { reason: string }) {
   const label = `GitHub data is out of date: ${reason}`;

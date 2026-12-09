@@ -18,7 +18,15 @@ import type {
 } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
-import { commitBlob, commitDetail, commitFileDiff, listCommits, listRefs } from "../commits.ts";
+import {
+  branchStats,
+  commitBlob,
+  commitDetail,
+  commitFileDiff,
+  defaultBase,
+  listCommits,
+  listRefs,
+} from "../commits.ts";
 import {
   bulk,
   bulkSize,
@@ -86,14 +94,29 @@ export function gitRoutes(
     return attempt(c, 500, async () => ({ patch: await fileDiff(found.worktree.path, file) }));
   });
 
-  /** The newest commits of a worktree's branch. */
+  /** The default branch as GitHub names it, when the repo of a worktree is on the board. */
+  const knownDefault = (repo: LocalRepo): string | null => {
+    const slug = repo.slug?.toLowerCase();
+    return (slug && board.snapshot.remote[slug]?.defaultBranch) || null;
+  };
+
+  /** The newest commits of a worktree's branch; with `branchOnly=1`, only those not on the default branch. */
   app.get("/api/git/commits", async (c) => {
     const found = findWorktree(c.req.query("path"));
     if (!found) return unknownWorktree(c);
     const limit = Math.min(MAX_COMMITS, Math.max(1, Math.floor(Number(c.req.query("limit"))) || 50));
     const query = parseCommitQuery(c.req.query("q") ?? "");
     const ref = c.req.query("ref") || undefined;
-    return attempt(c, 500, () => listCommits(found.worktree.path, limit, found.repo.origin !== null, { query, ref }));
+    const cwd = found.worktree.path;
+    return attempt(c, 500, async () => {
+      let exclude: string | undefined;
+      if (c.req.query("branchOnly") === "1") {
+        const base = await defaultBase(cwd, knownDefault(found.repo));
+        if (!base) throw new Error("This repository has no default branch to compare with");
+        exclude = base.ref;
+      }
+      return listCommits(cwd, limit, found.repo.origin !== null, { query, ref, exclude });
+    });
   });
 
   /** Branch names of a worktree's repo, for the branch picker of the commits tab. */
@@ -101,6 +124,13 @@ export function gitRoutes(
     const found = findWorktree(c.req.query("path"));
     if (!found) return unknownWorktree(c);
     return attempt(c, 500, () => listRefs(found.worktree.path));
+  });
+
+  /** Commit count of a worktree's HEAD and how far it is ahead of and behind the default branch. */
+  app.get("/api/git/branch-stats", async (c) => {
+    const found = findWorktree(c.req.query("path"));
+    if (!found) return unknownWorktree(c);
+    return attempt(c, 500, () => branchStats(found.worktree.path, knownDefault(found.repo)));
   });
 
   /**

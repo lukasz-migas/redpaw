@@ -36,6 +36,7 @@ import {
 import {
   ago,
   openAtLine,
+  useBranchStats,
   useCommit,
   useCommitDiff,
   useCommitRemote,
@@ -46,9 +47,10 @@ import {
 import { pullHref, type RepoParams } from "../route.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
 import { DIFF_STYLE_OPTIONS, type DiffStyle } from "./Diff.tsx";
-import { ErrorText, SELECT } from "./form.tsx";
+import { ErrorText } from "./form.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
+import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon } from "./status.tsx";
 import { KIND, PatchView } from "./WorktreeChanges.tsx";
 
@@ -141,6 +143,45 @@ function Highlight({ text, term }: { text: string; term: string }) {
   }
   parts.push(text.slice(from));
   return <>{parts}</>;
+}
+
+/**
+ * A searchable picker of one of `choices`, in the style of the repository filter of the Issues tab:
+ * the box shows the chosen one, and what is typed only narrows the list.
+ */
+function Picker({
+  label,
+  choices,
+  value,
+  onChoose,
+  className,
+}: {
+  label: string;
+  choices: { value: string; label: string }[];
+  value: string;
+  onChoose: (value: string) => void;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const current = choices.find((choice) => choice.value === value)?.label ?? "";
+  return (
+    <SuggestBox
+      label={label}
+      placeholder={current || label}
+      text={draft ?? current}
+      selected={current}
+      options={choices.map((choice) => choice.label)}
+      strict
+      onType={setDraft}
+      onPick={(picked) => {
+        setDraft(null);
+        const choice = choices.find((candidate) => candidate.label === picked);
+        if (choice && choice.value !== value) onChoose(choice.value);
+      }}
+      onDismiss={() => setDraft(null)}
+      className={className}
+    />
+  );
 }
 
 /** The diff of one file a commit changed, or (with `base`) the commits after `base` up to `sha`. */
@@ -344,6 +385,19 @@ function CommitView({
   );
 }
 
+/** A choice per worktree, named by its branch and, for a linked worktree or another clone, its folder. */
+function worktreeChoices(repo: LocalRepo): { value: string; label: string }[] {
+  const taken = new Set<string>();
+  return repo.worktrees.map((candidate) => {
+    const branch = candidate.branch ?? `detached at ${candidate.head ?? "?"}`;
+    let label = candidate.isMain && !candidate.clone ? branch : `${branch} (${candidate.path.split("/").pop()})`;
+    // labels pick the worktree, so two alike get the full path
+    if (taken.has(label)) label = `${branch} (${candidate.path})`;
+    taken.add(label);
+    return { value: candidate.path, label };
+  });
+}
+
 export function RepoCommits({
   repo,
   githubSlug,
@@ -355,17 +409,19 @@ export function RepoCommits({
   /** "owner/name" of the repo when the board tracks it on GitHub, for the checks and pull requests of pushed commits. */
   githubSlug: string | null;
   now: number;
-  /** Search, branch and opened commit, from the page's address. */
+  /** Search, worktree, branch and opened commit, from the page's address. */
   params: RepoParams;
   /** Change the address; `replace` for changes back should skip, such as typing. */
   onParams: (next: RepoParams, replace?: boolean) => void;
 }) {
-  const [worktreePath, setWorktreePath] = useState(repo.path);
   const [limit, setLimit] = useState(PAGE);
   const q = params.q ?? "";
   const [draft, setDraft] = useState(q);
+  const worktreePath = params.worktree ?? repo.path;
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
-  const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "", q, params.ref ?? "");
+  const branchOnly = params.branchOnly === "1";
+  const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "", q, params.ref ?? "", branchOnly);
+  const base = useBranchStats(worktree ?? null).data?.base ?? null;
   const refs = useRefs(worktree?.path ?? null, worktree?.head ?? "");
   const pushed = (log.data?.commits ?? []).filter((commit) => !commit.unpushed).map((commit) => commit.sha);
   const remote = useCommitRemote(githubSlug, pushed);
@@ -398,48 +454,49 @@ export function RepoCommits({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         {repo.worktrees.length > 1 && (
-          <select
-            className={cn(SELECT, "w-auto max-w-full")}
-            aria-label="Worktree"
+          <Picker
+            label="Worktree"
+            choices={worktreeChoices(repo)}
             value={worktree.path}
-            onChange={(event) => {
-              setWorktreePath(event.target.value);
+            onChoose={(path) => {
               setLimit(PAGE);
-              onParams({ commit: undefined, ref: undefined });
+              onParams({ worktree: path === repo.path ? undefined : path, commit: undefined, ref: undefined });
+            }}
+            className="w-full sm:w-64"
+          />
+        )}
+        <Picker
+          label="Branch"
+          choices={[
+            { value: "", label: worktree.branch ? `${worktree.branch} (checked out)` : "HEAD (detached)" },
+            { value: ALL_BRANCHES, label: "All branches" },
+            ...[
+              ...(refs.data?.local ?? []).filter((name) => name !== worktree.branch),
+              ...(refs.data?.remote ?? []),
+            ].map((name) => ({ value: name, label: name })),
+          ]}
+          value={params.ref ?? ""}
+          onChoose={(ref) => {
+            setLimit(PAGE);
+            onParams({ ref: ref || undefined, commit: undefined });
+          }}
+          className="w-full sm:w-56"
+        />
+        {(base || branchOnly) && (
+          <Button
+            type="button"
+            size="xs"
+            variant={branchOnly ? "secondary" : "ghost"}
+            aria-pressed={branchOnly}
+            title={`Show only the commits ${base ?? "the default branch"} does not have`}
+            onClick={() => {
+              setLimit(PAGE);
+              onParams({ branchOnly: branchOnly ? undefined : "1", commit: undefined });
             }}
           >
-            {repo.worktrees.map((candidate) => (
-              <option key={candidate.path} value={candidate.path}>
-                {candidate.branch ?? `detached at ${candidate.head ?? "?"}`}
-                {candidate.isMain ? "" : ` (${candidate.path.split("/").pop()})`}
-              </option>
-            ))}
-          </select>
+            Not in {base ?? "the default branch"}
+          </Button>
         )}
-        <select
-          className={cn(SELECT, "w-auto max-w-full")}
-          aria-label="Branch"
-          value={params.ref ?? ""}
-          onChange={(event) => {
-            setLimit(PAGE);
-            onParams({ ref: event.target.value || undefined, commit: undefined });
-          }}
-        >
-          <option value="">{worktree.branch ? `${worktree.branch} (checked out)` : "HEAD (detached)"}</option>
-          <option value={ALL_BRANCHES}>All branches</option>
-          {(refs.data?.local ?? [])
-            .filter((name) => name !== worktree.branch)
-            .map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          {(refs.data?.remote ?? []).map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
         <div className="relative min-w-48 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -486,7 +543,13 @@ export function RepoCommits({
       {log.isLoading && <ListLoading label="Loading commits" />}
       <ErrorText error={log.error} />
       {log.data && commits.length === 0 && (
-        <p className="text-sm text-muted-foreground">{searching ? "No commits match." : "No commits yet."}</p>
+        <p className="text-sm text-muted-foreground">
+          {searching
+            ? "No commits match."
+            : branchOnly
+              ? `Every commit here is on ${base ?? "the default branch"}.`
+              : "No commits yet."}
+        </p>
       )}
       {searching && commits.length > 0 && (
         <p className="text-xs text-muted-foreground">

@@ -16,13 +16,17 @@ export interface RepoParams {
   q?: string;
   /** The commit opened in the commits tab. */
   commit?: string;
+  /** The worktree, by path, whose history the commits tab reads, when not the main one. */
+  worktree?: string;
   /** The branch the commits tab reads, when not the worktree's own. */
   ref?: string;
+  /** "1" when the commits tab leaves out the commits the default branch has. */
+  branchOnly?: string;
   /** The worktree, by path, whose branch the new pull request dialog is open for. */
   newPull?: string;
 }
 
-const REPO_PARAMS = ["tab", "q", "commit", "ref", "newPull"] as const;
+const REPO_PARAMS = ["tab", "q", "commit", "worktree", "ref", "branchOnly", "newPull"] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */
 export const TABS = [

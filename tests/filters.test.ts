@@ -1,14 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type { IssueSummary, PinState, RunSummary } from "../src/shared/types.ts";
-import {
-  matchOptions,
-  reposNotShown,
-  scopeIssues,
-  searchFieldsProblem,
-  searchFilters,
-} from "../src/web/components/BoardTabs.tsx";
+import { reposNotShown, scopeIssues, searchFieldsProblem, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
+import { matchOptions } from "../src/web/components/SuggestBox.tsx";
 
 function pinState(slug: string, workflowName: string, run?: Pick<RunSummary, "status" | "conclusion">): PinState {
   const runs = run ? [{ id: 1, ...run } as RunSummary] : [];

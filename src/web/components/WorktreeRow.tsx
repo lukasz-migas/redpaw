@@ -1,30 +1,68 @@
 /**
- * One worktree on the repo page, with its local actions (switch branch, push, pull, create a pull
- * request, open in) and its uncommitted changes.
+ * One worktree on the repo page, with its commit count, newest commit and how it compares with the
+ * default branch, its open pull request or whether its work has landed, its local actions (switch
+ * branch, push, pull, create a pull request, prune, open in) and its uncommitted changes.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ChevronsUpDown, Code, GitPullRequestArrow, Terminal } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronsUpDown,
+  Code,
+  GitBranchMinus,
+  GitMerge,
+  GitPullRequestArrow,
+  Terminal,
+  TriangleAlert,
+} from "lucide-react";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { hasLocalWork } from "../../shared/board.ts";
-import type { LocalRepo, WorktreeState } from "../../shared/types.ts";
-import { post } from "../api.ts";
+import type { BranchStats, LocalRepo, PruneCandidate, PullSummary, WorktreeState } from "../../shared/types.ts";
+import { ago, post } from "../api.ts";
+import { pullHref } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { BranchDialog } from "./BranchDialog.tsx";
-import { WorkChips } from "./status.tsx";
+import { CheckIcon, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { WorktreeChanges } from "./WorktreeChanges.tsx";
 
 export function WorktreeRow({
   repo,
   worktree,
+  stats,
+  pull,
+  finished,
+  farBehind,
+  staleDays,
+  now,
+  commitsHref,
+  branchCommitsHref,
   onCreatePull,
+  onPrune,
 }: {
   repo: LocalRepo;
   worktree: WorktreeState;
+  /** Commit count, newest commit and comparison with the default branch, once read. */
+  stats?: BranchStats;
+  /** The open pull request of the worktree's branch, with the repo it is in. */
+  pull?: { slug: string; pull: PullSummary };
+  /** The branch's work has landed in the default branch, as the prune dialog would list it. */
+  finished?: PruneCandidate;
+  /** Commits behind the default branch from which the row warns, as set in the settings. */
+  farBehind: number;
+  /** Days without a commit after which a linked worktree is marked stale, as set in the settings. */
+  staleDays: number;
+  now: number;
+  /** Link to the commits tab showing this worktree's history. */
+  commitsHref: string;
+  /** Link to the commits tab showing only the commits the default branch does not have. */
+  branchCommitsHref: string;
   /** Open the new pull request dialog; missing when the branch cannot have one. */
   onCreatePull?: () => void;
+  /** Open the prune dialog. */
+  onPrune?: () => void;
 }) {
   const [branching, setBranching] = useState(false);
   const branchLabel = worktree.branch ?? `detached ${worktree.head ?? ""}`;
@@ -44,6 +82,8 @@ export function WorktreeRow({
     },
   });
   const running = (url: string) => action.isPending && action.variables?.url === url;
+  const stale =
+    !worktree.isMain && stats?.last != null && now - new Date(stats.last.date).getTime() > staleDays * 86_400_000;
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
 
   return (
@@ -69,6 +109,21 @@ export function WorktreeRow({
         ) : (
           worktree.isMain && <Badge variant="outline">main clone</Badge>
         )}
+        {finished && (
+          <Badge
+            variant="outline"
+            className="text-merged"
+            title={finished.doubt ?? `Its work is in ${finished.base}, so it can be pruned`}
+          >
+            <GitMerge />
+            {finished.pull ? `merged in #${finished.pull}` : `merged into ${finished.base}`}
+          </Badge>
+        )}
+        {stale && (
+          <Badge variant="outline" className="text-warn" title={`No commit for more than ${staleDays} days`}>
+            stale
+          </Badge>
+        )}
         <span className="ml-auto flex items-center gap-1">
           <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
           {!hasLocalWork(worktree) && worktree.behind === 0 && (
@@ -79,11 +134,37 @@ export function WorktreeRow({
       <div className="truncate font-mono text-xs text-muted-foreground" title={worktree.path}>
         {worktree.path}
       </div>
-      <div className="text-xs text-muted-foreground/70">
-        {worktree.error ??
-          (worktree.upstream ? `tracks ${worktree.upstream}` : repo.origin ? "no upstream branch" : "no remote")}
-        {worktree.conflicted > 0 && `, ${worktree.conflicted} conflicted`}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground/70">
+        <span>
+          {worktree.error ??
+            (worktree.upstream ? `tracks ${worktree.upstream}` : repo.origin ? "no upstream branch" : "no remote")}
+          {worktree.conflicted > 0 && `, ${worktree.conflicted} conflicted`}
+        </span>
+        {stats && stats.commits > 0 && (
+          <a
+            href={commitsHref}
+            title="Show the commits of this worktree"
+            className="hover:text-foreground hover:underline"
+          >
+            {stats.commits.toLocaleString()} commit{stats.commits === 1 ? "" : "s"}
+          </a>
+        )}
+        {stats?.base && worktree.branch !== stats.baseBranch && (
+          <BaseComparison
+            base={stats.base}
+            ahead={stats.ahead}
+            behind={stats.behind}
+            farBehind={farBehind}
+            aheadHref={branchCommitsHref}
+          />
+        )}
       </div>
+      {stats?.last && (
+        <div className="truncate text-xs text-muted-foreground/70" title={stats.last.subject}>
+          last commit {ago(stats.last.date, now)} ago: {stats.last.subject}
+        </div>
+      )}
+      {pull && <PullLine slug={pull.slug} pull={pull.pull} />}
       {!worktree.error && (
         <div className="flex flex-wrap items-center gap-1.5">
           {worktree.ahead > 0 && worktree.branch && repo.origin && (
@@ -94,6 +175,11 @@ export function WorktreeRow({
               onClick={() => action.mutate({ url: "/api/git/push" })}
             >
               <ArrowUp /> {running("/api/git/push") ? "Pushing" : worktree.upstream ? "Push" : "Publish branch"}
+            </Button>
+          )}
+          {finished && onPrune && (
+            <Button variant="outline" size="xs" title="Prune finished worktrees and branches" onClick={onPrune}>
+              <GitBranchMinus /> Prune
             </Button>
           )}
           {onCreatePull && (
@@ -140,5 +226,74 @@ export function WorktreeRow({
       )}
       {branching && <BranchDialog worktree={worktree} onClose={() => setBranching(false)} />}
     </li>
+  );
+}
+
+/** The open pull request of a worktree's branch, with its checks and review state. */
+function PullLine({ slug, pull }: { slug: string; pull: PullSummary }) {
+  return (
+    <a
+      href={pullHref(slug, pull.number)}
+      className="flex w-fit max-w-full min-w-0 items-center gap-1.5 text-xs hover:underline"
+    >
+      <CheckIcon state={pull.checks} />
+      <span className="shrink-0 tabular-nums">#{pull.number}</span>
+      <span className="truncate">{pull.title}</span>
+      {(pull.isDraft || pull.reviewDecision) && (
+        <span className="shrink-0 text-muted-foreground">
+          {[pull.isDraft && "draft", pull.reviewDecision && REVIEW_LABEL[pull.reviewDecision]]
+            .filter(Boolean)
+            .join(", ")}
+        </span>
+      )}
+    </a>
+  );
+}
+
+/**
+ * How far a branch is ahead of and behind the default branch, as "3 ahead, 2 behind origin/main".
+ * The ahead count links to those commits; far behind is a warning.
+ */
+function BaseComparison({
+  base,
+  ahead,
+  behind,
+  farBehind,
+  aheadHref,
+}: {
+  base: string;
+  ahead: number;
+  behind: number;
+  farBehind: number;
+  aheadHref: string;
+}) {
+  if (ahead === 0 && behind === 0) return <span>even with {base}</span>;
+  const far = behind >= farBehind;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {ahead > 0 && (
+        <a
+          href={aheadHref}
+          title={`Show the ${ahead} commit${ahead === 1 ? "" : "s"} not on ${base}`}
+          className="inline-flex items-center gap-0.5 hover:text-foreground hover:underline"
+        >
+          <ArrowUp className="size-3" aria-hidden />
+          {ahead} ahead
+        </a>
+      )}
+      {behind > 0 && (
+        <span
+          className={far ? "inline-flex items-center gap-0.5 text-warn" : "inline-flex items-center gap-0.5"}
+          title={
+            `${behind} commit${behind === 1 ? "" : "s"} on ${base} not here` +
+            (far ? `; merging ${base} in gets harder the longer it waits` : "")
+          }
+        >
+          {far ? <TriangleAlert className="size-3" aria-hidden /> : <ArrowDown className="size-3" aria-hidden />}
+          {behind} behind
+        </span>
+      )}
+      <span>{base}</span>
+    </span>
   );
 }

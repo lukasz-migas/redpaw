@@ -15,6 +15,7 @@ import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
   type AttemptComparison,
+  type BranchStats,
   type CheckState,
   type Config,
   DEFAULT_SHORTCUTS,
@@ -75,6 +76,7 @@ import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.t
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
+import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { StateBadge } from "../src/web/components/releaseState.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
@@ -92,6 +94,7 @@ import {
   parseRoute,
   parseTab,
   pullHref,
+  type RepoParams,
   repoHref,
   runHref,
   runIdOf,
@@ -294,12 +297,14 @@ describe("routes", () => {
     expect(parseRoute("#/repo/%E0")).toBeNull();
   });
 
-  it("keeps the tab, search, commit and branch of a repo page in its link", () => {
+  it("keeps the tab, search, commit, worktree and branch of a repo page in its link", () => {
     const params = {
       tab: "commits",
       q: 'author:"Ann Lee" fix & #2',
       commit: "abcdef1",
+      worktree: "/code/wt two&x",
       ref: "feature/x?y",
+      branchOnly: "1",
       newPull: "/code/wt one",
     };
     expect(parseRoute(repoHref("/code/what?#odd", params))).toEqual({
@@ -659,6 +664,84 @@ describe("Repository tab loading", () => {
     expect(html).toContain('aria-label="Search commits"');
     expect(html).toMatch(/role="status"[^>]*>.*Loading commits/);
     expect(html).not.toContain("No commits yet.");
+  });
+
+  it("reads the worktree named in the address and shows it in the worktree picker", () => {
+    const base = {
+      head: "abc1234",
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      changed: 0,
+      untracked: 0,
+      conflicted: 0,
+    };
+    const repo: LocalRepo = {
+      name: "app",
+      path: "/r/app",
+      origin: null,
+      slug: null,
+      lastCommit: null,
+      worktrees: [
+        { ...base, path: "/r/app", branch: "main", isMain: true },
+        { ...base, path: "/r/wt/app-feature", branch: "feature", isMain: false },
+      ],
+    };
+    const render = (params: RepoParams) =>
+      renderToString(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(RepoCommits, { repo, githubSlug: null, now: 0, params, onParams: () => {} }),
+        ),
+      );
+    const picked = render({ worktree: "/r/wt/app-feature" });
+    expect(picked).toMatch(
+      /aria-label="Worktree"[^>]*value="feature \(app-feature\)"|value="feature \(app-feature\)"[^>]*aria-label="Worktree"/,
+    );
+    expect(picked).toMatch(/value="feature \(checked out\)"/);
+    // without one, or with one the repo does not have, the main worktree
+    for (const params of [{}, { worktree: "/elsewhere" }]) {
+      expect(render(params)).toMatch(/value="main \(checked out\)"/);
+    }
+  });
+
+  it("offers to leave out the commits of the default branch once it is known", () => {
+    const main: WorktreeState = {
+      path: "/r/app",
+      branch: "feature",
+      head: "abc1234",
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      changed: 0,
+      untracked: 0,
+      conflicted: 0,
+      isMain: true,
+    };
+    const repo: LocalRepo = {
+      name: "app",
+      path: "/r/app",
+      origin: null,
+      slug: null,
+      lastCommit: null,
+      worktrees: [main],
+    };
+    const render = (params: RepoParams, base: string | null) => {
+      const client = new QueryClient();
+      const stats: BranchStats = { commits: 3, last: null, base, baseBranch: base && "main", ahead: 1, behind: 0 };
+      client.setQueryData(["branch-stats", main.path, "abc1234:0:0"], stats);
+      return renderToString(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(RepoCommits, { repo, githubSlug: null, now: 0, params, onParams: () => {} }),
+        ),
+      );
+    };
+    expect(render({}, "origin/main")).toMatch(/aria-pressed="false"[^>]*>Not in <!-- -->origin\/main/);
+    expect(render({ branchOnly: "1" }, "origin/main")).toMatch(/aria-pressed="true"[^>]*>Not in <!-- -->origin\/main/);
+    expect(render({}, null)).not.toContain("Not in");
   });
 
   it("shows workflow run placeholders while keeping the GitHub link available", () => {
@@ -2033,14 +2116,41 @@ describe("WorktreeRow", () => {
     worktrees: [worktree],
     lastCommit: null,
   };
-  const render = (state: WorktreeState) =>
+  const commitsHref = repoHref("org/app", { tab: "commits", worktree: "/r/app" });
+  const branchCommitsHref = repoHref("org/app", { tab: "commits", worktree: "/r/app", branchOnly: "1" });
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  const render = (state: WorktreeState, extra: Partial<Parameters<typeof WorktreeRow>[0]> = {}) =>
     renderToString(
       createElement(
         QueryClientProvider,
         { client: new QueryClient() },
-        createElement("ul", null, createElement(WorktreeRow, { repo, worktree: state })),
+        createElement(
+          "ul",
+          null,
+          createElement(WorktreeRow, {
+            repo,
+            worktree: state,
+            farBehind: 25,
+            staleDays: 30,
+            now,
+            commitsHref,
+            branchCommitsHref,
+            ...extra,
+          }),
+        ),
       ),
     );
+  const stats: BranchStats = {
+    commits: 1234,
+    last: { subject: "Fix the parser", date: "2026-12-06T12:00:00Z" },
+    base: "origin/main",
+    baseBranch: "main",
+    ahead: 3,
+    behind: 2,
+  };
+  const feature = { ...worktree, path: "/r/app-feature", branch: "feature", isMain: false };
+  const href = (link: string) => `href="${link.replaceAll("&", "&amp;")}"`;
+  const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   it("offers to switch or create a branch from the branch name", () => {
     expect(render(worktree)).toContain('title="Switch or create a branch"');
@@ -2050,6 +2160,148 @@ describe("WorktreeRow", () => {
     const html = render({ ...worktree, error: "not a git repository" });
     expect(html).not.toContain("Switch or create a branch");
     expect(html).toContain("main");
+  });
+
+  it("links the commit count and the commits ahead, and compares a branch with the default branch", () => {
+    const html = render(feature, { stats });
+    expect(html).toMatch(new RegExp(`${escaped(href(commitsHref))}[^>]*>1,234<!-- --> commit<!-- -->s`));
+    expect(html).toMatch(new RegExp(`${escaped(href(branchCommitsHref))}[^>]*>.*3<!-- --> ahead`));
+    expect(html).toMatch(/2<!-- --> behind/);
+    expect(html).toContain("origin/main");
+    expect(html).toMatch(/last commit <!-- -->3d<!-- --> ago: <!-- -->Fix the parser/);
+    expect(html).not.toContain("stale");
+    const even = render(feature, { stats: { ...stats, ahead: 0, behind: 0 } });
+    expect(even).toMatch(/even with <!-- -->origin\/main/);
+  });
+
+  it("leaves out the comparison on the default branch itself", () => {
+    const html = render(worktree, { stats: { ...stats, commits: 5, ahead: 0, behind: 0 } });
+    expect(html).toMatch(/5<!-- --> commit<!-- -->s/);
+    expect(html).not.toContain("even with");
+  });
+
+  it("warns when a branch is far behind, and marks a linked worktree without recent commits as stale", () => {
+    const behind = render(feature, { stats: { ...stats, behind: 25 } });
+    expect(behind).toMatch(/class="[^"]*text-warn[^"]*"[^>]*>.*25<!-- --> behind/);
+    expect(render(feature, { stats: { ...stats, behind: 24 } })).not.toMatch(/text-warn/);
+    const old = { ...stats, last: { subject: "Old", date: "2026-10-01T00:00:00Z" } };
+    expect(render(feature, { stats: old })).toContain(">stale<");
+    // the main worktree is never stale
+    expect(render(worktree, { stats: old })).not.toContain(">stale<");
+  });
+
+  it("uses the thresholds from the settings", () => {
+    // 2 behind and a commit 3 days ago
+    expect(render(feature, { stats, farBehind: 2 })).toMatch(/class="[^"]*text-warn[^"]*"[^>]*>.*2<!-- --> behind/);
+    expect(render(feature, { stats, staleDays: 2 })).toContain(">stale<");
+    expect(render(feature, { stats, staleDays: 4 })).not.toContain(">stale<");
+  });
+
+  it("shows the open pull request of the branch with its checks and review", () => {
+    const pull = {
+      number: 12,
+      title: "Add the parser",
+      url: "https://github.com/Org/App/pull/12",
+      isDraft: true,
+      updatedAt: "2026-12-08T00:00:00Z",
+      author: "ann",
+      headRef: "feature",
+      baseRef: "main",
+      reviewDecision: "APPROVED" as const,
+      checks: "SUCCESS" as const,
+      reviewRequested: [],
+    };
+    const html = render(feature, { pull: { slug: "Org/App", pull } });
+    expect(html).toContain(href(pullHref("Org/App", 12)));
+    expect(html).toContain("Add the parser");
+    expect(html).toContain("draft, approved");
+  });
+
+  it("marks a finished branch as merged and offers to prune it", () => {
+    const finished = {
+      clone: "/r/app",
+      repo: "app",
+      branch: "feature",
+      sha: "a".repeat(40),
+      worktree: feature.path,
+      base: "main",
+      pull: 12,
+      date: "2026-12-01T00:00:00Z",
+      changes: 0,
+      doubt: null,
+    };
+    const html = render(feature, { finished, onPrune: () => {} });
+    expect(html).toContain("merged in #12");
+    expect(html).toContain('title="Prune finished worktrees and branches"');
+    expect(render(feature, { finished: { ...finished, pull: null }, onPrune: () => {} })).toContain("merged into main");
+  });
+});
+
+describe("worktrees tab", () => {
+  const worktree = (path: string, extra: Partial<WorktreeState> = {}): WorktreeState => ({
+    path,
+    branch: path.split("/").pop() ?? null,
+    head: "abc1234",
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    changed: 0,
+    untracked: 0,
+    conflicted: 0,
+    isMain: false,
+    ...extra,
+  });
+  const clean = worktree("/r/clean");
+  const dirty = worktree("/r/dirty", { untracked: 1 });
+  const conflicted = worktree("/r/conflicted", { conflicted: 1 });
+  const unpushed = worktree("/r/unpushed", { ahead: 1 });
+  const unpulled = worktree("/r/unpulled", { behind: 1 });
+
+  it("counts a worktree as clean only with nothing to commit, push or pull", () => {
+    expect(isClean(clean)).toBe(true);
+    for (const busy of [dirty, conflicted, unpushed, unpulled, worktree("/r/x", { error: "gone" })]) {
+      expect(isClean(busy)).toBe(false);
+    }
+  });
+
+  it("filters by branch, folder or commit, in any case", () => {
+    expect(matchesWorktree(dirty, "DIR")).toBe(true);
+    expect(matchesWorktree(worktree("/r/folder", { branch: "feature/x" }), "feature")).toBe(true);
+    expect(matchesWorktree(dirty, "abc12")).toBe(true);
+    expect(matchesWorktree(dirty, "nope")).toBe(false);
+    expect(matchesWorktree(dirty, "  ")).toBe(true);
+  });
+
+  it("sorts by urgency of the local state or by newest commit, keeping ties in order", () => {
+    const list = [clean, unpulled, dirty, unpushed, conflicted];
+    const none = new Map<string, BranchStats>();
+    expect(sortWorktrees(list, "board", none)).toBe(list);
+    expect(sortWorktrees(list, "changes", none).map((entry) => entry.path)).toEqual([
+      "/r/conflicted",
+      "/r/dirty",
+      "/r/unpushed",
+      "/r/unpulled",
+      "/r/clean",
+    ]);
+    const at = (date: string): BranchStats => ({
+      commits: 1,
+      last: { subject: "", date },
+      base: null,
+      baseBranch: null,
+      ahead: 0,
+      behind: 0,
+    });
+    const stats = new Map([
+      ["/r/dirty", at("2026-12-01T00:00:00Z")],
+      ["/r/clean", at("2026-12-05T00:00:00Z")],
+    ]);
+    expect(sortWorktrees(list, "recent", stats).map((entry) => entry.path)).toEqual([
+      "/r/clean",
+      "/r/dirty",
+      "/r/unpulled",
+      "/r/unpushed",
+      "/r/conflicted",
+    ]);
   });
 });
 
