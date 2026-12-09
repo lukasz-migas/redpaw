@@ -1,4 +1,4 @@
-/** Repo health checks (ADR 0022). */
+/** Repo health checks (ADR 0023). */
 
 import type { Hono } from "hono";
 import type { AppEnv } from "../app.ts";

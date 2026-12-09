@@ -1,5 +1,5 @@
 /**
- * Repo health checks (ADR 0022): files every repo should have, version floors that agree across
+ * Repo health checks (ADR 0023): files every repo should have, version floors that agree across
  * the board, releases that are not stale, and actions on the board's newest major. Read with git
  * from each clone's `origin/<default>` as last fetched, like the release train; read only.
  */

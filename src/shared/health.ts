@@ -1,5 +1,5 @@
 /**
- * What the board shows of the repo health checks (ADR 0022): their names, a repo's summary, and the
+ * What the board shows of the repo health checks (ADR 0023): their names, a repo's summary, and the
  * version floors, which the settings check too.
  */
 
