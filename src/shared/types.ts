@@ -1385,6 +1385,16 @@ export interface PullDetail {
   mergeMethods: MergeMethod[];
 }
 
+/** The files a pull request conflicts on with its base, as worked out on this machine. */
+export interface PullConflicts {
+  files: string[];
+  /**
+   * True when they come from a worktree that is mid-merge, so they hold conflict markers; false
+   * when they come from a merge done in memory, which leaves the files as they are.
+   */
+  inProgress: boolean;
+}
+
 /** The bots whose pull requests the Dependency updates tab lists (ADR 0022). */
 export const DEP_BOTS = ["renovate", "dependabot"] as const;
 export type DepBot = (typeof DEP_BOTS)[number];

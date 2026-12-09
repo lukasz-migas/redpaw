@@ -34,8 +34,10 @@ import {
   fetchRepo,
   fileDiff,
   listChanges,
+  mergeBaseInto,
   openAtLine,
   openIn,
+  openWithFiles,
   pruneBranch,
   pull,
   push,
@@ -461,6 +463,36 @@ export function gitRoutes(
     });
   });
 
+  /**
+   * Merge origin's `base` into the branch a worktree has checked out at `head`, a pull request's
+   * head, leaving conflicts in the files for the editor and the commit to the user. Answers with
+   * the files left unmerged.
+   */
+  app.post("/api/git/merge-base", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    if (typeof body.base !== "string" || !body.base) return c.json({ error: "base must be a branch name" }, 400);
+    if (typeof body.head !== "string" || !/^[0-9a-f]{40}$/.test(body.head)) {
+      return c.json({ error: "head must be a full commit id" }, 400);
+    }
+    const base = body.base;
+    const head = body.head;
+    const fields = {
+      type: "git.merge" as const,
+      summary: `Merged origin/${base} into ${found.worktree.branch ?? "HEAD"}`,
+      ...worktreeFields(found.repo, found.worktree),
+    };
+    return attempt(c, 500, async () => {
+      try {
+        return await record(c, fields, () => mergeBaseInto(found.worktree.path, base, head));
+      } finally {
+        // the fetch moved origin's base branch for every worktree of the clone
+        await board.refreshLocal([found.worktree.path], "clone");
+      }
+    });
+  });
+
   /** Fetch all remotes of the repo that owns the given worktree. */
   app.post("/api/git/fetch", async (c) => {
     const found = findWorktree((await readBody(c)).path);
@@ -645,13 +677,20 @@ export function gitRoutes(
     });
   });
 
-  /** Open a worktree in the editor or terminal chosen in the settings. */
+  /**
+   * Open a worktree in the editor or terminal chosen in the settings. The editor can also be given
+   * `files` of the worktree to open, such as the ones a pull request conflicts on.
+   */
   app.post("/api/open", async (c) => {
     const body = await readBody(c);
     const found = findWorktree(body.path);
     if (!found) return unknownWorktree(c);
     if (body.target !== "editor" && body.target !== "terminal") {
       return c.json({ error: "target must be editor or terminal" }, 400);
+    }
+    const files = Array.isArray(body.files) ? body.files.filter((file) => typeof file === "string") : [];
+    if (body.target === "editor" && files.length > 0) {
+      return attempt(c, 500, () => openWithFiles(found.worktree.path, files, board.config.editor));
     }
     const choice = body.target === "editor" ? board.config.editor : board.config.terminal;
     return attempt(c, 500, () => openIn(found.worktree.path, choice));

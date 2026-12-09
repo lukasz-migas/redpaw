@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  atPullHead,
   buildAttention,
   buildRows,
   isUnseen,
@@ -302,5 +303,16 @@ describe("the inbox on the attention tab", () => {
     expect(numbers({ repos: [], reasons: ["mentioned"], unseen: false })).toEqual([1, 1, [2]]);
     const seen = { "https://github.com/Org/App/issues/1": "2026-12-05T00:00:00Z" };
     expect(numbers({ repos: [], reasons: [], unseen: true }, seen)).toEqual([1, 1, [2]]);
+  });
+});
+
+describe("atPullHead", () => {
+  const sha = "abc1234def5678abc1234def5678abc1234def56";
+  it("needs the branch name and the head commit to match", () => {
+    expect(atPullHead({ branch: "feature", head: "abc1234" }, "feature", sha)).toBe(true);
+    // a fork's main is not the local main
+    expect(atPullHead({ branch: "main", head: "0000000" }, "main", sha)).toBe(false);
+    expect(atPullHead({ branch: "other", head: "abc1234" }, "feature", sha)).toBe(false);
+    expect(atPullHead({ branch: "feature", head: null }, "feature", sha)).toBe(false);
   });
 });

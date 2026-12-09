@@ -40,6 +40,7 @@ import type {
   JobReport,
   Mention,
   PruneList,
+  PullConflicts,
   PullDetail,
   PullFilters,
   PullPlan,
@@ -556,6 +557,23 @@ export function usePull(slug: string, number: number) {
       if (pull?.state !== "OPEN") return false;
       return pull.mergeable === "UNKNOWN" ? 4_000 : 60_000;
     },
+  });
+}
+
+/**
+ * The files an open pull request conflicts on, worked out in its clone on this machine after a
+ * fetch. Only asked while GitHub says it conflicts and the repo has a clone here.
+ */
+export function usePullConflicts(pull: PullDetail, hasClone: boolean): UseQueryResult<PullConflicts> {
+  const { slug, number, baseRef, headRef, headSha } = pull;
+  const params = new URLSearchParams({ slug, number: String(number), base: baseRef, branch: headRef, head: headSha });
+  return useQuery({
+    queryKey: ["pull-conflicts", slug.toLowerCase(), number, baseRef, headSha],
+    queryFn: () => json<PullConflicts>(`/api/pull/conflicts?${params}`),
+    enabled: hasClone && pull.state === "OPEN" && pull.mergeable === "CONFLICTING",
+    // each read fetches from origin
+    staleTime: 60_000,
+    retry: false,
   });
 }
 

@@ -440,6 +440,9 @@ describe("write routes", () => {
       "/api/git/blob?path=/r/app&file=a.png&side=middle",
       "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",
       "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
+      `/api/pull/conflicts?slug=other/repo&number=1&base=main&head=${"a".repeat(40)}`,
+      "/api/pull/conflicts?slug=org/app&number=1&base=main&head=abc",
+      `/api/pull/conflicts?slug=org/app&number=1&head=${"a".repeat(40)}`,
       "/api/search/commits?q=",
       "/api/mentions?slug=other/repo",
       "/api/issues/search",
@@ -513,6 +516,9 @@ describe("write routes", () => {
       expect(await (await post("/api/deps/merge", body)).json()).toEqual({ error });
     }
     expect((await post("/api/open", { path: "/r/app", target: "sh" })).status).toBe(400);
+    expect((await post("/api/git/merge-base", { path: "/etc", base: "main" })).status).toBe(400);
+    expect((await post("/api/git/merge-base", { path: "/r/app" })).status).toBe(400);
+    expect((await post("/api/git/merge-base", { path: "/r/app", base: "main", head: "abc" })).status).toBe(400);
     expect((await post("/api/runs/cancel", { slug: "org/app", runId: "1" })).status).toBe(400);
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);
     const issueAnswer = await app.request(

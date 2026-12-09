@@ -23,7 +23,7 @@ import {
 import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
-import { tracked } from "../toast.ts";
+import { showToast, tracked } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
@@ -328,6 +328,13 @@ export function WorktreeChanges({
   /** Where a Shift range starts: the file picked last without Shift. */
   const [anchor, setAnchor] = useState<string | null>(null);
   const listId = useId();
+  /** Open a changed file in the editor; a deleted file or an untracked folder has nothing to open. */
+  const openFile = (file: FileChange) => {
+    if (file.kind === "deleted" || file.path.endsWith("/")) return;
+    openAtLine(worktree.path, file.path, 1).catch((error: unknown) =>
+      showToast("error", `Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  };
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
@@ -506,7 +513,7 @@ export function WorktreeChanges({
           aria-multiselectable
           aria-activedescendant={openIndex >= 0 ? rowId(openIndex) : undefined}
           tabIndex={0}
-          title="Arrows move, Shift or Cmd/Ctrl picks several, Space or Enter checks or unchecks the picked files"
+          title="Arrows move, Shift or Cmd/Ctrl picks several, Space or Enter checks or unchecks the picked files, double-click opens a file in the editor"
           onKeyDown={onListKey}
           className="max-h-80 overflow-y-auto py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
@@ -522,6 +529,7 @@ export function WorktreeChanges({
                 pick(file.path, { range: event.shiftKey, add: event.metaKey || event.ctrlKey });
                 event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus();
               }}
+              onDoubleClick={() => openFile(file)}
               className={cn(
                 "flex cursor-default items-center gap-2 px-2 select-none hover:bg-muted/50",
                 highlighted(file.path) && "bg-muted",

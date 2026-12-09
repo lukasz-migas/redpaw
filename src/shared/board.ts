@@ -236,3 +236,13 @@ export function scopeAttention(
     ),
   };
 }
+
+/**
+ * Whether a worktree has a pull request's branch checked out at its head on GitHub, `headSha`. The
+ * name alone is not enough: a pull request from a fork may have a branch named like a local one.
+ */
+export function atPullHead(worktree: Pick<WorktreeState, "branch" | "head">, branch: string, headSha: string): boolean {
+  return (
+    worktree.branch === branch && worktree.head !== null && worktree.head !== "" && headSha.startsWith(worktree.head)
+  );
+}

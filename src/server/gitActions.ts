@@ -2,7 +2,8 @@
  * The only operations that change a clone: stage whole files and commit, push, fetch,
  * fast-forward pull, switching or creating a branch, starting an issue's branch (in a clean
  * worktree or a new one), checking out a pull request, pruning a finished branch with its
- * worktree, and pushing a release tag (ADR 0020). Nothing here force-pushes or discards changes, a
+ * worktree, pushing a release tag (ADR 0020), and merging the base branch into a pull request's
+ * branch without committing, for its conflicts to be resolved in the editor. Nothing here force-pushes or discards changes, a
  * branch is deleted only once it is known to have landed (ADR 0018), and none of it runs a command
  * taken from a request (ADR 0007).
  */
@@ -19,6 +20,7 @@ import {
   type EditorId,
   type FileChange,
   type LocalRepo,
+  type PullConflicts,
   type TerminalId,
   type WorktreeState,
 } from "../shared/types.ts";
@@ -424,6 +426,98 @@ export async function checkoutPull(cwd: string, number: number): Promise<void> {
   });
 }
 
+/** The paths of NUL-separated git output, without the empty ends. */
+function nulList(output: string): string[] {
+  return output.split("\0").filter((entry) => entry !== "");
+}
+
+/** The files of a worktree that a merge left unmerged. */
+async function unmergedFiles(cwd: string): Promise<string[]> {
+  return nulList(await git(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"]));
+}
+
+/** The remote-tracking ref of origin's branch `baseRef`, once the name is known to be a branch name. */
+async function baseRefspec(cwd: string, baseRef: string): Promise<string> {
+  if (baseRef.startsWith("-")) throw new Error(`Not a branch name: ${baseRef}`);
+  await git(cwd, ["check-ref-format", "--branch", baseRef]);
+  return `refs/remotes/origin/${baseRef}`;
+}
+
+/** Whether a merge is under way in the worktree, conflicts resolved or not. */
+async function merging(cwd: string): Promise<boolean> {
+  return git(cwd, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * Merge origin's branch `baseRef`, fetched first, into the branch checked out in `cwd`, stopping
+ * before the commit (`--no-commit --no-ff`), so conflicts stay in the files with their markers for
+ * an editor to resolve and the user commits the result. HEAD must be `headSha`, the pull request's
+ * head on GitHub, so the merge lands on that branch as it is there. Refused as well on a detached
+ * HEAD (which a rebase leaves), on the base branch itself, while tracked files have changes, while
+ * a merge, cherry-pick or revert is in progress, and when the base is already merged in. Returns
+ * the files left unmerged; `git merge --abort` undoes it.
+ */
+export async function mergeBaseInto(cwd: string, baseRef: string, headSha: string): Promise<PullConflicts> {
+  const base = await baseRefspec(cwd, baseRef);
+  const branch = (await git(cwd, ["symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim();
+  if (!branch) throw new Error("No branch is checked out here; finish or abort the rebase first.");
+  if (branch === baseRef) {
+    throw new Error(`This worktree has ${baseRef} itself checked out; check out the pull request's branch.`);
+  }
+  const head = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+  if (head !== headSha) {
+    throw new Error(
+      `This worktree is at ${head.slice(0, 7)}, but the pull request's head is ${headSha.slice(0, 7)}. Pull or push first so they match.`,
+    );
+  }
+  if (await needsWholeIndex(cwd)) throw new Error("A merge, cherry-pick or revert is already in progress here.");
+  if (await hasTrackedChanges(cwd)) {
+    throw new Error("This worktree has uncommitted changes. Commit or stash them first.");
+  }
+  await write(cwd, ["fetch", "--no-tags", "origin", `+refs/heads/${baseRef}:${base}`]);
+  try {
+    await write(cwd, ["merge", "--no-commit", "--no-ff", base]);
+  } catch (error) {
+    // a merge with conflicts fails too, and is what this is for
+    const unmerged = await unmergedFiles(cwd);
+    if (unmerged.length === 0) throw error;
+    return { files: unmerged, inProgress: true };
+  }
+  // "Already up to date" succeeds without starting a merge
+  if (!(await merging(cwd))) throw new Error(`${branch} already has origin/${baseRef} merged in; push it.`);
+  return { files: [], inProgress: true };
+}
+
+/**
+ * The files a pull request conflicts on with its base branch `baseRef`. A worktree at the pull
+ * request's head that is mid-merge answers with its unmerged files, which hold the conflict
+ * markers, and with none once they are all resolved. Otherwise the base branch and the pull
+ * request's current head are fetched from origin and merged in memory with `git merge-tree`, which
+ * leaves every worktree and index alone.
+ */
+export async function pullConflicts(
+  clone: string,
+  worktree: string | null,
+  number: number,
+  baseRef: string,
+): Promise<PullConflicts> {
+  if (worktree && (await merging(worktree))) return { files: await unmergedFiles(worktree), inProgress: true };
+  const base = await baseRefspec(clone, baseRef);
+  await write(clone, ["fetch", "--no-tags", "origin", `+refs/heads/${baseRef}:${base}`]);
+  // refs/pull/N/head also brings down the head of a pull request from a fork, and is its head
+  // now, even when the page that asked shows an older one
+  await write(clone, ["fetch", "--no-tags", "origin", `refs/pull/${number}/head`]);
+  const head = (await git(clone, ["rev-parse", "FETCH_HEAD"])).trim();
+  // exit code 1 means the merge has conflicts; the first entry is the tree it wrote
+  const output = await git(clone, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", base, head], {
+    okCodes: [1],
+  });
+  return { files: [...new Set(nulList(output).slice(1))], inProgress: false };
+}
+
 const MAC_APP: Record<EditorId | TerminalId, string> = {
   vscode: "Visual Studio Code",
   cursor: "Cursor",
@@ -483,6 +577,35 @@ function editorArgs(app: EditorId, file: string, line: number): string[] {
   if (app === "pycharm") return ["--line", String(line), file];
   if (app === "zed") return [`${file}:${line}`];
   return ["--goto", `${file}:${line}`];
+}
+
+/** Files opened along with a worktree at most, so a large conflict does not open a tab per file. */
+export const MAX_OPEN_FILES = 20;
+
+/** The line of the first conflict marker in a file, or 1 when it has none or cannot be read. */
+async function conflictLine(file: string): Promise<number> {
+  try {
+    const lines = (await readFile(file, "utf8")).split("\n");
+    const index = lines.findIndex((line) => line.startsWith("<<<<<<<"));
+    return index === -1 ? 1 : index + 1;
+  } catch {
+    return 1;
+  }
+}
+
+/**
+ * Open a worktree in an editor along with some of its files, each at its first conflict marker.
+ * Files outside the worktree or missing from it are skipped, and only the first MAX_OPEN_FILES open.
+ */
+export async function openWithFiles(dir: string, files: string[], app: EditorId): Promise<void> {
+  await openIn(dir, app);
+  const inside = files.filter((file) => {
+    const relative = path.relative(dir, path.resolve(dir, file));
+    return relative && !relative.startsWith("..") && !path.isAbsolute(relative) && existsSync(path.join(dir, relative));
+  });
+  for (const file of inside.slice(0, MAX_OPEN_FILES)) {
+    await openAtLine(dir, file, await conflictLine(path.resolve(dir, file)), app);
+  }
 }
 
 /** Open a file of a worktree at a line in one of the known editors. The file must be inside the worktree. */
