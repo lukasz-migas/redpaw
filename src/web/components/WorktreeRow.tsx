@@ -11,7 +11,6 @@ import {
   ChevronsUpDown,
   Code,
   GitBranchMinus,
-  GitMerge,
   GitPullRequestArrow,
   Terminal,
   TriangleAlert,
@@ -19,13 +18,14 @@ import {
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { BranchStats, LocalRepo, PruneCandidate, PullSummary, WorktreeState } from "../../shared/types.ts";
 import { ago, post } from "../api.ts";
 import { pullHref } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { BranchDialog } from "./BranchDialog.tsx";
-import { CheckIcon, REVIEW_LABEL, WorkChips } from "./status.tsx";
+import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { WorktreeChanges } from "./WorktreeChanges.tsx";
 
 export function WorktreeRow({
@@ -109,16 +109,7 @@ export function WorktreeRow({
         ) : (
           worktree.isMain && <Badge variant="outline">main clone</Badge>
         )}
-        {finished && (
-          <Badge
-            variant="outline"
-            className="text-merged"
-            title={finished.doubt ?? `Its work is in ${finished.base}, so it can be pruned`}
-          >
-            <GitMerge />
-            {finished.pull ? `merged in #${finished.pull}` : `merged into ${finished.base}`}
-          </Badge>
-        )}
+        {finished && <MergedBadge candidate={finished} />}
         {stale && (
           <Badge variant="outline" className="text-warn" title={`No commit for more than ${staleDays} days`}>
             stale
@@ -246,13 +237,22 @@ function PullLine({ slug, pull }: { slug: string; pull: PullSummary }) {
             .join(", ")}
         </span>
       )}
+      <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />
     </a>
   );
 }
 
+/** A small tinted count, in the theme's own colour for its tone. */
+const PILL = "inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 font-medium leading-none tabular-nums";
+const PILL_TONE = {
+  ok: "border-ok/30 bg-ok/10 text-ok",
+  warn: "border-warn/30 bg-warn/10 text-warn",
+  bad: "border-bad/30 bg-bad/10 text-bad",
+} as const;
+
 /**
- * How far a branch is ahead of and behind the default branch, as "3 ahead, 2 behind origin/main".
- * The ahead count links to those commits; far behind is a warning.
+ * How far a branch is ahead of and behind the default branch, as "3 ahead, 2 behind origin/main":
+ * ahead in green, linking to those commits; behind in orange, and red once it is far behind.
  */
 function BaseComparison({
   base,
@@ -275,7 +275,7 @@ function BaseComparison({
         <a
           href={aheadHref}
           title={`Show the ${ahead} commit${ahead === 1 ? "" : "s"} not on ${base}`}
-          className="inline-flex items-center gap-0.5 hover:text-foreground hover:underline"
+          className={cn(PILL, PILL_TONE.ok, "hover:bg-ok/20")}
         >
           <ArrowUp className="size-3" aria-hidden />
           {ahead} ahead
@@ -283,7 +283,7 @@ function BaseComparison({
       )}
       {behind > 0 && (
         <span
-          className={far ? "inline-flex items-center gap-0.5 text-warn" : "inline-flex items-center gap-0.5"}
+          className={cn(PILL, far ? PILL_TONE.bad : PILL_TONE.warn)}
           title={
             `${behind} commit${behind === 1 ? "" : "s"} on ${base} not here` +
             (far ? `; merging ${base} in gets harder the longer it waits` : "")

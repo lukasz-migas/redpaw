@@ -24,6 +24,8 @@ import {
   type JobReport,
   type JobSummary,
   type LocalRepo,
+  type Mergeable,
+  type PruneCandidate,
   type PullDetail,
   type PullPlan,
   type ReleaseRepo,
@@ -70,6 +72,7 @@ import {
   pullWarnings,
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
+import { CandidateRow } from "../src/web/components/PruneDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
@@ -80,6 +83,7 @@ import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/R
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { StateBadge } from "../src/web/components/releaseState.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
+import { MergeBadge } from "../src/web/components/status.tsx";
 import { Toaster } from "../src/web/components/Toaster.tsx";
 import {
   commitMessage,
@@ -2182,8 +2186,12 @@ describe("WorktreeRow", () => {
 
   it("warns when a branch is far behind, and marks a linked worktree without recent commits as stale", () => {
     const behind = render(feature, { stats: { ...stats, behind: 25 } });
-    expect(behind).toMatch(/class="[^"]*text-warn[^"]*"[^>]*>.*25<!-- --> behind/);
-    expect(render(feature, { stats: { ...stats, behind: 24 } })).not.toMatch(/text-warn/);
+    // ahead in the ok colour, behind in the warning one, far behind in the bad one
+    expect(render(feature, { stats })).toMatch(/class="[^"]*text-ok[^"]*"[^>]*>.*3<!-- --> ahead/);
+    expect(render(feature, { stats: { ...stats, behind: 24 } })).toMatch(
+      /class="[^"]*text-warn[^"]*"[^>]*>.*24<!-- --> behind/,
+    );
+    expect(behind).toMatch(/class="[^"]*text-bad[^"]*"[^>]*>.*25<!-- --> behind/);
     const old = { ...stats, last: { subject: "Old", date: "2026-10-01T00:00:00Z" } };
     expect(render(feature, { stats: old })).toContain(">stale<");
     // the main worktree is never stale
@@ -2192,7 +2200,8 @@ describe("WorktreeRow", () => {
 
   it("uses the thresholds from the settings", () => {
     // 2 behind and a commit 3 days ago
-    expect(render(feature, { stats, farBehind: 2 })).toMatch(/class="[^"]*text-warn[^"]*"[^>]*>.*2<!-- --> behind/);
+    expect(render(feature, { stats, farBehind: 2 })).toMatch(/class="[^"]*text-bad[^"]*"[^>]*>.*2<!-- --> behind/);
+    expect(render(feature, { stats, farBehind: 3 })).not.toMatch(/text-bad/);
     expect(render(feature, { stats, staleDays: 2 })).toContain(">stale<");
     expect(render(feature, { stats, staleDays: 4 })).not.toContain(">stale<");
   });
@@ -2210,11 +2219,19 @@ describe("WorktreeRow", () => {
       reviewDecision: "APPROVED" as const,
       checks: "SUCCESS" as const,
       reviewRequested: [],
+      mergeable: "UNKNOWN" as const,
     };
     const html = render(feature, { pull: { slug: "Org/App", pull } });
     expect(html).toContain(href(pullHref("Org/App", 12)));
     expect(html).toContain("Add the parser");
     expect(html).toContain("draft, approved");
+    expect(html).not.toContain("conflicts");
+    const conflicting = render(feature, { pull: { slug: "Org/App", pull: { ...pull, mergeable: "CONFLICTING" } } });
+    expect(conflicting).toContain("conflicts");
+    const ready = render(feature, {
+      pull: { slug: "Org/App", pull: { ...pull, isDraft: false, mergeable: "MERGEABLE" } },
+    });
+    expect(ready).toContain("ready");
   });
 
   it("marks a finished branch as merged and offers to prune it", () => {
@@ -2234,6 +2251,47 @@ describe("WorktreeRow", () => {
     expect(html).toContain("merged in #12");
     expect(html).toContain('title="Prune finished worktrees and branches"');
     expect(render(feature, { finished: { ...finished, pull: null }, onPrune: () => {} })).toContain("merged into main");
+  });
+});
+
+describe("prune dialog rows", () => {
+  const candidate = {
+    clone: "/r/app",
+    repo: "app",
+    branch: "feature",
+    sha: "a".repeat(40),
+    worktree: "/r/app-feature",
+    base: "main",
+    pull: 12,
+    date: "2026-12-01T00:00:00Z",
+    changes: 0,
+    doubt: null,
+  };
+  const render = (entry: PruneCandidate) =>
+    renderToString(
+      createElement(
+        "ul",
+        null,
+        createElement(CandidateRow, {
+          candidate: entry,
+          checked: true,
+          disabled: false,
+          now: Date.parse("2026-12-09T00:00:00Z"),
+          onToggle: () => {},
+        }),
+      ),
+    );
+
+  it("shows how each branch landed and the state of its worktree", () => {
+    const merged = render(candidate);
+    expect(merged).toContain("merged in #12");
+    expect(merged).toMatch(/worktree <!-- -->app-feature<!-- -->, clean/);
+    const direct = render({ ...candidate, pull: null, worktree: null });
+    expect(direct).toContain("merged into main");
+    expect(direct).toContain("no worktree");
+    const dirty = render({ ...candidate, changes: 2 });
+    expect(dirty).not.toContain(", clean");
+    expect(dirty).toContain("2 uncommitted files");
   });
 });
 
@@ -2379,5 +2437,25 @@ describe("action history", () => {
   it("names where an entry ran, leaving out what is missing", () => {
     expect(whereOf({ repo: "o/r", branch: "main" })).toBe("o/r · main");
     expect(whereOf({ repo: "o/r", branch: null })).toBe("o/r");
+  });
+});
+
+describe("MergeBadge", () => {
+  const badge = (mergeable: Mergeable | undefined, isDraft = false) =>
+    renderToString(createElement(MergeBadge, { mergeable, isDraft }));
+
+  it("says conflicts when a pull request does not merge cleanly, draft or not", () => {
+    expect(badge("CONFLICTING")).toContain("conflicts");
+    expect(badge("CONFLICTING", true)).toContain("conflicts");
+  });
+
+  it("says ready only for a pull request that merges cleanly and is not a draft", () => {
+    expect(badge("MERGEABLE")).toContain("ready");
+    expect(badge("MERGEABLE", true)).toBe("");
+  });
+
+  it("shows nothing while GitHub has not said", () => {
+    expect(badge("UNKNOWN")).toBe("");
+    expect(badge(undefined)).toBe("");
   });
 });

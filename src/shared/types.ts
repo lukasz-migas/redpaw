@@ -239,6 +239,9 @@ export interface LocalRepo {
 export type CheckState = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED" | null;
 export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
 
+/** Whether a pull request merges without conflicts; UNKNOWN while GitHub is still working it out. */
+export type Mergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+
 export interface PullSummary {
   number: number;
   title: string;
@@ -253,6 +256,7 @@ export interface PullSummary {
   checks: CheckState;
   /** Logins of users whose review is requested (team requests are not expanded). */
   reviewRequested: string[];
+  mergeable: Mergeable;
 }
 
 export interface IssueSummary {
@@ -298,6 +302,8 @@ export interface FoundIssue extends IssueSummary {
 export interface FoundPull extends Omit<FoundIssue, "state"> {
   state: "open" | "closed" | "merged";
   isDraft: boolean;
+  /** Of an open pull request, once read; missing for a closed one or when GitHub could not be asked. */
+  mergeable?: Mergeable;
 }
 
 /** Results per page of the issue and pull request browsers. */

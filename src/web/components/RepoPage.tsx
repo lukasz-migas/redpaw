@@ -26,7 +26,7 @@ import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { clonePaths, RepoWorktrees } from "./RepoWorktrees.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
-import { CheckIcon, ChecksLink, REVIEW_LABEL } from "./status.tsx";
+import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL } from "./status.tsx";
 
 type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
 
@@ -306,6 +306,7 @@ export function RepoPage({
                         <CheckIcon state={pull.checks} />
                         <span className="truncate">{pull.title}</span>
                         {pull.isDraft && <Badge variant="outline">draft</Badge>}
+                        <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />
                       </div>
                       <div className="truncate pl-6 text-xs text-muted-foreground">
                         #{pull.number} by {pull.author ?? "unknown"}, {ago(pull.updatedAt, now)} ago

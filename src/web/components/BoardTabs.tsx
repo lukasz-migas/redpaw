@@ -60,7 +60,7 @@ import { ErrorText } from "./form.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
-import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
+import { CheckIcon, ChecksLink, MergeBadge, WorkChips } from "./status.tsx";
 
 const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
@@ -1010,6 +1010,7 @@ function PullList({ pulls, now }: { pulls: FoundPull[]; now: number }) {
             detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago`}
           />
           {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
+          {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
           <Labels labels={pull.labels} />
         </Item>
       ))}

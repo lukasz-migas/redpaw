@@ -22,6 +22,7 @@ import type { BulkEvent, BulkResult, PruneCandidate, PruneRequest } from "../../
 import { ago, postLines, useNow, usePruneList } from "../api.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
+import { MergedBadge } from "./status.tsx";
 
 /** Marks the prune mutation, so a dialog opened again sees one still running. */
 const PRUNE_KEY = ["prune"];
@@ -31,7 +32,7 @@ const keyOf = (candidate: { clone: string; branch: string }) => `${candidate.clo
 /** The last part of a path, which is how a worktree folder is usually told apart. */
 const folderName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir;
 
-function CandidateRow({
+export function CandidateRow({
   candidate,
   checked,
   disabled,
@@ -56,15 +57,20 @@ function CandidateRow({
           onChange={onToggle}
         />
         <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="block truncate font-mono">{candidate.branch}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono">{candidate.branch}</span>
+            <MergedBadge candidate={candidate} />
+          </span>
           <span className="block truncate text-xs text-muted-foreground">
             {candidate.worktree ? (
-              <span title={candidate.worktree}>worktree {folderName(candidate.worktree)}</span>
+              <span title={candidate.worktree}>
+                worktree {folderName(candidate.worktree)}
+                {/* uncommitted files get a line of their own below */}
+                {candidate.changes === 0 && ", clean"}
+              </span>
             ) : (
               "no worktree"
             )}
-            {" · "}
-            {candidate.pull === null ? `in ${candidate.base}` : `pull request #${candidate.pull} merged`}
             {" · "}
             last commit {ago(candidate.date, now)} ago
           </span>
