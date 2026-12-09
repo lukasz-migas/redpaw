@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -23,8 +24,10 @@ import {
   fetchRepo,
   fileDiff,
   listChanges,
+  mergeBaseInto,
   parseChanges,
   pull,
+  pullConflicts,
   push,
   startBranch,
   switchBranch,
@@ -168,6 +171,99 @@ describe("worktreeBlob", () => {
     await expect(worktreeBlob(dir, "link.png", "after")).rejects.toThrow("not a file on disk");
     await expect(worktreeBlob(dir, "../x.png", "after")).rejects.toThrow("Not a changed file");
     await expect(worktreeBlob(dir, "notes.txt", "after")).rejects.toThrow("Not a file the diff can show");
+  });
+});
+
+describe("pullConflicts", () => {
+  let root: string;
+  let dir: string;
+  let head: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+  const write = (cwd: string, file: string, text: string) => writeFileSync(path.join(cwd, file), text);
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-conflicts-")));
+    git(root, "init", "--bare", "-q", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    dir = path.join(root, "app");
+    write(dir, "a.txt", "one\n");
+    write(dir, "b.txt", "one\n");
+    write(dir, "c.txt", "one\n");
+    git(dir, "add", ".");
+    git(dir, ...commitAs, "commit", "-qm", "first");
+    git(dir, "push", "-q", "-u", "origin", "HEAD:main");
+    // the pull request's head, kept where GitHub keeps it and not as a branch of the clone
+    git(dir, "switch", "-q", "-c", "feature");
+    write(dir, "a.txt", "feature\n");
+    write(dir, "b.txt", "feature\n");
+    git(dir, ...commitAs, "commit", "-qam", "feature");
+    head = git(dir, "rev-parse", "HEAD");
+    git(dir, "push", "-q", "origin", "HEAD:refs/pull/7/head");
+    git(dir, "switch", "-q", "main");
+    git(dir, "branch", "-q", "-D", "feature");
+    // main moves on origin after the clone last fetched, so only a fetch sees the conflict
+    git(root, "clone", "-q", "upstream.git", "other");
+    const other = path.join(root, "other");
+    write(other, "a.txt", "main\n");
+    write(other, "c.txt", "main\n");
+    git(other, ...commitAs, "commit", "-qam", "main");
+    git(other, "push", "-q", "origin", "HEAD:main");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("fetches the base and the head and merges them in memory, leaving the worktree alone", async () => {
+    const before = git(dir, "rev-parse", "HEAD");
+    expect(await pullConflicts(dir, null, 7, "main")).toEqual({ files: ["a.txt"], inProgress: false });
+    expect(git(dir, "rev-parse", "HEAD")).toBe(before);
+    expect(git(dir, "status", "--porcelain")).toBe("");
+  });
+
+  it("answers with the unmerged files of a worktree that is mid-merge, and none once resolved", async () => {
+    git(dir, "switch", "-q", "-c", "feature", head);
+    expect(() => git(dir, ...commitAs, "merge", "-q", "origin/main")).toThrow();
+    expect(await pullConflicts(dir, dir, 7, "main")).toEqual({ files: ["a.txt"], inProgress: true });
+    write(dir, "a.txt", "resolved\n");
+    git(dir, "add", "a.txt");
+    expect(await pullConflicts(dir, dir, 7, "main")).toEqual({ files: [], inProgress: true });
+    git(dir, "merge", "--abort");
+  });
+
+  it("refuses a base that is not a branch name", async () => {
+    await expect(pullConflicts(dir, null, 7, "--upload-pack=x")).rejects.toThrow("Not a branch name");
+    await expect(pullConflicts(dir, null, 7, "bad..name")).rejects.toThrow();
+  });
+
+  it("merges the base in without committing, leaving the markers in the conflicting files", async () => {
+    // on the feature branch, which the test before checked out
+    expect(await mergeBaseInto(dir, "main", head)).toEqual({ files: ["a.txt"], inProgress: true });
+    expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toContain("<<<<<<<");
+    // c.txt merged cleanly and waits in the index for the user's commit
+    expect(git(dir, "diff", "--cached", "--name-only")).toContain("c.txt");
+    await expect(mergeBaseInto(dir, "main", head)).rejects.toThrow("already in progress");
+    git(dir, "merge", "--abort");
+  });
+
+  it("refuses with uncommitted changes, no branch, the base itself or a head that is not the pull request's", async () => {
+    write(dir, "b.txt", "local\n");
+    await expect(mergeBaseInto(dir, "main", head)).rejects.toThrow("uncommitted changes");
+    git(dir, "checkout", "--", "b.txt");
+    git(dir, "switch", "-q", "--detach");
+    await expect(mergeBaseInto(dir, "main", head)).rejects.toThrow("No branch is checked out");
+    git(dir, "switch", "-q", "main");
+    await expect(mergeBaseInto(dir, "main", head)).rejects.toThrow("has main itself checked out");
+    git(dir, "switch", "-q", "feature");
+    await expect(mergeBaseInto(dir, "main", "f".repeat(40))).rejects.toThrow("Pull or push first");
+  });
+
+  it("refuses when the base is already merged in", async () => {
+    git(dir, "switch", "-q", "-c", "caught-up", "origin/main");
+    const tip = git(dir, "rev-parse", "HEAD");
+    await expect(mergeBaseInto(dir, "main", tip)).rejects.toThrow("already has origin/main merged in");
+    expect(git(dir, "status", "--porcelain")).toBe("");
+    git(dir, "switch", "-q", "feature");
   });
 });
 

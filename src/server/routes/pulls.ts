@@ -5,11 +5,12 @@
 
 import type { Context, Hono } from "hono";
 import { stream } from "hono/streaming";
+import { atPullHead } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
 import { type BulkEvent, type DepTarget, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
-import { checkoutPull } from "../gitActions.ts";
+import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
 import { headline, newBatch } from "../history.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
@@ -114,6 +115,31 @@ export function pullRoutes(
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
     if (!target) return unknownPull(c);
     return attempt(c, 502, () => fetchPull(target.slug, target.number));
+  });
+
+  /**
+   * The files a pull request conflicts on, worked out in its clone on this machine. `base`, `branch`
+   * and `head` are its base branch, its branch and its head commit, as the page last read them; a
+   * worktree with that branch at that commit is asked first, in case a merge is under way there.
+   */
+  app.get("/api/pull/conflicts", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownPull(c);
+    const { base = "", branch = "", head = "" } = c.req.query();
+    if (!base || !/^[0-9a-f]{40}$/.test(head)) {
+      return c.json({ error: "base must be a branch name and head a full commit id" }, 400);
+    }
+    const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
+    if (!clone) return c.json({ error: "This repository has no clone on this machine" }, 404);
+    const worktree = clone.worktrees.find((candidate) => atPullHead(candidate, branch, head))?.path ?? null;
+    return attempt(c, 502, async () => {
+      try {
+        return await pullConflicts(clone.path, worktree, target.number, base);
+      } finally {
+        // the fetch moved origin's base branch for every worktree of the clone
+        await board.refreshLocal([clone.path], "clone").catch(() => undefined);
+      }
+    });
   });
 
   // Pictures uploaded to GitHub need a login in private repos. The browser has none, so it asks

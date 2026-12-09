@@ -5,7 +5,7 @@
 
 import { useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, Code, ExternalLink, GitMerge, ImageIcon, MessageSquarePlus, Terminal, TriangleAlert } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactElement, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,10 +17,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
+import { atPullHead } from "../../shared/board.ts";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
-import type { LocalRepo, MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
-import { ago, post, pullBlobUrl, usePull } from "../api.ts";
+import type {
+  LocalRepo,
+  MergeMethod,
+  PullConflicts,
+  PullDetail,
+  PullFile,
+  PullReview,
+  PullThread,
+} from "../../shared/types.ts";
+import { ago, post, pullBlobUrl, usePull, usePullConflicts } from "../api.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
@@ -234,6 +243,22 @@ export function conflictPrompt(pull: Pick<PullDetail, "number" | "url" | "headRe
   ].join("\n");
 }
 
+/** "1 conflicting file" or "3 conflicting files". */
+function conflictingFiles(count: number): string {
+  return `${count} conflicting ${count === 1 ? "file" : "files"}`;
+}
+
+/** The conflicts badge of a pull request's header, with the count and the files on hover when known. */
+function ConflictBadge({ pull, local }: { pull: PullDetail; local: LocalRepo | null }): ReactElement {
+  const files = usePullConflicts(pull, local !== null).data?.files ?? [];
+  if (files.length === 0) return <Badge variant="destructive">conflicts</Badge>;
+  return (
+    <Badge variant="destructive" title={files.join("\n")}>
+      {files.length} {files.length === 1 ? "conflict" : "conflicts"}
+    </Badge>
+  );
+}
+
 /**
  * What to do about a pull request that conflicts with its base: open the worktree that has its
  * branch checked out (or else the main clone) in the editor or terminal, or copy a prompt for an agent.
@@ -242,17 +267,50 @@ function ConflictHelp({ pull, local }: { pull: PullDetail; local: LocalRepo | nu
   const [shown, setShown] = useState<string | null>(null);
   const worktree = local?.worktrees.find((candidate) => candidate.branch === pull.headRef) ?? null;
   const path = worktree?.path ?? local?.path ?? null;
+  const conflicts = usePullConflicts(pull, local !== null).data;
+  const files = conflicts?.files ?? [];
   const open = useMutation({
     mutationFn: (target: "editor" | "terminal") =>
       tracked(
-        () => post("/api/open", { path, target }),
+        () => post("/api/open", { path, target, files: target === "editor" ? files : undefined }),
         `Opening ${path} in the ${target}`,
         `Opened ${path} in the ${target}`,
       ),
   });
+  const client = useQueryClient();
+  // merging needs the pull request's branch checked out at its head on GitHub, never the base
+  // itself, and is pointless once a merge is under way
+  const canMerge = worktree !== null && pull.headRef !== pull.baseRef && !conflicts?.inProgress;
+  const atHead = worktree !== null && atPullHead(worktree, pull.headRef, pull.headSha);
+  const merge = useMutation({
+    mutationFn: (dir: string) =>
+      tracked(
+        () => post<PullConflicts>("/api/git/merge-base", { path: dir, base: pull.baseRef, head: pull.headSha }),
+        `Merging ${pull.baseRef} into ${pull.headRef}`,
+        (result) =>
+          result.files.length > 0
+            ? `Merged with ${conflictingFiles(result.files.length)}; resolve them in the editor, then commit`
+            : "Merged without conflicts here; commit the merge and push",
+      ),
+    // opened on its own, so an editor that fails to start does not hide that the merge happened
+    onSuccess: (result, dir) => {
+      if (result.files.length === 0) return;
+      tracked(
+        () => post("/api/open", { path: dir, target: "editor", files: result.files }),
+        "Opening the conflicting files in the editor",
+        "Opened the conflicting files in the editor",
+      ).catch(() => undefined);
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: ["pull-conflicts", pull.slug.toLowerCase(), pull.number] }),
+  });
   const where = worktree
     ? `${path}, which has ${pull.headRef} checked out`
     : `the main clone at ${path}; no worktree has ${pull.headRef} checked out`;
+  const editorTitle =
+    files.length === 0
+      ? `Open ${where}`
+      : `Open ${where}, with the ${conflictingFiles(files.length)}` +
+        (conflicts?.inProgress ? "" : `; they show conflict markers once ${pull.baseRef} is merged in`);
   const copy = () => {
     const text = conflictPrompt(pull);
     // the clipboard is missing outside a secure context, such as a paired device over plain http
@@ -270,15 +328,38 @@ function ConflictHelp({ pull, local }: { pull: PullDetail; local: LocalRepo | nu
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
       <TriangleAlert className="size-4 shrink-0 text-warn" />
       <span className="min-w-0 flex-1">
-        This branch has conflicts with <span className="font-mono">{pull.baseRef}</span>.
+        This branch has{" "}
+        {files.length > 0 ? (
+          <span className="underline decoration-dotted" title={files.join("\n")}>
+            {conflictingFiles(files.length)}
+          </span>
+        ) : (
+          "conflicts"
+        )}{" "}
+        with <span className="font-mono">{pull.baseRef}</span>.
       </span>
+      {canMerge && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={merge.isPending || !atHead}
+          title={
+            atHead
+              ? `Merge origin/${pull.baseRef} into ${pull.headRef} in ${worktree.path} without committing, then open the conflicting files in the editor. Undo with git merge --abort.`
+              : `${worktree.path} is at ${worktree.head ?? "no commit"}, but the pull request's head is ${pull.headSha.slice(0, 7)}. Pull or push first so they match.`
+          }
+          onClick={() => merge.mutate(worktree.path)}
+        >
+          <GitMerge /> Merge {pull.baseRef} in
+        </Button>
+      )}
       {path && (
         <>
           <Button
             variant="outline"
             size="sm"
             disabled={open.isPending}
-            title={`Open ${where}`}
+            title={editorTitle}
             onClick={() => open.mutate("editor")}
           >
             <Code /> Editor
@@ -495,7 +576,7 @@ export function PullPage({
               <span className="font-mono text-foreground">{pull.baseRef}</span>, updated {ago(pull.updatedAt, now)} ago
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
-            {pull.mergeable === "CONFLICTING" && <Badge variant="destructive">conflicts</Badge>}
+            {pull.mergeable === "CONFLICTING" && <ConflictBadge pull={pull} local={local} />}
             <a
               href={pull.url}
               target="_blank"
