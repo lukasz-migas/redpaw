@@ -31,6 +31,7 @@ import type {
 } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull, usePullConflicts } from "../api.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
+import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
@@ -429,12 +430,18 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         { history: true },
       );
     },
-    onSuccess: (_data, action) => {
+    onSuccess: async (_data, action) => {
       if (action === "checkout") return;
       setText("");
       // the Dependency updates tab reads GitHub apart from this page, and lists only open ones
       if (action === "merge") void client.invalidateQueries({ queryKey: ["deps"] });
-      return client.invalidateQueries({ queryKey: pullKey });
+      await client.invalidateQueries({ queryKey: pullKey });
+      // the pull request browser shows it as read again, as GitHub search sees the write only later;
+      // when that read failed, the pull request held is from before the write
+      const read =
+        client.getQueryState(pullKey)?.status === "success" ? client.getQueryData<PullDetail>(pullKey) : undefined;
+      if (read) updateSearches(client, "pulls", foundPull(read));
+      else searchesChanged(client);
     },
     onSettled: () => setConfirming(false),
   });

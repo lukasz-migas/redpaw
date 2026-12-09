@@ -64,6 +64,7 @@ import type {
   Workflow,
   WorktreeState,
 } from "../shared/types.ts";
+import { invalidateSearches } from "./searchCache.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
@@ -518,9 +519,9 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
     getNextPageParam: (last, pages) => (last.hasMore ? pages.length + 1 : undefined),
     enabled: enabled && filters.repos.length > 0,
     // GitHub allows 30 searches a minute, and reading a stale search again reads every page loaded;
-    // a search is read again only once the cache has let go of it (5 minutes after the tab closed)
+    // a search is read again only after one of our own writes (searchCache.ts) or once the cache
+    // has let go of it (5 minutes after the tab closed)
     staleTime: Number.POSITIVE_INFINITY,
-    refetchOnMount: false,
     placeholderData: keepPreviousData,
   });
 }
@@ -550,14 +551,28 @@ export function usePull(slug: string, number: number) {
     queryKey: ["pull", slug.toLowerCase(), number],
     queryFn: () => json<PullDetail>(`/api/pull?slug=${encodeURIComponent(slug)}&number=${number}`),
     staleTime: 30_000,
-    // GitHub works out whether a pull request conflicts only once asked, and again whenever its
-    // base moves, so an open one is read soon while that is UNKNOWN and every minute otherwise
-    refetchInterval: (query: { state: { data?: PullDetail } }) => {
-      const pull = query.state.data;
-      if (pull?.state !== "OPEN") return false;
-      return pull.mergeable === "UNKNOWN" ? 4_000 : 60_000;
-    },
+    refetchInterval: (query: { state: { data?: PullDetail } }) => pullRefetchMs(query.state.data),
+    // the merge decision is made from this, so coming back to the tab shows what changed meanwhile
+    refetchOnWindowFocus: true,
   });
+}
+
+/** How long after a pull request last changed its running checks are read every 15 seconds. */
+const BUSY_CHECKS_MS = 30 * 60_000;
+
+/**
+ * How often an open pull request page reads it again, or false to stop. GitHub works out whether a
+ * pull request conflicts only once asked, and again whenever its base moves, so it is read soon
+ * while that is UNKNOWN, every 15 seconds while checks run and every minute otherwise. A check
+ * still running half an hour after the last change (a stuck queue) gets the minute; a required
+ * check nothing reports (EXPECTED) never counts as running.
+ */
+export function pullRefetchMs(pull: PullDetail | undefined, now = Date.now()): number | false {
+  if (pull?.state !== "OPEN") return false;
+  if (pull.mergeable === "UNKNOWN") return 4_000;
+  const running = pull.checks === "PENDING" || pull.checkRuns.some((check) => check.status !== "completed");
+  const recent = now - Date.parse(pull.updatedAt) < BUSY_CHECKS_MS;
+  return running && recent ? 15_000 : 60_000;
 }
 
 /**
@@ -905,7 +920,12 @@ export function useMarkSeen(): (items: InboxItem[]) => void {
 }
 
 export function useRefresh(): { refresh: () => void; refreshing: boolean } {
-  const { mutate, isPending } = useMutation({ mutationFn: () => post("/api/refresh", {}) });
+  const client = useQueryClient();
+  const { mutate, isPending } = useMutation({
+    mutationFn: () => post("/api/refresh", {}),
+    // the board reads again on the server; the searches are read here
+    onSuccess: () => invalidateSearches(client),
+  });
   // stable, so a keyboard shortcut can hold on to it
   const refresh = useCallback(() => mutate(), [mutate]);
   return { refresh, refreshing: isPending };

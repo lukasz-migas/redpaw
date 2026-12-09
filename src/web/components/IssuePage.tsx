@@ -25,11 +25,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
-import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shared/types.ts";
+import type { CloseReason, IssueDetail, IssueEvent, IssueLink, IssueLookup } from "../../shared/types.ts";
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { isEditDraft, isText, useDraft } from "../drafts.ts";
 import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts";
+import { foundIssue, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
@@ -74,7 +75,16 @@ function useIssueWrite(issue: IssueDetail) {
         `${ACTION_TEXT[action].done} issue #${issue.number}`,
         { history: true },
       ),
-    onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
+    // the issue browser shows the issue as read again, as GitHub search sees the write only later
+    onSuccess: async () => {
+      const key = issueKey(issue.slug, issue.number);
+      await client.invalidateQueries({ queryKey: key });
+      // when that read failed, the issue held is from before the write
+      const lookup =
+        client.getQueryState(key)?.status === "success" ? client.getQueryData<IssueLookup>(key) : undefined;
+      if (lookup && "issue" in lookup) updateSearches(client, "issues", foundIssue(lookup.issue));
+      else searchesChanged(client);
+    },
   });
 }
 

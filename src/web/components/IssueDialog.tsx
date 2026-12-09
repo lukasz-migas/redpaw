@@ -1,6 +1,6 @@
 /** Quick-create an issue in any repo on the board, without leaving it. */
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,10 +15,20 @@ import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
 import { post, useIssueOptions } from "../api.ts";
 import { issueHref, navigate } from "../route.ts";
+import { updateSearches, viewerLogin } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
 import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+
+/** An issue as sent to `POST /api/issues`. */
+interface NewIssue {
+  slug: string;
+  title: string;
+  body: string;
+  labels: string[];
+  assignees: string[];
+}
 
 export function IssueDialog({
   open,
@@ -41,21 +51,36 @@ export function IssueDialog({
 
   const slug = rows.find((row) => row.key === key)?.remote?.slug ?? null;
   const options = useIssueOptions(open ? slug : null);
+  const client = useQueryClient();
+  // what was sent, as the form may be cleared before the answer comes
   const create = useMutation({
-    mutationFn: () =>
+    mutationFn: (sent: NewIssue) =>
       tracked(
-        () =>
-          post<{ number: number; url: string }>("/api/issues", {
-            slug,
-            title,
-            body,
-            labels: [...labels],
-            assignees: [...assignees],
-          }),
-        `Creating an issue in ${slug}`,
-        (created) => `Created issue #${created.number} in ${slug}`,
+        () => post<{ number: number; url: string }>("/api/issues", sent),
+        `Creating an issue in ${sent.slug}`,
+        (created) => `Created issue #${created.number} in ${sent.slug}`,
         { history: true },
       ),
+    // listed at once, as GitHub search finds a new issue only a while later
+    onSuccess: (created, sent) => {
+      const known = options.data?.labels ?? [];
+      updateSearches(
+        client,
+        "issues",
+        {
+          slug: sent.slug,
+          number: created.number,
+          url: created.url,
+          title: sent.title,
+          state: "open",
+          updatedAt: new Date().toISOString(),
+          author: viewerLogin(client),
+          assignees: sent.assignees,
+          labels: known.filter((label) => sent.labels.includes(label.name)),
+        },
+        true,
+      );
+    },
   });
 
   const clear = () => {
@@ -82,7 +107,8 @@ export function IssueDialog({
   const ready = slug !== null && title.trim() !== "" && !create.isPending;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (ready) create.mutate();
+    if (ready && slug)
+      create.mutate({ slug, title: title.trim(), body, labels: [...labels], assignees: [...assignees] });
   };
 
   return (

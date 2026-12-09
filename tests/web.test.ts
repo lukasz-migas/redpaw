@@ -40,7 +40,7 @@ import {
   type WorktreeState,
 } from "../src/shared/types.ts";
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
-import { configChanges, readClock, subscribeClock } from "../src/web/api.ts";
+import { configChanges, pullRefetchMs, readClock, subscribeClock } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
 import {
@@ -919,6 +919,20 @@ describe("PullPage", () => {
     ],
     mergeMethods: ["squash", "merge"],
   };
+
+  it("reads an open pull request again sooner while GitHub or its checks are still working", () => {
+    expect(pullRefetchMs(undefined)).toBe(false);
+    expect(pullRefetchMs({ ...pull, state: "MERGED" })).toBe(false);
+    expect(pullRefetchMs({ ...pull, mergeable: "UNKNOWN" })).toBe(4_000);
+    const soon = Date.parse(pull.updatedAt) + 60_000;
+    expect(pullRefetchMs({ ...pull, checks: "PENDING" }, soon)).toBe(15_000);
+    const running = [{ name: "lint", status: "in_progress", conclusion: null, url: null }];
+    expect(pullRefetchMs({ ...pull, checkRuns: [...pull.checkRuns, ...running] }, soon)).toBe(15_000);
+    // a stuck run, and a required check nothing reports, do not keep the page busy
+    expect(pullRefetchMs({ ...pull, checks: "PENDING" }, soon + 60 * 60_000)).toBe(60_000);
+    expect(pullRefetchMs({ ...pull, checks: "EXPECTED" }, soon)).toBe(60_000);
+    expect(pullRefetchMs(pull, soon)).toBe(60_000);
+  });
 
   /** The page as text-bearing HTML, without the comment markers React puts between text pieces. */
   const local: LocalRepo = {

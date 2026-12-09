@@ -23,6 +23,7 @@ import { autoMergeable, type DepState, depState, mergeable } from "../../shared/
 import type { BulkEvent, BulkResult, DepGroup, DepPull } from "../../shared/types.ts";
 import { ago, postLines, useDepUpdates } from "../api.ts";
 import { pullHref, runHref, runIdOf } from "../route.ts";
+import { searchesChanged, updateSearches } from "../searchCache.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
 import { ListLoading } from "./PageLoading.tsx";
@@ -245,7 +246,20 @@ function BatchDialog({ batch, onClose }: { batch: Batch | null; onClose: () => v
         throw error;
       } finally {
         // the pull request pages and browser read GitHub apart from this tab
-        for (const queryKey of [["deps"], ["pull"], ["pulls-search"]]) void client.invalidateQueries({ queryKey });
+        for (const queryKey of [["deps"], ["pull"]]) void client.invalidateQueries({ queryKey });
+        // the pull request browser shows the merged ones at once, as GitHub search sees them only later
+        for (const { slug, number } of pulls) {
+          const merged = action === "merge" && done.some((result) => result.ok && result.name === `${slug}#${number}`);
+          if (merged)
+            updateSearches(client, "pulls", {
+              slug,
+              number,
+              state: "merged",
+              mergeable: undefined,
+              updatedAt: new Date().toISOString(),
+            });
+        }
+        searchesChanged(client);
       }
       finishSteps(toast, done, text.done(done.length), total);
       return done;
