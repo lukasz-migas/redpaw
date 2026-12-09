@@ -29,13 +29,13 @@ import type { RepoRow } from "../../shared/board.ts";
 import type { CloseReason, IssueDetail, IssueEvent, IssueLink, IssueLookup } from "../../shared/types.ts";
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
-import { isEditDraft, isText, useDraft } from "../drafts.ts";
+import { isEditDraft, useDraft, useTextDraft } from "../drafts.ts";
 import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts";
 import { foundIssue, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { ErrorText, Toggles, toggled } from "./form.tsx";
+import { ErrorText, RestoredDraft, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
@@ -430,9 +430,7 @@ function ConversationTitle({ issue }: { issue: IssueDetail }) {
 /** The comment box with close or reopen, as on GitHub. */
 function Actions({ issue }: { issue: IssueDetail }) {
   const write = useIssueWrite(issue);
-  const [stored, setStored] = useDraft(draftKey(issue, "comment"), isText);
-  const text = stored ?? "";
-  const setText = (value: string) => setStored(value === "" ? null : value);
+  const [text, setText, restored] = useTextDraft(draftKey(issue, "comment"));
   const [reason, setReason] = useState<CloseReason>("completed");
   const box = useRef<HTMLTextAreaElement>(null);
   useShortcut("issueComment", () => box.current?.focus());
@@ -444,6 +442,7 @@ function Actions({ issue }: { issue: IssueDetail }) {
   if (!issue.can.comment && !(open ? issue.can.close : issue.can.reopen)) return null;
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
+      {issue.can.comment && <RestoredDraft restored={restored} onDiscard={() => setText("")} />}
       {issue.can.comment && (
         <MarkdownEditor
           ref={box}

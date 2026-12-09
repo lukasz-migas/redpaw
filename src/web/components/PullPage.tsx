@@ -30,12 +30,13 @@ import type {
   PullThread,
 } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull, usePullConflicts } from "../api.ts";
+import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
-import { ErrorText } from "./form.tsx";
+import { ErrorText, RestoredDraft } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
@@ -410,7 +411,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const pullKey = ["pull", pull.slug.toLowerCase(), pull.number];
   // whether GitHub can merge it is asked again when the merge is confirmed
   const checking = useIsFetching({ queryKey: pullKey }) > 0;
-  const [text, setText] = useState("");
+  const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
   const act = useMutation({
@@ -458,6 +459,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
 
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
+      <RestoredDraft restored={restored} onDiscard={() => setText("")} />
       <MarkdownEditor label="Comment" value={text} onChange={setText} placeholder="Leave a comment (markdown)" />
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" disabled={busy || !text.trim()} onClick={() => act.mutate("comment")}>

@@ -14,10 +14,11 @@ import {
 import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
 import { post, useIssueOptions } from "../api.ts";
+import { useTextDraft } from "../drafts.ts";
 import { issueHref, navigate } from "../route.ts";
 import { updateSearches, viewerLogin } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
-import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
+import { ErrorText, Field, RestoredDraft, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 
@@ -44,8 +45,9 @@ export function IssueDialog({
   onClose: () => void;
 }) {
   const [key, setKey] = useState("");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  // kept when the dialog closes before the issue is created
+  const [title, setTitle, titleRestored] = useTextDraft("new-issue:title");
+  const [body, setBody, bodyRestored] = useTextDraft("new-issue:body");
   const [labels, setLabels] = useState<Set<string>>(new Set());
   const [assignees, setAssignees] = useState<Set<string>>(new Set());
 
@@ -63,6 +65,8 @@ export function IssueDialog({
       ),
     // listed at once, as GitHub search finds a new issue only a while later
     onSuccess: (created, sent) => {
+      setTitle("");
+      setBody("");
       const known = options.data?.labels ?? [];
       updateSearches(
         client,
@@ -84,13 +88,11 @@ export function IssueDialog({
   });
 
   const clear = () => {
-    setTitle("");
-    setBody("");
     setLabels(new Set());
     setAssignees(new Set());
     create.reset();
   };
-  // a fresh form each time the dialog opens
+  // a fresh form each time the dialog opens, but with the title and description not yet sent
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear is recreated every render; only opening should reset
   useEffect(() => {
     if (!open) return;
@@ -167,6 +169,13 @@ export function IssueDialog({
                 ))}
               </select>
             </Field>
+            <RestoredDraft
+              restored={titleRestored ?? bodyRestored}
+              onDiscard={() => {
+                setTitle("");
+                setBody("");
+              }}
+            />
             <Field label="Title">
               <Input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus />
             </Field>

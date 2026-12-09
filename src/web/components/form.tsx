@@ -1,7 +1,10 @@
 /** Plain form pieces styled to match the generated input component. */
 
 import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { ago } from "../api.ts";
+import type { Restored } from "../drafts.ts";
 
 const CONTROL =
   "w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30";
@@ -26,6 +29,21 @@ export function ErrorText({ error, className }: { error: unknown; className?: st
   return (
     <p role="alert" className={cn("whitespace-pre-wrap break-words text-xs text-bad", className)}>
       {error instanceof Error ? error.message : String(error)}
+    </p>
+  );
+}
+
+/** Says that a draft from an earlier visit was put back, with a way to throw it away; or nothing. */
+export function RestoredDraft({ restored, onDiscard }: { restored: Restored | null; onDiscard: () => void }) {
+  if (!restored) return null;
+  const when =
+    restored.savedAt === null ? "" : ` from ${ago(new Date(restored.savedAt).toISOString(), Date.now())} ago`;
+  return (
+    <p className="flex items-center gap-1 text-xs text-muted-foreground">
+      Restored a draft{when}.
+      <Button type="button" variant="link" size="xs" className="h-auto px-0" onClick={onDiscard}>
+        Discard
+      </Button>
     </p>
   );
 }

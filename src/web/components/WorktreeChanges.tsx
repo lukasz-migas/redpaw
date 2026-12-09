@@ -21,11 +21,12 @@ import {
   type WorktreeState,
 } from "../../shared/types.ts";
 import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
+import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle } from "./Diff.tsx";
-import { ErrorText, TEXTAREA } from "./form.tsx";
+import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 
@@ -335,8 +336,10 @@ export function WorktreeChanges({
       showToast("error", `Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  // kept while another tab or page is shown, and after an AI draft fills them in
+  const draftKey = worktreeDraftKey("commit", worktree.path);
+  const [title, setTitle, titleRestored] = useTextDraft(`${draftKey}:title`);
+  const [body, setBody, bodyRestored] = useTextDraft(`${draftKey}:body`);
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   /** The line of the focused file a review finding points at. */
   const [line, setLine] = useState<number | undefined>(undefined);
@@ -569,6 +572,13 @@ export function WorktreeChanges({
           {conflicted && (
             <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
           )}
+          <RestoredDraft
+            restored={titleRestored ?? bodyRestored}
+            onDiscard={() => {
+              setTitle("");
+              setBody("");
+            }}
+          />
           <Input
             value={title}
             onChange={(event) => setTitle(event.target.value)}

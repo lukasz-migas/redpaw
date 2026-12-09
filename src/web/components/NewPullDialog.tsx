@@ -6,7 +6,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { GitPullRequestArrow, Sparkles, TriangleAlert } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,10 +20,11 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
+import { isText, useDraft, worktreeDraftKey } from "../drafts.ts";
 import { navigate, pullHref } from "../route.ts";
 import { searchesChanged, updateSearches, viewerLogin } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
-import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
+import { ErrorText, Field, RestoredDraft, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { CommitFileDiff, lineCounts } from "./RepoCommits.tsx";
@@ -99,9 +100,17 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   const [base, setBase] = useState("");
   const plan = usePullPlan(path, target, base);
   const data = plan.data;
-  // null until typed or drafted: until then they follow the plan
-  const [title, setTitle] = useState<string | null>(null);
-  const [body, setBody] = useState<string | null>(null);
+  // null until typed or drafted: until then they follow the plan; kept per branch until it is created
+  const draftKey = `${worktreeDraftKey("new-pull", path)}:${data?.head ?? ""}`;
+  const [title, setTitle, titleRestored] = useDraft(`${draftKey}:title`, isText);
+  const [body, setBody, bodyRestored] = useDraft(`${draftKey}:body`, isText);
+  // opened elsewhere, such as on GitHub: nothing is left to create from the draft
+  const existing = data?.existing !== null && data?.existing !== undefined;
+  useEffect(() => {
+    if (!existing) return;
+    setTitle(null);
+    setBody(null);
+  }, [existing, setTitle, setBody]);
   const [draft, setDraft] = useState(false);
   const [reviewers, setReviewers] = useState<Set<string>>(new Set());
   const [labels, setLabels] = useState<Set<string>>(new Set());
@@ -151,6 +160,8 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
         { history: true },
       ),
     onSuccess: (created) => {
+      setTitle(null);
+      setBody(null);
       // listed at once, as GitHub search finds a new pull request only a while later; when a step
       // after creating it failed (a label or reviewer refused), only GitHub knows what it has
       if (created.existing || created.warnings.length > 0) searchesChanged(client);
@@ -289,6 +300,13 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               </p>
             ))}
 
+            <RestoredDraft
+              restored={titleRestored ?? bodyRestored}
+              onDiscard={() => {
+                setTitle(null);
+                setBody(null);
+              }}
+            />
             <Field label="Title">
               <div className="flex gap-1">
                 <Input value={shownTitle} onChange={(event) => setTitle(event.target.value)} autoFocus />
