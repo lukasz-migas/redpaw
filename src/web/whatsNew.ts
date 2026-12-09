@@ -1,8 +1,9 @@
 /**
  * What changed in the app, shown once per browser after an update (components/WhatsNewDialog.tsx).
  *
- * To announce something, add a release at the top of `WHATS_NEW` with today's date as its id, and
- * one item per change. A picture is optional: put the file in `public/whats-new/` and give its
+ * Add one release per shipped update, newest first. Use the date as its ID and append a sequence
+ * for another release that day, for example 2026-12-08.2. Add one item per change.
+ * A picture is optional: put the file in `public/whats-new/` and give its
  * path from the site root (`/whats-new/<file>.png`); `imageDark` is used instead on a dark page
  * when it is given. Any format a browser shows in <img> works: PNG or WebP for a still, an animated
  * GIF (or animated WebP, which is far smaller) to show a new feature in action. Pictures look best
@@ -22,13 +23,28 @@ export interface WhatsNewItem {
 }
 
 export interface WhatsNewRelease {
-  /** The day it shipped, as YYYY-MM-DD; also what "seen" is remembered by. */
+  /** YYYY-MM-DD for the first release of the day, then YYYY-MM-DD.2, YYYY-MM-DD.3, etc. */
   id: string;
   items: WhatsNewItem[];
 }
 
 /** Newest first. */
 export const WHATS_NEW: WhatsNewRelease[] = [
+  {
+    id: "2026-12-08.2",
+    items: [
+      {
+        title: "Repo health at a glance",
+        pullRequests: [117],
+        text: "The Repositories tab has a Health column: for each clone, read from its default branch as last fetched, whether it has a license, a README, a CI workflow and Dependabot or Renovate, whether its requires-python or Node engines floor matches the rest of the board, whether a library has a release workflow and a recent tag, and whether its actions are on the newest major used anywhere on the board. Hover the column for what needs a look, sort by it, or open a repo's Health tab (h) for every check with a link to GitHub. Turn checks off, set when a release counts as stale, or pin the Python and Node floors in Settings, Repositories.",
+      },
+      {
+        title: "Merge dependency updates in a batch",
+        pullRequests: [114],
+        text: "Dependency updates, a new board tab (u), lists the open Renovate and Dependabot pull requests of every repository on the board, grouped by package and version, such as hono 4.13.24: 7 repos, 6 green, 1 failing. Merge the green ones of a group in one confirmed batch: each is approved and merged with its repository's merge method, and one that moved, has conflicts or that branch protection blocks is left open and reported. Turn on auto-merge for the ones still running their checks. A failing one links to its run.",
+      },
+    ],
+  },
   {
     id: "2026-12-08",
     items: [
@@ -143,6 +159,11 @@ export const WHATS_NEW: WhatsNewRelease[] = [
 
 const SEEN_KEY = "redpaw-whats-new";
 
+/** Calendar date of a release, without its sequence for that day. */
+export function releaseDay(id: string): string {
+  return id.split(".", 1)[0] ?? id;
+}
+
 /** Id of the newest release seen in this browser, or null when none was. */
 export function whatsNewSeen(): string | null {
   try {
@@ -169,5 +190,9 @@ export function markWhatsNewSeen(releases: WhatsNewRelease[] = WHATS_NEW): void 
  */
 export function unseenReleases(releases: WhatsNewRelease[], seen: string | null): WhatsNewRelease[] {
   if (seen === null) return releases.slice(0, 1);
-  return releases.filter((release) => release.id > seen);
+  const [seenDay, seenSequence = "1"] = seen.split(".");
+  return releases.filter(({ id }) => {
+    const [day, sequence = "1"] = id.split(".");
+    return day === seenDay ? Number(sequence) > Number(seenSequence) : id > seen;
+  });
 }

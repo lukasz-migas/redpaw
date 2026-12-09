@@ -17,6 +17,7 @@ import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, us
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { buildAttention, buildRows, isUnseen, localKey, pinId } from "../shared/board.ts";
+import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
   EDITORS,
@@ -49,14 +50,17 @@ import {
   repoShortcutItem,
   runRepoCommand,
 } from "./components/CommandPalette.tsx";
+import { DepsTab } from "./components/DepsTab.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
+import { ActivityLoading, DetailLoading, ListLoading, ReleaseLoading } from "./components/PageLoading.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
+import { SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
@@ -162,11 +166,19 @@ function shortcutsBlocked(target: EventTarget | null): boolean {
   );
 }
 
+function AppLoading({ label }: { label: string }) {
+  return (
+    <main className="mx-auto w-full max-w-(--page-width) px-4 py-6">
+      <ListLoading label={label} />
+    </main>
+  );
+}
+
 /** The board for this machine and for paired devices; anything else gets the pairing screen. */
 export function App() {
   useApplyTheme();
   const session = useSession();
-  if (!session) return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+  if (!session) return <AppLoading label={`Opening ${APP_NAME}`} />;
   if (!session.local && !session.paired) return <PairPage code={pairCode(window.location.hash)} />;
   return <Board local={session.local} readOnly={session.readOnly} />;
 }
@@ -252,6 +264,7 @@ function Board({
   } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
+    run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -350,7 +363,7 @@ function Board({
   );
 
   if (!snapshot || !config) {
-    return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+    return <AppLoading label="Loading board" />;
   }
 
   // pins the user just removed disappear at once, before the server confirms
@@ -369,6 +382,9 @@ function Board({
     repos: shown.length,
     pins: pins.length,
   };
+  // the release train shows a count only while a release run waits for the user
+  const waiting = waitingForYou(snapshot.releaseRun ?? null).length;
+  if (waiting > 0) counts.releases = waiting;
   const addPin = (pin: Pin) => {
     if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
   };
@@ -540,7 +556,7 @@ function Board({
           )}
 
           {route ? (
-            <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+            <Suspense fallback={<DetailLoading route={route} />}>
               {route.page === "pull" ? (
                 <PullPage
                   key={`${routeKey}#${route.number}`}
@@ -582,13 +598,12 @@ function Board({
               )}
             </Suspense>
           ) : unconfigured ? (
-            <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">
-              <h2 className="font-medium">Add your repositories</h2>
-              <p className="text-sm text-muted-foreground">
-                Point {APP_NAME} at a folder of clones, or add repositories one by one.
-              </p>
-              <Button onClick={() => setSettingsOpen(true)}>Choose repositories</Button>
-            </section>
+            <SetupPanel
+              local={local}
+              readOnly={readOnly}
+              onAddFolders={(paths) => saveConfig({ ...config, roots: [...config.roots, ...paths] })}
+              onChoose={() => setSettingsOpen(true)}
+            />
           ) : (
             <>
               <TabBar tab={tab} counts={counts} />
@@ -609,10 +624,11 @@ function Board({
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
               {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
+              {tab === "deps" && <DepsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
-                <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
-                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
+                <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
+                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} rows={rows} />}
                 </Suspense>
               )}
               {tab === "repos" && (
@@ -756,12 +772,10 @@ function Board({
       <OnboardingDialog
         open={tourOpen}
         dark={dark}
-        unconfigured={unconfigured}
         onClose={() => {
           setTourOpen(false);
           markWhatsNewSeen();
         }}
-        onAddRepos={() => setSettingsOpen(true)}
       />
       <WhatsNewDialog
         open={whatsNew !== null}

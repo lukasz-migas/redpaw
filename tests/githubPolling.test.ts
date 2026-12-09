@@ -19,6 +19,9 @@ vi.mock("node:child_process", async (importOriginal) => ({
 }));
 
 type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
+
+/** A secondary limit refusal that names no time to wait. */
+const SECONDARY: Answer = { status: 403, body: { message: "You have exceeded a secondary rate limit." } };
 type Handler = (url: string, init: RequestInit) => Answer | Promise<Answer>;
 
 let calls: { method: string; url: string; body: string }[];
@@ -27,11 +30,12 @@ let handler: Handler;
 /** Let pending promises and queued requests move on. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-// rate limit pauses live in the module and last an hour at most, so every test starts two hours later
+// rate limit pauses live in the module and last an hour at most, and the backoff of secondary limits
+// is forgotten an hour after a pause, so every test starts three hours later
 let clock = Date.UTC(2026, 0, 1);
 
 beforeEach(() => {
-  clock += 2 * 3_600_000;
+  clock += 3 * 3_600_000;
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(clock);
   calls = [];
@@ -93,6 +97,30 @@ describe("GitHub request limits", () => {
     }
     await Promise.all(all);
     expect(most).toBe(6);
+  });
+
+  it("sends one search at a time, without holding a request slot while one waits", async () => {
+    const waiting = new Map<string, () => void>();
+    handler = (url) => new Promise((resolve) => waiting.set(url, () => resolve({ body: { items: [] } })));
+    const answer = async (url: string) => {
+      waiting.get(`https://api.github.com${url}`)?.();
+      await settle();
+    };
+    const searches = Promise.all([1, 2, 3].map((n) => restGet(null, `/search/issues?q=${n}`)));
+    const other = restGet(null, "/repos/o/r");
+    await settle();
+    expect(calls.map((call) => call.url).sort()).toEqual([
+      "https://api.github.com/repos/o/r",
+      "https://api.github.com/search/issues?q=1",
+    ]);
+    await answer("/search/issues?q=1");
+    expect(calls.at(-1)?.url).toBe("https://api.github.com/search/issues?q=2");
+    await answer("/search/issues?q=2");
+    expect(calls.at(-1)?.url).toBe("https://api.github.com/search/issues?q=3");
+    await answer("/search/issues?q=3");
+    await answer("/repos/o/r");
+    await Promise.all([searches, other]);
+    expect(calls).toHaveLength(4);
   });
 
   it("shares an identical read in flight and asks again once it has finished", async () => {
@@ -186,6 +214,36 @@ describe("GitHub rate limits", () => {
     handler = () => ({ body: [] });
     await restGet(null, "/repos/o/r");
     expect(calls).toHaveLength(2);
+  });
+
+  it("waits twice as long each time a secondary limit that names no time comes back", async () => {
+    handler = () => SECONDARY;
+    const pausedFor = async () => {
+      const error = (await restGet(null, `/repos/o/r?${calls.length}`).catch((e: unknown) => e)) as RateLimitError;
+      return (error.until - Date.now()) / 60_000;
+    };
+    expect(await pausedFor()).toBe(1);
+    vi.setSystemTime(clock + 60_000);
+    expect(await pausedFor()).toBe(2);
+    vi.setSystemTime(clock + 3 * 60_000);
+    expect(await pausedFor()).toBe(4);
+    // an hour after the last pause ended, a minute again
+    vi.setSystemTime(clock + 7 * 60_000 + 3_600_000);
+    expect(await pausedFor()).toBe(1);
+  });
+
+  it("does not wait longer for refusals of requests sent before the pause began", async () => {
+    const waiting: (() => void)[] = [];
+    handler = () => new Promise((resolve) => waiting.push(() => resolve(SECONDARY)));
+    const refused = Promise.all(
+      [1, 2].map((n) => restGet(null, `/repos/o/r${n}`).catch((error: unknown) => error as RateLimitError)),
+    );
+    await settle();
+    while (waiting.length) {
+      waiting.shift()?.();
+      await settle();
+    }
+    expect((await refused).map((error) => error.until)).toEqual([clock + 60_000, clock + 60_000]);
   });
 
   it("uses the last answer a limit allows, then pauses", async () => {
@@ -324,5 +382,162 @@ describe("fetchRepos", () => {
   it("fails as a whole only when no query got through", async () => {
     handler = () => ({ status: 502 });
     await expect(fetchRepos(slugs)).rejects.toThrow("GitHub responded 502");
+  });
+});
+
+describe("fetchRepos fingerprints", () => {
+  /** When the open issue of each repo was last updated; changing it changes the repo's fingerprint. */
+  let updated: Record<string, string>;
+  /** Repos GitHub does not know. */
+  let missing: Set<string>;
+  /** Repos with an open pull request whose head branch cannot be read. */
+  let headless: Set<string>;
+
+  /** The query name and the repo names (without owner) of each GraphQL request sent. */
+  const sent = () =>
+    calls.map((call) => {
+      const { query } = JSON.parse(call.body) as { query: string };
+      return [/^query (\w+)/.exec(query)?.[1], [...query.matchAll(/name: "([^"]+)"/g)].map((m) => m[1])];
+    });
+
+  beforeEach(() => {
+    updated = { a: "2026-01-01T00:00:00Z", b: "2026-01-01T00:00:00Z" };
+    missing = new Set();
+    headless = new Set();
+    handler = (_url, init) => {
+      const { query } = JSON.parse(String(init.body)) as { query: string };
+      const data: Record<string, unknown> = { viewer: { login: "me" } };
+      const errors: unknown[] = [];
+      for (const [, index, name] of query.matchAll(/r(\d+): repository\(owner: "o", name: "([^"]+)"\)/g)) {
+        if (missing.has(name as string)) {
+          data[`r${index}`] = null;
+          errors.push({ path: [`r${index}`], message: "Could not resolve to a Repository" });
+          continue;
+        }
+        const issue = { number: 1, title: "t", url: "u", updatedAt: updated[name as string] };
+        const pulls = headless.has(name as string)
+          ? [{ number: 2, updatedAt: "2026-01-01T00:00:00Z", headRef: null }]
+          : [];
+        data[`r${index}`] = {
+          nameWithOwner: `o/${name}`,
+          url: `https://github.com/o/${name}`,
+          isPrivate: false,
+          isArchived: false,
+          defaultBranchRef: null,
+          pullRequests: { totalCount: pulls.length, nodes: pulls },
+          issues: { totalCount: 1, nodes: [issue] },
+        };
+      }
+      return { body: { data, errors } };
+    };
+  });
+
+  it("reads in full only the repos whose fingerprint changed", async () => {
+    const first = await fetchRepos(["o/a", "o/b"]);
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a", "b"]],
+      ["RepoOverview", ["a", "b"]],
+    ]);
+
+    calls = [];
+    const second = await fetchRepos(["o/a", "o/b"], first.repos);
+    expect(sent()).toEqual([["RepoFingerprint", ["a", "b"]]]);
+    expect(second.viewer).toBe("me");
+    expect(second.repos).toEqual(first.repos);
+
+    calls = [];
+    updated.a = "2026-01-02T00:00:00Z";
+    const third = await fetchRepos(["o/a", "o/b"], second.repos);
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a", "b"]],
+      ["RepoOverview", ["a"]],
+    ]);
+    expect(third.repos["o/a"]?.issues[0]?.updatedAt).toBe("2026-01-02T00:00:00Z");
+    expect(Object.keys(third.repos)).toEqual(["o/a", "o/b"]);
+  });
+
+  it("reads every repo in full again after half an hour, whatever the system clock does", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    vi.setSystemTime(clock);
+    const first = await fetchRepos(["o/a"]);
+    vi.setSystemTime(clock - 3_600_000); // the clock is set back an hour
+    vi.advanceTimersByTime(30 * 60_000 - 1);
+    calls = [];
+    await fetchRepos(["o/a"], first.repos);
+    expect(sent()).toEqual([["RepoFingerprint", ["a"]]]);
+    vi.advanceTimersByTime(1);
+    calls = [];
+    await fetchRepos(["o/a"], first.repos);
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a"]],
+      ["RepoOverview", ["a"]],
+    ]);
+  });
+
+  it("reads a repo in full again when its last data is stale", async () => {
+    const first = await fetchRepos(["o/a"]);
+    calls = [];
+    await fetchRepos(["o/a"], { "o/a": { ...(first.repos["o/a"] as RemoteRepo), stale: "GitHub responded 502" } });
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a"]],
+      ["RepoOverview", ["a"]],
+    ]);
+  });
+
+  it("reports a repo missing from the fingerprint query without reading it in full", async () => {
+    missing.add("b");
+    const { repos } = await fetchRepos(["o/a", "o/b"]);
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a", "b"]],
+      ["RepoOverview", ["a"]],
+    ]);
+    expect(repos["o/b"]).toMatchObject({ slug: "o/b", error: "Could not resolve to a Repository" });
+  });
+
+  it("reads a repo in full each time while a pull request's head branch cannot be read", async () => {
+    headless.add("a");
+    const first = await fetchRepos(["o/a", "o/b"]);
+    calls = [];
+    await fetchRepos(["o/a", "o/b"], first.repos);
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a", "b"]],
+      ["RepoOverview", ["a"]],
+    ]);
+  });
+
+  it("skips the fingerprint query when asked to", async () => {
+    const first = await fetchRepos(["o/a"]);
+    calls = [];
+    const { viewer } = await fetchRepos(["o/a"], first.repos, false);
+    expect(viewer).toBe("me");
+    expect(sent()).toEqual([["RepoOverview", ["a"]]]);
+  });
+
+  it("fails as a whole when the full reads fail and no repo is known to be current", async () => {
+    const answer = handler;
+    handler = (url, init) => (String(init.body).includes("RepoOverview") ? { status: 502 } : answer(url, init));
+    await expect(fetchRepos(["o/a", "o/b"])).rejects.toThrow("GitHub responded 502");
+  });
+
+  it("marks only the changed repos stale when their full read fails", async () => {
+    const first = await fetchRepos(["o/a", "o/b"]);
+    const answer = handler;
+    handler = (url, init) => (String(init.body).includes("RepoOverview") ? { status: 502 } : answer(url, init));
+    updated.a = "2026-01-02T00:00:00Z";
+    const { repos } = await fetchRepos(["o/a", "o/b"], first.repos);
+    expect(repos["o/a"]?.stale).toBe("GitHub responded 502 ");
+    expect(repos["o/b"]).toEqual(first.repos["o/b"]);
+  });
+
+  it("reads the repos in full when the fingerprint query fails", async () => {
+    const answer = handler;
+    handler = (url, init) => (String(init.body).includes("RepoFingerprint") ? { status: 502 } : answer(url, init));
+    const { viewer, repos } = await fetchRepos(["o/a"]);
+    expect(viewer).toBe("me");
+    expect(repos["o/a"]?.stale).toBeUndefined();
+    expect(sent()).toEqual([
+      ["RepoFingerprint", ["a"]],
+      ["RepoOverview", ["a"]],
+    ]);
   });
 });

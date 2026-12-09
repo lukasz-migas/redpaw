@@ -102,6 +102,7 @@ export const SHORTCUT_ACTIONS = {
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
   goPulls: "Go to Pull requests",
+  goDeps: "Go to Dependency updates",
   goIssues: "Go to Issues",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
@@ -113,6 +114,7 @@ export const SHORTCUT_ACTIONS = {
   repoIssues: "Show Issues",
   repoActions: "Show Actions",
   repoRelease: "Show Release",
+  repoHealth: "Show Health",
   repoPull: "Pull the repository shown",
   repoPush: "Push the repository shown",
   repoFetch: "Fetch the repository shown",
@@ -171,6 +173,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goLocal: [],
   goReviews: [],
   goPulls: ["p"],
+  goDeps: ["u"],
   goIssues: [],
   goRepos: [],
   goPins: [],
@@ -182,6 +185,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   repoIssues: ["i"],
   repoActions: ["a"],
   repoRelease: ["t"],
+  repoHealth: ["h"],
   repoPull: [],
   repoPush: [],
   repoFetch: [],
@@ -483,6 +487,14 @@ export interface Config {
   forgottenKinds: ForgottenKind[];
   /** Saved filters of the attention tab, for triage. */
   attentionFilters: AttentionFilter[];
+  /** Repo health checks that run (ADR 0022). */
+  healthChecks: HealthCheckId[];
+  /** Months after the last tag at which a repo's release counts as stale. */
+  healthStaleMonths: number;
+  /** The `requires-python` every repo should ask for, such as ">=3.10"; empty to use the board's most common. */
+  healthPythonFloor: string;
+  /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
+  healthNodeFloor: string;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -591,6 +603,84 @@ export interface ReleaseRepo {
   error?: string;
 }
 
+/**
+ * Where a repo of a release run is (ADR 0021): waiting for its upstream repos, raising its
+ * requirements on them, waiting for green CI, pushing its tag, waiting for the release workflow,
+ * waiting for the registry, released, or with nothing to release.
+ */
+export type RunPhase = "waiting" | "bump" | "ready" | "tag" | "workflow" | "registry" | "done" | "nothing";
+
+/** A requirement on an upstream repo of the run that the user raises by hand (ADR 0021). */
+export interface RunBump {
+  /** Board row key of the upstream repo. */
+  upstream: string;
+  upstreamName: string;
+  ecosystem: ReleasePackage["ecosystem"];
+  /** The package of the upstream repo that is asked for. */
+  package: string;
+  /** The manifest, relative to the clone: pyproject.toml or package.json. */
+  file: string;
+  /** The version to ask for at least: the upstream's released version, once it is known. */
+  version: string | null;
+  /** The requirement as origin's default branch has it, as last read; null when it was not found. */
+  current: string | null;
+  /** The requirement as it should be, or null when no suggestion can be made. */
+  suggested: string | null;
+  /** The line of the requirement in the clone's own copy of the file, from 1; null when not found. */
+  line: number | null;
+  /** `todo` once the upstream is released and until the change is on origin or skipped. */
+  state: "waiting" | "todo" | "done" | "skipped";
+}
+
+/** One repo of a release run. */
+export interface RunRepo {
+  key: string;
+  name: string;
+  slug: string;
+  /** The clone the run works in. */
+  path: string;
+  defaultBranch: string | null;
+  mode: ReleaseMode;
+  /** What it publishes, looked for on the registry once its workflow is done. */
+  packages: ReleasePackage[];
+  /** The tag planned for it; fixed once pushed. */
+  tag: string;
+  /** Keys of the repos of the run that it requires. */
+  upstream: string[];
+  bumps: RunBump[];
+  /** Lock files the clone has, to update along with a bump. */
+  lockFiles: string[];
+  /** The manifest sets its own version, so a bump also sets it to the planned tag's version. */
+  staticVersion: boolean;
+  phase: RunPhase;
+  /** When the phase began. */
+  since: string;
+  /** Why it stopped: a step failed, or how a tag push ended is not known. Cleared by Retry. */
+  problem: { kind: "failed" | "unknown"; message: string } | null;
+  /** What it waits for, when it says more than the phase. */
+  note: string | null;
+  /** A tag push is running. Saved, so a push cut off by a stop is known on the next start. */
+  pushing: boolean;
+  /** The commit the tag was pushed at. */
+  sha: string | null;
+  /** The version downstream repos ask for once it is done, or of its current tag when it had nothing to release. */
+  version: string | null;
+  /** The workflow run of the tag, once one is seen. */
+  runUrl: string | null;
+}
+
+/** A release run (ADR 0021): repos released in dependency order, one at a time per branch of the graph. */
+export interface ReleaseRun {
+  id: string;
+  /** The action history batch of its entries. */
+  batch: { id: string; label: string };
+  startedAt: string;
+  endedAt: string | null;
+  state: "running" | "finished" | "cancelled";
+  /** Upstream first. */
+  repos: RunRepo[];
+}
+
 export const REVIEW_KINDS = ["bug", "secret", "debug", "todo", "other"] as const;
 
 /** Something an AI review of the changes to commit points out. Advice only; it never blocks a commit. */
@@ -609,6 +699,46 @@ export interface CommitReview {
 
 export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;
 export type ForgottenKind = (typeof FORGOTTEN_KINDS)[number];
+
+/** The repo health checks (ADR 0022), in the order they are listed. */
+export const HEALTH_CHECKS = [
+  "license",
+  "readme",
+  "ci",
+  "deps-bot",
+  "python",
+  "node",
+  "release-workflow",
+  "release-age",
+  "actions",
+] as const;
+export type HealthCheckId = (typeof HEALTH_CHECKS)[number];
+
+/** How a repo does on one health check; `n/a` when the check does not apply to it. */
+export type HealthStatus = "pass" | "warn" | "fail" | "n/a";
+
+/** The outcome of one health check on one repo. */
+export interface HealthResult {
+  id: HealthCheckId;
+  status: HealthStatus;
+  message: string;
+  /** Where to see it on GitHub, when the repo is there. */
+  url?: string;
+}
+
+/** The health checks of one clone, read from its default branch as last fetched. */
+export interface RepoHealth {
+  /** Board row key. */
+  key: string;
+  /** The commit read; null when the clone has none. */
+  sha: string | null;
+  /** Read from HEAD, since the clone has no `origin/<default>`. */
+  fromHead: boolean;
+  /** One per check that is turned on, in the order of HEALTH_CHECKS; none when `error` is set. */
+  results: HealthResult[];
+  /** Why the commit could not be read; it is read again on the next request. */
+  error?: string;
+}
 
 /** Work in one clone that is easy to forget. */
 export interface ForgottenRepo {
@@ -748,6 +878,22 @@ export interface AiStatus {
   copilot: boolean;
   ollama: boolean;
   ollamaModels: string[];
+}
+
+/** A folder of clones found in a common place, offered on first run. */
+export interface FolderSuggestion {
+  path: string;
+  /** Git repos directly inside it. */
+  repos: number;
+}
+
+/** The tools a first run needs, as found on the server's machine. */
+export interface SetupTools {
+  git: boolean;
+  gh: boolean;
+  /** `gh` has a token for github.com. */
+  ghLoggedIn: boolean;
+  ai: AiStatus;
 }
 
 /** A phone or other browser that was paired and may use the app from off this machine (ADR 0012). */
@@ -1199,6 +1345,56 @@ export interface PullDetail {
   mergeMethods: MergeMethod[];
 }
 
+/** The bots whose pull requests the Dependency updates tab lists (ADR 0022). */
+export const DEP_BOTS = ["renovate", "dependabot"] as const;
+export type DepBot = (typeof DEP_BOTS)[number];
+
+/** An open pull request of a dependency bot, as the Dependency updates tab lists it. */
+export interface DepPull {
+  slug: string;
+  number: number;
+  title: string;
+  url: string;
+  bot: DepBot;
+  /** Full commit id of the head; a batch merge is refused for a pull request that moved since. */
+  headSha: string;
+  isDraft: boolean;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  checks: CheckState;
+  /** Address of the first failing check, to open its run. */
+  failedCheckUrl: string | null;
+  /** The merge method used for it: the repo's default when allowed, else the first allowed; null when none is. */
+  mergeMethod: MergeMethod | null;
+  /** The repo allows auto-merge. */
+  autoMergeAllowed: boolean;
+  /** Auto-merge is already on for it. */
+  autoMerge: boolean;
+  updatedAt: string;
+}
+
+/** Bot pull requests that make the same update (package and target version) in different repos. */
+export interface DepGroup {
+  /** The package, or the whole title when it names none (a grouped update, lock file maintenance). */
+  name: string;
+  /** The version it updates to, without a leading "v"; null when the title names none. */
+  to: string | null;
+  pulls: DepPull[];
+}
+
+/** The Dependency updates tab: its groups, largest first, and how many matches did not fit. */
+export interface DepUpdates {
+  groups: DepGroup[];
+  /** Pull requests GitHub found beyond the 100 per search that are read. */
+  leftOut: number;
+}
+
+/** A pull request a batch is asked to act on, with the head it was shown at. */
+export interface DepTarget {
+  slug: string;
+  number: number;
+  headSha: string;
+}
+
 /** An issue or pull request named on an issue page: a linked pull request or a reference. */
 export interface IssueLink {
   kind: "issue" | "pull";
@@ -1286,4 +1482,6 @@ export interface Snapshot {
   localAt: string | null;
   remoteAt: string | null;
   pinsAt: string | null;
+  /** The release run (ADR 0021), active or finished and not dismissed yet. */
+  releaseRun?: ReleaseRun | null;
 }

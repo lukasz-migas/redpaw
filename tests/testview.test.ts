@@ -322,6 +322,7 @@ describe("job and run reports", () => {
       listWorkflows: never,
       listRuns: never,
       listRepoRuns: never,
+      tagRuns: never,
       getRun: never,
       rerun: never,
       cancel: never,

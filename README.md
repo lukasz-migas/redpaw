@@ -22,6 +22,10 @@ you ask for help.
   description, comments, labels, assignees and state from its page, alongside its timeline and
   linked pull requests. Open pull requests from worktrees, inspect checks and unified or
   side-by-side diffs, review and merge, or check them out locally.
+- Group open Renovate and Dependabot pull requests by dependency update. Merge the green ones
+  in a confirmed batch or enable auto-merge for the ones still running checks.
+- Use the **Health** column or a repo's **Health** tab to check for a license, README, CI, and
+  dependency update tooling. Review version floors, release workflows, and stale releases.
 - Use **Needs attention** as an inbox for assigned issues, review requests and mentions, with seen
   marks shared across paired devices. Filter by repo, reason or unseen status and save filters for
   later. **My activity** shows commits, pull requests and issues over a date range, with a timeline
@@ -32,8 +36,8 @@ you ask for help.
   rerun, compare failed tests with the previous attempt.
 - Use **Release train** to check release readiness in dependency order. For repos with a recognized
   tag-triggered publishing workflow, **Push tag** sends a lightweight tag at the assessed
-  default-branch commit after confirmation. **Draft release on GitHub** opens GitHub with a
-  changelog draft for manual releases.
+  default-branch commit after confirmation. Follow a guided run when releases depend on one
+  another, or choose **Draft release on GitHub** for manual releases.
 - Follow actions in progress toasts. Run longer batches in the background and use **View in history**
   on a failed action to see what ran and why it failed. Open **Action history** from the clock in
   the header to search or filter local and paired-device actions, with up to 5,000 entries kept for
@@ -60,8 +64,11 @@ npm run build
 npm start
 ```
 
-Open http://127.0.0.1:4317 and add a folder of clones, individual clones or GitHub-only repos under
-**Settings > Repositories**. Press `/` to search the board or run commands.
+Open http://127.0.0.1:4317. On first run the board lists the folders of clones it found in common
+places (`~/Documents/GitHub`, `~/code`, `~/dev`, `~/src`, `~/projects`) and whether `git`, `gh`
+and the AI CLIs are set up. Add the suggested folders, or use **Settings > Repositories** to add
+a folder of clones, individual clones or GitHub-only repos. Press `/` to search the board or run
+commands.
 
 For development, `npm run dev` starts the API with reload and the Vite dev server on
 http://localhost:5173.
@@ -160,7 +167,7 @@ Run `just build-docs` to generate the site in `build/site/`. With Python 3 insta
 prints the local URL. Start at a different port with `just serve-docs 8080`.
 Run `just check-docs` to build the site and check internal links, section anchors, and screenshot
 theme pairs.
-The build reuses the app’s **What’s new** notes from
+The build reuses the app's **What's new** notes from
 [src/web/whatsNew.ts](src/web/whatsNew.ts).
 
 The `{{media:...}}` markers on each page name the screenshot slots. Use `-light` and `-dark`
@@ -172,7 +179,7 @@ Run `just docs-screenshots` to rebuild the app, capture each screen in light and
 fictional data, and rebuild the site. The command needs Chrome or Chromium and `cwebp`.
 Set `REDPAW_CHROME` to the browser executable if Chrome is outside its standard macOS location
 or unavailable as `google-chrome` on your PATH. Add new captures in
-[scripts/docs-screenshots.ts](scripts/docs-screenshots.ts) and use the same name in the page’s
+[scripts/docs-screenshots.ts](scripts/docs-screenshots.ts) and use the same name in the page's
 media marker. Update the sample responses in
 [scripts/docs-screenshot-fixture.ts](scripts/docs-screenshot-fixture.ts) when a screen needs new data.
 

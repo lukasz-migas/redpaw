@@ -7,7 +7,8 @@ import type { Config } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { isRecord, normaliseConfig } from "../config.ts";
 import { githubUsage } from "../github.ts";
-import { type RouteContext, readBody } from "./shared.ts";
+import { setupTools, suggestFolders } from "../setup.ts";
+import { attempt, type RouteContext, readBody } from "./shared.ts";
 
 /** Register the routes of the board and its settings. */
 export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }: RouteContext): void {
@@ -74,6 +75,13 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
   app.get("/api/github-usage", (c) => c.json(githubUsage()));
 
   app.get("/api/config", (c) => c.json(board.config));
+
+  /**
+   * For the first run, apart so the quick one is not held up by the slow one: folders of clones
+   * found in common places, and whether git, gh (logged in) and the AI CLIs are installed.
+   */
+  app.get("/api/setup/folders", (c) => attempt(c, 500, () => suggestFolders()));
+  app.get("/api/setup/tools", (c) => attempt(c, 500, setupTools));
 
   /**
    * Change the settings the body names and keep the rest, so a page with an old copy of the

@@ -21,13 +21,14 @@ import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull } from "../api.ts";
-import { runHref, runIdOf } from "../route.ts";
+import { type Route, runHref, runIdOf } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
-import { ErrorText, SELECT } from "./form.tsx";
+import { ErrorText } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { DetailLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -244,6 +245,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
     onSuccess: (_data, action) => {
       if (action === "checkout") return;
       setText("");
+      // the Dependency updates tab reads GitHub apart from this page, and lists only open ones
+      if (action === "merge") void client.invalidateQueries({ queryKey: ["deps"] });
       return client.invalidateQueries({ queryKey: ["pull", pull.slug.toLowerCase(), pull.number] });
     },
     onSettled: () => setConfirming(false),
@@ -295,18 +298,12 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         {pull.mergeMethods.length > 1 && (
-          <select
-            className={`${SELECT} w-auto`}
-            aria-label="Merge method"
+          <Segmented
+            label="Merge method"
             value={method}
-            onChange={(event) => setMethod(event.target.value as MergeMethod)}
-          >
-            {pull.mergeMethods.map((name) => (
-              <option key={name} value={name}>
-                {METHOD[name]}
-              </option>
-            ))}
-          </select>
+            options={pull.mergeMethods.map((value) => ({ value, label: METHOD[value] }))}
+            onChange={setMethod}
+          />
         )}
         <Button size="sm" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>
           <GitMerge /> Merge
@@ -353,12 +350,13 @@ export function PullPage({
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
-  const back = <Breadcrumbs slug={slug} repoTab="pulls" />;
+  const route: Route = { page: "pull", slug, number };
+  if (isLoading) return <DetailLoading route={route} />;
+  const back = <Breadcrumbs route={route} />;
   if (!pull) {
     return (
       <div className="space-y-3">
         {back}
-        {isLoading && <p className="text-sm text-muted-foreground">Loading pull request</p>}
         <ErrorText error={error} className="text-sm" />
       </div>
     );

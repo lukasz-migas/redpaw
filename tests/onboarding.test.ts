@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DIALOG_ITEMS, searchItems } from "../src/web/components/CommandPalette.tsx";
 import { onboardingSeen, STEPS } from "../src/web/components/OnboardingDialog.tsx";
 import { releaseDate } from "../src/web/components/WhatsNewDialog.tsx";
-import { unseenReleases, WHATS_NEW, type WhatsNewRelease } from "../src/web/whatsNew.ts";
+import { releaseDay, unseenReleases, WHATS_NEW, type WhatsNewRelease } from "../src/web/whatsNew.ts";
 
 describe("onboarding tour", () => {
   it("has pages with distinct, filled-in features", () => {
@@ -52,17 +52,27 @@ describe("what's new", () => {
     expect(unseenReleases(releases, null).map((release) => release.id)).toEqual(["2027-02-01"]);
   });
 
+  it("shows a newer release on an already-seen day", () => {
+    const first = { id: "2027-02-01", items: [] };
+    const next = { id: "2027-02-01.2", items: [] };
+    expect(unseenReleases([next, first], first.id)).toEqual([next]);
+    expect(unseenReleases([next, first], next.id)).toEqual([]);
+    expect(unseenReleases([{ ...next, id: "2027-02-01.10" }], "2027-02-01.9")).toHaveLength(1);
+  });
+
   it("keeps its own list newest first, with dated ids and filled-in items", () => {
-    const ids = WHATS_NEW.map((release) => release.id);
-    expect(ids).toEqual([...ids].sort().reverse());
-    for (const release of WHATS_NEW) {
-      expect(release.id).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    for (const [index, release] of WHATS_NEW.entries()) {
+      expect(releaseDay(release.id)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(release.id).toMatch(/^\d{4}-\d{2}-\d{2}(\.\d+)?$/);
       expect(release.items.length).toBeGreaterThan(0);
+      const older = WHATS_NEW[index + 1];
+      if (older) expect(unseenReleases([release, older], older.id)).toEqual([release]);
     }
   });
 
   it("writes a release date, or the id when it is not a date", () => {
     expect(releaseDate("2026-12-06")).toMatch(/2026/);
+    expect(releaseDate("2026-12-06.2")).toBe(releaseDate("2026-12-06"));
     expect(releaseDate("soon")).toBe("soon");
   });
 });

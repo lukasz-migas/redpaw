@@ -16,15 +16,17 @@ main.addEventListener("click", (event) => {
   const preview = event.target.closest(".media-preview");
   if (!(preview instanceof HTMLButtonElement)) return;
   title.textContent = preview.dataset.caption ?? "";
-  const thumbnails = preview.querySelectorAll("img");
-  if (thumbnails.length) {
-    content.replaceChildren(...Array.from(thumbnails, (thumbnail) => thumbnail.cloneNode()));
-  } else {
-    const placeholder = document.createElement("p");
-    placeholder.className = "media-slot";
-    placeholder.textContent = "Screenshot placeholder";
-    content.replaceChildren(placeholder);
-  }
+  const originals = Array.from(preview.querySelectorAll("img"), (thumbnail) => {
+    const link = document.createElement("a");
+    link.className = "media-original";
+    link.href = thumbnail.src;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.dataset.screenshotTheme = thumbnail.dataset.screenshotTheme ?? "";
+    link.append(thumbnail.cloneNode(), "Open full-size image");
+    return link;
+  });
+  content.replaceChildren(...originals);
   preview.focus();
   dialog.showModal();
 });

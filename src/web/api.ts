@@ -25,7 +25,9 @@ import type {
   CommitLog,
   CommitRemote,
   Config,
+  DepUpdates,
   FileChange,
+  FolderSuggestion,
   ForgottenRepo,
   FoundIssue,
   FoundPull,
@@ -41,14 +43,17 @@ import type {
   PullFilters,
   PullPlan,
   ReleaseRepo,
+  ReleaseRun,
   RemoteStatus,
   RepoCommitMatches,
+  RepoHealth,
   RepoRefs,
   RepoRun,
   RunDetail,
   SearchFilters,
   SearchPage,
   Session,
+  SetupTools,
   Snapshot,
   Summary,
   SummaryKind,
@@ -321,6 +326,70 @@ export function useReleases() {
 }
 
 /**
+ * The repo health checks (ADR 0022), by row key, and why they could not be read; read again when
+ * the board changes, and after the health settings are saved.
+ */
+export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+  });
+  // the settings are not part of the key: they change on the page before the server has them, so
+  // useSaveConfig refetches once the server answers
+  const { data, error } = useQuery({
+    queryKey: ["health", version],
+    queryFn: () => json<RepoHealth[]>("/api/repo-health"),
+    enabled: version !== undefined,
+    placeholderData: keepPreviousData,
+    select: healthByKey,
+  });
+  return { health: data, error };
+}
+
+/** Settings the health checks read; hiding a repo changes the board baselines too. */
+const HEALTH_SETTINGS: (keyof Config)[] = [
+  "healthChecks",
+  "healthStaleMonths",
+  "healthPythonFloor",
+  "healthNodeFloor",
+  "hidden",
+];
+
+/** Health by row key; outside the hook so the map is only built again when the answer changes. */
+function healthByKey(repos: RepoHealth[]): Map<string, RepoHealth> {
+  return new Map(repos.map((repo) => [repo.key, repo]));
+}
+
+/** The release run (ADR 0021), which comes with the board; null when there is none. */
+export function useReleaseRun(): ReleaseRun | null {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.releaseRun ?? null,
+  });
+  return data ?? null;
+}
+
+/**
+ * Ask the release run to do something: `path` is the action under /api/releases/run ("" starts a
+ * run). The answer is the run as it now is, which shows at once, before its patch comes.
+ */
+export function useRunAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) =>
+      post<ReleaseRun | null>(`/api/releases/run${path}`, body ?? {}),
+    onSuccess: (run) => {
+      client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, releaseRun: run } : old));
+    },
+    onError: (error) => showToast("error", errorMessage(error)),
+  });
+}
+
+/**
  * Fetch the clones on the release train, or the one with `key`; the train reads itself again after.
  * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for. Rejects
  * naming the clones that could not be fetched.
@@ -346,6 +415,26 @@ export function useFetchReleases(toast = false) {
       if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
       if (total !== null && results.length < total) throw new Error("The fetch ended before every clone answered");
     },
+  });
+}
+
+/**
+ * Open Renovate and Dependabot pull requests of the repos `slugs`, grouped by update (ADR 0022),
+ * read when the Dependency updates tab shows and again a minute later.
+ */
+export function useDepUpdates(slugs: string[], enabled: boolean) {
+  return useQuery({
+    queryKey: ["deps", slugs],
+    queryFn: () => {
+      const query = new URLSearchParams();
+      for (const slug of slugs) query.append("repo", slug);
+      return json<DepUpdates>(`/api/deps?${query}`);
+    },
+    enabled: enabled && slugs.length > 0,
+    staleTime: 60_000,
+    // only while the tab shows; a hidden page is not polled
+    refetchInterval: 60_000,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -514,6 +603,32 @@ export function useAiStatus(enabled: boolean) {
   return useQuery({ queryKey: ["ai"], queryFn: () => json<AiStatus>("/api/ai"), enabled, staleTime: 30_000 });
 }
 
+/**
+ * Folders of clones found on the server's machine, for the first run. Read once: each read scans
+ * the home folder.
+ */
+export function useSetupFolders(enabled: boolean): UseQueryResult<FolderSuggestion[]> {
+  return useQuery({
+    queryKey: ["setup", "folders"],
+    queryFn: () => json<FolderSuggestion[]>("/api/setup/folders"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/**
+ * Whether git, gh and the AI CLIs are installed on the server's machine, for the first run. Read
+ * once, as each read starts several processes; `refetch` checks again.
+ */
+export function useSetupTools(enabled: boolean): UseQueryResult<SetupTools> {
+  return useQuery({
+    queryKey: ["setup", "tools"],
+    queryFn: () => json<SetupTools>("/api/setup/tools"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
 /** The key under which a summary is kept in the query cache. */
 export function summaryQueryKey(kind: SummaryKind, slug: string, ref: string): string[] {
   return ["summary", kind, slug.toLowerCase(), ref];
@@ -673,7 +788,10 @@ export function useSaveConfig(): (config: Config) => void {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(changes),
       }),
-    onSuccess: (config) => client.setQueryData(["config"], config),
+    onSuccess: (config, changes) => {
+      client.setQueryData(["config"], config);
+      if (HEALTH_SETTINGS.some((key) => key in changes)) client.invalidateQueries({ queryKey: ["health"] });
+    },
     onError: () => client.invalidateQueries({ queryKey: ["config"] }),
   });
   return useCallback(

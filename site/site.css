@@ -584,7 +584,6 @@ summary:active {
   text-align: center;
 }
 
-.media-preview:where(:not(:has(img))),
 .video-slot {
   border-style: dashed;
 }
@@ -674,8 +673,10 @@ summary:active {
   object-fit: contain;
 }
 
-.media-dialog-content .media-slot {
-  max-height: 74dvh;
+.media-original {
+  display: block;
+  padding-bottom: 0.5rem;
+  text-underline-offset: 0.22em;
 }
 
 .page-heading {
@@ -802,6 +803,11 @@ summary:active {
 
   .feature-segment {
     grid-template-columns: 1fr;
+  }
+
+  .media-dialog {
+    width: 100%;
+    max-width: none;
   }
 }
 

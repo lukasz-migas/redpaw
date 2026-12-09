@@ -448,7 +448,8 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [x] Optional `port` in `config.json`; `REDPAW_PORT` still wins
 - [x] PATH from the login shell at startup, in the single executable only. Tried with a Finder-like
       environment: `claude`, `codex` and `copilot` were found
-- [ ] Onboarding lists missing tools (`git`, `gh` required)
+- [x] Onboarding lists missing tools (`git`, `gh` required): the empty board shows them, with the
+      folders of clones found in common places, ticked, to add in one click (#102)
 - [x] Logs to `~/.config/redpaw/logs/server.log`, moved to `server.log.1` past 5 MB when the
       server starts (not while it runs)
 - [x] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance. Built on macOS
@@ -541,6 +542,101 @@ the release before CI had run. The release train can now push the tag instead. D
       patterns (with `?` and `+` after a wildcard), the refusals, the route against a bare origin
       with `push.followTags` set, the mode read from origin's default branch
 - [ ] Try it by hand on a library with a release workflow, and on one without
+
+## Step 16 - Guided release runs
+
+Release a chain of libraries in order: redpaw waits for each release to reach PyPI or npm, tells
+the user what requirement to raise downstream, sees the change on GitHub, waits for CI and pushes
+the next tag. redpaw still edits no files. Decided in ADR 0021.
+
+- [x] "Plan release run" on the Release train tab: a dialog with a checkbox per repo, the order
+      from the train's graph, a warning for a ticked repo whose unticked upstream has commits since
+      its tag; repos in a cycle or with no slug cannot be ticked. The list shows each repo's state
+      pill, filters by name, sorts by release order, name or state, and can hide repos with nothing
+      since their tag
+- [x] One confirmation with every planned tag (from `nextTag`, editable) and every bump step; a
+      tag can be changed from the run until it is pushed, then it is fixed
+- [x] Steps per repo: bump (one per required upstream in the run), ready, tag, workflow, registry.
+      A repo starts when every required upstream in the run is on the registry; independent
+      branches run side by side. A repo with no commits since its tag has "nothing to release",
+      and downstream asks for its current tag
+- [x] Bump step: file and line with "Open in editor", the requirement as it is and as suggested
+      (lower bound raised, upper bound, extras and markers kept) with a copy button, `uv lock` or
+      `npm install` when a lock file is there, `version = "X"` for a static version, a warning when
+      the clone is off its default branch, "Commit and push" into the existing commit dialog with
+      the files ticked and the message filled in, and "Skip this bump"
+- [x] Bump done when the manifest on `origin/<default>` asks for a lower bound at least the
+      released version (PEP 508 `>=`, `>`, `==`, `~=`; npm `^`, `~`, `>=`, `>`, exact); checked
+      after each train fetch and from "Check again", which fetches first
+- [x] Workflow step: the tag's run read every 60 s through the CI provider; `manual` repos wait for
+      "It is released"
+- [x] Registry step: the PyPI simple JSON index and the npm abbreviated document per published
+      package, every 30 s; versions compared as
+      versions; a package never on the registry finishes with the workflow, with a note
+- [x] Waiting: user steps never time out; automated waits say "taking longer than usual" after
+      30 minutes; a failure stops that repo and its downstream only; nothing extra polled with no
+      run active
+- [x] An alert (bell and browser notification, step 11) and a tab badge when a step needs the user
+- [x] One run at a time, in the sidecar, saved to `release-run.json` in the config folder after each
+      change and resumed on start. A tag push cut off by a stop is "unknown" and settled by
+      `git ls-remote --tags origin`, never pushed again on its own
+- [x] "Retry" on a failed step (checks run again), "Cancel run" (undoes nothing); a card's own
+      "Push tag" and release page disabled while its repo is in the run
+- [x] Action history (ADR 0019): run start, end, cancel and each tag push, one batch id per run
+- [x] Tests: the step graph (order, side-by-side branches, a failure stopping only downstream,
+      nothing to release), bump detection from fixture manifests (PEP 508 and npm ranges, upper
+      bounds, extras, markers, no lower bound), the suggested requirement, version comparison,
+      the registry rules against a stub (found, not yet, never published), saving and resuming,
+      the unknown tag push settled by a bare origin, the card buttons disabled during a run
+- [ ] Try it by hand on three libraries that depend on each other in a line, and on two that
+      share one upstream
+
+## Step 17 - Dependency updates
+
+Merge the same Renovate or Dependabot update across many repos at once (issue #103). Decided in
+ADR 0022.
+
+- [x] "Dependency updates" board tab (`u`): the bots' open pull requests of the board's repos, from
+      one GraphQL search per bot per 20 owners (`user:`, not `repo:` per repo, ADR 0006), queued
+      with the other searches and read again each minute while shown, grouped by package and target
+      version read from the title, the largest group first, with "7 repos: 6 green, 1 failing" per
+      group. A refused search shows as an error, not an empty list
+- [x] A head with no checks yet is running, not green, in a repo whose default branch has checks
+- [x] Each pull request opens its page in the app; a failing one links to the run page of its first
+      failing check
+- [x] "Merge N green": one confirmation, then per pull request: read again (still open, same head,
+      not a draft, green, a bot's), read its `mergeable_state` and refuse it before approving unless
+      it is `clean` or `blocked` for want of an approval, approve unless already approved, merge
+      with the repo's merge method at the head shown, only when GitHub reports it `clean`;
+      `blocked` is refused, never bypassed. A result per pull request as in "Pull all"
+- [x] "Auto-merge N" for the ones whose checks are running, in repos that allow it; one GitHub
+      could merge now or with conflicts is refused before it is approved
+- [x] A pull request claimed by a running batch is refused by a second batch; a batch asked for
+      while one runs starts when it ends
+- [x] Action history: one entry per pull request (`pull.merge`, `pull.auto-merge`), one batch id
+- [x] Tests: title parsing for both bots, grouping, the states, the searches and their mapping, the
+      checks before a merge (moved, failing, not a bot's, closed, draft, no merge method, blocked,
+      conflicts, not yet known, no checks yet), a refused search, auto-merge, the route's refusals,
+      its streamed results and history, and claims
+- [ ] Look at the tab in a browser and try a batch merge and an auto-merge for real
+
+## Step 18 - Repo health checks
+
+Keep an ecosystem of repos consistent: a Health column on the Repositories tab and a Health tab on
+the repo page. Decided in ADR 0023 (issue 108).
+
+- [x] Checks read with git from `origin/<default>` as last fetched, once per commit sha: license,
+      README, CI workflow, Dependabot or Renovate, `requires-python` and `engines.node` against
+      the board's most common floor (or one pinned in settings), a release workflow and a tag
+      newer than N months for repos that publish a package, actions on the board's newest major
+- [x] pass, warn, fail or n/a per check; the column shows the worst and a count, sortable; the
+      tab lists each check with a link to GitHub. Visible clones only; report only
+- [x] Settings, Repositories: a checkbox per check, the stale months, the Python and Node floors
+- [x] Tests: each check on fixtures, floors and baselines, `uses:` parsing, the summary and sort,
+      and the whole read against temporary git repos
+- [ ] Look at the column and the tab in a browser, at desktop and phone width
+- [ ] Later: GitHub-only repos through the contents API; branch protection where the token can
+      read it
 
 ## Review findings (2026-12-05)
 

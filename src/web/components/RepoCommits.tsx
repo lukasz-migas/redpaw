@@ -47,6 +47,7 @@ import { pullHref, type RepoParams } from "../route.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
 import { DIFF_STYLE_OPTIONS, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, SELECT } from "./form.tsx";
+import { ListLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { CheckIcon } from "./status.tsx";
 import { KIND, PatchView } from "./WorktreeChanges.tsx";
@@ -482,7 +483,7 @@ export function RepoCommits({
       {query.code && log.isFetching && (
         <p className="text-xs text-muted-foreground">Searching the changes of every commit, which takes a while.</p>
       )}
-      {log.isLoading && <p className="text-sm text-muted-foreground">Reading commits</p>}
+      {log.isLoading && <ListLoading label="Loading commits" />}
       <ErrorText error={log.error} />
       {log.data && commits.length === 0 && (
         <p className="text-sm text-muted-foreground">{searching ? "No commits match." : "No commits yet."}</p>

@@ -1,21 +1,26 @@
 /**
- * Pull requests: opening one from a worktree (ADR 0013), the pull request browser, and one pull
- * request and its actions (ADR 0010).
+ * Pull requests: opening one from a worktree (ADR 0013), the pull request browser, one pull
+ * request and its actions (ADR 0010), and dependency updates merged in a batch (ADR 0022).
  */
 
 import type { Context, Hono } from "hono";
+import { stream } from "hono/streaming";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
-import { type MergeMethod, PULL_STATES } from "../../shared/types.ts";
+import { type BulkEvent, type DepTarget, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
+import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
-import { headline } from "../history.ts";
+import { headline, newBatch } from "../history.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import { attempt, blob, message, newPullOf, type RouteContext, readBody, searchRequest, sideOf } from "./shared.ts";
 
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
+
+/** Pull requests one dependency batch may act on. */
+const MAX_DEP_BATCH = 100;
 
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
@@ -202,4 +207,97 @@ export function pullRoutes(
       });
     });
   }
+
+  // ---- dependency updates (ADR 0022) ----
+
+  /** Open Renovate and Dependabot pull requests of the repos asked for (as `repo`, repeated), grouped by update. */
+  app.get("/api/deps", async (c) => {
+    const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
+    if (slugs.length === 0 || slugs.some((slug) => slug === null)) {
+      return c.json({ error: "repo must name repositories on the board" }, 400);
+    }
+    // a repo whose default branch has checks runs CI; one the board has not read counts as running it
+    const hasChecks = (slug: string) => board.snapshot.remote[slug.toLowerCase()]?.defaultBranchChecks !== null;
+    return attempt(c, 502, () => fetchDepUpdates([...new Set(slugs as string[])], hasChecks));
+  });
+
+  /** Bot pull requests a dependency batch is working on, by lower-cased `slug#number`. */
+  const claimed = new Set<string>();
+
+  /**
+   * Merge, or turn on auto-merge for, bot pull requests in a batch, one after another. Each is
+   * checked again on GitHub first (see depUpdates.ts). The answer is JSON lines (see BulkEvent),
+   * as for "pull all"; a failure in one leaves the others to go on.
+   */
+  app.post("/api/deps/merge", async (c) => {
+    const body = await readBody(c);
+    const action = body.action;
+    if (action !== "merge" && action !== "auto-merge")
+      return c.json({ error: "action must be merge or auto-merge" }, 400);
+    const asked = Array.isArray(body.pulls) ? (body.pulls as unknown[]) : [];
+    if (asked.length === 0 || asked.length > MAX_DEP_BATCH) {
+      return c.json({ error: `pulls must list 1 to ${MAX_DEP_BATCH} pull requests` }, 400);
+    }
+    const targets: DepTarget[] = [];
+    for (const item of asked) {
+      const fields = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+      const target = pullTarget(fields.slug, fields.number);
+      const headSha = fields.headSha;
+      if (!target || typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) {
+        return c.json({ error: "each pull request needs a repository on the board, a number and a head sha" }, 400);
+      }
+      if (targets.some((known) => known.slug === target.slug && known.number === target.number)) {
+        return c.json({ error: `${target.slug}#${target.number} is listed twice` }, 400);
+      }
+      targets.push({ ...target, headSha });
+    }
+    // claimed now, so a second batch cannot start on one this batch has not reached yet
+    const keyOf = (target: DepTarget) => `${target.slug}#${target.number}`.toLowerCase();
+    const busy = new Set(targets.filter((target) => claimed.has(keyOf(target))).map(keyOf));
+    const mine = targets.filter((target) => !busy.has(keyOf(target)));
+    for (const target of mine) claimed.add(keyOf(target));
+    c.header("Content-Type", "application/x-ndjson");
+    return stream(c, async (out) => {
+      const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
+      const batch = newBatch(action === "merge" ? "Merge dependency updates" : "Auto-merge dependency updates");
+      try {
+        await send({ total: targets.length });
+        for (const target of targets) {
+          const name = `${target.slug}#${target.number}`;
+          if (busy.has(keyOf(target))) {
+            // never ran, so not recorded
+            await send({ result: { path: name, name, ok: false, message: "Another batch is working on it" } });
+            continue;
+          }
+          const fields = {
+            type: `pull.${action}` as const,
+            summary:
+              action === "merge"
+                ? `Did not merge #${target.number}`
+                : `Did not turn on auto-merge for #${target.number}`,
+            repo: target.slug,
+            target: `#${target.number}`,
+            link: { page: "pull" as const, slug: target.slug, number: target.number },
+            batch,
+          };
+          try {
+            const done = await record(c, fields, async (known) => {
+              const result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+              known.summary = result;
+              return result;
+            });
+            await send({ result: { path: name, name, ok: true, message: done } });
+          } catch (error) {
+            await send({ result: { path: name, name, ok: false, message: message(error) } });
+          } finally {
+            claimed.delete(keyOf(target));
+          }
+        }
+        void board.run("remote").catch(() => undefined);
+      } finally {
+        // also when the stream broke off before every one was reached
+        for (const target of mine) claimed.delete(keyOf(target));
+      }
+    });
+  });
 }

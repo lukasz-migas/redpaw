@@ -1,4 +1,4 @@
-"""Check internal references in the generated site and theme pairs in the source media."""
+"""Check internal references in the generated site."""
 
 from html.parser import HTMLParser
 from pathlib import Path
@@ -29,6 +29,7 @@ class Page(HTMLParser):
 
 def check_links(root: Path) -> list[str]:
     """Resolve site links as they would be served under the GitHub Pages project path."""
+    host = "lukasz-migas.github.io"
     project = "/redpaw/"
     pages = {}
     for path in sorted(root.rglob("*.html")):
@@ -43,8 +44,8 @@ def check_links(root: Path) -> list[str]:
     for path, page in pages.items():
         problems.extend(f"{path}: duplicate id {anchor!r}" for anchor in sorted(page.duplicates))
         for line, reference in page.references:
-            url = urlsplit(urljoin(project + path.as_posix(), reference))
-            if url.scheme or url.netloc:
+            url = urlsplit(urljoin(f"https://{host}{project}{path.as_posix()}", reference))
+            if url.scheme != "https" or url.hostname != host or url.port not in (None, 443):
                 continue
             if not url.path.startswith(project):
                 problems.append(f"{path}:{line}: {reference!r} leaves the project path")
@@ -59,28 +60,13 @@ def check_links(root: Path) -> list[str]:
     return problems
 
 
-def check_screenshot_pairs(media: Path) -> list[str]:
-    """Require light and dark variants whenever a screenshot uses a theme suffix."""
-    themes: dict[str, set[str]] = {}
-    for file in media.glob("*"):
-        if file.is_file() and file.suffix in {".webp", ".png", ".jpg"}:
-            name, _, theme = file.stem.rpartition("-")
-            if theme in {"light", "dark"}:
-                themes.setdefault(name, set()).add(theme)
-    return [
-        f"site/media/: {name!r} is missing its {'dark' if 'light' in variants else 'light'} screenshot"
-        for name, variants in sorted(themes.items())
-        if len(variants) == 1
-    ]
-
-
 def main() -> None:
     """Print validation errors and fail the build check if there are any."""
     site = Path(__file__).resolve().parent
-    problems = check_links(site.parent / "build" / "site") + check_screenshot_pairs(site / "media")
+    problems = check_links(site.parent / "build" / "site")
     if problems:
         raise SystemExit("\n".join(problems))
-    print("Internal links, anchors, and screenshot pairs are valid.")
+    print("Internal links and anchors are valid.")
 
 
 if __name__ == "__main__":

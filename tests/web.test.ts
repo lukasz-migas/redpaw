@@ -26,8 +26,11 @@ import {
   type PullDetail,
   type PullPlan,
   type ReleaseRepo,
+  type ReleaseRun,
   type RemoteRepo,
   type RunDetail,
+  type RunRepo,
+  type Snapshot,
   type Summary,
   shortcutsClash,
   type TestReport,
@@ -36,6 +39,7 @@ import {
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import { configChanges } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
+import { ActivityTab } from "../src/web/components/ActivityTab.tsx";
 import {
   allItems,
   appCommands,
@@ -66,9 +70,13 @@ import {
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
-import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
+import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
+import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
+import { RepoActions } from "../src/web/components/RepoActions.tsx";
+import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
+import { StateBadge } from "../src/web/components/releaseState.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
 import { Toaster } from "../src/web/components/Toaster.tsx";
 import {
@@ -617,6 +625,81 @@ describe("RunPage", () => {
   });
 });
 
+describe("Repository tab loading", () => {
+  it("shows commit placeholders while keeping the search and branch controls available", () => {
+    const repo: LocalRepo = {
+      name: "app",
+      path: "/r/app",
+      origin: null,
+      slug: null,
+      lastCommit: null,
+      worktrees: [
+        {
+          path: "/r/app",
+          branch: "main",
+          head: "abc1234",
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          changed: 0,
+          untracked: 0,
+          conflicted: 0,
+          isMain: true,
+        },
+      ],
+    };
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoCommits, { repo, githubSlug: null, now: 0, params: {}, onParams: () => {} }),
+      ),
+    );
+    expect(html).toContain('aria-label="Branch"');
+    expect(html).toContain('aria-label="Search commits"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading commits/);
+    expect(html).not.toContain("No commits yet.");
+  });
+
+  it("shows workflow run placeholders while keeping the GitHub link available", () => {
+    const remote: RemoteRepo = {
+      slug: "Org/App",
+      url: "https://github.com/Org/App",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchSha: null,
+      defaultBranchChecks: null,
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+    };
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoActions, { remote, now: 0, pinnedIds: new Set<string>(), onPin: () => {} }),
+      ),
+    );
+    expect(html).toContain('href="https://github.com/Org/App/actions"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading workflow runs/);
+    expect(html).not.toContain("No workflow runs yet.");
+  });
+});
+
+describe("ActivityTab", () => {
+  it("keeps the date controls available and announces that results are loading", () => {
+    const html = renderToString(
+      createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ActivityTab)),
+    );
+    expect(html).toContain('aria-label="From"');
+    expect(html).toContain('aria-label="To"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading activity/);
+    expect(html).not.toContain("Nothing in this range.");
+  });
+});
+
 describe("PullPage", () => {
   const pull: PullDetail = {
     slug: "Org/App",
@@ -683,9 +766,9 @@ describe("PullPage", () => {
   };
 
   /** The page as text-bearing HTML, without the comment markers React puts between text pieces. */
-  const render = (data: PullDetail): string => {
+  const render = (data?: PullDetail): string => {
     const client = new QueryClient();
-    client.setQueryData(["pull", "org/app", 5], data);
+    if (data) client.setQueryData(["pull", "org/app", 5], data);
     return renderToString(
       createElement(
         QueryClientProvider,
@@ -701,8 +784,16 @@ describe("PullPage", () => {
   };
   const missing = (html: string, texts: string[]) => texts.filter((text) => !html.includes(text));
 
+  it("keeps the repository breadcrumb and announces which pull request is loading", () => {
+    const html = render();
+    expect(html).toContain('href="#/repo/org/app?tab=pulls"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading pull request #5/);
+    expect(html).not.toContain("Add the thing");
+  });
+
   it("renders checks, conversation, actions and the diff with its threads", () => {
     const html = render(pull);
+    expect(html).toContain('href="#/repo/org/app?tab=pulls"');
     expect(
       missing(html, [
         "Add the thing",
@@ -736,6 +827,15 @@ describe("PullPage", () => {
     const own = render({ ...pull, viewerIsAuthor: true });
     expect(own.includes("Leave a comment")).toBe(true);
     expect(own.includes("Approve")).toBe(false);
+  });
+
+  it("shows a segmented control for the allowed merge methods with the first selected", () => {
+    const html = render(pull);
+    expect(html).toContain('<fieldset aria-label="Merge method" data-slot="segmented"');
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Squash and merge<\/button>/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Merge commit<\/button>/);
+    expect(html).not.toContain("Rebase and merge");
+    expect(render({ ...pull, mergeMethods: ["squash"] })).not.toContain('aria-label="Merge method"');
   });
 });
 
@@ -930,6 +1030,26 @@ describe("repo table sorting", () => {
       row("a", "new", { commit: "2026-06-01T00:00:00Z" }),
     ];
     expect(names(sortRows(dated, { key: "commit", descending: true }))).toEqual(["new", "old"]);
+  });
+
+  it("sorts by health: failing first, then warning, then passing, more issues first, unchecked last", () => {
+    const rows = ["clean", "warned", "failed", "twice", "unchecked"].map((name) => row("a", name));
+    const result = (status: "pass" | "warn" | "fail") => ({ id: "license" as const, status, message: "" });
+    const health = new Map(
+      Object.entries({
+        clean: [result("pass")],
+        warned: [result("warn"), result("pass")],
+        failed: [result("fail")],
+        twice: [result("warn"), result("warn")],
+      }).map(([name, results]) => [`a/${name}`, { key: `a/${name}`, sha: "x", fromHead: false, results }]),
+    );
+    expect(names(sortRows(rows, { key: "health", descending: true }, health))).toEqual([
+      "failed",
+      "twice",
+      "warned",
+      "clean",
+      "unchecked",
+    ]);
   });
 });
 
@@ -1315,6 +1435,140 @@ describe("filterReleases", () => {
   it("matches repo and package names, ignoring case, together with the state", () => {
     expect(filterReleases(train, "all", " CORE ").map((r) => r.name)).toEqual(["core", "io"]);
     expect(filterReleases(train, "ready", "core").map((r) => r.name)).toEqual(["core"]);
+  });
+});
+
+describe("the plan of a release run", () => {
+  const release = (name: string, state: ReleaseRepo["state"], commitCount: number, pkg = name): ReleaseRepo =>
+    ({
+      key: `org/${name}`,
+      slug: `org/${name}`,
+      name,
+      packages: [{ ecosystem: "python", name: pkg, version: null }],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      tag: "v0.1.0",
+      commits: [],
+      commitCount,
+      state,
+      cycle: [],
+      nextTag: "v0.2.0",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    }) as unknown as ReleaseRepo;
+  const train = [
+    release("zeta", "failing", 2),
+    release("alpha", "released", 0),
+    release("mid", "ready", 1, "core-mid"),
+  ];
+  const names = (list: ReleaseRepo[]) => list.map((item) => item.name);
+
+  it("sorts by release order, name or state, filters by name, and hides repos with nothing since their tag", () => {
+    const all = { needle: "", sort: "order" as const, hideQuiet: false };
+    expect(names(planList(train, all))).toEqual(["zeta", "alpha", "mid"]);
+    expect(names(planList(train, { ...all, sort: "name" }))).toEqual(["alpha", "mid", "zeta"]);
+    expect(names(planList(train, { ...all, sort: "state" }))).toEqual(["mid", "zeta", "alpha"]);
+    expect(names(planList(train, { ...all, needle: " CORE " }))).toEqual(["mid"]);
+    expect(names(planList(train, { ...all, hideQuiet: true }))).toEqual(["zeta", "mid"]);
+  });
+
+  it("shows a repo's state as the same pill as the train", () => {
+    expect(renderToString(createElement(StateBadge, { release: train[0] as ReleaseRepo }))).toContain("CI failing");
+    expect(renderToString(createElement(StateBadge, { release: train[2] as ReleaseRepo }))).toContain(
+      "ready to release",
+    );
+  });
+});
+
+describe("release run on the page", () => {
+  const app: RunRepo = {
+    key: "org/app",
+    name: "app",
+    slug: "org/app",
+    path: "/r/app",
+    defaultBranch: "main",
+    mode: "ci-release",
+    packages: [{ ecosystem: "python", name: "app", version: null }],
+    tag: "v1.0.0",
+    upstream: ["org/core"],
+    bumps: [
+      {
+        upstream: "org/core",
+        upstreamName: "core",
+        ecosystem: "python",
+        package: "core",
+        file: "pyproject.toml",
+        version: "0.4.0",
+        current: "core>=0.3",
+        suggested: "core>=0.4.0",
+        line: 12,
+        state: "todo",
+      },
+    ],
+    lockFiles: ["uv.lock"],
+    staticVersion: false,
+    phase: "bump",
+    since: "2026-01-04T00:00:00Z",
+    problem: null,
+    note: null,
+    pushing: false,
+    sha: null,
+    version: null,
+    runUrl: null,
+  };
+  const run: ReleaseRun = {
+    id: "r1",
+    batch: { id: "b1", label: "Release run" },
+    startedAt: "2026-01-04T00:00:00Z",
+    endedAt: null,
+    state: "running",
+    repos: [app],
+  };
+  const now = Date.parse("2026-01-04T00:05:00Z");
+  const render = (element: Parameters<typeof renderToString>[0]): string => {
+    const client = new QueryClient();
+    client.setQueryData(["snapshot"], { releaseRun: run } as Snapshot);
+    return renderToString(createElement(QueryClientProvider, { client }, element)).replaceAll("<!-- -->", "");
+  };
+
+  it("guides the bump of a repo waiting for it", () => {
+    const html = render(createElement(RunPanel, { run, rows: [], now }));
+    expect(html).toContain('pyproject.toml</span><span class="font-mono">:12');
+    expect(html).toContain("core&gt;=0.4.0");
+    expect(html).toContain("uv lock");
+    expect(html).toContain("Commit and push");
+    expect(html).toContain("Skip this bump");
+    expect(html).toContain("Cancel run");
+  });
+
+  it("leaves the tag push of a repo in the run to the run", () => {
+    const release: ReleaseRepo = {
+      key: "org/app",
+      slug: "org/app",
+      name: "app",
+      packages: [{ ecosystem: "python", name: "app", version: null }],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      sha: "abc1234",
+      fetchedAt: null,
+      tag: "v0.9.0",
+      tagDate: null,
+      commits: [{ sha: "abc1234", subject: "feat: x" }],
+      commitCount: 1,
+      checks: "SUCCESS",
+      openPulls: 0,
+      state: "ready",
+      cycle: [],
+      nextTag: "v1.0.0",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    } as ReleaseRepo;
+    const html = render(createElement(ReleaseCard, { release, now, defaultOpen: true }));
+    expect(html).toContain("Part of the release run");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*title="Part of the release run"/);
+    expect(html).not.toContain("Draft release on GitHub");
   });
 });
 

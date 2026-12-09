@@ -34,6 +34,13 @@ import { noteCommand } from "./history.ts";
 const API = "https://api.github.com";
 const REPOS_PER_QUERY = 8;
 const ITEMS_PER_REPO = 20;
+/**
+ * Repos per fingerprint query, which costs one point. GitHub takes about as long as for a full
+ * query of 8 repos (2 s); 50 repos took 7 s and more, close to GitHub's 10 s timeout.
+ */
+const FINGERPRINTS_PER_QUERY = 10;
+/** A repo whose fingerprint has not changed is still read in full this often, for what the fingerprint misses. */
+const FULL_READ_EVERY_MS = 30 * 60_000;
 
 let cachedToken: string | null = null;
 
@@ -210,6 +217,29 @@ export function githubUsage(): GitHubUsage {
 const DEFAULT_PAUSE_MS = 60_000;
 /** A rate limit window is an hour at most; a later reset is a clock problem, not a reason to stop longer. */
 const MAX_PAUSE_MS = 3_600_000;
+/** The longest wait after a secondary limit that names no time, however often it repeats. */
+const MAX_SECONDARY_PAUSE_MS = 16 * 60_000;
+/** A secondary refusal this long after the last pause ended starts the backoff from a minute again. */
+const SECONDARY_FORGET_MS = 3_600_000;
+
+/**
+ * The last pause for a secondary limit that named no time, and how many such pauses came one
+ * after another: GitHub asks to wait exponentially longer while they keep coming.
+ */
+let secondaryPause = { until: 0, strikes: 0 };
+
+/**
+ * How long to wait after a secondary limit that names no time: a minute, doubled for each refusal
+ * that comes within SECONDARY_FORGET_MS of the last pause ending. Refusals of requests that were
+ * already on their way during a pause do not count again.
+ */
+function secondaryWait(now: number): number {
+  if (now < secondaryPause.until) return secondaryPause.until - now;
+  const strikes = now - secondaryPause.until < SECONDARY_FORGET_MS ? secondaryPause.strikes + 1 : 0;
+  const wait = Math.min(DEFAULT_PAUSE_MS * 2 ** strikes, MAX_SECONDARY_PAUSE_MS);
+  secondaryPause = { until: now + wait, strikes };
+  return wait;
+}
 
 /**
  * Until when (ms since epoch) each rate limit resource ("core", "graphql", "search", ...) is used
@@ -276,7 +306,7 @@ async function noteRateLimit(response: Response, url: string, method: string): P
       ? ["all", now + Number(retryAfter) * 1000]
       : usedUp
         ? [resource, reset]
-        : ["all", now + DEFAULT_PAUSE_MS];
+        : ["all", now + secondaryWait(now)];
   const until = pause(key, wanted > now ? wanted : now + DEFAULT_PAUSE_MS); // also when a header was not a number
   const refusal: RateLimitRefusal = {
     at: new Date(now).toISOString(),
@@ -295,39 +325,61 @@ async function noteRateLimit(response: Response, url: string, method: string): P
   return new RateLimitError(until, key);
 }
 
+/** The search sent last, or waiting to be; the next one starts after it has been answered. */
+let lastSearch: Promise<unknown> = Promise.resolve();
+
 /**
- * Send a request to GitHub, at most MAX_REQUESTS at once. While a rate limit is used up, requests
- * that count against it fail at once with a RateLimitError instead of reaching GitHub. `onSlot`
- * runs once the request may go, so a caller timing it leaves out the wait for a free slot.
+ * Run a search once the one before it has been answered. GitHub's search has secondary limits of
+ * its own, and refused four inbox searches sent at once although few of the 30 a minute were used.
+ * REST searches are queued here by `request`; a GraphQL search is queued by its caller.
+ */
+export function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
+  const next = lastSearch.then(send);
+  lastSearch = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/**
+ * Send a request to GitHub, at most MAX_REQUESTS at once and one search at a time. While a rate
+ * limit is used up, requests that count against it fail at once with a RateLimitError instead of
+ * reaching GitHub. `onSlot` runs once the request may go, so a caller timing it leaves out the
+ * wait for a free slot.
  */
 async function request(url: string, init: RequestInit = {}, onSlot?: () => void): Promise<Response> {
-  return limited(async () => {
-    onSlot?.();
-    const api = url.startsWith(`${API}/`);
-    const paused = api ? pausedFor(url) : null;
-    if (paused) throw paused;
-    const method = init.method ?? "GET";
-    const response = await fetch(url, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${await token()}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": APP_NAME,
-        ...init.headers,
-      },
-      signal: init.signal ?? AbortSignal.timeout(30_000),
+  const resource = url.startsWith(`${API}/`) ? resourceOf(url) : null;
+  const send = () =>
+    limited(async () => {
+      onSlot?.();
+      const api = resource !== null;
+      const paused = api ? pausedFor(url) : null;
+      if (paused) throw paused;
+      const method = init.method ?? "GET";
+      const response = await fetch(url, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${await token()}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": APP_NAME,
+          ...init.headers,
+        },
+        signal: init.signal ?? AbortSignal.timeout(30_000),
+      });
+      if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
+      if (!api) return response;
+      noteUsage(response, url, method);
+      const refused = await noteRateLimit(response, url, method);
+      if (refused) {
+        await response.body?.cancel().catch(() => undefined);
+        throw refused;
+      }
+      return response;
     });
-    if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
-    if (!api) return response;
-    noteUsage(response, url, method);
-    const refused = await noteRateLimit(response, url, method);
-    if (refused) {
-      await response.body?.cancel().catch(() => undefined);
-      throw refused;
-    }
-    return response;
-  });
+  // a search waits for the one before it outside the request slots, so it holds none while waiting
+  return resource === "search" || resource === "code_search" ? oneSearchAtATime(send) : send();
 }
 
 /**
@@ -364,6 +416,33 @@ const REPO_FIELDS = `
       labels(first: 5) { nodes { name color } }
     }
   }`;
+
+/**
+ * What changes when anything REPO_FIELDS shows changes, at a fraction of its cost: no nested
+ * connections. An open item that changes becomes the newest, so the newest `updatedAt` and the
+ * counts catch edits, new and closed items. Checks finishing do not touch a pull request's
+ * `updatedAt`, so the listed pull requests give the checks of their head branch (an object, which
+ * costs nothing, where `commits(last: 1)` would cost a request per pull request). A pull request
+ * without a readable head branch (its fork deleted) has no such checks, so its repo is read in full.
+ */
+const FINGERPRINT_FIELDS = `
+  nameWithOwner url isPrivate isArchived
+  defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
+  pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    totalCount
+    nodes { updatedAt headRef { target { ... on Commit { oid statusCheckRollup { state } } } } }
+  }
+  issues(states: OPEN, first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    totalCount
+    nodes { updatedAt }
+  }`;
+
+/**
+ * The fingerprint of each repo when it was last read in full, and when (`performance.now()`, which
+ * a change of the system clock does not move), by lower-cased slug. Kept in memory only, so after a
+ * restart every repo is read in full once.
+ */
+const lastFullRead = new Map<string, { fingerprint: string; at: number }>();
 
 // GitHub responses are loosely typed on purpose; each is read by exactly one mapping function.
 // biome-ignore lint/suspicious/noExplicitAny: see the comment above
@@ -492,53 +571,116 @@ function failedRepo(slug: string, error: string): RemoteRepo {
   };
 }
 
+/** `items` cut into batches of `size`; at least one batch, so a query still asks who the viewer is. */
+function batchesOf<T>(items: T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += size) batches.push(items.slice(i, i + size));
+  return batches.length > 0 ? batches : [[]];
+}
+
+/** A query asking for `fields` of each repo of `batch`, as `r0`, `r1`, ..., and for the viewer. */
+function reposQuery(name: string, batch: string[], fields: string): string {
+  const parts = batch.map((slug, index) => {
+    const [owner, repo] = slug.split("/");
+    return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(repo)}) {${fields}}`;
+  });
+  return `query ${name} { viewer { login } ${parts.join("\n")} }`;
+}
+
+/** Why repo `r${index}` of a query's payload came back empty. */
+function repoError(payload: Json, index: number): string {
+  const error = (payload.errors ?? []).find((e: Json) => e.path?.[0] === `r${index}`);
+  return error?.message ?? "Repository not found";
+}
+
 /**
- * Fetch PRs, issues and default-branch check status for many repos, a few repos per query.
- * Returns the viewer login and the repos keyed by lower-cased slug. Repos that cannot be
- * read (renamed, deleted, no access) come back with `error` set instead of failing the batch.
- * When a whole query fails, its repos keep their data from `previous` (the last snapshot) with
- * `stale` set to the reason; only when every query fails is the error thrown.
+ * Fetch PRs, issues and default-branch check status for many repos. Returns the viewer login and
+ * the repos keyed by lower-cased slug, in the order of `slugs`. Unless `fingerprint` is false (a
+ * caller expecting a change), a cheap fingerprint query runs first; a repo whose fingerprint is the
+ * one of its last full read keeps its data from `previous` (the last snapshot), and only the others
+ * are read in full, a few repos per query. Every repo is read in full at least every
+ * FULL_READ_EVERY_MS. Repos that cannot be read (renamed, deleted, no access) come back with
+ * `error` set instead of failing the batch. When a whole full query fails, its repos keep their
+ * data from `previous` with `stale` set to the reason; when a full query fails and no repo is known
+ * to be current (neither unchanged nor read in full), the error is thrown.
  */
 export async function fetchRepos(
   slugs: string[],
   previous: Record<string, RemoteRepo> = {},
+  fingerprint = true,
 ): Promise<{ viewer: string; repos: Record<string, RemoteRepo> }> {
   const valid = slugs.filter(isSlug);
-  const batches: string[][] = [];
-  for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) {
-    batches.push(valid.slice(i, i + REPOS_PER_QUERY));
-  }
-  if (batches.length === 0) batches.push([]); // still ask who the viewer is
   let viewer = "";
-  const repos: Record<string, RemoteRepo> = {};
-  const results = await Promise.allSettled(
-    batches.map(async (batch) => {
-      const parts = batch.map((slug, index) => {
-        const [owner, name] = slug.split("/");
-        return `r${index}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {${REPO_FIELDS}}`;
-      });
+  const found = new Map<string, RemoteRepo>();
+  /** Fingerprints of the repos to read in full, taken before reading them. */
+  const fingerprints = new Map<string, string>();
+  const changed = fingerprint ? [] : [...valid];
+  /** Repos whose data is known to be current: unchanged since their last full read, or read in full now. */
+  let upToDate = 0;
+  const now = performance.now();
+  for (const [key, last] of lastFullRead) if (now - last.at >= FULL_READ_EVERY_MS) lastFullRead.delete(key);
+  await Promise.all(
+    (fingerprint ? batchesOf(valid, FINGERPRINTS_PER_QUERY) : []).map(async (batch) => {
       try {
-        const payload = await graphql(`query RepoOverview { viewer { login } ${parts.join("\n")} }`);
+        const payload = await graphql(reposQuery("RepoFingerprint", batch, FINGERPRINT_FIELDS));
         viewer = payload.data.viewer.login;
         batch.forEach((slug, index) => {
+          const key = slug.toLowerCase();
           const node = payload.data[`r${index}`];
-          const error = (payload.errors ?? []).find((e: Json) => e.path?.[0] === `r${index}`);
-          repos[slug.toLowerCase()] = node
-            ? mapRepository(node)
-            : failedRepo(slug, error?.message ?? "Repository not found");
+          if (!node) {
+            found.set(key, failedRepo(slug, repoError(payload, index)));
+            return;
+          }
+          const print = JSON.stringify(node);
+          const kept = previous[key];
+          const headless = (node.pullRequests?.nodes ?? []).some((pull: Json) => !pull.headRef?.target);
+          if (!headless && lastFullRead.get(key)?.fingerprint === print && kept && !kept.error && !kept.stale) {
+            found.set(key, kept);
+            upToDate += 1;
+          } else {
+            fingerprints.set(key, print);
+            changed.push(slug);
+          }
+        });
+      } catch {
+        changed.push(...batch); // read them in full, which says what is wrong if it fails too
+      }
+    }),
+  );
+  // with no fingerprint query through, a full query still asks who the viewer is
+  const fullBatches = changed.length > 0 || !viewer ? batchesOf(changed, REPOS_PER_QUERY) : [];
+  const results = await Promise.allSettled(
+    fullBatches.map(async (batch) => {
+      try {
+        const payload = await graphql(reposQuery("RepoOverview", batch, REPO_FIELDS));
+        viewer = payload.data.viewer.login;
+        upToDate += batch.length;
+        batch.forEach((slug, index) => {
+          const key = slug.toLowerCase();
+          const node = payload.data[`r${index}`];
+          const print = fingerprints.get(key);
+          if (node && print) lastFullRead.set(key, { fingerprint: print, at: now });
+          else lastFullRead.delete(key);
+          found.set(key, node ? mapRepository(node) : failedRepo(slug, repoError(payload, index)));
         });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         for (const slug of batch) {
           const last = previous[slug.toLowerCase()];
-          repos[slug.toLowerCase()] = last && !last.error ? { ...last, stale: reason } : failedRepo(slug, reason);
+          found.set(slug.toLowerCase(), last && !last.error ? { ...last, stale: reason } : failedRepo(slug, reason));
         }
         throw error;
       }
     }),
   );
+  // a full query failed and no repo is known to be current: nothing new to show
   const failed = results.find((result) => result.status === "rejected");
-  if (failed && !viewer) throw failed.reason; // no query got through: nothing new to show
+  if (failed && upToDate === 0) throw failed.reason;
+  const repos: Record<string, RemoteRepo> = {};
+  for (const slug of valid) {
+    const repo = found.get(slug.toLowerCase());
+    if (repo) repos[slug.toLowerCase()] = repo;
+  }
   return { viewer, repos };
 }
 
@@ -920,40 +1062,32 @@ const INBOX_SEARCHES: { reason: InboxReason; q: string }[] = [
 const INBOX_PER_SEARCH = 100;
 
 /**
- * The search addresses behind the inbox: each of INBOX_SEARCHES over the repos `slugs`, as many
- * repos to an address as fit under MAX_SEARCH_PATH, so a large board takes a few more searches.
+ * The search addresses behind the inbox: each of INBOX_SEARCHES over all of GitHub, without the
+ * board's repos (see ADR 0006); fetchInbox drops the items of other repos.
  */
-export function inboxPaths(slugs: string[]): { reason: InboxReason; path: string }[] {
-  const pathOf = (q: string, repos: string[]) => {
-    const query = encodeURIComponent([q, ...repos.map((slug) => `repo:${slug}`)].join(" "));
-    return `/search/issues?q=${query}&sort=updated&order=desc&per_page=${INBOX_PER_SEARCH}`;
-  };
-  const groups: string[][] = [];
-  let group: string[] = [];
-  for (const slug of slugs) {
-    const next = [...group, slug];
-    if (group.length > 0 && INBOX_SEARCHES.some(({ q }) => pathOf(q, next).length > MAX_SEARCH_PATH)) {
-      groups.push(group);
-      group = [slug];
-    } else group = next;
-  }
-  if (group.length > 0) groups.push(group);
-  return groups.flatMap((repos) => INBOX_SEARCHES.map(({ reason, q }) => ({ reason, path: pathOf(q, repos) })));
+export function inboxPaths(): { reason: InboxReason; path: string }[] {
+  return INBOX_SEARCHES.map(({ reason, q }) => ({
+    reason,
+    path: `/search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${INBOX_PER_SEARCH}`,
+  }));
 }
 
 /**
  * The viewer's inbox in the repos `slugs`: open issues assigned to them, pull requests waiting for
  * their review, and open items that mention them, newest first, each once with all its reasons.
- * `leftOut` counts the matches past the page each search reads (an item two searches match past
- * their pages counts twice). A search GitHub did not finish fails the whole read, so no item seems
- * to have left. Searches are revalidated by ETag, so a poll that finds nothing new costs little.
+ * Each search reads the newest items of all of GitHub, so items of repos not on the board take room
+ * in its page too. `leftOut` counts the matches past the page each search reads, in any repo (an
+ * item two searches match past their pages counts twice). A search GitHub did not finish fails the
+ * whole read, so no item seems to have left. Searches are revalidated by ETag, so a poll that finds
+ * nothing new costs little.
  */
 export async function fetchInbox(cache: Cache, slugs: string[]): Promise<{ items: InboxItem[]; leftOut: number }> {
   const valid = slugs.filter(isSlug);
+  if (valid.length === 0) return { items: [], leftOut: 0 };
   const asked = new Set(valid.map((slug) => slug.toLowerCase()));
-  const answers = await Promise.all(
-    inboxPaths(valid).map(async ({ reason, path }) => ({ reason, body: await restGet(cache, path) })),
-  );
+  // one after another, as searches are sent anyway, so a failure stops the rest
+  const answers: { reason: InboxReason; body: Json }[] = [];
+  for (const { reason, path } of inboxPaths()) answers.push({ reason, body: await restGet(cache, path) });
   const found = new Map<string, InboxItem>();
   let leftOut = 0;
   for (const { reason, body } of answers) {
