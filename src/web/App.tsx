@@ -13,16 +13,38 @@ import {
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
-import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentType,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, isUnseen, localKey, pinId, type RepoRow, reuseRows } from "../shared/board.ts";
+import {
+  buildAttention,
+  buildRows,
+  clonePaths,
+  isUnseen,
+  localKey,
+  pinId,
+  type RepoRow,
+  reuseRows,
+} from "../shared/board.ts";
+import { findGroup, groupRows, inGroup } from "../shared/groups.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
   EDITORS,
   type Pin,
   REPO_URL,
+  type RepoGroup,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
   shortcutScope,
@@ -53,6 +75,7 @@ import {
 import { DepsTab } from "./components/DepsTab.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
+import { GroupPicker } from "./components/GroupPicker.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
 import { ActivityLoading, DetailLoading, ListLoading, ReleaseLoading } from "./components/PageLoading.tsx";
 import { PairPage } from "./components/PairPage.tsx";
@@ -60,21 +83,26 @@ import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
+import type { Category as SettingsCategory } from "./components/SettingsDialog.tsx";
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import {
   canGoBack,
+  groupHref,
   hashQuery,
   lastTabHref,
+  navigate,
   pairCode,
   parseRoute,
   rememberTab,
   setHashQuery,
   type Tab,
+  useGroup,
   useHashQuery,
   useRoute,
   useTab,
+  withQuery,
 } from "./route.ts";
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
@@ -143,6 +171,8 @@ const IssueDialog = newIssue.Dialog;
 const RemoteDialog = remote.Dialog;
 /** How long after the board shows that the dialogs' chunks start loading in the background. */
 const PRELOAD_DIALOGS_MS = 2_000;
+/** No sections by group while one is picked; one array, so the memo of the table holds. */
+const NO_GROUPS: RepoGroup[] = [];
 
 /** Shown while a dialog's chunk loads; its role keeps single-key shortcuts quiet meanwhile. */
 function DialogLoading() {
@@ -186,6 +216,16 @@ function AppLoading({ label }: { label: string }) {
   );
 }
 
+/** A line above the board tabs about what it shows, with buttons to change that. */
+function Notice({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
+      <TriangleAlert className="size-4 shrink-0 text-warn" />
+      {children}
+    </p>
+  );
+}
+
 /** The board for this machine and for paired devices; anything else gets the pairing screen. */
 export function App() {
   useApplyTheme();
@@ -214,6 +254,9 @@ function Board({
   const dark = useDark();
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // the category the settings open on, when opened to edit the repo groups
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | undefined>();
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
@@ -242,6 +285,10 @@ function Board({
   const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
   const filter = reposQuery.get("q") ?? "";
   const showHidden = reposQuery.get("hidden") === "1";
+  // the repo group every board tab is narrowed to, by name in the address (#112)
+  const groupName = useGroup();
+  const groups = config?.groups;
+  const group = useMemo(() => findGroup(groups ?? [], groupName), [groups, groupName]);
   const settingsLoaded = useOpenedOnce(settingsOpen);
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
@@ -276,16 +323,28 @@ function Board({
   const hiddenKeys = config?.hidden;
   const hidden = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
-  const attention = useMemo(
+  // the repos the board tabs show: those of the group, when one is picked
+  const grouped = useMemo(() => groupRows(shown, group), [shown, group]);
+  // alerts cover every repo shown, whatever group the tabs are narrowed to
+  const allAttention = useMemo(
     () => buildAttention(shown, snapshot?.viewer ?? null, snapshot?.inbox),
     [shown, snapshot?.viewer, snapshot?.inbox],
   );
+  const attention = useMemo(
+    () => (group ? buildAttention(grouped, snapshot?.viewer ?? null, snapshot?.inbox) : allAttention),
+    [group, grouped, allAttention, snapshot?.viewer, snapshot?.inbox],
+  );
   const tableRows = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    return (showHidden ? rows : shown).filter(
+    return groupRows(showHidden ? rows : shown, group).filter(
       (row) => !needle || `${row.owner}/${row.name}`.toLowerCase().includes(needle),
     );
-  }, [rows, shown, showHidden, filter]);
+  }, [rows, shown, showHidden, filter, group]);
+  // repos of the board in each group, for the picker
+  const groupCounts = useMemo(
+    () => Object.fromEntries((groups ?? []).map((item) => [item.name, groupRows(shown, item).length])),
+    [groups, shown],
+  );
 
   const {
     alerts,
@@ -296,7 +355,7 @@ function Board({
     setNotify,
   } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
-    reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
+    reviews: snapshot?.remoteAt && snapshot.viewer ? allAttention.reviewRequested : null,
     run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
   });
 
@@ -330,6 +389,7 @@ function Board({
     [editor, terminal],
   );
   const queryClient = useQueryClient();
+  const hasRepos = Boolean(config && config.roots.length + config.repos.length + config.remoteOnly.length > 0);
 
   /** Do what the shortcut of `action` does, whether its key was pressed or it was chosen in the palette. */
   const runShortcut = useCallback(
@@ -355,6 +415,8 @@ function Board({
       )
         emitShortcut(action);
       else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
+      else if (action === "pickGroup")
+        setGroupMenuOpen(hasRepos); // no picker until the board is set up
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
       else if (action === "actionHistory") setHistoryOpen(true);
@@ -368,7 +430,7 @@ function Board({
       else if (action === "openRowOnGitHub") openRowOnGitHub();
       else if (tab) window.location.hash = lastTabHref(tab);
     },
-    [routeKey, refresh, rows, openApps, queryClient],
+    [routeKey, refresh, rows, openApps, queryClient, hasRepos],
   );
 
   // keyboard shortcuts from the settings; by default "n" creates an issue, and "/" and Cmd+K search
@@ -404,7 +466,9 @@ function Board({
 
   // pins the user just removed disappear at once, before the server confirms
   const pinIds = new Set(config.pins.map((pin) => pin.id));
-  const pins = snapshot.pins.filter((state) => pinIds.has(state.pin.id));
+  const pins = snapshot.pins.filter(
+    (state) => pinIds.has(state.pin.id) && (!group || inGroup(group, state.pin.slug.toLowerCase())),
+  );
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const signedIn = Boolean(snapshot.viewer);
   const counts: Partial<Record<Tab, number>> = {
@@ -415,7 +479,7 @@ function Board({
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
     issues: scopeIssues(attention.issues, "assigned", snapshot.viewer).length,
-    repos: shown.length,
+    repos: grouped.length,
     pins: pins.length,
   };
   // the release train shows a count only while a release run waits for the user
@@ -431,8 +495,18 @@ function Board({
   // the key shown in the search box: a plain key such as "/" reads shorter than Cmd K
   const searchKey = searchKeys.find((combo) => !combo.includes("+")) ?? searchKeys[0];
   const onGitHub = rows.filter((row) => row.remote && !row.remote.error);
-  // the same repos the server's bulk actions cover: every clone with a remote that is not hidden
-  const bulkCount = snapshot.local.filter((repo) => repo.origin && !hidden.has(localKey(repo))).length;
+  // the same repos the server's bulk actions cover: every clone with a remote that is not hidden,
+  // of the group when one is picked
+  const bulkCount = snapshot.local.filter(
+    (repo) => repo.origin && !hidden.has(localKey(repo)) && (!group || inGroup(group, localKey(repo))),
+  ).length;
+  // prune of a group: one path per clone, as the repo page sends; null is every clone not hidden
+  const prunePaths = group ? grouped.flatMap((row) => (row.local ? clonePaths(row.local) : [])) : null;
+  const editGroups = () => {
+    setSettingsCategory("groups");
+    setSettingsOpen(true);
+  };
+  const pickGroupKeys = config.shortcuts.pickGroup;
 
   return (
     <div className="flex min-h-dvh flex-col">
@@ -441,15 +515,28 @@ function Board({
         <div className="mx-auto flex max-w-(--page-width) items-center gap-2 px-4 py-2 sm:gap-3 md:grid md:grid-cols-[1fr_auto_1fr]">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <h1 className="shrink-0 text-sm font-semibold tracking-tight">
-              <a href="#/" className="flex items-center gap-2">
+              <a href={withQuery("#/", { group: group?.name })} className="flex items-center gap-2">
                 {/* the icon of the theme the page shows, which can differ from the system's */}
                 <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="size-6" />
                 {/* on phones the icon alone, so the buttons fit */}
                 <span className="sr-only sm:not-sr-only">{APP_NAME}</span>
               </a>
             </h1>
+            {!unconfigured && (
+              <GroupPicker
+                groups={config.groups}
+                current={group}
+                counts={groupCounts}
+                total={shown.length}
+                open={groupMenuOpen}
+                shortcut={shortcutHint(pickGroupKeys)}
+                onOpenChange={setGroupMenuOpen}
+                onPick={(name) => navigate(groupHref(name))}
+                onEdit={editGroups}
+              />
+            )}
             <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-              {shown.length} repositories
+              {group ? `${grouped.length} of ${shown.length}` : shown.length} repositories
               {snapshot.viewer && `, signed in as ${snapshot.viewer}`}
             </span>
           </div>
@@ -501,8 +588,8 @@ function Board({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Fetch all repositories"
-              title="Fetch all repositories"
+              aria-label={group ? `Fetch the repositories of ${group.name}` : "Fetch all repositories"}
+              title={group ? `Fetch the repositories of ${group.name}` : "Fetch all repositories"}
               disabled={bulkCount === 0}
               onClick={() => setBulk("fetch")}
             >
@@ -511,8 +598,8 @@ function Board({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Pull all repositories"
-              title="Pull all repositories"
+              aria-label={group ? `Pull the repositories of ${group.name}` : "Pull all repositories"}
+              title={group ? `Pull the repositories of ${group.name}` : "Pull all repositories"}
               disabled={bulkCount === 0}
               onClick={() => setBulk("pull")}
             >
@@ -521,9 +608,9 @@ function Board({
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Prune worktrees and branches"
-              title="Prune worktrees and branches"
-              disabled={bulkCount === 0}
+              aria-label={group ? `Prune worktrees and branches of ${group.name}` : "Prune worktrees and branches"}
+              title={group ? `Prune worktrees and branches of ${group.name}` : "Prune worktrees and branches"}
+              disabled={bulkCount === 0 || prunePaths?.length === 0}
               onClick={() => setPruning(true)}
             >
               <GitBranchMinus />
@@ -634,6 +721,9 @@ function Board({
                   }}
                   onPin={() => setPinDialog({ open: true, key: routeKey })}
                   onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
+                  groups={config.groups}
+                  onSaveGroups={(next) => saveConfig({ ...config, groups: next })}
+                  onEditGroups={editGroups}
                   pinnedIds={pinIds}
                   onPinRun={addPin}
                 />
@@ -650,29 +740,55 @@ function Board({
             <NothingFoundPanel readOnly={readOnly} onChoose={() => setSettingsOpen(true)} />
           ) : (
             <>
+              {groupName && !group && (
+                <Notice>
+                  There is no repository group named "{groupName}", so every repository is shown.
+                  <Button variant="outline" size="xs" onClick={() => navigate(groupHref(undefined))}>
+                    Show all
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={editGroups}>
+                    Edit groups
+                  </Button>
+                </Notice>
+              )}
+              {group && grouped.length === 0 && (
+                <Notice>
+                  The group {group.name} holds no repository shown on the board.
+                  <Button variant="outline" size="xs" onClick={editGroups}>
+                    Edit groups
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={() => navigate(groupHref(undefined))}>
+                    Show all
+                  </Button>
+                </Notice>
+              )}
               <TabBar tab={tab} counts={counts} />
 
               {tab === "attention" && (
                 <div className="space-y-4">
                   <AttentionTab
                     attention={attention}
-                    rows={shown}
+                    rows={grouped}
                     seen={snapshot.inboxSeen}
                     inboxError={snapshot.inboxError}
                     leftOut={snapshot.inboxLeftOut}
                     now={now}
                   />
-                  <ForgottenWork now={now} />
+                  <ForgottenWork now={now} group={group} />
                 </div>
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
-              {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
-              {tab === "deps" && <DepsTab rows={shown} now={now} signedIn={signedIn} />}
-              {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
+              {tab === "pulls" && <PullsTab rows={grouped} now={now} signedIn={signedIn} />}
+              {tab === "deps" && <DepsTab rows={grouped} now={now} signedIn={signedIn} />}
+              {tab === "issues" && <IssuesTab rows={grouped} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
-                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} rows={rows} />}
+                  {tab === "activity" ? (
+                    <ActivityTab key={group?.name} group={group} />
+                  ) : (
+                    <ReleasesTab now={now} rows={rows} group={group} />
+                  )}
                 </Suspense>
               )}
               {tab === "repos" && (
@@ -689,8 +805,22 @@ function Board({
                         Show {hidden.size} hidden
                       </label>
                     )}
+                    {!group && config.groups.length > 0 && (
+                      <Segmented
+                        label="Sections"
+                        value={reposQuery.get("by") === "group" ? "group" : "owner"}
+                        options={[
+                          { value: "owner", label: "By owner" },
+                          { value: "group", label: "By group" },
+                        ]}
+                        // sections show when sorted by name, so picking them sorts by name again
+                        onChange={(by) =>
+                          setHashQuery({ by: by === "group" ? "group" : undefined, sort: undefined, dir: undefined })
+                        }
+                      />
+                    )}
                   </div>
-                  <RepoTable rows={tableRows} hidden={hidden} />
+                  <RepoTable rows={tableRows} hidden={hidden} groups={group ? NO_GROUPS : config.groups} />
                 </section>
               )}
               {tab === "pins" && (
@@ -754,9 +884,12 @@ function Board({
         shortcuts={config.shortcuts}
         apps={openApps}
         onClose={() => setPaletteOpen(false)}
-        onDialog={(id) => (id === "tour" ? setTourOpen(true) : setWhatsNew(WHATS_NEW))}
+        onDialog={(id) => (id === "tour" ? setTourOpen(true) : id === "groups" ? editGroups() : setWhatsNew(WHATS_NEW))}
         onShortcut={runShortcut}
         onBulk={setBulk}
+        groups={config.groups}
+        currentGroup={group?.name ?? null}
+        onGroup={(name) => navigate(groupHref(name ?? undefined))}
       />
       {settingsLoaded && (
         <Suspense fallback={<DialogLoading />}>
@@ -764,7 +897,11 @@ function Board({
             open={settingsOpen}
             config={config}
             rows={rows}
-            onClose={() => setSettingsOpen(false)}
+            initialCategory={settingsCategory}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsCategory(undefined);
+            }}
             onSave={saveConfig}
           />
         </Suspense>
@@ -786,11 +923,12 @@ function Board({
           />
         </Suspense>
       )}
-      <BulkDialog action={bulk} count={bulkCount} onClose={() => setBulk(null)} />
-      {pruning && <PruneDialog paths={null} onClose={() => setPruning(false)} />}
+      <BulkDialog action={bulk} count={bulkCount} group={group?.name ?? null} onClose={() => setBulk(null)} />
+      {/* no paths would mean every clone, so a group without clones never opens it */}
+      {pruning && prunePaths?.length !== 0 && <PruneDialog paths={prunePaths} onClose={() => setPruning(false)} />}
       {commitMany && (
         <Suspense fallback={null}>
-          <MultiCommitDialog open rows={rows} onClose={() => setCommitMany(false)} />
+          <MultiCommitDialog open rows={groupRows(rows, group)} onClose={() => setCommitMany(false)} />
         </Suspense>
       )}
       {historyLoaded && (

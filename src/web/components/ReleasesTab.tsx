@@ -21,8 +21,15 @@ import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
+import { groupRows } from "../../shared/groups.ts";
 import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
-import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
+import {
+  AI_PROVIDERS,
+  type ReleaseMode,
+  type ReleaseRepo,
+  type ReleaseState,
+  type RepoGroup,
+} from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
 import { isText, useDraft } from "../drafts.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
@@ -322,7 +329,16 @@ export function ReleaseCard({
 }
 
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
-export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
+export function ReleasesTab({
+  now,
+  rows,
+  group = null,
+}: {
+  now: number;
+  rows: RepoRow[];
+  /** The repo group the train is narrowed to; the order and blocking still count every repo. */
+  group?: RepoGroup | null;
+}) {
   const releases = useReleases();
   const fetchAll = useFetchReleases(true);
   const run = useReleaseRun();
@@ -342,8 +358,16 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
       </p>
     );
   }
-  const shown = filterReleases(releases.data, state, needle);
-  const count = (name: ReleaseState) => releases.data.filter((release) => release.state === name).length;
+  const train = groupRows(releases.data, group);
+  if (train.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        No clone of the group {group?.name} has a pyproject.toml or package.json with a package name.
+      </p>
+    );
+  }
+  const shown = filterReleases(train, state, needle);
+  const count = (name: ReleaseState) => train.filter((release) => release.state === name).length;
   return (
     <section aria-label="Release train" className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -352,7 +376,7 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
           label="Release state"
           value={state}
           options={[
-            { value: "all", label: <Counted count={releases.data.length}>all</Counted> },
+            { value: "all", label: <Counted count={train.length}>all</Counted> },
             ...STATES.filter((name) => count(name) > 0).map((name) => ({
               value: name,
               label: (
@@ -395,7 +419,7 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
         the release on GitHub.
       </p>
       {run && <RunPanel run={run} rows={rows} now={now} />}
-      <PlanDialog open={planning} train={releases.data} onClose={() => setPlanning(false)} />
+      <PlanDialog open={planning} train={releases.data} choices={train} onClose={() => setPlanning(false)} />
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           No library matches the filter.

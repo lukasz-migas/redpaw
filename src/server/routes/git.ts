@@ -5,6 +5,7 @@ import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
 import { localKey } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
+import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
   BulkEvent,
   CommitDraft,
@@ -512,16 +513,24 @@ export function gitRoutes(
   });
 
   /**
-   * "Fetch all" and "pull all" across every repo that is not hidden. The answer is JSON lines (see
-   * BulkEvent), each outcome sent as soon as it is known so the page can show progress.
+   * "Fetch all" and "pull all" across every repo that is not hidden, or only those of the repo
+   * group `group` names. The answer is JSON lines (see BulkEvent), each outcome sent as soon as it
+   * is known so the page can show progress.
    */
   app.post("/api/git/bulk", async (c) => {
-    const { action } = await readBody(c);
+    const { action, group: groupName } = await readBody(c);
     if (action !== "fetch" && action !== "pull") {
       return c.json({ error: "action must be fetch or pull" }, 400);
     }
+    const group = findGroup(board.config.groups, typeof groupName === "string" ? groupName : null);
+    // a group that is gone must not turn into every repo
+    if (groupName !== undefined && groupName !== null && !group) {
+      return c.json({ error: `There is no repository group named ${String(groupName)}` }, 400);
+    }
     const hidden = new Set(board.config.hidden);
-    const repos = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
+    const repos = board.snapshot.local.filter(
+      (repo) => !hidden.has(localKey(repo)) && (!group || inGroup(group, localKey(repo))),
+    );
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));

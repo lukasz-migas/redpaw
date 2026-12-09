@@ -9,7 +9,7 @@ import type { Attention } from "../shared/board.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
 import { APP_NAME, type PinState, type ReleaseRun, type RunRepo, type RunSummary } from "../shared/types.ts";
 import { runTone, type Tone } from "./components/status.tsx";
-import { pullHref, runHref, tabHref } from "./route.ts";
+import { lastTabHref, pullHref, runHref } from "./route.ts";
 
 /** What an alert is about, for its icon: the state of a run, a review request, or a release run step. */
 export type AlertMark = Tone | "review" | "release";
@@ -49,7 +49,7 @@ function waitKey(repo: RunRepo): string {
 
 /** The alert of a repo of a run that waits for the user. */
 function runAlert(run: ReleaseRun, repo: RunRepo): Alert {
-  const base = { id: `release:${run.id}:${repo.key}:${waitKey(repo)}`, href: tabHref("releases") };
+  const base = { id: `release:${run.id}:${repo.key}:${waitKey(repo)}`, href: lastTabHref("releases") };
   if (repo.problem) {
     return {
       ...base,
@@ -132,7 +132,7 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
         mark: "ok",
         title: "Release run finished",
         body: run.repos.map((repo) => repo.name).join(", "),
-        href: tabHref("releases"),
+        href: lastTabHref("releases"),
       });
     }
   }
