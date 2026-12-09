@@ -2,9 +2,10 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { rootStatus } from "../src/server/git.ts";
 import { setupTools, suggestFolders } from "../src/server/setup.ts";
 import type { SetupTools } from "../src/shared/types.ts";
-import { setupChecks } from "../src/web/components/SetupPanel.tsx";
+import { rootNote, setupChecks } from "../src/web/components/SetupPanel.tsx";
 
 /** Temp folders made by a test, removed after it. */
 const temps: string[] = [];
@@ -106,5 +107,44 @@ describe("setupChecks", () => {
   it("names the AI CLIs found", () => {
     const ai = { claude: true, codex: false, copilot: true, ollama: false, ollamaModels: [] };
     expect(setupChecks(status({ ai }))[2]?.text).toContain("Claude, Copilot");
+  });
+});
+
+describe("rootStatus", () => {
+  it("counts the clones directly inside a folder", async () => {
+    const root = tempDir("redpaw-root-");
+    clones(root, ["a", "b"]);
+    expect(await rootStatus(root)).toEqual({ path: root, repos: 2, problem: null });
+  });
+
+  it("says why a folder shows no repos", async () => {
+    const root = tempDir("redpaw-root-");
+    expect((await rootStatus(path.join(root, "typo"))).problem).toBe("Folder not found.");
+    writeFileSync(path.join(root, "file"), "");
+    expect((await rootStatus(path.join(root, "file"))).problem).toBe("Not a folder.");
+    expect((await rootStatus(root)).problem).toBe("No git repositories directly inside.");
+    // a clone added in place of the folder that holds it
+    clones(root, ["repo"]);
+    expect((await rootStatus(path.join(root, "repo"))).problem).toContain("is a repository itself");
+  });
+
+  it("leaves out the clones removed from the board, and says when that is all of them", async () => {
+    const root = tempDir("redpaw-root-");
+    clones(root, ["a", "b"]);
+    expect(await rootStatus(root, [path.join(root, "a")])).toEqual({ path: root, repos: 1, problem: null });
+    const all = await rootStatus(root, [path.join(root, "a"), path.join(root, "b")]);
+    expect(all.repos).toBe(0);
+    expect(all.problem).toContain("removed from the board");
+  });
+});
+
+describe("rootNote", () => {
+  it("gives the repo count, or the problem in red", () => {
+    expect(rootNote({ path: "/x", repos: 1, problem: null })).toEqual({ tone: "ok", text: "1 repo" });
+    expect(rootNote({ path: "/x", repos: 3, problem: null })).toEqual({ tone: "ok", text: "3 repos" });
+    expect(rootNote({ path: "/x", repos: 0, problem: "Folder not found." })).toEqual({
+      tone: "bad",
+      text: "Folder not found.",
+    });
   });
 });

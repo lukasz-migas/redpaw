@@ -50,6 +50,7 @@ import type {
   RepoHealth,
   RepoRefs,
   RepoRun,
+  RootStatus,
   RunDetail,
   SearchFilters,
   SearchPage,
@@ -681,6 +682,14 @@ export function useSetupTools(enabled: boolean): UseQueryResult<SetupTools> {
   });
 }
 
+/**
+ * Each folder to scan from the settings (`roots`), with how many repos it holds or why none. Read
+ * on every mount, since folders change on disk, and again once a change to the list is saved.
+ */
+export function useSetupRoots(enabled: boolean): UseQueryResult<RootStatus[]> {
+  return useQuery({ queryKey: ["setup", "roots"], queryFn: () => json<RootStatus[]>("/api/setup/roots"), enabled });
+}
+
 /** The key under which a summary is kept in the query cache. */
 export function summaryQueryKey(kind: SummaryKind, slug: string, ref: string): string[] {
   return ["summary", kind, slug.toLowerCase(), ref];
@@ -843,6 +852,7 @@ export function useSaveConfig(): (config: Config) => void {
     onSuccess: (config, changes) => {
       client.setQueryData(["config"], config);
       if (HEALTH_SETTINGS.some((key) => key in changes)) client.invalidateQueries({ queryKey: ["health"] });
+      if ("roots" in changes) client.invalidateQueries({ queryKey: ["setup", "roots"] });
     },
     onError: () => client.invalidateQueries({ queryKey: ["config"] }),
   });

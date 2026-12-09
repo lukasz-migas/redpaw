@@ -60,12 +60,12 @@ import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
-import { SetupPanel } from "./components/SetupPanel.tsx";
+import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
-import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
+import { canGoBack, pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
-import { actionFor, comboOf, emitShortcut } from "./shortcuts.ts";
+import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
 import { showToast } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
@@ -325,7 +325,10 @@ function Board({
         if (item?.command) runRepoCommand(item.command, queryClient);
         else showToast("info", `"${SHORTCUT_ACTIONS[action]}" does not apply to this repository`);
       } else if (action === "search") setPaletteOpen((open) => !open);
-      else if (action === "back") window.history.back();
+      // only to a page of the app: the entry before could be another site, or there may be none
+      else if (action === "back") {
+        if (canGoBack()) window.history.back();
+      }
       // these belong to a part of a page, which listens for them (and ignores them when it is not shown)
       else if (
         action === "explainFailure" ||
@@ -406,6 +409,11 @@ function Board({
     if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
   };
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
+  // folders to scan are set, the first scan is done, and they hold nothing: say why, not an empty board
+  const nothingFound = config.roots.length > 0 && rows.length === 0 && snapshot.localAt !== null;
+  const searchKeys = config.shortcuts.search;
+  // the key shown in the search box: a plain key such as "/" reads shorter than Cmd K
+  const searchKey = searchKeys.find((combo) => !combo.includes("+")) ?? searchKeys[0];
   const onGitHub = rows.filter((row) => row.remote && !row.remote.error);
   // the same repos the server's bulk actions cover: every clone with a remote that is not hidden
   const bulkCount = snapshot.local.filter((repo) => repo.origin && !hidden.has(localKey(repo))).length;
@@ -434,11 +442,13 @@ function Board({
             onClick={() => setPaletteOpen(true)}
             className="ml-auto flex h-8 items-center gap-2 rounded-lg border bg-muted/40 px-2.5 text-sm text-muted-foreground hover:text-foreground sm:w-56 md:ml-0 md:w-[clamp(14rem,34vw,32rem)]"
             aria-label="Search"
-            title="Search (/ or Cmd+K)"
+            title={`Search${searchKeys.length > 0 ? ` (${searchKeys.map(formatCombo).join(" or ")})` : ""}`}
           >
             <Search className="size-4" />
             <span className="hidden truncate sm:inline">Search repositories, pull requests, issues</span>
-            <kbd className="ml-auto hidden rounded border px-1 text-[11px] sm:inline">/</kbd>
+            {searchKey && (
+              <kbd className="ml-auto hidden rounded border px-1 text-[11px] sm:inline">{formatCombo(searchKey)}</kbd>
+            )}
           </button>
           <div className="flex min-w-0 items-center justify-end gap-0.5 sm:gap-1.5">
             <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
@@ -466,7 +476,7 @@ function Board({
               variant="ghost"
               size="icon-sm"
               aria-label="New issue"
-              title="New issue (c)"
+              title={`New issue${shortcutHint(config.shortcuts.newIssue)}`}
               disabled={onGitHub.length === 0}
               onClick={() => setIssueDialog({ open: true, key: routeKey })}
             >
@@ -620,6 +630,8 @@ function Board({
               onAddFolders={(paths) => saveConfig({ ...config, roots: [...config.roots, ...paths] })}
               onChoose={() => setSettingsOpen(true)}
             />
+          ) : nothingFound ? (
+            <NothingFoundPanel readOnly={readOnly} onChoose={() => setSettingsOpen(true)} />
           ) : (
             <>
               <TabBar tab={tab} counts={counts} />
