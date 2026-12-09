@@ -40,7 +40,15 @@ import {
   type WorktreeState,
 } from "../src/shared/types.ts";
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
-import { configChanges, pullRefetchMs, readClock, subscribeClock } from "../src/web/api.ts";
+import {
+  configChanges,
+  pullRefetchMs,
+  readClock,
+  readSnapshot,
+  subscribeClock,
+  takeStreamPatch,
+  takeStreamSnapshot,
+} from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
 import {
@@ -130,6 +138,42 @@ import {
   toastWhile,
   tracked,
 } from "../src/web/toast.ts";
+
+describe("readSnapshot", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A fetch of the snapshot that answers `snapshot` when the test says so. */
+  function slowSnapshot(snapshot: object) {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal("fetch", async () => {
+      await answered;
+      return new Response(JSON.stringify(snapshot));
+    });
+    return answer;
+  }
+
+  it("keeps what the event stream brought while the read was on its way", async () => {
+    const client = new QueryClient();
+    const answer = slowSnapshot({ viewer: "old", local: [], remote: {} });
+    const reading = readSnapshot({ client });
+    takeStreamSnapshot(client, { viewer: "old", local: [], remote: {} } as unknown as Snapshot);
+    takeStreamPatch(client, { viewer: "new" });
+    answer();
+    expect((await reading).viewer).toBe("new");
+  });
+
+  it("takes the read when the stream brought nothing meanwhile", async () => {
+    const client = new QueryClient();
+    takeStreamSnapshot(client, { viewer: "stream", local: [], remote: {} } as unknown as Snapshot);
+    const answer = slowSnapshot({ viewer: "read", local: [], remote: {} });
+    const reading = readSnapshot({ client });
+    answer();
+    expect((await reading).viewer).toBe("read");
+  });
+});
 
 describe("configChanges", () => {
   it("names only the settings that differ, so saving leaves the rest to the server", () => {

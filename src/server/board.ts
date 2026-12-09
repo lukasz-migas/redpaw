@@ -1,6 +1,7 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
-import type { Config, PinState, ReleaseRun, RunSummary, Snapshot } from "../shared/types.ts";
+import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
+import type { Config, LocalRepo, PinState, ReleaseRun, RemoteRepo, RunSummary, Snapshot } from "../shared/types.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
@@ -46,7 +47,7 @@ export function pinInterval(runs: RunSummary[], now: number): number {
 
 /** The independently refreshed parts of the snapshot. */
 export type Slice = "local" | "remote" | "pins";
-type Listener = (patch: Partial<Snapshot>) => void;
+type Listener = (patch: SnapshotPatch) => void;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -82,6 +83,41 @@ export function sameValue(next: unknown, held: unknown): boolean {
     );
   }
   return same(next, held);
+}
+
+/** The clones that differ from those held, with every path when a clone came, went or moved; null when none did. */
+function localChanges(next: LocalRepo[], held: LocalRepo[]): LocalChanges | null {
+  const before = new Map(held.map((repo) => [repo.path, repo]));
+  const changed = next.filter((repo) => !sameValue(repo, before.get(repo.path)));
+  const moved = next.length !== held.length || next.some((repo, index) => repo.path !== held[index]?.path);
+  if (moved) return { changed, paths: next.map((repo) => repo.path) };
+  return changed.length > 0 ? { changed } : null;
+}
+
+/** The GitHub repos that differ from those held, and the keys of those gone; null when none did. */
+function remoteChanges(next: Record<string, RemoteRepo>, held: Record<string, RemoteRepo>): RemoteChanges | null {
+  const changed = Object.entries(next).filter(([key, repo]) => repo !== undefined && !sameValue(repo, held[key]));
+  const removed = Object.keys(held).filter((key) => held[key] !== undefined && next[key] === undefined);
+  return changed.length > 0 || removed.length > 0 ? { changed: Object.fromEntries(changed), removed } : null;
+}
+
+/**
+ * What to send to the open pages for a refresh that produced `patch` while they hold `held`: only
+ * the parts that changed, the clones and GitHub repos per repo, plus any timestamp, so an
+ * unchanged slice still moves its "updated ... ago". Null when there is nothing to send.
+ */
+export function patchFor(held: Snapshot, patch: Partial<Snapshot>): SnapshotPatch | null {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(patch) as (keyof Snapshot)[]) {
+    if (key === "local") {
+      const changes = localChanges(patch.local ?? [], held.local);
+      if (changes) out.localChanges = changes;
+    } else if (key === "remote") {
+      const changes = remoteChanges(patch.remote ?? {}, held.remote);
+      if (changes) out.remoteChanges = changes;
+    } else if (key.endsWith("At") || !sameValue(patch[key], held[key])) out[key] = patch[key];
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 export class Board {
@@ -313,18 +349,14 @@ export class Board {
     if (scheduled) this.lastRun[slice] = Date.now();
     try {
       const patch = await produce();
-      const changed = (Object.keys(patch) as (keyof Snapshot)[]).some(
-        (key) => !key.endsWith("At") && !sameValue(patch[key], this.snapshot[key]),
-      );
+      const out = patchFor(this.snapshot, patch);
       Object.assign(this.snapshot, patch);
-      if (slice !== "local") {
+      // a pins run that read nothing changes nothing, so the whole GitHub overview is not written again
+      if (slice !== "local" && out) {
         const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt } = this.snapshot;
         this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt });
       }
-      if ("inboxSeen" in patch) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
-      // an unchanged slice still reports its new timestamp, so "updated ... ago" stays truthful
-      const timestamp = `${slice}At` as const;
-      const out = changed ? patch : timestamp in patch ? { [timestamp]: patch[timestamp] } : null;
+      if (out && "inboxSeen" in out) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
       if (out) for (const listener of this.listeners) listener(out);
     } finally {
       this.busy.delete(slice);

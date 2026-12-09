@@ -22,6 +22,7 @@ import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/s
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
+import { eventSender } from "../src/server/routes/board.ts";
 import {
   type Config,
   DEFAULT_SHORTCUTS,
@@ -1109,6 +1110,15 @@ describe("GET /api/events", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("merges the updates for a browser that is not reading, instead of queueing each", async () => {
+    const response = await open();
+    for (let index = 0; index < 50; index++) for (const listener of listeners) listener({ viewer: `v${index}` });
+    const text = await read(response, '"viewer":"v49"');
+    // however much the stream buffers before the reader comes, the rest go out as one merged patch
+    expect(text.match(/event: patch/g)?.length).toBeLessThanOrEqual(2);
+    expect(text).toMatch(/event: patch\ndata: \{"viewer":"v49"\}\n\n$/);
+  });
+
   it("tells the board when the page of a stream is hidden or shown, by the id the snapshot carries", async () => {
     const reader = (await open()).body!.getReader();
     let text = "";
@@ -1147,6 +1157,62 @@ describe("GET /api/events", () => {
     expect(text).toContain("event: snapshot");
     expect(text).toContain("event: config\ndata: {}"); // the settings as they were when the page connected
     expect(text).toMatch(/event: config\ndata: \{[^\n]*"editor":"zed"/);
+  });
+});
+
+describe("eventSender", () => {
+  /** A writer whose writes finish only when the test says so. */
+  function slowWriter() {
+    const written: { event: string; data: unknown }[] = [];
+    const waiting: (() => void)[] = [];
+    const write = (event: { event: string; data: string }) => {
+      written.push({ event: event.event, data: JSON.parse(event.data) });
+      return new Promise<void>((resolve) => waiting.push(resolve));
+    };
+    const finish = async () => {
+      waiting.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { written, write, finish };
+  }
+
+  it("holds what comes during a write, patches merged, and sends it once the write is through", async () => {
+    const writer = slowWriter();
+    const send = eventSender(writer.write);
+    send.snapshot({ viewer: "me" } as Snapshot, "id");
+    send.patch({ viewer: "a", githubError: "down" });
+    send.config({ editor: "zed" } as unknown as Config);
+    send.patch({ viewer: "b" });
+    send.action(4);
+    send.action(5);
+    send.config({ editor: "code" } as unknown as Config);
+    expect(writer.written).toHaveLength(1); // nothing queues behind the write in progress
+
+    await writer.finish();
+    await writer.finish();
+    await writer.finish();
+    await writer.finish();
+    expect(writer.written).toEqual([
+      { event: "snapshot", data: { viewer: "me" } },
+      { event: "patch", data: { viewer: "b", githubError: "down" } },
+      { event: "config", data: { editor: "code" } },
+      { event: "action", data: { id: 5 } },
+    ]);
+    send.patch({ viewer: "c" }); // nothing in progress: straight out
+    expect(writer.written.at(-1)).toEqual({ event: "patch", data: { viewer: "c" } });
+  });
+
+  it("sends held kinds in the order they first came, so patches cannot hold back the settings", async () => {
+    const writer = slowWriter();
+    const send = eventSender(writer.write);
+    send.snapshot({ viewer: "me" } as Snapshot, "id");
+    send.patch({ viewer: "a" });
+    send.config({ editor: "zed" } as unknown as Config);
+    await writer.finish(); // the patch goes out; the settings wait behind it
+    send.patch({ viewer: "b" }); // comes during that write, after the settings
+    await writer.finish();
+    await writer.finish();
+    expect(writer.written.map(({ event }) => event)).toEqual(["snapshot", "patch", "config", "patch"]);
   });
 });
 

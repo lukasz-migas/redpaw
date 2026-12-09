@@ -3,13 +3,68 @@
 import { randomUUID } from "node:crypto";
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import type { Config } from "../../shared/types.ts";
+import { mergePatches, type SnapshotPatch } from "../../shared/snapshotPatch.ts";
+import type { Config, Snapshot } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { isRecord, normaliseConfig } from "../config.ts";
 import { rootStatus } from "../git.ts";
 import { githubUsage } from "../github.ts";
 import { setupTools, suggestFolders } from "../setup.ts";
 import { attempt, type RouteContext, readBody } from "./shared.ts";
+
+/** One server-sent event as Hono writes it. */
+type SseEvent = { event: string; data: string; id?: string };
+
+/** What an event stream sends after its snapshot. */
+export interface EventSender {
+  /** The whole snapshot, with the stream's id; the first event of a stream. */
+  snapshot(snapshot: Snapshot, id: string): void;
+  patch(change: SnapshotPatch): void;
+  config(settings: Config): void;
+  /** Only the id of the entry, null when the history was cleared: an open history reads its page again. */
+  action(id: number | null): void;
+}
+
+/**
+ * The events of one stream, written one at a time. What comes while the last write still waits for
+ * the browser (a phone on a slow link, a stalled connection) is held and sent once that write is
+ * through: patches merged into one, only the latest settings, and only the newest history entry.
+ * Held kinds go out in the order they first came, so a stream of patches cannot hold back the
+ * settings. A slow stream gets fewer, larger writes and a stalled one holds at most one of each
+ * kind, never a growing queue.
+ */
+export function eventSender(writeSSE: (event: SseEvent) => Promise<unknown>): EventSender {
+  let writing = false;
+  /** What waits for the write on its way, by event; a Map keeps the order each kind first came in. */
+  const held = new Map<"patch" | "config" | "action", unknown>();
+
+  const write = (event: string, data: unknown, id?: string): void => {
+    writing = true;
+    void writeSSE({ event, data: JSON.stringify(data), id }).then(next, next);
+  };
+  const next = (): void => {
+    writing = false;
+    const first = held.entries().next();
+    if (first.done) return;
+    const [event, data] = first.value;
+    held.delete(event);
+    write(event, data);
+  };
+  const send = (event: "patch" | "config" | "action", data: unknown): void => {
+    if (writing) held.set(event, data);
+    else write(event, data);
+  };
+
+  return {
+    snapshot: (snapshot, id) => write("snapshot", snapshot, id),
+    patch: (change) => {
+      const before = held.get("patch") as SnapshotPatch | undefined;
+      send("patch", before ? mergePatches(before, change) : change);
+    },
+    config: (settings) => send("config", settings),
+    action: (id) => send("action", { id }),
+  };
+}
 
 /** Register the routes of the board and its settings. */
 export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }: RouteContext): void {
@@ -30,20 +85,18 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
         // a revoked device stops getting updates at once, not when it next reconnects
         if (device) unwatch = remote.onChange(() => !remote.has(device.id) && resolve());
       });
-      // subscribed before the snapshot is sent, so no update falls between the two
-      const listener = (patch: object) => void stream.writeSSE({ event: "patch", data: JSON.stringify(patch) });
-      const unsubscribe = board.subscribe(listener);
       const id = randomUUID();
+      const send = eventSender((event) => stream.writeSSE(event));
+      const listener = (patch: SnapshotPatch) => send.patch(patch);
+      // subscribed before the snapshot is sent, so no update falls between the two
+      const unsubscribe = board.subscribe(listener);
       streams.set(id, (visible) => board.setVisible(listener, visible));
-      const sendConfig = (config: Config) => void stream.writeSSE({ event: "config", data: JSON.stringify(config) });
+      const sendConfig = (config: Config) => send.config(config);
       configWatchers.add(sendConfig);
-      // only the id, null when the history was cleared: an open action history reads its page again
-      const unwatchHistory = history.subscribe(
-        (entry) => void stream.writeSSE({ event: "action", data: JSON.stringify({ id: entry?.id ?? null }) }),
-      );
+      const unwatchHistory = history.subscribe((entry) => send.action(entry?.id ?? null));
       try {
         // the event id is the stream's, by which the page reports when it is hidden or shown again
-        await stream.writeSSE({ event: "snapshot", data: JSON.stringify(board.snapshot), id });
+        send.snapshot(board.snapshot, id);
         // also on every reconnect, so a page that slept never keeps settings older than the server's
         sendConfig(board.config);
         await closed;

@@ -2,10 +2,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Board, pinInterval, sameValue } from "../src/server/board.ts";
+import { Board, patchFor, pinInterval, sameValue } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import type { InboxItem, LocalRepo, Pin, RunSummary, Snapshot } from "../src/shared/types.ts";
+import { applyPatch, type SnapshotPatch } from "../src/shared/snapshotPatch.ts";
+import type { InboxItem, LocalRepo, Pin, RemoteRepo, RunSummary, Snapshot } from "../src/shared/types.ts";
 
 const git = vi.hoisted(() => ({ scan: vi.fn(), refresh: vi.fn() }));
 const github = vi.hoisted(() => ({ fetchRepos: vi.fn(), fetchInbox: vi.fn() }));
@@ -158,7 +159,7 @@ describe("Board polling", () => {
   it("refreshes only what an action touched, without moving the polling schedule", async () => {
     git.scan.mockResolvedValue([clone]);
     const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
-    const patches: Partial<Snapshot>[] = [];
+    const patches: SnapshotPatch[] = [];
     const stop = board.subscribe((patch) => patches.push(patch));
     await vi.advanceTimersByTimeAsync(20_000);
     patches.length = 0;
@@ -168,7 +169,7 @@ describe("Board polling", () => {
     await board.refreshLocal(["/r/app"], "worktree");
     expect(git.refresh.mock.calls).toEqual([[["/r/app"], "worktree"]]);
     // only the changed list: the rest of the board was not looked at, so "updated ... ago" stays
-    expect(patches).toEqual([{ local: [changed] }]);
+    expect(patches).toEqual([{ localChanges: { changed: [changed] } }]);
     await board.refreshLocal(["/r/app"], "worktree");
     expect(patches).toHaveLength(1); // nothing changed, nothing sent
 
@@ -268,6 +269,52 @@ describe("sameValue", () => {
   });
 });
 
+describe("patchFor", () => {
+  const repo = (path: string, over: Partial<LocalRepo> = {}) => ({ ...clone, path, ...over }) as LocalRepo;
+  const gh = (slug: string, pullCount = 0) => ({ slug, pullCount }) as RemoteRepo;
+  const [a, ghA] = [repo("/r/a"), gh("o/a")];
+  const held = {
+    viewer: "me",
+    local: [a, repo("/r/b")],
+    remote: { "o/a": ghA, "o/b": gh("o/b") },
+    inbox: [],
+    githubError: null,
+  } as unknown as Snapshot;
+
+  it("sends only the repos that changed, and the timestamp even when nothing did", () => {
+    const remote = { "o/a": ghA, "o/b": gh("o/b", 3) };
+    const patch = { viewer: "me", remote, inbox: [], githubError: null, remoteAt: "now" };
+    expect(patchFor(held, patch)).toEqual({
+      remoteChanges: { changed: { "o/b": gh("o/b", 3) }, removed: [] },
+      remoteAt: "now",
+    });
+    expect(patchFor(held, { ...patch, remote: { ...held.remote } })).toEqual({ remoteAt: "now" });
+    expect(patchFor(held, { local: [...held.local] })).toBeNull();
+  });
+
+  it("sends the paths when a clone comes, goes or moves", () => {
+    expect(patchFor(held, { local: [a] })).toEqual({ localChanges: { changed: [], paths: ["/r/a"] } });
+    const added = repo("/r/c");
+    expect(patchFor(held, { local: [...held.local, added] })).toEqual({
+      localChanges: { changed: [added], paths: ["/r/a", "/r/b", "/r/c"] },
+    });
+    expect(patchFor(held, { remote: { "o/a": ghA } })).toEqual({
+      remoteChanges: { changed: {}, removed: ["o/b"] },
+    });
+  });
+
+  it("gives the page the server's snapshot once applied", () => {
+    const next = {
+      local: [repo("/r/c"), repo("/r/a", { name: "renamed" })],
+      remote: { "o/b": gh("o/b", 1), "o/c": gh("o/c") },
+      githubError: "down",
+    };
+    const patch = patchFor(held, next);
+    expect(patch).not.toBeNull();
+    expect(applyPatch(held, patch as SnapshotPatch)).toEqual({ ...held, ...next });
+  });
+});
+
 describe("the inbox on the board", () => {
   const item = (number: number, updatedAt = "2026-12-05T00:00:00Z"): InboxItem => ({
     slug: "o/r",
@@ -319,7 +366,7 @@ describe("the inbox on the board", () => {
     const cache = new Cache(":memory:");
     const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), cache, ci);
     await board.run("remote");
-    const patches: Partial<Snapshot>[] = [];
+    const patches: SnapshotPatch[] = [];
     const stop = board.subscribe((patch) => patches.push(patch));
 
     board.markSeen([
