@@ -63,7 +63,19 @@ import { RepoTable } from "./components/RepoTable.tsx";
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
-import { canGoBack, pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
+import {
+  canGoBack,
+  hashQuery,
+  lastTabHref,
+  pairCode,
+  parseRoute,
+  rememberTab,
+  setHashQuery,
+  type Tab,
+  useHashQuery,
+  useRoute,
+  useTab,
+} from "./route.ts";
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
@@ -224,8 +236,12 @@ function Board({
     const unseen = unseenReleases(WHATS_NEW, whatsNewSeen());
     return unseen.length > 0 ? unseen : null;
   });
-  const [filter, setFilter] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
+  // the Repositories tab keeps its filter and "show hidden" in its address, so back and reload keep them
+  // elsewhere, the address the tab had last; "show hidden" also lets the palette list hidden repos
+  const query = useHashQuery();
+  const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
+  const filter = reposQuery.get("q") ?? "";
+  const showHidden = reposQuery.get("hidden") === "1";
   const settingsLoaded = useOpenedOnce(settingsOpen);
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
@@ -350,7 +366,7 @@ function Board({
       } else if (action === "nextRow") moveRow(1);
       else if (action === "previousRow") moveRow(-1);
       else if (action === "openRowOnGitHub") openRowOnGitHub();
-      else if (tab) window.location.hash = tabHref(tab);
+      else if (tab) window.location.hash = lastTabHref(tab);
     },
     [routeKey, refresh, rows, openApps, queryClient],
   );
@@ -662,13 +678,13 @@ function Board({
               {tab === "repos" && (
                 <section aria-label="Repositories" className="space-y-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <FilterBox value={filter} onChange={setFilter} label="Filter repositories" />
+                    <FilterBox value={filter} onChange={(q) => setHashQuery({ q })} label="Filter repositories" />
                     {hidden.size > 0 && (
                       <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <input
                           type="checkbox"
                           checked={showHidden}
-                          onChange={(event) => setShowHidden(event.target.checked)}
+                          onChange={(event) => setHashQuery({ hidden: event.target.checked ? "1" : undefined })}
                         />
                         Show {hidden.size} hidden
                       </label>

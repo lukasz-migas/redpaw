@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
-import type { IssueSummary, PinState, RunSummary } from "../src/shared/types.ts";
-import { reposNotShown, scopeIssues, searchFieldsProblem, searchFilters } from "../src/web/components/BoardTabs.tsx";
+import {
+  type InboxReason,
+  ISSUE_STATES,
+  type IssueSummary,
+  type PinState,
+  PULL_STATES,
+  type RunSummary,
+} from "../src/shared/types.ts";
+import {
+  queryOfScope,
+  reposNotShown,
+  scopeIssues,
+  scopeOfQuery,
+  searchFieldsOfQuery,
+  searchFieldsProblem,
+  searchFilters,
+} from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
 import { matchOptions } from "../src/web/components/SuggestBox.tsx";
+import { withQuery } from "../src/web/route.ts";
 
 function pinState(slug: string, workflowName: string, run?: Pick<RunSummary, "status" | "conclusion">): PinState {
   const runs = run ? [{ id: 1, ...run } as RunSummary] : [];
@@ -64,6 +80,35 @@ describe("searchFilters", () => {
   it("lists the repos of a saved filter that left the board, so they can be unticked", () => {
     const chosen = ["org/app", "Gone/Away", "me/local-only"];
     expect(reposNotShown(chosen, rows)).toEqual(["Gone/Away", "me/local-only"]);
+  });
+});
+
+describe("filters in the address", () => {
+  it("reads the search fields of a browser, falling back to its first state", () => {
+    const query = new URLSearchParams("state=closed&q=crash&label=bug&assignee=%40me&author=ann&repo=Org/app");
+    expect(searchFieldsOfQuery(query, ISSUE_STATES)).toEqual({
+      state: "closed",
+      text: "crash",
+      label: "bug",
+      assignee: "@me",
+      author: "ann",
+    });
+    expect(searchFieldsOfQuery(new URLSearchParams("state=merged"), ISSUE_STATES)).toEqual({
+      state: "open",
+      text: "",
+      label: "",
+      assignee: "",
+      author: "",
+    });
+    expect(searchFieldsOfQuery(new URLSearchParams("state=merged"), PULL_STATES).state).toBe("merged");
+  });
+
+  it("round-trips the attention scope, leaving out unknown reasons", () => {
+    const scope = { repos: ["Org/a", "Org/b"], reasons: ["assigned", "mentioned"] as InboxReason[], unseen: true };
+    const href = withQuery("#/", queryOfScope(scope));
+    expect(scopeOfQuery(new URL(href.slice(1), "http://x").searchParams)).toEqual(scope);
+    expect(withQuery(href, queryOfScope({ repos: [], reasons: [], unseen: false }))).toBe("#/");
+    expect(scopeOfQuery(new URLSearchParams("reasons=assigned,toString,bogus")).reasons).toEqual(["assigned"]);
   });
 });
 

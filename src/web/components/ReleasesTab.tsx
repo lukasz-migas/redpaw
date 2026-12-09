@@ -24,7 +24,7 @@ import type { RepoRow } from "../../shared/board.ts";
 import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
 import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
-import { repoHref } from "../route.ts";
+import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { Counted, FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
@@ -325,8 +325,12 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
   const fetchAll = useFetchReleases(true);
   const run = useReleaseRun();
   const [planning, setPlanning] = useState(false);
-  const [state, setState] = useState<ReleaseState | "all">("all");
-  const [needle, setNeedle] = useState("");
+  // in the address, so back and reload keep them
+  const query = useHashQuery();
+  const state = STATES.find((name) => name === query.get("state")) ?? "all";
+  const needle = query.get("q") ?? "";
+  const setNeedle = (q: string) => setHashQuery({ q });
+  const setState = (next: ReleaseState | "all") => setHashQuery({ state: next === "all" ? undefined : next });
   if (releases.error) return <ErrorText error={releases.error} />;
   if (releases.isPending) return <ReleaseLoading />;
   if (releases.data.length === 0) {

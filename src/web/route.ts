@@ -24,9 +24,26 @@ export interface RepoParams {
   branchOnly?: string;
   /** The worktree, by path, whose branch the new pull request dialog is open for. */
   newPull?: string;
+  /** The filter of the worktrees tab. */
+  filter?: string;
+  /** The order of the worktrees tab, when not the folder order. */
+  sort?: string;
+  /** "1" when the worktrees tab leaves out the clean worktrees. */
+  hideClean?: string;
 }
 
-const REPO_PARAMS = ["tab", "q", "commit", "worktree", "ref", "branchOnly", "newPull"] as const;
+const REPO_PARAMS = [
+  "tab",
+  "q",
+  "commit",
+  "worktree",
+  "ref",
+  "branchOnly",
+  "newPull",
+  "filter",
+  "sort",
+  "hideClean",
+] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */
 export const TABS = [
@@ -62,21 +79,18 @@ export function searchHref(tab: SearchTab, slug: string): string {
   return `#/${tab}?${new URLSearchParams({ repo: slug })}`;
 }
 
-/** The repo slug an address of the Issues or Pull requests tab asks for, or null for all repos. */
-export function searchRepo(tab: SearchTab, hash: string): string | null {
-  const query = new RegExp(`^#/${tab}\\?(.*)$`).exec(hash)?.[1];
-  return query ? new URLSearchParams(query).get("repo") : null;
-}
-
 let lastBoard = tabHref("attention");
+/** The address each tab of the board had last, with its search and filters. */
+const lastOfTab = new Map<Tab, string>();
 
 /**
- * Remember the tab the board shows, for the "Board" links of other pages, together with what its
- * address adds, such as the repo of the Issues tab.
+ * Remember the tab the board shows, for the "Board" links of other pages and the tab bar, together
+ * with what its address adds, such as the filters of the Issues tab.
  */
 export function rememberTab(tab: Tab): void {
   const hash = window.location.hash;
   lastBoard = hash && parseTab(hash) === tab ? hash : tabHref(tab);
+  lastOfTab.set(tab, lastBoard);
 }
 
 /** Link back to the board, on the tab it showed last. */
@@ -84,9 +98,9 @@ export function boardHref(): string {
   return lastBoard;
 }
 
-/** The repo slug the address of `tab` asks for, or null; re-renders when the hash changes. */
-export function useSearchRepo(tab: SearchTab): string | null {
-  return searchRepo(tab, useSyncExternalStore(subscribe, currentHash));
+/** Link to a tab of the board with the search and filters it had last, so moving between tabs keeps them. */
+export function lastTabHref(tab: Tab): string {
+  return lastOfTab.get(tab) ?? tabHref(tab);
 }
 
 /**
@@ -175,6 +189,38 @@ function subscribe(onChange: () => void): () => void {
 
 function currentHash(): string {
   return window.location.hash;
+}
+
+/** The query of the address `hash`: what follows its "?". */
+export function hashQuery(hash: string): URLSearchParams {
+  const at = hash.indexOf("?");
+  return new URLSearchParams(at < 0 ? "" : hash.slice(at + 1));
+}
+
+/** `hash` with each of `changes` set in its query; an empty or missing value takes the name out. */
+export function withQuery(hash: string, changes: Record<string, string | undefined>): string {
+  const at = hash.indexOf("?");
+  const path = at < 0 ? hash || "#/" : hash.slice(0, at);
+  const query = hashQuery(hash);
+  for (const [name, value] of Object.entries(changes)) {
+    if (value) query.set(name, value);
+    else query.delete(name);
+  }
+  return query.size > 0 ? `${path}?${query}` : path;
+}
+
+/** Change names of the current address's query in place, so back skips the change (see `navigate`). */
+export function setHashQuery(changes: Record<string, string | undefined>): void {
+  const href = withQuery(window.location.hash, changes);
+  if (href !== (window.location.hash || "#/")) navigate(href, true);
+}
+
+/**
+ * The query of the current address, re-rendering when it changes. Board tabs keep their search,
+ * filters and toggles there (set with `setHashQuery`), so back, reload and the "Board" link keep them.
+ */
+export function useHashQuery(): URLSearchParams {
+  return hashQuery(useSyncExternalStore(subscribe, currentHash, () => ""));
 }
 
 /** Key in `history.state` for how many in-app pages an entry is from the first one of the tab. */
