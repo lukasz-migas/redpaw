@@ -35,7 +35,7 @@ jobs:
           node-version: 26
       - run: node site/build.ts
       - run: python3 site/check.py
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:
           path: build/site
