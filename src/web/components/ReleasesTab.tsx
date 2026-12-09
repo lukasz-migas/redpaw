@@ -24,9 +24,10 @@ import type { RepoRow } from "../../shared/board.ts";
 import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
 import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
+import { isText, useDraft } from "../drafts.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { Counted, FilterBox } from "./FilterBox.tsx";
-import { ErrorText } from "./form.tsx";
+import { ErrorText, RestoredDraft } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { ReleaseLoading } from "./PageLoading.tsx";
@@ -87,9 +88,9 @@ export function ReleaseCard({
   const [open, setOpen] = useState(defaultOpen);
   const [tag, setTag] = useState(release.nextTag);
   const more = release.commitCount - release.commits.length;
-  const [notes, setNotes] = useState(
-    () => changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : ""),
-  );
+  // the changelog until edited or rewritten by AI; kept for the commit being released
+  const [edited, setNotes, restored] = useDraft(`release:${release.key}:${release.sha ?? ""}:notes`, isText);
+  const notes = edited ?? changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : "");
   // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
   const fetchTags = useFetchReleases();
   const fetchClone = fetchTags.mutate;
@@ -280,6 +281,7 @@ export function ReleaseCard({
                 </p>
               )}
               <ErrorText error={rewrite.error ?? fetchTags.error} />
+              <RestoredDraft restored={restored} onDiscard={() => setNotes(null)} />
               <MarkdownRepo value={release.slug}>
                 <MarkdownEditor
                   label="Release notes"

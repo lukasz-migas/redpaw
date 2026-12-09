@@ -15,13 +15,14 @@ import {
   Terminal,
   TriangleAlert,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { BranchStats, LocalRepo, PruneCandidate, PullSummary, WorktreeState } from "../../shared/types.ts";
 import { ago, post } from "../api.ts";
+import { forgetWorktreeDrafts } from "../drafts.ts";
 import { pullHref } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { BranchDialog } from "./BranchDialog.tsx";
@@ -85,6 +86,10 @@ export function WorktreeRow({
   const stale =
     !worktree.isMain && stats?.last != null && now - new Date(stats.last.date).getTime() > staleDays * 86_400_000;
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
+  // committed or discarded outside redpaw: a message written for those changes is done with
+  useEffect(() => {
+    if (!dirty && !worktree.error) forgetWorktreeDrafts(worktree.path, ["commit", "commit-many"]);
+  }, [dirty, worktree.error, worktree.path]);
 
   return (
     <li className="space-y-2 px-3 py-3">

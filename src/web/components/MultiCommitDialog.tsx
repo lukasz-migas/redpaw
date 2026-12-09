@@ -23,8 +23,9 @@ import { Progress } from "@/components/ui/progress";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import type { MultiCommitItem, MultiCommitOutcome, NewPull } from "../../shared/types.ts";
 import { postLines, useChanges } from "../api.ts";
+import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
-import { ErrorText, TEXTAREA } from "./form.tsx";
+import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { commitMessage, KIND } from "./WorktreeChanges.tsx";
 
 /** A worktree the dialog can commit in. */
@@ -261,8 +262,10 @@ export function MultiCommitDialog({
   onClose: () => void;
 }) {
   const [choices, setChoices] = useState<Record<string, Choice>>({});
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  // kept until the batch starts; a preset worktree's apart, so it does not replace the shared one
+  const draftKey = preset ? worktreeDraftKey("commit-many", preset.path) : "commit-many";
+  const [title, setTitle, titleRestored] = useTextDraft(`${draftKey}:title`);
+  const [body, setBody, bodyRestored] = useTextDraft(`${draftKey}:body`);
   const [push, setPush] = useState(true);
   const [pull, setPull] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -376,6 +379,13 @@ export function MultiCommitDialog({
                 ))}
               </ul>
             )}
+            <RestoredDraft
+              restored={titleRestored ?? bodyRestored}
+              onDiscard={() => {
+                setTitle("");
+                setBody("");
+              }}
+            />
             <Input
               aria-label="Commit title"
               placeholder="Commit title"
@@ -517,6 +527,9 @@ export function MultiCommitDialog({
                 onClick={() => {
                   setBatch(steps);
                   run.mutate(multiCommitItems(steps));
+                  // the batch holds the message now, for retries too
+                  setTitle("");
+                  setBody("");
                 }}
               >
                 {run.isPending
