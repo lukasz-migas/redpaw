@@ -326,7 +326,7 @@ export function useReleases() {
 }
 
 /**
- * The repo health checks (ADR 0022), by row key, and why they could not be read; read again when
+ * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
  * the board changes, and after the health settings are saved.
  */
 export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {

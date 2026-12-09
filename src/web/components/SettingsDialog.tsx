@@ -323,7 +323,7 @@ function FloorInput({
   );
 }
 
-/** Which repo health checks run (ADR 0022), and their thresholds. */
+/** Which repo health checks run (ADR 0023), and their thresholds. */
 function HealthSettings({ config, onSave }: CategoryProps) {
   return (
     <Group
