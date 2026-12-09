@@ -25,6 +25,7 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   GitPullRequestArrow,
+  Layers,
   type LucideIcon,
   Search,
   Sparkles,
@@ -37,6 +38,7 @@ import { canOpenPull, type RepoRow } from "../../shared/board.ts";
 import {
   APP_NAME,
   type RepoCommitMatches,
+  type RepoGroup,
   type RepoRun,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
@@ -79,7 +81,8 @@ export type PaletteCommand =
   | { type: "copy"; text: string; what: string }
   | { type: "checkout"; slug: string; number: number; name: string }
   | { type: "shortcut"; action: ShortcutAction }
-  | { type: "bulk"; action: "fetch" | "pull" };
+  | { type: "bulk"; action: "fetch" | "pull" }
+  | { type: "group"; name: string | null };
 
 /** The apps chosen in the settings for "open in", by name. */
 export interface OpenApps {
@@ -107,6 +110,7 @@ function iconOf(item: PaletteItem): LucideIcon {
   if (command?.type === "bulk") return GIT_ICON[command.action];
   if (command?.type === "copy") return Copy;
   if (command?.type === "checkout") return GitBranch;
+  if (command?.type === "group") return Layers;
   return ICON[item.kind];
 }
 
@@ -117,13 +121,48 @@ const GIT_TEXT: Record<GitOperation, { verb: string; busy: string; done: string 
 };
 
 /** A dialog of the app, opened by its id. */
-export type PaletteDialog = "tour" | "whats-new";
+export type PaletteDialog = "tour" | "whats-new" | "groups";
 
 /** Items that open a dialog instead of following an href; last, so they are found by typing. */
 export const DIALOG_ITEMS: (PaletteItem & { id: PaletteDialog })[] = [
   { id: "tour", kind: "dialog", title: "Welcome tour", detail: `What ${APP_NAME} can do`, href: "" },
   { id: "whats-new", kind: "dialog", title: "What's new", detail: "Recent changes", href: "" },
 ];
+
+/**
+ * Commands that narrow the board to each repo group other than the one shown, back to every repo
+ * when a group is shown, and one that opens the settings of the groups.
+ */
+export function groupItems(groups: readonly RepoGroup[], current: string | null): PaletteItem[] {
+  const items: PaletteItem[] = groups
+    .filter((group) => group.name !== current)
+    .map((group) => ({
+      id: `command:group:${group.name}`,
+      kind: "command",
+      title: `Show group ${group.name}`,
+      detail: "repository group",
+      href: "",
+      command: { type: "group", name: group.name },
+    }));
+  if (current !== null) {
+    items.unshift({
+      id: "command:group:",
+      kind: "command",
+      title: "Show all repositories",
+      detail: `instead of ${current}`,
+      href: "",
+      command: { type: "group", name: null },
+    });
+  }
+  items.push({
+    id: "groups",
+    kind: "dialog",
+    title: groups.length === 0 ? "Create a repository group" : "Edit repository groups",
+    detail: "settings",
+    href: "",
+  });
+  return items;
+}
 
 /** "Create pull request" for each worktree of a repo whose branch can have one. */
 export function pullActions(row: RepoRow | null): PaletteItem[] {
@@ -343,6 +382,8 @@ export function allItems(
   context: PaletteContext,
   shortcuts: Shortcuts,
   apps: OpenApps,
+  groups: readonly RepoGroup[] = [],
+  currentGroup: string | null = null,
 ): PaletteItem[] {
   const { current } = context;
   const others = rows.filter((row) => row.key !== current?.key);
@@ -360,6 +401,7 @@ export function allItems(
     ...currentItems.map((item) => (keyed.has(item.id) ? { ...item, keys: keyed.get(item.id) } : item)),
     ...paletteItems(rows),
     ...appCommands(shortcuts, context.onRepoPage),
+    ...groupItems(groups, currentGroup),
     ...others.flatMap((row) => repoActions(row, apps, false)),
     ...DIALOG_ITEMS,
   ];
@@ -601,6 +643,9 @@ export function CommandPalette({
   onDialog,
   onShortcut,
   onBulk,
+  groups = [],
+  currentGroup = null,
+  onGroup,
 }: {
   open: boolean;
   rows: RepoRow[];
@@ -615,13 +660,21 @@ export function CommandPalette({
   onShortcut: (action: ShortcutAction) => void;
   /** Open the confirmation of "fetch all" or "pull all". */
   onBulk: (action: "fetch" | "pull") => void;
+  /** The user's repo groups, and the one the board shows, by name. */
+  groups?: readonly RepoGroup[];
+  currentGroup?: string | null;
+  /** Narrow the board to a group, or show every repo for null. */
+  onGroup?: (name: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const { current } = context;
-  const items = useMemo(() => allItems(rows, context, shortcuts, apps), [rows, context, shortcuts, apps]);
+  const items = useMemo(
+    () => allItems(rows, context, shortcuts, apps, groups, currentGroup),
+    [rows, context, shortcuts, apps, groups, currentGroup],
+  );
   // read when it opens, so the list does not change under the cursor
   const [recent, setRecent] = useState<string[]>([]);
   const commitQuery = commitSearchOf(query);
@@ -656,6 +709,7 @@ export function CommandPalette({
   const run = (command: PaletteCommand) => {
     if (command.type === "shortcut") onShortcut(command.action);
     else if (command.type === "bulk") onBulk(command.action);
+    else if (command.type === "group") onGroup?.(command.name);
     else runRepoCommand(command, queryClient);
   };
 

@@ -69,6 +69,7 @@ describe("normaliseConfig", () => {
       forgottenDays: 14,
       forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
       attentionFilters: [],
+      groups: [],
       healthChecks: [...HEALTH_CHECKS],
       healthStaleMonths: 6,
       healthPythonFloor: "",
@@ -106,6 +107,24 @@ describe("normaliseConfig", () => {
     expect(attentionFilters).toEqual([
       { name: "Work", repos: ["o/a"], reasons: ["assigned", "mentioned"], unseen: true },
       { name: "Libs", repos: [], reasons: [], unseen: false },
+    ]);
+  });
+
+  it("keeps repo groups with a name and valid entries, each name once in any case", () => {
+    const { groups } = normaliseConfig({
+      groups: [
+        { name: " Imaging stack ", repos: ["Org/App", "org/app", "acme/*", "../x", "relative/dir/x", "/abs/clone", 3] },
+        { name: "imaging STACK", repos: ["o/b"] },
+        { name: "  ", repos: ["o/c"] },
+        "junk",
+        { name: "Tools", repos: "o/d" },
+        { name: "x".repeat(80), repos: [] },
+      ],
+    });
+    expect(groups).toEqual([
+      { name: "Imaging stack", repos: ["org/app", "acme/*", "/abs/clone"] },
+      { name: "Tools", repos: [] },
+      { name: "x".repeat(40), repos: [] },
     ]);
   });
 
@@ -607,6 +626,22 @@ describe("test view and summary routes", () => {
       },
       LOCAL,
     );
+
+  it("refuses a standup for a repo group that does not exist", async () => {
+    const before = asked.length;
+    const response = await app.request(
+      "/api/activity/standup",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify({ from: "2026-03-01", to: "2026-03-02", group: "Gone" }),
+      },
+      LOCAL,
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "There is no repository group named Gone" });
+    expect(asked.length).toBe(before);
+  });
 
   it("serves a run and the report of a job", async () => {
     expect(await (await get("/api/run?slug=org/app&runId=3")).json()).toEqual(failedRun);
@@ -1329,6 +1364,46 @@ describe("bulk actions", () => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-bulk-")));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("covers only the repos of the group asked for, and refuses a group that does not exist", async () => {
+    const repo = (name: string) => ({
+      path: path.join(root, name),
+      name,
+      origin: "upstream",
+      slug: null,
+      worktrees: [],
+    });
+    const board = {
+      snapshot: { local: [repo("app"), repo("lib"), repo("tool")], remote: {} },
+      config: {
+        hidden: [path.join(root, "tool")],
+        groups: [{ name: "Stack", repos: [path.join(root, "lib"), path.join(root, "tool")] }],
+      },
+      refreshLocal: async () => undefined,
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const bulk = (body: object) =>
+      app.request(
+        "/api/git/bulk",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+    const response = await bulk({ action: "fetch", group: "Stack" });
+    const events = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    // lib only: tool is in the group but hidden, app is not in it
+    expect(events[0]).toEqual({ total: 1 });
+    expect(events.slice(1).map((event: { result: { name: string } }) => event.result.name)).toEqual(["lib"]);
+    const gone = await bulk({ action: "fetch", group: "Gone" });
+    expect(gone.status).toBe(400);
+    expect(await gone.json()).toEqual({ error: "There is no repository group named Gone" });
+  });
 
   it("streams how many outcomes to expect, then each one, as JSON lines", async () => {
     const git = (cwd: string, ...args: string[]) =>

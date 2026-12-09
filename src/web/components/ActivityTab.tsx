@@ -28,7 +28,8 @@ import {
   presetRange,
   summarizeActivity,
 } from "../../shared/activity.ts";
-import { type ActivityItem, type ActivityKind, AI_PROVIDERS } from "../../shared/types.ts";
+import { activityInGroup } from "../../shared/groups.ts";
+import { type ActivityItem, type ActivityKind, AI_PROVIDERS, type RepoGroup } from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { issueHref, pullHref, repoHref, setHashQuery, useHashQuery } from "../route.ts";
@@ -90,15 +91,19 @@ export function activityRange(query: URLSearchParams, today: Date): { from: stri
   return presetRange(ACTIVITY_PRESETS.find((name) => name === query.get("period")) ?? "today", today);
 }
 
-/** The "My activity" tab: your commits, pull requests, reviews and issues by day, with a copy and an AI standup. */
-export function ActivityTab() {
+/**
+ * The "My activity" tab: your commits, pull requests, reviews and issues by day, with a copy and an
+ * AI standup; only in the repos of `group` when one is picked.
+ */
+export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
   const config = useConfig();
   const slugs = useContext(BoardSlugs);
   // in the address, so back and reload keep the period; a preset is kept by name, so it moves with the days
   const range = activityRange(useHashQuery(), new Date());
   const activity = useActivity(range.from, range.to);
   const standup = useMutation({
-    mutationFn: () => post<{ summary: string; provider: string }>("/api/activity/standup", range),
+    mutationFn: () =>
+      post<{ summary: string; provider: string }>("/api/activity/standup", { ...range, group: group?.name ?? null }),
   });
   const choose = (next: { period?: ActivityPreset; from?: string; to?: string }) => {
     // a start typed after the end (or the other way round) swaps them, rather than being dropped
@@ -110,7 +115,7 @@ export function ActivityTab() {
     const candidate = presetRange(name, new Date());
     return candidate.from === range.from && candidate.to === range.to;
   });
-  const items = activity.data?.items ?? [];
+  const items = activityInGroup(activity.data?.items ?? [], group);
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const github = !activity.data?.problems.some((problem) => problem.startsWith("GitHub"));
 

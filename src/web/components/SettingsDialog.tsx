@@ -1,12 +1,13 @@
 /**
- * Settings, in six categories: where repos come from, which of them the board shows and their
- * health checks, which apps open them and forgotten work, keyboard shortcuts, AI summaries, the look of the page, and
+ * Settings, in seven categories: where repos come from, which of them the board shows and their
+ * health checks, repo groups, which apps open them and forgotten work, keyboard shortcuts, AI summaries, the look of the page, and
  * maintenance (whether git and gh are set up, GitHub rate limits and the response cache).
  */
 
 import {
   FolderGit2,
   Keyboard,
+  Layers,
   type LucideIcon,
   Palette,
   Plus,
@@ -77,6 +78,7 @@ import {
   useTheme,
 } from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
+import { GroupSettings } from "./GroupSettings.tsx";
 import { formatBytes } from "./ImageDiff.tsx";
 import { rootNote, ToolChecks } from "./SetupPanel.tsx";
 
@@ -84,13 +86,14 @@ type ListKey = "roots" | "repos" | "remoteOnly" | "excluded";
 
 const CATEGORIES = {
   repositories: { label: "Repositories", icon: FolderGit2 },
+  groups: { label: "Groups", icon: Layers },
   general: { label: "General", icon: Settings2 },
   shortcuts: { label: "Shortcuts", icon: Keyboard },
   ai: { label: "AI", icon: Sparkles },
   appearance: { label: "Appearance", icon: Palette },
   maintenance: { label: "Maintenance", icon: Wrench },
 } as const satisfies Record<string, { label: string; icon: LucideIcon }>;
-type Category = keyof typeof CATEGORIES;
+export type Category = keyof typeof CATEGORIES;
 
 /** Props every category gets. */
 interface CategoryProps {
@@ -1263,6 +1266,7 @@ export function SettingsDialog({
   open,
   config,
   rows,
+  initialCategory,
   onClose,
   onSave,
 }: {
@@ -1270,17 +1274,23 @@ export function SettingsDialog({
   config: Config;
   /** Every repo on the board, hidden ones included. */
   rows: RepoRow[];
+  /** The category to show on opening; the one shown last when missing. */
+  initialCategory?: Category;
   onClose: () => void;
   onSave: (config: Config) => void;
 }) {
-  const [category, setCategory] = useState<Category>("repositories");
+  const [category, setCategory] = useState<Category>(initialCategory ?? "repositories");
+  useEffect(() => {
+    if (open && initialCategory) setCategory(initialCategory);
+  }, [open, initialCategory]);
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
         className="flex h-[min(42rem,90dvh)] flex-col gap-3 sm:max-w-3xl"
-        // Escape while a shortcut is being recorded cancels the recording, not the dialog
+        // Escape while a shortcut is being recorded, or a group renamed, cancels that, not the dialog
         onEscapeKeyDown={(event) => {
-          if (document.activeElement instanceof HTMLElement && document.activeElement.dataset.recording) {
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && (focused.dataset.recording || focused.dataset.editing)) {
             event.preventDefault();
           }
         }}
@@ -1317,6 +1327,7 @@ export function SettingsDialog({
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto pr-1 pb-1">
             {category === "general" && <GeneralSettings config={config} onSave={onSave} />}
             {category === "repositories" && <RepositorySettings config={config} onSave={onSave} rows={rows} />}
+            {category === "groups" && <GroupSettings config={config} onSave={onSave} rows={rows} />}
             {category === "shortcuts" && <ShortcutSettings config={config} onSave={onSave} />}
             {category === "ai" && <AiSettings config={config} onSave={onSave} enabled={open} />}
             {category === "appearance" && <AppearanceSettings />}

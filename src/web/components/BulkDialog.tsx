@@ -22,20 +22,20 @@ import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts"
 
 const TEXT = {
   fetch: {
-    title: "Fetch all repositories",
+    title: (group: string | null) => (group ? `Fetch the repositories of ${group}` : "Fetch all repositories"),
     explain: (count: number) => `Runs git fetch in ${count} repositories. Nothing in your working folders changes.`,
     go: "Fetch all",
     busy: "Fetching",
-    toast: "Fetching all repositories",
+    toast: (group: string | null) => (group ? `Fetching the repositories of ${group}` : "Fetching all repositories"),
     done: (count: number) => `Fetched ${count} repositories`,
   },
   pull: {
-    title: "Pull all repositories",
+    title: (group: string | null) => (group ? `Pull the repositories of ${group}` : "Pull all repositories"),
     explain: (count: number) =>
       `Fetches ${count} repositories and fast-forwards every worktree that tracks a remote branch. A branch that cannot be fast-forwarded is left as it is and reported.`,
     go: "Pull all",
     busy: "Pulling",
-    toast: "Pulling all repositories",
+    toast: (group: string | null) => (group ? `Pulling the repositories of ${group}` : "Pulling all repositories"),
     done: (count: number) => `Pulled ${count} repositories`,
   },
 } as const;
@@ -43,12 +43,15 @@ const TEXT = {
 export function BulkDialog({
   action,
   count,
+  group = null,
   onClose,
 }: {
   /** Which bulk action to run; null keeps the dialog closed. */
   action: "fetch" | "pull" | null;
   /** How many repos it covers, for the confirmation text. */
   count: number;
+  /** The repo group it covers, by name; null for every repo not hidden. */
+  group?: string | null;
   onClose: () => void;
 }) {
   // outcomes so far, in the order they came, and how many are coming
@@ -58,9 +61,10 @@ export function BulkDialog({
     mutationFn: async (name: "fetch" | "pull") => {
       const results: BulkResult[] = [];
       let size: number | null = null;
-      const toast = showProgress(TEXT[name].toast, 0, null);
+      const label = TEXT[name].toast(group);
+      const toast = showProgress(label, 0, null);
       try {
-        await postLines<BulkEvent>("/api/git/bulk", { action: name }, (event) => {
+        await postLines<BulkEvent>("/api/git/bulk", { action: name, group }, (event) => {
           if ("total" in event) {
             size = event.total;
             setTotal(size);
@@ -68,7 +72,7 @@ export function BulkDialog({
             results.push(event.result);
             setProgress([...results]);
           }
-          showProgress(TEXT[name].toast, results.length, size, toast);
+          showProgress(label, results.length, size, toast);
         });
       } catch (error) {
         showToast("error", errorMessage(error), toast);
@@ -107,7 +111,7 @@ export function BulkDialog({
     <Dialog open={action !== null} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{text.title}</DialogTitle>
+          <DialogTitle>{text.title(group)}</DialogTitle>
           <DialogDescription>
             {run.data ? `${results.length - failed} succeeded, ${failed} failed.` : text.explain(count)}
           </DialogDescription>

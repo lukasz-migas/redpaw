@@ -3,6 +3,7 @@
 import type { Context, Hono } from "hono";
 import { localKey } from "../../shared/board.ts";
 import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../../shared/commitSearch.ts";
+import { activityInGroup, findGroup } from "../../shared/groups.ts";
 import type { Activity, RepoCommitMatches } from "../../shared/types.ts";
 import { allMyCommits, byDate, recentGitHubActivity, standupMaterial, validRange } from "../activity.ts";
 import type { AppEnv } from "../app.ts";
@@ -40,15 +41,22 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai }: RouteCon
     return attempt(c, 502, () => activity(from as string, to as string));
   });
 
-  /** A standup written by the summary provider from the activity between two dates. */
+  /**
+   * A standup written by the summary provider from the activity between two dates, of the repos of
+   * the repo group `group` names when it names one.
+   */
   app.post("/api/activity/standup", async (c) => {
     const body = await readBody(c);
     if (!validRange(body.from, body.to)) return badRange(c);
     const provider = ai(board.config.summaryAi);
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
+    const group = findGroup(board.config.groups, typeof body.group === "string" ? body.group : null);
+    if (body.group !== undefined && body.group !== null && !group) {
+      return c.json({ error: `There is no repository group named ${String(body.group)}` }, 400);
+    }
     const [from, to] = [body.from as string, body.to as string];
     return attempt(c, 502, async () => {
-      const { items } = await activity(from, to);
+      const items = activityInGroup((await activity(from, to)).items, group);
       if (items.length === 0) throw new Error("There is no activity to write about");
       const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
       const summary = await provider.complete(instructions, standupMaterial(items, from, to));

@@ -27,6 +27,11 @@ export function localKey(local: LocalRepo): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 
+/** One worktree of each clone, which names that clone; a repo row can hold several clones. */
+export function clonePaths(local: LocalRepo): string[] {
+  return [...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()];
+}
+
 /** Id of a pinned workflow: one workflow on one branch of one repo, whatever the slug's case. */
 export function pinId(slug: string, workflowId: number, branch: string): string {
   return `${slug.toLowerCase()}#${workflowId}#${branch}`;

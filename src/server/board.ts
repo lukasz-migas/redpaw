@@ -163,10 +163,11 @@ export class Board {
 
   /**
    * Replace the settings and persist them. The refresh that follows runs in the background; it is
-   * left out when only the saved attention filters changed, which the board does not read.
+   * left out when only the saved attention filters or the repo groups changed, which the board
+   * does not read.
    */
   setConfig(config: Config): void {
-    const withoutFilters = (settings: Config) => JSON.stringify({ ...settings, attentionFilters: [] });
+    const withoutFilters = (settings: Config) => JSON.stringify({ ...settings, attentionFilters: [], groups: [] });
     const refresh = withoutFilters(config) !== withoutFilters(this.config);
     this.config = config;
     saveConfig(config);
