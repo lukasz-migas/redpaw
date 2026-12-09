@@ -668,11 +668,11 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
     open: <CircleDot aria-hidden className="size-3 shrink-0 text-green-600" />,
-    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-purple-600" />,
+    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-merged" />,
   },
   pulls: {
     open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-green-600" />,
-    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-purple-600" />,
+    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-merged" />,
     closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-red-600" />,
   },
 };
@@ -1018,7 +1018,7 @@ function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
           {issue.state === "open" ? (
             <CircleDot className="size-4 shrink-0 text-green-600" aria-label="Open" />
           ) : (
-            <CircleCheck className="size-4 shrink-0 text-purple-600" aria-label="Closed" />
+            <CircleCheck className="size-4 shrink-0 text-merged" aria-label="Closed" />
           )}
           <Lines
             title={issue.title}
@@ -1032,7 +1032,7 @@ function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
 }
 
 function PullStateIcon({ pull }: { pull: FoundPull }) {
-  if (pull.state === "merged") return <GitMerge className="size-4 shrink-0 text-purple-600" aria-label="Merged" />;
+  if (pull.state === "merged") return <GitMerge className="size-4 shrink-0 text-merged" aria-label="Merged" />;
   if (pull.state === "closed") {
     return <GitPullRequestClosed className="size-4 shrink-0 text-red-600" aria-label="Closed" />;
   }

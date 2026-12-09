@@ -59,13 +59,14 @@ export function shortcutHint(combos: string[]): string {
 
 /**
  * The action bound to a combo, if any. With `page`, only an action that works there ("board",
- * "repo" or "issue", where board shortcuts work too); without it, the first action bound to the
- * combo anywhere.
+ * "repo", or "issue" and "pull", where board shortcuts work too); without it, the first action
+ * bound to the combo anywhere.
  */
 export function actionFor(shortcuts: Shortcuts, combo: string, page?: Exclude<ShortcutScope, "any">) {
   for (const [action, combos] of Object.entries(shortcuts) as [ShortcutAction, string[]][]) {
     const scope = shortcutScope(action);
-    const works = !page || scope === "any" || scope === page || (page === "issue" && scope === "board");
+    const works =
+      !page || scope === "any" || scope === page || ((page === "issue" || page === "pull") && scope === "board");
     if (combos.includes(combo) && works) return action;
   }
   return null;
@@ -76,11 +77,15 @@ export function emitShortcut(action: ShortcutAction): void {
   window.dispatchEvent(new CustomEvent(SHORTCUT_EVENT, { detail: action }));
 }
 
-/** Run `handler` when the shortcut of `action` is pressed, while the calling component is shown. */
-export function useShortcut(action: ShortcutAction, handler: () => void): void {
+/**
+ * Run `handler` when the shortcut of `action` is pressed, while the calling component is shown.
+ * With no action, nothing is listened for.
+ */
+export function useShortcut(action: ShortcutAction | null, handler: () => void): void {
   const latest = useRef(handler);
   latest.current = handler;
   useEffect(() => {
+    if (action === null) return;
     const listener = (event: Event) => {
       if ((event as CustomEvent<ShortcutAction>).detail === action) latest.current();
     };

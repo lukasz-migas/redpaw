@@ -46,7 +46,7 @@ import {
 } from "../api.ts";
 import { pullHref, type RepoParams } from "../route.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
-import { DIFF_STYLE_OPTIONS, type DiffStyle } from "./Diff.tsx";
+import { DIFF_STYLE_OPTIONS, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText } from "./form.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
@@ -263,7 +263,7 @@ function CommitView({
 }) {
   const commit = useCommit(path, sha);
   const [focused, setFocused] = useState<string | null>(null);
-  const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
+  const [diffStyle, setDiffStyle] = useDiffStyle();
 
   if (commit.isLoading) return <p className="px-3 pb-3 text-sm text-muted-foreground">Reading commit</p>;
   if (commit.error || !commit.data) return <ErrorText error={commit.error} className="px-3 pb-3" />;

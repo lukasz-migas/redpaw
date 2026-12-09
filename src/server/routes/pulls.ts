@@ -13,12 +13,40 @@ import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.t
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
 import { headline, newBatch } from "../history.ts";
+import { changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
-import { commentOnPull, fetchPull, mergeCheckedPull, pullBlob, reviewPull } from "../pulls.ts";
+import {
+  changeReviewers,
+  commentOnPull,
+  deletePullBranch,
+  disablePullAutoMerge,
+  enablePullAutoMerge,
+  fetchPull,
+  mergeCheckedPull,
+  pullBlob,
+  reviewPull,
+  setFileViewed,
+  setPullDraft,
+  setPullState,
+} from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
-import { attempt, blob, message, newPullOf, type RouteContext, readBody, searchRequest, sideOf } from "./shared.ts";
+import {
+  attempt,
+  blob,
+  message,
+  newPullOf,
+  type RouteContext,
+  readBody,
+  searchRequest,
+  sideOf,
+  strings,
+} from "./shared.ts";
 
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
+
+/** "+a, -b" for the labels or people a request adds and removes. */
+const changes = (add: string[], remove: string[]): string =>
+  [...add.map((name) => `+${name}`), ...remove.map((name) => `-${name}`)].join(", ");
 
 /** Pull requests one dependency batch may act on. */
 const MAX_DEP_BATCH = 100;
@@ -200,10 +228,76 @@ export function pullRoutes(
       if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
       return { summary: `Merged #${number} (${method})`, run: () => mergeCheckedPull(slug, number, method, headSha) };
     },
+    "auto-merge": (slug, number, body) => {
+      const method = MERGE_METHODS.find((candidate) => candidate === body.method);
+      if (!method) throw new Error("method must be merge, squash or rebase");
+      const headSha = body.headSha;
+      if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
+      return {
+        summary: `Turned on auto-merge for #${number} (${method})`,
+        run: () => enablePullAutoMerge(slug, number, method, headSha),
+      };
+    },
+    "disable-auto-merge": (slug, number) => ({
+      summary: `Turned off auto-merge for #${number}`,
+      run: () => disablePullAutoMerge(slug, number),
+    }),
+    close: (slug, number) => ({ summary: `Closed #${number}`, run: () => setPullState(slug, number, "closed") }),
+    reopen: (slug, number) => ({ summary: `Reopened #${number}`, run: () => setPullState(slug, number, "open") }),
+    ready: (slug, number) => ({
+      summary: `Marked #${number} ready for review`,
+      run: () => setPullDraft(slug, number, false),
+    }),
+    // not "draft": /api/pull/draft writes the text of a new pull request
+    "convert-to-draft": (slug, number) => ({
+      summary: `Converted #${number} to a draft`,
+      run: () => setPullDraft(slug, number, true),
+    }),
+    "delete-branch": (slug, number, body) => {
+      const branch = typeof body.branch === "string" ? body.branch : "";
+      if (!branch) throw new Error("branch is missing");
+      return {
+        summary: `Deleted the branch ${branch} of #${number}`,
+        run: () => deletePullBranch(slug, number, branch),
+      };
+    },
+    reviewers: (slug, number, body) => {
+      const [add, remove] = [strings(body.add), strings(body.remove)];
+      return {
+        summary: `Changed the reviewers of #${number} (${changes(add, remove)})`,
+        run: () => changeReviewers(slug, number, add, remove),
+      };
+    },
+    // a pull request is an issue to GitHub, so its labels and assignees change as an issue's do
+    labels: (slug, number, body) => {
+      const [add, remove] = [strings(body.add), strings(body.remove)];
+      return {
+        summary: `Changed the labels of #${number} (${changes(add, remove)})`,
+        run: () => changeLabels(slug, number, add, remove),
+      };
+    },
+    assignees: (slug, number, body) => {
+      const [add, remove] = [strings(body.add), strings(body.remove)];
+      return {
+        summary: `Changed the assignees of #${number} (${changes(add, remove)})`,
+        run: () => changeAssignees(slug, number, add, remove),
+      };
+    },
     checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
       return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number) };
+    },
+    edit: (slug, number, body) => {
+      const field = body.field === "title" || body.field === "body" ? body.field : null;
+      if (!field) throw new Error("field must be title or body");
+      const value = typeof body.value === "string" ? body.value : "";
+      if (field === "title" && !value.trim()) throw new Error("The pull request needs a title");
+      const was = typeof body.was === "string" ? body.was : "";
+      return {
+        summary: `Edited the ${field === "title" ? "title" : "description"} of #${number}`,
+        run: () => editIssue(slug, number, field, field === "title" ? value.trim() : value, was),
+      };
     },
   };
   for (const [name, plan] of Object.entries(pullActions)) {
@@ -224,15 +318,34 @@ export function pullRoutes(
         target: `#${target.number}`,
         link: { page: "pull" as const, slug: target.slug, number: target.number },
       };
-      return attempt(c, 502, async () => {
+      try {
         await record(c, fields, planned.run);
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
         else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
-      });
+      } catch (error) {
+        // an edit refused because GitHub holds newer text is a conflict, not a failure of GitHub
+        return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
+      }
+      return c.json({ ok: true });
     });
   }
+
+  /**
+   * Mark a file viewed, or not, for the viewer, as GitHub's "Viewed" checkbox does. Not recorded in
+   * the action history: it is the viewer's own reading progress, and changes nothing others see.
+   */
+  app.post("/api/pull/viewed", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    if (typeof body.path !== "string" || !body.path || typeof body.viewed !== "boolean") {
+      return c.json({ error: "path must be a file and viewed true or false" }, 400);
+    }
+    const { path, viewed } = body;
+    return attempt(c, 502, () => setFileViewed(target.slug, target.number, path, viewed));
+  });
 
   // ---- dependency updates (ADR 0022) ----
 

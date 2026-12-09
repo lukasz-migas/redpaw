@@ -3,9 +3,28 @@
  * diff. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
  */
 
-import { useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, Code, ExternalLink, GitMerge, ImageIcon, MessageSquarePlus, Terminal, TriangleAlert } from "lucide-react";
-import { type ReactElement, useMemo, useState } from "react";
+import { type QueryClient, useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  Bot,
+  Check,
+  CircleDashed,
+  CircleDot,
+  CircleSlash,
+  CircleX,
+  Code,
+  ExternalLink,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  MessageSquare,
+  RotateCcw,
+  Terminal,
+  Timer,
+  Trash2,
+  TriangleAlert,
+} from "lucide-react";
+import { type ReactElement, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,35 +36,50 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
+import { cn } from "@/lib/utils";
 import { atPullHead } from "../../shared/board.ts";
-import { filePatch, patchSides } from "../../shared/diff.ts";
-import { imageType } from "../../shared/files.ts";
 import type {
   LocalRepo,
   MergeMethod,
   PullConflicts,
   PullDetail,
-  PullFile,
   PullReview,
-  PullThread,
+  PullReviewer,
 } from "../../shared/types.ts";
-import { ago, post, pullBlobUrl, usePull, usePullConflicts } from "../api.ts";
+import { ago, post, usePull, usePullConflicts } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
+import { useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
+import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
 import { ErrorText, RestoredDraft } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
-import { RichDiff } from "./RichDiff.tsx";
+import { PullFiles } from "./PullFiles.tsx";
 import { Section } from "./Section.tsx";
+import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 
-type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
+type PullAction =
+  | "comment"
+  | "approve"
+  | "request-changes"
+  | "merge"
+  | "auto-merge"
+  | "disable-auto-merge"
+  | "checkout"
+  | "close"
+  | "reopen"
+  | "ready"
+  | "convert-to-draft"
+  | "delete-branch"
+  | "reviewers"
+  | "labels"
+  | "assignees";
 
 /** What each action says in its toast, while it runs and once it is done. */
 const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
@@ -53,13 +87,146 @@ const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
   approve: { busy: "Approving", done: "Approved" },
   "request-changes": { busy: "Requesting changes on", done: "Requested changes on" },
   merge: { busy: "Merging", done: "Merged" },
+  "auto-merge": { busy: "Turning on auto-merge for", done: "Turned on auto-merge for" },
+  "disable-auto-merge": { busy: "Turning off auto-merge for", done: "Turned off auto-merge for" },
   checkout: { busy: "Checking out", done: "Checked out" },
+  close: { busy: "Closing", done: "Closed" },
+  reopen: { busy: "Reopening", done: "Reopened" },
+  ready: { busy: "Marking ready for review:", done: "Marked ready for review:" },
+  "convert-to-draft": { busy: "Converting to a draft:", done: "Converted to a draft:" },
+  "delete-branch": { busy: "Deleting the branch of", done: "Deleted the branch of" },
+  reviewers: { busy: "Saving the reviewers of", done: "Saved the reviewers of" },
+  labels: { busy: "Saving the labels of", done: "Saved the labels of" },
+  assignees: { busy: "Saving the assignees of", done: "Saved the assignees of" },
 };
 
-/** Diffs longer than this start collapsed, so a huge file does not bury the rest. */
-const LARGE_FILE_LINES = 400;
-/** One shared empty list, so a file without threads gets the same array on every render. */
-const NO_THREADS: PullThread[] = [];
+/** Actions that change what the Dependency updates tab lists, which reads GitHub apart from this page. */
+const CHANGES_DEPS: ReadonlySet<PullAction> = new Set([
+  "merge",
+  "auto-merge",
+  "disable-auto-merge",
+  "close",
+  "reopen",
+  "ready",
+  "convert-to-draft",
+]);
+
+/** Open, draft, merged or closed, each with GitHub's usual icon and colour. */
+function StateBadge({ pull }: { pull: PullDetail }) {
+  if (pull.state === "MERGED") {
+    return (
+      <Badge variant="outline" className="border-merged/30 bg-merged/10 text-merged">
+        <GitMerge /> merged
+      </Badge>
+    );
+  }
+  if (pull.state === "CLOSED") {
+    return (
+      <Badge variant="outline" className="border-bad/30 bg-bad/10 text-bad">
+        <GitPullRequestClosed /> closed
+      </Badge>
+    );
+  }
+  if (pull.isDraft) {
+    return (
+      <Badge variant="outline" className="bg-muted text-muted-foreground">
+        <GitPullRequestDraft /> draft
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="border-ok/30 bg-ok/10 text-ok">
+      <GitPullRequest /> open
+    </Badge>
+  );
+}
+
+/** Where the cached pull request lives in the query client. */
+function pullKeyOf(pull: Pick<PullDetail, "slug" | "number">) {
+  return ["pull", pull.slug.toLowerCase(), pull.number];
+}
+
+/**
+ * Read the pull request again after a write, and show it as read in the pull request browser, as
+ * GitHub search sees the write only later.
+ */
+async function reloadAfterWrite(client: QueryClient, pull: PullDetail): Promise<void> {
+  const key = pullKeyOf(pull);
+  await client.invalidateQueries({ queryKey: key });
+  // when that read failed, the pull request held is from before the write
+  const read = client.getQueryState(key)?.status === "success" ? client.getQueryData<PullDetail>(key) : undefined;
+  if (read) updateSearches(client, "pulls", foundPull(read));
+  else searchesChanged(client);
+}
+
+/** How the title or the description of the pull request is saved, for the shared in-place editors. */
+function usePullEdit(pull: PullDetail, field: "title" | "body"): TextEdit {
+  const client = useQueryClient();
+  const write = useMutation({
+    mutationFn: ({ value, was }: { value: string; was: string }) =>
+      tracked(
+        () => post("/api/pull/edit", { slug: pull.slug, number: pull.number, field, value, was }),
+        `Saving pull request #${pull.number}`,
+        `Saved pull request #${pull.number}`,
+        { history: true },
+      ),
+    onSuccess: () => reloadAfterWrite(client, pull),
+  });
+  return {
+    draftKey: `pull:${pull.slug.toLowerCase()}#${pull.number}:${field}`,
+    canEdit: pull.can.edit,
+    noun: "pull request",
+    saving: write.isPending,
+    error: write.error,
+    save: (value, was, done) => write.mutate({ value, was }, { onSuccess: done }),
+    reload: () => client.invalidateQueries({ queryKey: pullKeyOf(pull) }),
+  };
+}
+
+function Title({ pull }: { pull: PullDetail }) {
+  return <EditableTitle title={pull.title} number={pull.number} edit={usePullEdit(pull, "title")} />;
+}
+
+function Description({ pull }: { pull: PullDetail }) {
+  return <EditableDescription body={pull.body} edit={usePullEdit(pull, "body")} shortcut="pullEdit" />;
+}
+
+/** A write to the pull request from its page; the page reads it again once it is done. */
+function usePullAct(pull: PullDetail, clonePath: string | null) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      action,
+      ...fields
+    }: {
+      action: PullAction;
+      body?: string;
+      method?: MergeMethod;
+      add?: string[];
+      remove?: string[];
+    }) => {
+      const name = `pull request #${pull.number}`;
+      return tracked(
+        () =>
+          post(`/api/pull/${action}`, {
+            slug: pull.slug,
+            number: pull.number,
+            headSha: pull.headSha,
+            branch: pull.headRef,
+            ...fields,
+          }),
+        `${ACTION_TEXT[action].busy} ${name}`,
+        `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}`,
+        { history: true },
+      );
+    },
+    onSuccess: async (_data, { action }) => {
+      if (action === "checkout") return;
+      if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
+      await reloadAfterWrite(client, pull);
+    },
+  });
+}
 
 const REVIEW_STATE: Record<PullReview["state"], string> = {
   APPROVED: "approved",
@@ -142,92 +309,6 @@ function Conversation({ pull, now }: { pull: PullDetail; now: number }) {
         </li>
       ))}
     </ul>
-  );
-}
-
-function FileDiff({
-  slug,
-  number,
-  head,
-  file,
-  threads,
-  diffStyle,
-  now,
-}: {
-  slug: string;
-  number: number;
-  head: string;
-  file: PullFile;
-  threads: PullThread[];
-  diffStyle: DiffStyle;
-  now: number;
-}) {
-  const [open, setOpen] = useState(file.additions + file.deletions <= LARGE_FILE_LINES);
-  const patch = useMemo(() => filePatch(file), [file]);
-  // threads whose line is not in the diff (any more) are listed above it instead of inside it
-  const [inline, loose] = useMemo(() => {
-    const sides = patchSides(file.patch ?? "");
-    const inline = threads.filter((thread) => sides.has(`${thread.side}:${thread.line}`));
-    return [inline, threads.filter((thread) => !inline.includes(thread))];
-  }, [file.patch, threads]);
-  return (
-    <details
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-      className="overflow-hidden rounded-lg border bg-card"
-    >
-      <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-sm">
-        <span className="min-w-0 truncate font-mono text-xs" title={file.path}>
-          {file.from && <span className="text-muted-foreground">{file.from} to </span>}
-          {file.path}
-        </span>
-        {file.status !== "modified" && <Badge variant="outline">{file.status}</Badge>}
-        {imageType(file.path) && <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="picture" />}
-        <span className="ml-auto shrink-0 font-mono text-xs">
-          <span className="text-ok">+{file.additions}</span> <span className="text-bad">-{file.deletions}</span>
-        </span>
-        <a
-          href={file.url}
-          target="_blank"
-          rel="noreferrer"
-          className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          title="Line comments are written on GitHub"
-        >
-          <MessageSquarePlus className="size-3.5" /> Comment on GitHub
-        </a>
-      </summary>
-      <div className="border-t">
-        {loose.length > 0 && (
-          <div className="space-y-2 border-b px-3 py-2">
-            <p className="text-xs text-muted-foreground">Comments on earlier versions of this file</p>
-            {loose.map((thread) => (
-              <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
-            ))}
-          </div>
-        )}
-        {/* a closed file is not drawn at all, so a huge diff or a picture costs nothing until it is opened */}
-        {open && (
-          <RichDiff
-            file={file.path}
-            before={
-              file.status === "added" ? null : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before")
-            }
-            after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after")}
-            text={() =>
-              patch ? (
-                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
-              ) : (
-                <p className="px-3 py-2 text-xs text-muted-foreground">
-                  {file.additions + file.deletions === 0
-                    ? "No text changes to show (binary file, or renamed without edits)."
-                    : "This diff is too large for GitHub to send. Open it on GitHub."}
-                </p>
-              )
-            }
-          />
-        )}
-      </div>
-    </details>
   );
 }
 
@@ -408,44 +489,24 @@ function ConflictHelp({ pull, local }: { pull: PullDetail; local: LocalRepo | nu
 
 function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | null }) {
   const client = useQueryClient();
-  const pullKey = ["pull", pull.slug.toLowerCase(), pull.number];
+  const pullKey = pullKeyOf(pull);
   // whether GitHub can merge it is asked again when the merge is confirmed
   const checking = useIsFetching({ queryKey: pullKey }) > 0;
   const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
-  const act = useMutation({
-    mutationFn: (action: PullAction) => {
-      const name = `pull request #${pull.number}`;
-      return tracked(
-        () =>
-          post(`/api/pull/${action}`, {
-            slug: pull.slug,
-            number: pull.number,
-            body: text,
-            method,
-            headSha: pull.headSha,
-          }),
-        `${ACTION_TEXT[action].busy} ${name}`,
-        `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}`,
-        { history: true },
-      );
-    },
-    onSuccess: async (_data, action) => {
-      if (action === "checkout") return;
-      setText("");
-      // the Dependency updates tab reads GitHub apart from this page, and lists only open ones
-      if (action === "merge") void client.invalidateQueries({ queryKey: ["deps"] });
-      await client.invalidateQueries({ queryKey: pullKey });
-      // the pull request browser shows it as read again, as GitHub search sees the write only later;
-      // when that read failed, the pull request held is from before the write
-      const read =
-        client.getQueryState(pullKey)?.status === "success" ? client.getQueryData<PullDetail>(pullKey) : undefined;
-      if (read) updateSearches(client, "pulls", foundPull(read));
-      else searchesChanged(client);
-    },
-    onSettled: () => setConfirming(false),
-  });
+  const box = useRef<HTMLTextAreaElement>(null);
+  useShortcut("pullComment", () => box.current?.focus());
+  const act = usePullAct(pull, clonePath);
+  const run = (action: PullAction) =>
+    act.mutate(
+      { action, body: text, method },
+      {
+        // the text went with these; it stays for any other action
+        onSuccess: () => (action === "comment" || action === "approve" || action === "request-changes") && setText(""),
+        onSettled: () => setConfirming(false),
+      },
+    );
   const busy = act.isPending;
   const blocked = pull.isDraft
     ? "Draft pull requests cannot be merged."
@@ -456,18 +517,27 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         : !method
           ? "This repository allows no merge method."
           : null;
+  // auto-merge waits for GitHub to work out whether it conflicts, so only these hold it back
+  const canAutoMerge =
+    pull.autoMergeAllowed && !pull.autoMerge && !pull.isDraft && pull.mergeable !== "CONFLICTING" && method;
 
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
       <RestoredDraft restored={restored} onDiscard={() => setText("")} />
-      <MarkdownEditor label="Comment" value={text} onChange={setText} placeholder="Leave a comment (markdown)" />
+      <MarkdownEditor
+        ref={box}
+        label="Comment"
+        value={text}
+        onChange={setText}
+        placeholder="Leave a comment (markdown)"
+      />
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={busy || !text.trim()} onClick={() => act.mutate("comment")}>
+        <Button variant="outline" size="sm" disabled={busy || !text.trim()} onClick={() => run("comment")}>
           Comment
         </Button>
         {!pull.viewerIsAuthor && (
           <>
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => act.mutate("approve")}>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => run("approve")}>
               Approve
             </Button>
             <Button
@@ -475,7 +545,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
               size="sm"
               disabled={busy || !text.trim()}
               title="Needs a comment saying what should change"
-              onClick={() => act.mutate("request-changes")}
+              onClick={() => run("request-changes")}
             >
               Request changes
             </Button>
@@ -487,14 +557,37 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             size="sm"
             disabled={busy}
             title={`Switches ${clonePath} to this pull request's branch`}
-            onClick={() => act.mutate("checkout")}
+            onClick={() => run("checkout")}
           >
             Check out locally
           </Button>
         )}
+        <div className="ml-auto flex flex-wrap gap-2">
+          {pull.can.edit && !pull.isDraft && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              title="Mark it a work in progress again; it cannot be merged until it is ready"
+              onClick={() => run("convert-to-draft")}
+            >
+              <GitPullRequestDraft /> Convert to draft
+            </Button>
+          )}
+          {pull.can.close && (
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => run("close")}>
+              <GitPullRequestClosed className="text-bad" /> Close pull request
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+        {pull.isDraft && pull.can.edit && (
+          <Button size="sm" disabled={busy} onClick={() => run("ready")}>
+            <GitPullRequest /> Ready for review
+          </Button>
+        )}
         {pull.mergeMethods.length > 1 && (
           <Segmented
             label="Merge method"
@@ -513,6 +606,28 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         >
           <GitMerge /> Merge
         </Button>
+        {canAutoMerge && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
+            onClick={() => run("auto-merge")}
+          >
+            <Timer /> Auto-merge
+          </Button>
+        )}
+        {pull.autoMerge && (
+          <span className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-merged">
+              Auto-merge is on ({METHOD[pull.autoMerge.method].toLowerCase()}
+              {pull.autoMerge.by ? `, by ${pull.autoMerge.by}` : ""})
+            </span>
+            <Button variant="outline" size="xs" disabled={busy} onClick={() => run("disable-auto-merge")}>
+              Turn off
+            </Button>
+          </span>
+        )}
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
 
@@ -530,13 +645,126 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
               Cancel
             </Button>
-            <Button disabled={busy || checking || blocked !== null} onClick={() => act.mutate("merge")}>
+            <Button disabled={busy || checking || blocked !== null} onClick={() => run("merge")}>
               {busy ? "Merging" : checking ? "Checking" : "Merge"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** What is left to do once a pull request is merged or closed: delete its branch, or reopen it. */
+function Finished({ pull }: { pull: PullDetail }) {
+  const act = usePullAct(pull, null);
+  const reopen = pull.state === "CLOSED" && pull.can.reopen;
+  if (!pull.can.deleteBranch && !reopen) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm">
+      <span className="min-w-0 flex-1">
+        {pull.state === "MERGED" ? "Merged." : "Closed without merging."}{" "}
+        {pull.can.deleteBranch && (
+          <>
+            Its branch <span className="font-mono">{pull.headRef}</span> is still on GitHub.
+          </>
+        )}
+      </span>
+      {pull.can.deleteBranch && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={act.isPending}
+          title="GitHub can restore it from the pull request's page"
+          onClick={() => act.mutate({ action: "delete-branch" })}
+        >
+          <Trash2 /> Delete branch
+        </Button>
+      )}
+      {reopen && (
+        <Button variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ action: "reopen" })}>
+          <RotateCcw className="text-ok" /> Reopen pull request
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Each verdict's icon and words in the reviewers list. */
+const VERDICT: Record<PullReviewer["state"], { icon: ReactElement; label: string }> = {
+  REQUESTED: { icon: <CircleDashed className="size-3.5 text-warn" />, label: "review requested" },
+  APPROVED: { icon: <Check className="size-3.5 text-ok" />, label: "approved" },
+  CHANGES_REQUESTED: { icon: <CircleX className="size-3.5 text-bad" />, label: "requested changes" },
+  COMMENTED: { icon: <MessageSquare className="size-3.5 text-muted-foreground" />, label: "commented" },
+  DISMISSED: { icon: <CircleSlash className="size-3.5 text-muted-foreground" />, label: "review dismissed" },
+};
+
+/** Labels, assignees or requested reviewers in the side panel. */
+function PullPicker({ pull, kind }: { pull: PullDetail; kind: "reviewers" | "assignees" | "labels" }) {
+  const act = usePullAct(pull, null);
+  const save = (add: string[], remove: string[], done: () => void) =>
+    act.mutate({ action: kind, add, remove }, { onSuccess: done });
+  // GitHub refuses review requests once the pull request is closed or merged
+  const allowed = pull.can.triage && (kind !== "reviewers" || pull.state === "OPEN");
+  const common = { slug: pull.slug, allowed, saving: act.isPending, save };
+  if (kind === "labels") {
+    return (
+      <Picker
+        {...common}
+        title="Labels"
+        kind="labels"
+        current={pull.labels.map((label) => label.name)}
+        labels={pull.labels}
+        display={
+          pull.labels.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {pull.labels.map((label) => (
+                <LabelBadge key={label.name} label={label} />
+              ))}
+            </div>
+          )
+        }
+      />
+    );
+  }
+  if (kind === "assignees") {
+    return (
+      <Picker
+        {...common}
+        title="Assignees"
+        kind="people"
+        current={pull.assignees}
+        display={pull.assignees.length > 0 && <p className="text-sm">{pull.assignees.join(", ")}</p>}
+      />
+    );
+  }
+  // asking someone who has reviewed already asks them again; a team is left as it is
+  return (
+    <Picker
+      {...common}
+      title="Reviewers"
+      kind="people"
+      current={pull.reviewers.filter((who) => who.state === "REQUESTED" && !who.team).map((who) => who.name)}
+      exclude={pull.author ? [pull.author] : []}
+      display={
+        pull.reviewers.length > 0 && (
+          <ul className="space-y-1 text-sm">
+            {pull.reviewers.map((who) => (
+              <li
+                key={`${who.team} ${who.name}`}
+                className="flex items-center gap-1.5"
+                title={VERDICT[who.state].label}
+              >
+                {VERDICT[who.state].icon}
+                <span className="min-w-0 truncate">{who.name}</span>
+                {who.team && <span className="text-xs text-muted-foreground">team</span>}
+                <span className="sr-only">{VERDICT[who.state].label}</span>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+    />
   );
 }
 
@@ -553,9 +781,6 @@ export function PullPage({
   now: number;
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
-  const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
-  // kept between renders so a diff is only redrawn when its own threads change
-  const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
   const route: Route = { page: "pull", slug, number };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -568,17 +793,14 @@ export function PullPage({
     );
   }
 
-  const state = pull.state === "OPEN" ? (pull.isDraft ? "draft" : "open") : pull.state.toLowerCase();
   return (
     <MarkdownRepo value={pull.slug}>
       <article className="space-y-6">
         <header className="space-y-2">
           {back}
-          <h1 className="text-lg font-semibold leading-snug">
-            {pull.title} <span className="font-normal text-muted-foreground">#{pull.number}</span>
-          </h1>
+          <Title pull={pull} />
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <Badge variant={pull.state === "OPEN" && !pull.isDraft ? "default" : "outline"}>{state}</Badge>
+            <StateBadge pull={pull} />
             <span>
               {pull.slug}: {pull.author ?? "unknown"} wants to merge{" "}
               <span className="font-mono text-foreground">{pull.headRef}</span> into{" "}
@@ -599,60 +821,53 @@ export function PullPage({
 
         {pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && <ConflictHelp pull={pull} local={local} />}
 
-        <Section title="Checks">
-          <Checks pull={pull} />
-        </Section>
+        <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
+          <div className="min-w-0 space-y-6">
+            <Section title="Checks">
+              <Checks pull={pull} />
+            </Section>
 
-        <Section title="Description">
-          {pull.body.trim() ? (
-            <Markdown text={pull.body} className="rounded-lg border bg-card px-3 py-2" />
-          ) : (
-            <p className="text-sm text-muted-foreground">No description.</p>
-          )}
-        </Section>
+            <Description pull={pull} />
 
-        <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} />
+            <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} />
 
-        <Section title="Conversation">
-          <Conversation pull={pull} now={now} />
-          {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
-          {pull.state === "OPEN" && <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />}
-        </Section>
+            <Section title="Conversation">
+              <Conversation pull={pull} now={now} />
+              {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
+              {pull.state === "OPEN" ? (
+                <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
+              ) : (
+                <Finished pull={pull} />
+              )}
+            </Section>
+          </div>
+          <aside className="space-y-6">
+            <PullPicker pull={pull} kind="reviewers" />
+            <PullPicker pull={pull} kind="assignees" />
+            <PullPicker pull={pull} kind="labels" />
+            <Section title="Closes">
+              {pull.closingIssues.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No linked issues.</p>
+              ) : (
+                <ul className="space-y-1 text-sm">
+                  {pull.closingIssues.map((issue) => (
+                    <li key={issue.url} className="flex items-start gap-1.5">
+                      <CircleDot
+                        className={cn("mt-0.5 size-3.5 shrink-0", issue.state === "OPEN" ? "text-ok" : "text-merged")}
+                        aria-label={issue.state.toLowerCase()}
+                      />
+                      <span className="min-w-0">
+                        <LinkTo link={issue} />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Section>
+          </aside>
+        </div>
 
-        <Section
-          title={
-            <>
-              Files changed <span className="text-muted-foreground/60">{pull.changedFiles}</span>{" "}
-              <span className="font-mono normal-case tracking-normal">
-                <span className="text-ok">+{pull.additions}</span> <span className="text-bad">-{pull.deletions}</span>
-              </span>
-            </>
-          }
-          aside={
-            <Segmented label="Diff layout" value={diffStyle} options={DIFF_STYLE_OPTIONS} onChange={setDiffStyle} />
-          }
-        >
-          {pull.files.map((file) => (
-            <FileDiff
-              key={file.path}
-              slug={pull.slug}
-              number={pull.number}
-              head={pull.headSha}
-              file={file}
-              threads={threadsByFile.get(file.path) ?? NO_THREADS}
-              diffStyle={diffStyle}
-              now={now}
-            />
-          ))}
-          {pull.changedFiles > pull.files.length && (
-            <p className="text-sm text-muted-foreground">
-              Showing the first {pull.files.length} of {pull.changedFiles} files.{" "}
-              <a href={`${pull.url}/files`} target="_blank" rel="noreferrer" className="underline">
-                See all on GitHub
-              </a>
-            </p>
-          )}
-        </Section>
+        <PullFiles pull={pull} now={now} />
       </article>
     </MarkdownRepo>
   );

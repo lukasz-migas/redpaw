@@ -62,8 +62,11 @@ import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage, useSetupRoot
 import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
+  DIFF_LAYOUT,
   DIFF_SYNTAX,
+  DIFF_WHITESPACE,
   DIFF_WORDS,
+  DIFF_WRAP,
   FILE_LIST_WIDTH,
   FONT_SIZE,
   isNamedTheme,
@@ -770,12 +773,13 @@ function ComboRecorder({ label, onRecord }: { label: string; onRecord: (combo: s
   );
 }
 
-const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo", "issue"];
+const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo", "issue", "pull"];
 const SCOPE_LABEL: Record<ShortcutScope, string> = {
   any: "Everywhere",
   board: "Everywhere except a repository page",
   repo: "Repository page",
   issue: "Issue page",
+  pull: "Pull request page",
 };
 
 function ShortcutSettings({ config, onSave }: CategoryProps) {
@@ -1234,7 +1238,7 @@ function AppearanceSettings() {
       />
       <SettingButtons
         title="File list width"
-        help="The list of changed files next to the diff of a worktree. It never takes more than half of the panel."
+        help="The list of changed files next to the diff of a worktree, a commit or a pull request. It never takes more than half of the panel, or a quarter on a pull request page."
         setting={FILE_LIST_WIDTH}
       />
       <Group title="Diff viewer" help="Colours of the code in diffs of pull requests and of worktree changes.">
@@ -1247,6 +1251,17 @@ function AppearanceSettings() {
           />
         </div>
       </Group>
+      <SettingButtons
+        title="Layout"
+        help="Also changed by the Unified and Side by side buttons above any diff; the last choice is kept."
+        setting={DIFF_LAYOUT}
+      />
+      <SettingButtons title="Long lines" help="Scroll sideways, or wrap onto the next line." setting={DIFF_WRAP} />
+      <SettingButtons
+        title="Whitespace-only changes"
+        help="Hide shows lines whose only change is indentation or spacing as unchanged, as git diff -w does."
+        setting={DIFF_WHITESPACE}
+      />
       <SettingButtons
         title="Changes inside a line"
         help="Marks the words or characters that changed within a changed line."

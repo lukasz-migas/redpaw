@@ -98,6 +98,34 @@ export const DIFF_CHANGES: Setting<"classic" | "colorblind"> = {
   fallback: "classic",
 };
 
+/** Unified or side-by-side diffs, as last picked on any page with a diff. */
+export const DIFF_LAYOUT: Setting<"unified" | "split"> = {
+  key: "redpaw-diff-layout",
+  labels: { unified: "Unified", split: "Side by side" },
+  fallback: "unified",
+};
+
+/** Long lines of a diff: scrolled sideways, or wrapped (`overflow` of @pierre/diffs). */
+export const DIFF_WRAP: Setting<"scroll" | "wrap"> = {
+  key: "redpaw-diff-wrap",
+  labels: { scroll: "Scroll", wrap: "Wrap" },
+  fallback: "scroll",
+};
+
+/** Lines whose only change is whitespace: shown as changed, or as unchanged (see hideWhitespace). */
+export const DIFF_WHITESPACE: Setting<"show" | "hide"> = {
+  key: "redpaw-diff-whitespace",
+  labels: { show: "Show", hide: "Hide" },
+  fallback: "show",
+};
+
+/** The list of files beside the diff of a pull request. */
+export const PULL_FILE_TREE: Setting<"shown" | "hidden"> = {
+  key: "redpaw-pull-file-tree",
+  labels: { shown: "Shown", hidden: "Hidden" },
+  fallback: "shown",
+};
+
 export const FONT_SIZE: SizeSetting<"default" | "small" | "large"> = {
   key: "redpaw-font-size",
   property: "font-size",

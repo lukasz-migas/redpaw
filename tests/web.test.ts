@@ -12,7 +12,8 @@ import {
   periodStart,
 } from "../src/shared/actions.ts";
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
-import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
+import { filePatch, hideWhitespace, parsePatch, patchSides } from "../src/shared/diff.ts";
+import { generatedKind } from "../src/shared/files.ts";
 import {
   type AttemptComparison,
   type BranchStats,
@@ -27,6 +28,7 @@ import {
   type Mergeable,
   type PruneCandidate,
   type PullDetail,
+  type PullFile,
   type PullPlan,
   type ReleaseRepo,
   type ReleaseRun,
@@ -81,6 +83,7 @@ import {
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
 import { CandidateRow } from "../src/web/components/PruneDialog.tsx";
+import { filesByFolder, matchesFileFilter, opensAtFirst } from "../src/web/components/PullFiles.tsx";
 import { conflictPrompt, PullPage } from "../src/web/components/PullPage.tsx";
 import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
@@ -257,6 +260,36 @@ describe("patchSides", () => {
       "RIGHT:4",
     ]);
     expect(patchSides("").size).toBe(0);
+  });
+});
+
+describe("hideWhitespace", () => {
+  it("shows lines whose only change is whitespace as unchanged, keeping each hunk's line counts", () => {
+    const patch = "--- a/x\n+++ b/x\n@@ -1,4 +1,4 @@\n keep\n-if (a) {\n-  go()\n-}\n+if (a)  {\n+    stop()\n+}";
+    expect(hideWhitespace(patch)).toBe(
+      "--- a/x\n+++ b/x\n@@ -1,4 +1,4 @@\n keep\n if (a)  {\n-  go()\n+    stop()\n }",
+    );
+    // a real change is kept as it is, and the file names before the first hunk are left alone
+    const real = "@@ -1 +1 @@\n-a b\n+a c";
+    expect(hideWhitespace(real)).toBe(real);
+    expect(hideWhitespace("")).toBe("");
+    // a change of the final newline only is still a change
+    const newline = "@@ -1 +1 @@\n-b\n+b\n\\ No newline at end of file";
+    expect(hideWhitespace(newline)).toBe(newline);
+  });
+});
+
+describe("generatedKind", () => {
+  it("tells lock files and generated files from the rest", () => {
+    expect(generatedKind("package-lock.json")).toBe("lockfile");
+    expect(generatedKind("web/uv.lock")).toBe(generatedKind("uv.lock"));
+    expect(generatedKind("dist/app.min.js")).toBe("generated");
+    expect(generatedKind("src/__generated__/schema.ts")).toBe("generated");
+    expect(generatedKind("src/api_pb2.py")).toBe("generated");
+    expect(generatedKind("src/app.ts")).toBeNull();
+    expect(generatedKind("docs/lockfile.md")).toBeNull();
+    expect(generatedKind("dist/app.js.map")).toBe("generated");
+    expect(generatedKind("levels/world.map")).toBeNull();
   });
 });
 
@@ -910,6 +943,7 @@ describe("PullPage", () => {
     isDraft: false,
     author: "ann",
     viewerIsAuthor: false,
+    can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
     headRef: "thing",
     baseRef: "main",
     headSha: "f00",
@@ -951,6 +985,7 @@ describe("PullPage", () => {
         deletions: 1,
         patch: "@@ -1,2 +1,3 @@\n first\n-second\n+second changed\n+third",
         url: "https://github.com/Org/App/pull/5/files#diff-a",
+        viewed: "UNVIEWED",
       },
       {
         path: "logo.png",
@@ -959,9 +994,16 @@ describe("PullPage", () => {
         deletions: 0,
         patch: null,
         url: "https://github.com/Org/App/pull/5/files#diff-b",
+        viewed: "UNVIEWED",
       },
     ],
     mergeMethods: ["squash", "merge"],
+    autoMergeAllowed: false,
+    autoMerge: null,
+    labels: [],
+    assignees: [],
+    reviewers: [],
+    closingIssues: [],
   };
 
   it("reads an open pull request again sooner while GitHub or its checks are still working", () => {
@@ -1082,6 +1124,126 @@ describe("PullPage", () => {
     expect(html).toMatch(/<diffs-container[^>]*>.*slot="annotation-additions-2".*Rename this.*<\/diffs-container>/s);
     // the empty "COMMENTED" review is only a container for line comments
     expect(html.includes("reviewed")).toBe(false);
+  });
+
+  it("colours its state as GitHub does, merged in the merged colour", () => {
+    const badge = (html: string) => /<span[^>]*data-slot="badge"[^>]*>.*?<\/span>/s.exec(html)?.[0] ?? "";
+    expect(badge(render({ ...pull, state: "MERGED" }))).toMatch(/text-merged.*merged/s);
+    expect(badge(render({ ...pull, state: "CLOSED" }))).toMatch(/text-bad.*closed/s);
+    expect(badge(render({ ...pull, isDraft: true }))).toMatch(/text-muted-foreground.*draft/s);
+    expect(badge(render(pull))).toMatch(/text-ok.*open/s);
+  });
+
+  it("offers to edit the title and description only to a viewer who may", () => {
+    const html = render(pull);
+    expect(html).toContain('aria-label="Edit title"');
+    expect(html).toMatch(/Description<\/h2><button[^>]*>.*?Edit<\/button>/s);
+    const locked = render({ ...pull, can: { ...pull.can, edit: false } });
+    expect(locked.includes("Edit title")).toBe(false);
+    expect(locked).not.toMatch(/Description<\/h2><button/);
+  });
+
+  it("filters the files and collapses or expands them all", () => {
+    const html = render(pull);
+    expect(html).toContain('aria-label="Filter files"');
+    // src/a.ts is small, so it starts open and the button collapses
+    expect(html).toContain("Collapse all");
+    const large = { ...pull, files: [{ ...(pull.files[0] as PullFile), additions: 500 }] };
+    const closed = render(large);
+    expect(closed).toContain("Expand all");
+    // one file needs no filter
+    expect(closed.includes("Filter files")).toBe(false);
+  });
+
+  it("matches files by every word of the filter, in the path or the old path", () => {
+    const file = { path: "src/web/PullPage.tsx", from: "src/web/Pulls.tsx" };
+    expect(matchesFileFilter(file, "")).toBe(true);
+    expect(matchesFileFilter(file, "  ")).toBe(true);
+    expect(matchesFileFilter(file, "pullpage")).toBe(true);
+    expect(matchesFileFilter(file, "web tsx")).toBe(true);
+    expect(matchesFileFilter(file, "pulls.tsx")).toBe(true);
+    expect(matchesFileFilter(file, "web server")).toBe(false);
+  });
+
+  it("starts viewed, generated and large files closed", () => {
+    const file = { path: "src/a.ts", additions: 10, deletions: 2, viewed: "UNVIEWED" as const };
+    expect(opensAtFirst(file)).toBe(true);
+    expect(opensAtFirst({ ...file, viewed: "DISMISSED" })).toBe(true);
+    expect(opensAtFirst({ ...file, viewed: "VIEWED" })).toBe(false);
+    expect(opensAtFirst({ ...file, path: "pnpm-lock.yaml" })).toBe(false);
+    expect(opensAtFirst({ ...file, additions: 500 })).toBe(false);
+  });
+
+  it("groups the files by folder, in the order they come", () => {
+    const files = [{ path: "src/b.ts" }, { path: "README.md" }, { path: "src/a.ts" }, { path: "src/web/c.ts" }];
+    expect(filesByFolder(files)).toEqual([
+      ["src", [{ path: "src/b.ts" }, { path: "src/a.ts" }]],
+      ["", [{ path: "README.md" }]],
+      ["src/web", [{ path: "src/web/c.ts" }]],
+    ]);
+  });
+
+  it("shows each file's viewed mark and how many are viewed, and marks one changed since", () => {
+    const files: PullFile[] = [
+      { ...(pull.files[0] as PullFile), viewed: "VIEWED" },
+      { ...(pull.files[1] as PullFile), viewed: "DISMISSED" },
+    ];
+    const html = render({ ...pull, files });
+    expect(html).toContain("1 of 2 viewed");
+    expect(html).toContain("changed since viewed");
+    expect(html.match(/type="checkbox"[^>]*checked=""/g)).toHaveLength(1);
+  });
+
+  it("lists reviewers with their verdicts, assignees, labels and the issues it closes", () => {
+    const html = render({
+      ...pull,
+      reviewers: [
+        { name: "cy", team: false, state: "APPROVED" },
+        { name: "core", team: true, state: "REQUESTED" },
+      ],
+      assignees: ["dan"],
+      labels: [{ name: "bug", color: "d73a4a" }],
+      closingIssues: [{ kind: "issue", slug: "Org/App", number: 9, title: "Crash on start", url: "u9", state: "OPEN" }],
+    });
+    expect(missing(html, ["Reviewers", "cy", "approved", "core", "team", "review requested", "dan", "bug"])).toEqual(
+      [],
+    );
+    expect(html).toContain("Crash on start");
+    expect(render(pull)).toContain("No linked issues.");
+    // GitHub takes no review requests once it is merged; labels can still change
+    const merged = render({ ...pull, state: "MERGED" });
+    expect(merged).not.toMatch(/Reviewers<\/h2><button/);
+    expect(merged).toMatch(/Labels<\/h2><button/);
+    expect(html).toMatch(/Reviewers<\/h2><button/);
+  });
+
+  it("offers draft, close and auto-merge controls only when GitHub allows them", () => {
+    const html = render({ ...pull, autoMergeAllowed: true });
+    expect(missing(html, ["Convert to draft", "Close pull request", "Auto-merge"])).toEqual([]);
+    const locked = render({ ...pull, can: { ...pull.can, edit: false, close: false } });
+    expect(missing(locked, ["Convert to draft", "Close pull request", "Auto-merge"])).toEqual([
+      "Convert to draft",
+      "Close pull request",
+      "Auto-merge",
+    ]);
+    const draft = render({ ...pull, isDraft: true, autoMergeAllowed: true });
+    expect(draft).toContain("Ready for review");
+    expect(draft.includes("Convert to draft")).toBe(false);
+    expect(draft.includes(">Auto-merge")).toBe(false);
+    const on = render({ ...pull, autoMergeAllowed: true, autoMerge: { method: "squash", by: "cy" } });
+    expect(on).toContain("Auto-merge is on (squash and merge, by cy)");
+    expect(on).toContain("Turn off");
+  });
+
+  it("offers to delete the branch of a finished pull request and to reopen a closed one", () => {
+    const merged = render({ ...pull, state: "MERGED", can: { ...pull.can, deleteBranch: true, reopen: false } });
+    expect(merged).toContain("Merged.");
+    expect(merged).toContain("Delete branch");
+    expect(merged.includes("Reopen pull request")).toBe(false);
+    const closed = render({ ...pull, state: "CLOSED", can: { ...pull.can, reopen: true } });
+    expect(closed).toContain("Closed without merging.");
+    expect(closed).toContain("Reopen pull request");
+    expect(closed.includes("Delete branch")).toBe(false);
   });
 
   it("offers no actions on a merged pull request and no review buttons to its author", () => {
@@ -1661,6 +1823,13 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "p", "issue")).toBe("goPulls");
     expect(shortcutsClash("goPins", "issueLabels")).toBe(true);
     expect(shortcutsClash("repoActions", "issueAssignees")).toBe(false);
+    // so does the pull request page
+    expect(actionFor(shortcuts, "e", "pull")).toBe("pullEdit");
+    expect(actionFor(shortcuts, "r", "pull")).toBe("pullComment");
+    expect(actionFor(shortcuts, "p", "pull")).toBe("goPulls");
+    expect(actionFor(shortcuts, "r", "issue")).not.toBe("pullComment");
+    expect(shortcutsClash("goPins", "pullEdit")).toBe(true);
+    expect(shortcutsClash("issueEdit", "pullEdit")).toBe(false);
   });
 });
 

@@ -55,3 +55,43 @@ export function richKind(path: string): RichKind | null {
 export function blobType(path: string): string | null {
   return imageType(path) ?? (richKind(path) ? "text/plain; charset=utf-8" : null);
 }
+
+/** Lock files of package managers, by file name. */
+const LOCKFILES: ReadonlySet<string> = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+  "deno.lock",
+  "Cargo.lock",
+  "uv.lock",
+  "poetry.lock",
+  "Pipfile.lock",
+  "pdm.lock",
+  "pixi.lock",
+  "Gemfile.lock",
+  "composer.lock",
+  "go.sum",
+  "flake.lock",
+  "mix.lock",
+  "pubspec.lock",
+  "Podfile.lock",
+  "Package.resolved",
+  "packages.lock.json",
+  "gradle.lockfile",
+]);
+
+/** Names of files written by a tool rather than by hand: minified code, source maps, protobuf output. */
+const GENERATED =
+  /\.min\.(js|css)$|\.(js|mjs|cjs|css)\.map$|\.pb\.go$|_pb2\.pyi?$|\.g\.dart$|\.generated\.[^/]+$|(^|\/)__generated__\//;
+
+/**
+ * Whether a file is a lock file or generated, which a review rarely reads line by line, so its
+ * diff starts closed; null for any other file.
+ */
+export function generatedKind(path: string): "lockfile" | "generated" | null {
+  if (LOCKFILES.has(path.split("/").pop() ?? "")) return "lockfile";
+  return GENERATED.test(path) ? "generated" : null;
+}

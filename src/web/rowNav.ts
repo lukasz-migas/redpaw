@@ -3,7 +3,8 @@
  *
  * A list marks the link or button of each row with a `data-row` attribute, whose value is the
  * row's page on GitHub, or "" when it has none. Moving focuses that element, so Enter opens it as
- * a click would; "open on GitHub" opens the page in the attribute of the row focused last.
+ * a click would; "open on GitHub" opens the page in the attribute of the row focused last. A row
+ * with `data-row-align="start"`, such as a file of a pull request, is scrolled to the top.
  */
 
 import { showToast } from "./toast.ts";
@@ -42,7 +43,7 @@ export function moveRow(step: 1 | -1): void {
   if (!row) return;
   last = row;
   row.focus({ preventScroll: true });
-  row.scrollIntoView({ block: "nearest" });
+  row.scrollIntoView({ block: row.dataset.rowAlign === "start" ? "start" : "nearest" });
 }
 
 /** Open the GitHub page of the row focused, or moved to last, in a new tab. */

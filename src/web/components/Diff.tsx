@@ -13,12 +13,34 @@ import {
 import { type CSSProperties, useEffect, useMemo, useRef } from "react";
 import type { Segment } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
+import { hideWhitespace } from "../../shared/diff.ts";
 import type { PullThread } from "../../shared/types.ts";
 import { ago } from "../api.ts";
-import { DIFF_CHANGES, DIFF_SYNTAX, DIFF_WORDS, useDark, useSetting } from "../theme.ts";
+import {
+  DIFF_CHANGES,
+  DIFF_LAYOUT,
+  DIFF_SYNTAX,
+  DIFF_WHITESPACE,
+  DIFF_WORDS,
+  DIFF_WRAP,
+  setSetting,
+  useDark,
+  useSetting,
+} from "../theme.ts";
 import { Markdown } from "./Markdown.tsx";
 
 export type DiffStyle = "unified" | "split";
+
+/** The diff layout picked last, on any page, and a way to pick another. */
+export function useDiffStyle(): [DiffStyle, (style: DiffStyle) => void] {
+  return [useSetting(DIFF_LAYOUT), (style) => setSetting(DIFF_LAYOUT, style)];
+}
+
+/** The patch as the settings show it: with whitespace-only changes as unchanged lines when hidden. */
+export function useShownPatch(patch: string): string {
+  const hide = useSetting(DIFF_WHITESPACE) === "hide";
+  return useMemo(() => (hide ? hideWhitespace(patch) : patch), [hide, patch]);
+}
 
 /** The diff layouts, for a segmented control. */
 export const DIFF_STYLE_OPTIONS: Segment<DiffStyle>[] = [
@@ -74,27 +96,29 @@ export function Thread({ thread, now }: { thread: PullThread; now: number }) {
   );
 }
 
-/** The diff look chosen in the settings: syntax theme, light or dark, word highlights and colours. */
+/** The diff look chosen in the settings: syntax theme, light or dark, word highlights, wrapping and colours. */
 function useDiffLook() {
   const dark = useDark();
   const syntax = useSetting(DIFF_SYNTAX);
   const changes = useSetting(DIFF_CHANGES);
   const words = useSetting(DIFF_WORDS);
-  return { dark, syntax, words, style: CHANGE_STYLES[changes] };
+  const overflow = useSetting(DIFF_WRAP);
+  return { dark, syntax, words, overflow, style: CHANGE_STYLES[changes] };
 }
 
 /** The diff of two texts, such as one notebook cell before and after; `name` picks the highlighting. */
 export function TextsDiff({ name, before, after }: { name: string; before: string; after: string }) {
-  const { dark, syntax, words, style } = useDiffLook();
+  const { dark, syntax, words, overflow, style } = useDiffLook();
   const options = useMemo(
     (): FileDiffOptions<undefined, undefined> => ({
       diffStyle: "unified",
       theme: SYNTAX_THEMES[syntax],
       themeType: dark ? "dark" : "light",
       lineDiffType: words,
+      overflow,
       disableFileHeader: true,
     }),
-    [dark, syntax, words],
+    [dark, syntax, words, overflow],
   );
   return (
     <MultiFileDiff
@@ -135,7 +159,7 @@ export function Diff({
   onOpenLine,
   line,
 }: {
-  /** A whole one-file patch, header included (see `filePatch`). */
+  /** A whole one-file patch, header included (see `filePatch`); whitespace is hidden here when the settings say so. */
   patch: string;
   /** Threads of this file whose line is in the patch; any other would not be drawn. */
   threads: PullThread[];
@@ -146,9 +170,10 @@ export function Diff({
   /** A line of the new side to mark and scroll to. */
   line?: number;
 }) {
-  const { dark, syntax, words, style } = useDiffLook();
+  const { dark, syntax, words, overflow, style } = useDiffLook();
+  const shown = useShownPatch(patch);
   const box = useRef<HTMLDivElement>(null);
-  useScrollToLine(box, line, patch);
+  useScrollToLine(box, line, shown);
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -167,6 +192,7 @@ export function Diff({
       theme: SYNTAX_THEMES[syntax],
       themeType: dark ? "dark" : "light",
       lineDiffType: words,
+      overflow,
       // the page draws its own file header, with the link to comment on GitHub
       disableFileHeader: true,
       ...(onOpenLine && {
@@ -175,12 +201,12 @@ export function Diff({
         },
       }),
     }),
-    [diffStyle, dark, syntax, words, onOpenLine],
+    [diffStyle, dark, syntax, words, overflow, onOpenLine],
   );
   return (
     <div ref={box}>
       <PatchDiff
-        patch={patch}
+        patch={shown}
         options={options}
         selectedLines={line ? { start: line, end: line, side: "additions" } : null}
         style={style}

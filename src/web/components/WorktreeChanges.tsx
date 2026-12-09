@@ -25,7 +25,7 @@ import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
-import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle } from "./Diff.tsx";
+import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
@@ -340,7 +340,7 @@ export function WorktreeChanges({
   const draftKey = worktreeDraftKey("commit", worktree.path);
   const [title, setTitle, titleRestored] = useTextDraft(`${draftKey}:title`);
   const [body, setBody, bodyRestored] = useTextDraft(`${draftKey}:body`);
-  const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
+  const [diffStyle, setDiffStyle] = useDiffStyle();
   /** The line of the focused file a review finding points at. */
   const [line, setLine] = useState<number | undefined>(undefined);
 

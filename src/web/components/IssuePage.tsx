@@ -14,32 +14,31 @@ import {
   GitPullRequest,
   type LucideIcon,
   MessageSquare,
-  Pencil,
   RotateCcw,
   Tag,
   UserMinus,
   UserPlus,
 } from "lucide-react";
-import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { type Segment, Segmented } from "@/components/ui/segmented";
 import type { RepoRow } from "../../shared/board.ts";
-import type { CloseReason, IssueDetail, IssueEvent, IssueLink, IssueLookup } from "../../shared/types.ts";
-import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
-import { BoardSlugs } from "../boardSlugs.ts";
-import { isEditDraft, useDraft, useTextDraft } from "../drafts.ts";
-import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts";
+import type { CloseReason, IssueDetail, IssueEvent, IssueLookup } from "../../shared/types.ts";
+import { ago, issueKey, post, useIssue } from "../api.ts";
+import { useTextDraft } from "../drafts.ts";
+import { navigate, pullHref, type Route, repoHref } from "../route.ts";
 import { foundIssue, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { ErrorText, RestoredDraft, Toggles, toggled } from "./form.tsx";
+import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
+import { ErrorText, RestoredDraft } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { Section } from "./Section.tsx";
+import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { StartWorkDialog } from "./StartWorkDialog.tsx";
 
 type IssueAction = "comment" | "close" | "reopen" | "labels" | "assignees" | "edit";
@@ -109,38 +108,6 @@ function useIssueWrite(issue: IssueDetail) {
   });
 }
 
-function LabelBadge({ label }: { label: { name: string; color: string } }) {
-  return (
-    <Badge variant="outline">
-      <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
-      {label.name}
-    </Badge>
-  );
-}
-
-/** A linked issue or pull request: its page in the app when its repo is on the board, else GitHub. */
-function LinkTo({ link, children }: { link: IssueLink; children?: ReactNode }) {
-  const slugs = useContext(BoardSlugs);
-  const inApp = slugs.has(link.slug.toLowerCase());
-  const text = children ?? (
-    <>
-      {link.title} <span className="text-muted-foreground">{`${link.slug}#${link.number}`}</span>
-    </>
-  );
-  if (!inApp) {
-    return (
-      <a href={link.url} target="_blank" rel="noreferrer" className="hover:underline">
-        {text}
-      </a>
-    );
-  }
-  return (
-    <a href={(link.kind === "pull" ? pullHref : issueHref)(link.slug, link.number)} className="hover:underline">
-      {text}
-    </a>
-  );
-}
-
 /** Whether a close reason counts as done: completed, or no reason given (older issues). */
 function isCompleted(reason: string | null): boolean {
   return reason === null || reason === "COMPLETED";
@@ -168,145 +135,27 @@ function StateBadge({ issue }: { issue: IssueDetail }) {
   );
 }
 
-/** The title, with an in-place editor when the viewer may change it. */
-function Title({ issue }: { issue: IssueDetail }) {
+/** How the title or the description of the issue is saved, for the shared in-place editors. */
+function useIssueEdit(issue: IssueDetail, field: "title" | "body"): TextEdit {
   const write = useIssueWrite(issue);
   const client = useQueryClient();
-  // the title as it was when editing began, so a change made on GitHub meanwhile is not overwritten
-  const [draft, setDraft] = useDraft(draftKey(issue, "title"), isEditDraft);
-  const save = () => {
-    if (draft === null || !draft.text.trim()) return;
-    if (draft.text.trim() === issue.title) return setDraft(null);
-    write.mutate(
-      { action: "edit", field: "title", value: draft.text, was: draft.was },
-      { onSuccess: () => setDraft(null) },
-    );
+  return {
+    draftKey: draftKey(issue, field),
+    canEdit: issue.can.edit,
+    noun: "issue",
+    saving: write.isPending,
+    error: write.error,
+    save: (value, was, done) => write.mutate({ action: "edit", field, value, was }, { onSuccess: done }),
+    reload: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
   };
-  if (draft === null) {
-    return (
-      <h1 className="flex items-start gap-2 text-lg font-semibold leading-snug">
-        <span className="min-w-0 flex-1">
-          {issue.title} <span className="font-normal text-muted-foreground">#{issue.number}</span>
-        </span>
-        {issue.can.edit && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Edit title"
-            onClick={() => setDraft({ text: issue.title, was: issue.title })}
-          >
-            <Pencil />
-          </Button>
-        )}
-      </h1>
-    );
-  }
-  return (
-    <div className="space-y-1">
-      <form
-        className="flex flex-wrap gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          save();
-        }}
-      >
-        <Input
-          className="min-w-0 flex-1"
-          value={draft.text}
-          onChange={(event) => setDraft({ ...draft, text: event.target.value })}
-          onKeyDown={(event) => event.key === "Escape" && setDraft(null)}
-          aria-label="Title"
-          autoFocus
-        />
-        <Button type="submit" size="sm" disabled={write.isPending || !draft.text.trim()}>
-          {write.isPending ? "Saving" : "Save"}
-        </Button>
-        <Button type="button" variant="outline" size="sm" disabled={write.isPending} onClick={() => setDraft(null)}>
-          Cancel
-        </Button>
-      </form>
-      <EditError
-        error={write.error}
-        onReload={() => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) })}
-      />
-    </div>
-  );
 }
 
-/**
- * After a failed edit (its reason is in a toast): a reload shows what changed on GitHub while the
- * draft stays.
- */
-function EditError({ error, onReload }: { error: unknown; onReload: () => void }) {
-  if (!error) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="text-xs text-bad">Not saved.</span>
-      <Button variant="outline" size="xs" onClick={onReload}>
-        Reload issue
-      </Button>
-    </div>
-  );
+function Title({ issue }: { issue: IssueDetail }) {
+  return <EditableTitle title={issue.title} number={issue.number} edit={useIssueEdit(issue, "title")} />;
 }
 
-/** The description, with an in-place editor when the viewer may change it. */
 function Description({ issue }: { issue: IssueDetail }) {
-  const write = useIssueWrite(issue);
-  const client = useQueryClient();
-  const [draft, setDraft] = useDraft(draftKey(issue, "body"), isEditDraft);
-  const start = () => setDraft({ text: issue.body, was: issue.body });
-  useShortcut("issueEdit", () => issue.can.edit && draft === null && start());
-  const edit = issue.can.edit && (
-    <Button variant="ghost" size="xs" onClick={start}>
-      <Pencil /> Edit
-    </Button>
-  );
-  if (draft === null) {
-    return (
-      <Section title="Description" aside={edit}>
-        {issue.body.trim() ? (
-          <Markdown text={issue.body} className="rounded-lg border bg-card px-3 py-2" />
-        ) : (
-          <p className="text-sm text-muted-foreground">No description.</p>
-        )}
-      </Section>
-    );
-  }
-  return (
-    <Section title="Description">
-      <MarkdownEditor
-        label="Description"
-        className="min-h-48"
-        value={draft.text}
-        onChange={(text) => setDraft({ ...draft, text })}
-        onKeyDown={(event) => event.key === "Escape" && !write.isPending && setDraft(null)}
-        autoFocus
-      />
-      <div className="flex gap-2">
-        <Button
-          size="sm"
-          disabled={write.isPending}
-          onClick={() =>
-            draft.text === draft.was
-              ? setDraft(null)
-              : write.mutate(
-                  { action: "edit", field: "body", value: draft.text, was: draft.was },
-                  { onSuccess: () => setDraft(null) },
-                )
-          }
-        >
-          {write.isPending ? "Saving" : "Save"}
-        </Button>
-        <Button variant="outline" size="sm" disabled={write.isPending} onClick={() => setDraft(null)}>
-          Cancel
-        </Button>
-      </div>
-      <EditError
-        error={write.error}
-        onReload={() => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) })}
-      />
-    </Section>
-  );
+  return <EditableDescription body={issue.body} edit={useIssueEdit(issue, "body")} shortcut="issueEdit" />;
 }
 
 /** One line of the timeline for an event that is not a comment. */
@@ -480,82 +329,33 @@ function Actions({ issue }: { issue: IssueDetail }) {
   );
 }
 
-/**
- * Labels or assignees in the side panel. Edit shows the repo's choices as toggles; the changes
- * are sent once, on Done.
- */
-function Picker({ issue, kind }: { issue: IssueDetail; kind: "labels" | "assignees" }) {
+/** Labels or assignees of the issue in the side panel. */
+function IssuePicker({ issue, kind }: { issue: IssueDetail; kind: "labels" | "assignees" }) {
   const write = useIssueWrite(issue);
-  const [draft, setDraft] = useState<Set<string> | null>(null);
-  const options = useIssueOptions(draft ? issue.slug : null);
-  const current = kind === "labels" ? issue.labels.map((label) => label.name) : issue.assignees;
-  const allowed = kind === "labels" ? issue.can.label : issue.can.assign;
-  const title = kind === "labels" ? "Labels" : "Assignees";
-  useShortcut(kind === "labels" ? "issueLabels" : "issueAssignees", () => {
-    if (allowed && !draft) setDraft(new Set(current));
-  });
-
-  const choices: { name: string; mark?: ReactNode }[] =
-    kind === "labels"
-      ? [...(options.data?.labels ?? []), ...issue.labels].map((label) => ({
-          name: label.name,
-          mark: <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />,
-        }))
-      : [...(options.data?.assignees ?? []), ...issue.assignees].map((name) => ({ name }));
-  // the repo's list is capped, so what the issue already has is added to it to stay removable
-  const unique = choices.filter((choice, index) => choices.findIndex((other) => other.name === choice.name) === index);
-
-  const done = () => {
-    if (!draft) return;
-    const add = [...draft].filter((name) => !current.includes(name));
-    const remove = current.filter((name) => !draft.has(name));
-    if (add.length + remove.length === 0) return setDraft(null);
-    write.mutate({ action: kind, add, remove }, { onSuccess: () => setDraft(null) });
-  };
-
+  const labels = kind === "labels";
   return (
-    <Section
-      title={title}
-      aside={
-        allowed &&
-        !draft && (
-          <Button variant="ghost" size="xs" onClick={() => setDraft(new Set(current))}>
-            <Pencil /> Edit
-          </Button>
-        )
+    <Picker
+      title={labels ? "Labels" : "Assignees"}
+      slug={issue.slug}
+      kind={labels ? "labels" : "people"}
+      current={labels ? issue.labels.map((label) => label.name) : issue.assignees}
+      labels={issue.labels}
+      allowed={labels ? issue.can.label : issue.can.assign}
+      shortcut={labels ? "issueLabels" : "issueAssignees"}
+      saving={write.isPending}
+      save={(add, remove, done) => write.mutate({ action: kind, add, remove }, { onSuccess: done })}
+      display={
+        labels
+          ? issue.labels.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {issue.labels.map((label) => (
+                  <LabelBadge key={label.name} label={label} />
+                ))}
+              </div>
+            )
+          : issue.assignees.length > 0 && <p className="text-sm">{issue.assignees.join(", ")}</p>
       }
-    >
-      {draft ? (
-        <div className="space-y-2">
-          {options.isLoading && <p className="text-xs text-muted-foreground">Loading choices</p>}
-          <Toggles
-            label={title}
-            options={unique}
-            chosen={draft}
-            onToggle={(name) => setDraft((old) => (old ? toggled(old, name) : old))}
-          />
-          <div className="flex gap-2">
-            <Button size="xs" disabled={write.isPending} onClick={done}>
-              {write.isPending ? "Saving" : "Done"}
-            </Button>
-            <Button variant="outline" size="xs" disabled={write.isPending} onClick={() => setDraft(null)}>
-              Cancel
-            </Button>
-          </div>
-          <ErrorText error={options.error} />
-        </div>
-      ) : current.length === 0 ? (
-        <p className="text-sm text-muted-foreground">None.</p>
-      ) : kind === "labels" ? (
-        <div className="flex flex-wrap gap-1">
-          {issue.labels.map((label) => (
-            <LabelBadge key={label.name} label={label} />
-          ))}
-        </div>
-      ) : (
-        <p className="text-sm">{issue.assignees.join(", ")}</p>
-      )}
-    </Section>
+    />
   );
 }
 
@@ -668,8 +468,8 @@ export function IssuePage({
             </Section>
           </div>
           <aside className="space-y-6">
-            <Picker issue={issue} kind="assignees" />
-            <Picker issue={issue} kind="labels" />
+            <IssuePicker issue={issue} kind="assignees" />
+            <IssuePicker issue={issue} kind="labels" />
             <Section title="Linked pull requests">
               {issue.linkedPulls.length === 0 ? (
                 <p className="text-sm text-muted-foreground">None.</p>
