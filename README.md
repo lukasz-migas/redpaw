@@ -4,36 +4,48 @@ A local-first dashboard for many git repos at once: local state of every clone a
 pull requests and issues, CI status and pinned GitHub Actions workflows, in one view.
 
 It runs on your machine, reads your clones with your own `git`, and talks to GitHub with the token
-from the `gh` CLI. Nothing is sent anywhere else, with two exceptions: pictures in pull request
-text are loaded from the hosts they are on, and AI summaries, which are off until you choose a
-provider, send a diff or a log to that provider when you ask for one.
+from the `gh` CLI. Your browser loads pictures in pull request descriptions and comments from
+their original hosts.
+Optional AI features send the relevant diffs, logs or other material to your chosen provider when
+you ask for help.
 
-## Status
+## What you can do
 
-All four planned steps are built. On top of the board it can:
-
-- commit whole files, push, fetch and fast-forward pull in any worktree, and fetch or pull every
-  repo at once
-- open a worktree in your editor or terminal
-- rerun or cancel the latest run of a pinned workflow
-- create an issue in any repo (press `c`)
-- show an issue on one page, with its timeline and linked pull requests, and comment on it, close or
-  reopen it, set its labels and assignees, and edit its title and description
-- show a pull request on one page, with its checks, conversation and a syntax-highlighted diff
-  (unified or side by side), and comment on it, approve it, request changes, merge it or check it
-  out locally
-- show a workflow run on one page: jobs and steps, and for each finished job the failed tests
-  read from its log (pytest, cargo test, cargo-nextest, vitest, jest), its annotations and the end
-  of the log with error lines marked; results from JUnit XML artifacts when the run stored any
-- write an AI summary of a pull request or of a failed run when you ask for one, with the `claude`
-  CLI or a local Ollama model
-- be used from your phone, over the local network or over Tailscale, after pairing the phone once
-  with a QR code
-- tell you when a pinned workflow starts or finishes and when a review is requested, with a count
-  on the bell and, if you like, browser notifications
-
-It never force-pushes, discards changes or deletes branches. The new screens and the GitHub writes
-have automated tests but have not been tried by hand yet; see the open items in the plan.
+- Commit whole files, push, fetch and fast-forward pull in any worktree. Fetch or pull every repo
+  at once, or commit across several repos with optional pushes and pull requests. Retry a failed
+  repo from the step that failed.
+- Open worktrees in your editor or terminal, switch or create branches, and use **Start work** on an
+  open issue to create a branch in a new or existing worktree. **Prune** removes selected finished
+  local branches and their clean linked worktrees, including branches merged by squash. Branches
+  on GitHub stay in place.
+- Search issues and pull requests across the board. Create an issue with `c`, then manage its
+  description, comments, labels, assignees and state from its page, alongside its timeline and
+  linked pull requests. Open pull requests from worktrees, inspect checks and unified or
+  side-by-side diffs, review and merge, or check them out locally.
+- Group open Renovate and Dependabot pull requests by dependency update. Merge the green ones
+  in a confirmed batch or enable auto-merge for the ones still running checks.
+- Use the **Health** column or a repo's **Health** tab to check for a license, README, CI, and
+  dependency update tooling. Review version floors, release workflows, and stale releases.
+- Use **Needs attention** as an inbox for assigned issues, review requests and mentions, with seen
+  marks shared across paired devices. Filter by repo, reason or unseen status and save filters for
+  later. **My activity** shows commits, pull requests and issues over a date range, with a timeline
+  and charts by time and repo.
+- Rerun or cancel the latest run of a pinned workflow. Open a run to see jobs, steps, annotations,
+  failed tests and log excerpts with errors marked. The test view reads logs from pytest,
+  `cargo test`, cargo-nextest, Vitest and Jest, plus JUnit XML artifacts when available. On a
+  rerun, compare failed tests with the previous attempt.
+- Use **Release train** to check release readiness in dependency order. For repos with a recognized
+  tag-triggered publishing workflow, **Push tag** sends a lightweight tag at the assessed
+  default-branch commit after confirmation. Follow a guided run when releases depend on one
+  another, or choose **Draft release on GitHub** for manual releases.
+- Follow actions in progress toasts. Run longer batches in the background and use **View in history**
+  on a failed action to see what ran and why it failed. Open **Action history** from the clock in
+  the header to search or filter local and paired-device actions, with up to 5,000 entries kept for
+  180 days.
+- Ask AI to summarize a pull request or CI failure, explain a commit, draft a commit message or pull
+  request description, or write a standup from **My activity**.
+- Get alerts when a pinned workflow starts or finishes or when a review is requested. The bell
+  shows the count, and an open tab can show browser notifications.
 
 See [docs/PLAN.md](docs/PLAN.md) for what comes next and [docs/adr](docs/adr) for why it is built
 this way.
@@ -47,15 +59,32 @@ this way.
 ## Run
 
 ```sh
-npm install
+npm ci
 npm run build
 npm start
 ```
 
-Open http://127.0.0.1:4317 and add a folder of clones under the settings button.
+Open http://127.0.0.1:4317. On first run the board lists the folders of clones it found in common
+places (`~/Documents/GitHub`, `~/code`, `~/dev`, `~/src`, `~/projects`) and whether `git`, `gh`
+and the AI CLIs are set up. Add the suggested folders, or use **Settings > Repositories** to add
+a folder of clones, individual clones or GitHub-only repos. Press `/` to search the board or run
+commands.
 
 For development, `npm run dev` starts the API with reload and the Vite dev server on
 http://localhost:5173.
+
+### Build a standalone server or tray app
+
+- `just build-server` bundles the server and web app into `build/npm/`. Run the bundle with
+  `node build/npm/redpaw.mjs`.
+- `just build-sea` builds `build/sea/redpaw-server` (`redpaw-server.exe` on Windows), with the web
+  app embedded. Building it requires Node 25.5 or newer. If you use Homebrew's Node, set
+  `REDPAW_NODE` to an official Node binary. The resulting server needs `git` and `gh` on the machine
+  that runs it.
+- `just build-app` packages the standalone server with a Tauri tray icon. It also needs a Rust
+  toolchain and Tauri's platform build prerequisites. Look for the output in
+  `src-tauri/target/release/bundle/`. Use **Open redpaw** from the tray to open the board in your
+  browser. The tray also offers **Launch at login**.
 
 ## Settings
 
@@ -66,38 +95,39 @@ http://localhost:5173.
 | Port for remote devices | `REDPAW_REMOTE_PORT`, default the port above plus one; closed until remote access is turned on |
 | Remote access | the phone button in the header, on the computer that runs the server |
 | Editor and terminal for "open in" | settings dialog; a fixed list of apps |
-| AI summaries | settings dialog; off, Claude (needs the `claude` CLI, logged in) or Ollama (needs it running, with a model) |
+| AI | **Settings > AI**. Off by default. Choose a signed-in Claude, Codex or GitHub Copilot CLI, or a running Ollama instance with a local model. |
+| Appearance | **Settings > Appearance**. The default Redpaw palette uses cream, pine and rust. Themes, text size, page widths and diff colours are saved per browser. |
+| GitHub rate limits and cache | **Settings > Maintenance**. See limits, reset times, redpaw's requests in the last hour and recent refusals. Check cache size or clear cached responses, CI reports and AI summaries. |
 
-The GitHub token is read from `gh auth token` when first needed and kept in memory only.
+The GitHub token is read from `gh auth token` when first needed and kept in memory only. Polling
+runs while a board tab is open, and GitHub polling slows down when all open tabs are hidden.
 
-The server listens on 127.0.0.1 only and refuses requests with a non-local Host or Origin header.
-Writes are accepted only for worktrees and GitHub repos that are already on the board.
+The main listener binds to `127.0.0.1`. The API checks that requests come from the app's origin
+and limits repository writes to worktrees and GitHub repos on the board.
 
 ## Remote access
 
-Off by default. Under the phone button you can let other devices in, in two ways:
+Remote access is off by default. Open the phone button in the header to choose how devices connect.
 
 - **Tailscale**, for use from anywhere over HTTPS. Install Tailscale on the computer and on the
   phone and sign in on both; the button then sets up Tailscale Serve for you.
-- **Local network**, for devices on the same network. This is plain HTTP, so use it on networks you
-  trust.
+- **Local network**, for read-only access over plain HTTP on a network you trust.
 
-Either way a device has to be paired once: press "Show pairing code" and scan the QR code with the
-phone. The code works once and for ten minutes. A paired device can do everything the board offers;
-you can revoke it in the same dialog, and remote access itself can only be changed on the computer.
+For either option, press **Show pairing code** and scan the QR code with the phone. The code works
+once and expires after ten minutes. Paired devices connected through Tailscale can also make
+changes. Use the same dialog on the computer running redpaw to revoke a device or change remote
+access settings.
 
-Remote devices connect to a second port, and everything that arrives there needs the token of a
-paired device. Tokens are stored hashed in `remote.json` in the config folder. The page a phone
-loads comes from the build, so run `npm run build` before using remote access.
+Remote devices connect to a second port and use a token issued during pairing. redpaw stores hashes
+of these tokens in `remote.json` in the config folder. When running from source, run `npm run build`
+before using remote access so the server can serve the web app to the phone.
 
-Pictures in pull request descriptions and comments are loaded from wherever they are hosted, so
-that host sees a request from your browser. Everything else goes to GitHub only, unless you turn AI
-summaries on.
+## AI data
 
-An AI summary is written only when you press its button. With Claude, the title, description and
-diff of the pull request (or the failed steps and the end of the logs of the run) go to Anthropic
-through your own `claude` login; with Ollama they stay on your machine. The model gets no tools, and
-pictures in its answer are shown as links, not loaded.
+When you ask for AI help, redpaw passes the relevant material through your CLI login or to your
+local Ollama model. For example, a pull request summary uses the title, description and diff, and
+a CI summary uses failed steps, test results and log excerpts. Ollama processes that material on
+the machine running redpaw. Pictures in AI replies appear as links.
 
 ## Layout
 
@@ -105,6 +135,7 @@ pictures in its answer are shown as links, not loaded.
   (`parsers/`), AI providers, remote access (`remote.ts`, `tailscale.ts`)
 - `src/shared` - types and the pure logic that turns a snapshot into board rows and attention lists
 - `src/web` - React app
+- `src-tauri` - desktop tray and standalone server lifecycle
 - `tests` - Vitest unit tests, including git tests that build temporary repos
 
 ## Development
@@ -125,6 +156,38 @@ scripts still work without it.
 | `just fmt` | format, sort imports and apply safe lint fixes |
 | `just fix` | also apply Biome's unsafe fixes; review the diff afterwards |
 | `just check` | lint, type-check, test and build, as CI would |
-| `just clean` | remove `dist/` |
+| `just clean` | remove `dist/` and `build/` |
 
 Run `just check` before pushing.
+
+## Project website
+
+Run `just build-docs` to generate the site in `build/site/`. With Python 3 installed, run
+`just serve-docs` to build and serve it on the first available port starting at 8000. The command
+prints the local URL. Start at a different port with `just serve-docs 8080`.
+Run `just check-docs` to build the site and check internal links, section anchors, and screenshot
+theme pairs.
+The build reuses the app's **What's new** notes from
+[src/web/whatsNew.ts](src/web/whatsNew.ts).
+
+The `{{media:...}}` markers on each page name the screenshot slots. Use `-light` and `-dark`
+suffixes for theme variants in `site/media/`. For example, `board-light.webp` and
+`board-dark.webp` supply the board screenshot on Home and Features. A single WebP, PNG, or
+JPEG, such as `board.webp`, works in both themes.
+
+Run `just docs-screenshots` to rebuild the app, capture each screen in light and dark with
+fictional data, and rebuild the site. The command needs Chrome or Chromium and `cwebp`.
+Set `REDPAW_CHROME` to the browser executable if Chrome is outside its standard macOS location
+or unavailable as `google-chrome` on your PATH. Add new captures in
+[scripts/docs-screenshots.ts](scripts/docs-screenshots.ts) and use the same name in the page's
+media marker. Update the sample responses in
+[scripts/docs-screenshot-fixture.ts](scripts/docs-screenshot-fixture.ts) when a screen needs new data.
+
+Set **Settings > Pages > Source** to **GitHub Actions** in the GitHub repository. The
+[Project website workflow](.github/workflows/pages.yml) builds changes on pull requests and
+publishes from `main` when the site or its source assets change. You can also run it manually from
+the Actions tab.
+
+Publishing from a private repository requires an eligible GitHub plan. The Pages site can be public
+even while source and issue links still require repository access.
+[GitHub Pages availability and visibility](https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site).

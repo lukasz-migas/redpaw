@@ -1,6 +1,6 @@
 /**
  * What the user did in a day or a week, across every repo: their commits from the local clones and
- * their pull requests, reviews and issues on GitHub, with a standup to copy.
+ * their pull requests, reviews and issues on GitHub, with summary cards and plots and a standup to copy.
  */
 
 import { useMutation } from "@tanstack/react-query";
@@ -17,6 +17,7 @@ import {
 import { useContext, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import {
   ACTIVITY_KIND_LABEL,
   ACTIVITY_PRESET_LABEL,
@@ -25,13 +26,16 @@ import {
   activityMarkdown,
   groupActivity,
   presetRange,
+  summarizeActivity,
 } from "../../shared/activity.ts";
 import { type ActivityItem, type ActivityKind, AI_PROVIDERS } from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { issueHref, pullHref, repoHref } from "../route.ts";
+import { ActivitySummaryPanel } from "./ActivitySummary.tsx";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { ActivityLoading } from "./PageLoading.tsx";
 
 const ICON: Record<ActivityKind, LucideIcon> = {
   commit: GitCommit,
@@ -55,7 +59,8 @@ function itemHref(item: ActivityItem, slugs: ReadonlySet<string>): string | null
   return item.url;
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+/** A button that copies `text`, and says so for a moment. */
+export function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
@@ -92,20 +97,20 @@ export function ActivityTab() {
   });
   const items = activity.data?.items ?? [];
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
+  const github = !activity.data?.problems.some((problem) => problem.startsWith("GitHub"));
 
   return (
     <section aria-label="My activity" className="space-y-3">
       <div className="flex flex-wrap items-center gap-1.5">
-        {ACTIVITY_PRESETS.map((name: ActivityPreset) => (
-          <Button
-            key={name}
-            variant={name === preset ? "secondary" : "ghost"}
-            size="xs"
-            onClick={() => choose(presetRange(name, new Date()))}
-          >
-            {ACTIVITY_PRESET_LABEL[name]}
-          </Button>
-        ))}
+        <Segmented
+          label="Period"
+          value={preset}
+          options={ACTIVITY_PRESETS.map((name: ActivityPreset) => ({
+            value: name,
+            label: ACTIVITY_PRESET_LABEL[name],
+          }))}
+          onChange={(name) => choose(presetRange(name, new Date()))}
+        />
         <Input
           type="date"
           aria-label="From"
@@ -148,6 +153,10 @@ export function ActivityTab() {
         </p>
       ))}
 
+      {items.length > 0 && (
+        <ActivitySummaryPanel summary={summarizeActivity(items, range.from, range.to)} github={github} />
+      )}
+
       {standup.data && (
         <section className="space-y-2 rounded-lg border bg-card p-3">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -161,7 +170,7 @@ export function ActivityTab() {
       )}
 
       {activity.isPending ? (
-        <p className="text-sm text-muted-foreground">Reading activity</p>
+        <ActivityLoading />
       ) : items.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           Nothing in this range.

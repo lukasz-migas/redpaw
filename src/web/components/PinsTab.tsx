@@ -3,11 +3,12 @@
 import { ExternalLink, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { PinState } from "../../shared/types.ts";
 import { ago } from "../api.ts";
 import { repoHref, runHref } from "../route.ts";
-import { FilterBox, FilterChip } from "./FilterBox.tsx";
+import { Counted, FilterBox } from "./FilterBox.tsx";
 import { RunButtons } from "./RunButtons.tsx";
 import { RunMark, runLabel, runTone, type Tone, ToneIcon } from "./status.tsx";
 
@@ -146,20 +147,23 @@ export function PinsTab({
         {pins.length > 0 && (
           <>
             <FilterBox value={needle} onChange={setNeedle} label="Filter by repository or workflow" />
-            <FilterChip pressed={tone === "all"} onClick={() => setTone("all")} count={pins.length}>
-              all
-            </FilterChip>
-            {TONES.filter((name) => count(name) > 0).map((name) => (
-              <FilterChip
-                key={name}
-                pressed={tone === name}
-                onClick={() => setTone(tone === name ? "all" : name)}
-                count={count(name)}
-              >
-                <ToneIcon tone={name} label={TONE_LABEL[name]} className="size-3" />
-                {TONE_LABEL[name]}
-              </FilterChip>
-            ))}
+            <Segmented
+              label="Run state"
+              value={tone}
+              options={[
+                { value: "all", label: <Counted count={pins.length}>all</Counted> },
+                ...TONES.filter((name) => count(name) > 0).map((name) => ({
+                  value: name,
+                  label: (
+                    <Counted count={count(name)}>
+                      <ToneIcon tone={name} label={TONE_LABEL[name]} className="size-3" />
+                      {TONE_LABEL[name]}
+                    </Counted>
+                  ),
+                })),
+              ]}
+              onChange={setTone}
+            />
           </>
         )}
         <Button variant="outline" size="sm" className="ml-auto" onClick={onAdd}>

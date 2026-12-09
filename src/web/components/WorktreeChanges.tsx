@@ -8,6 +8,7 @@ import { ScanSearch, Search, Sparkles } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
 import {
@@ -22,7 +23,8 @@ import {
 import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
-import { Diff, type DiffStyle } from "./Diff.tsx";
+import { tracked } from "../toast.ts";
+import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
@@ -39,7 +41,6 @@ export const KIND: Record<FileChange["kind"], { letter: string; className: strin
 /** Diffs longer than this wait for a click, so a generated file does not freeze the page. */
 const LARGE_DIFF_LINES = 3000;
 const NO_THREADS: PullThread[] = [];
-export const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
 
 /** The commit message git expects: the title, then a blank line and the body when there is one. */
 export function commitMessage(title: string, body: string): string {
@@ -352,13 +353,22 @@ export function WorktreeChanges({
   const effectiveTitle = title.trim() || hint || "";
 
   const save = useMutation({
-    mutationFn: (push: boolean) =>
-      post("/api/git/commit", {
-        path: worktree.path,
-        files: chosen.map((file) => file.path),
-        message: commitMessage(effectiveTitle, body),
-        push,
-      }),
+    mutationFn: (push: boolean) => {
+      const count = `${chosen.length} file${chosen.length === 1 ? "" : "s"}`;
+      const where = worktree.branch ? ` on ${worktree.branch}` : "";
+      return tracked(
+        () =>
+          post("/api/git/commit", {
+            path: worktree.path,
+            files: chosen.map((file) => file.path),
+            message: commitMessage(effectiveTitle, body),
+            push,
+          }),
+        push ? `Committing and pushing ${count}${where}` : `Committing ${count}${where}`,
+        push ? `Committed and pushed ${count}${where}` : `Committed ${count}${where}`,
+        { history: true },
+      );
+    },
     onSuccess: () => {
       setTitle("");
       setBody("");
@@ -569,7 +579,7 @@ export function WorktreeChanges({
             aria-label="Commit description"
           />
           <ReviewFindings review={review} onOpen={focus} />
-          <ErrorText error={save.error ?? draft.error} />
+          <ErrorText error={draft.error} />
           <div className="flex items-center justify-end gap-2">
             {aiOn && config && (
               <Button
@@ -629,17 +639,7 @@ export function WorktreeChanges({
               <span className="hidden text-xs text-muted-foreground lg:inline" title="The file opens as it is now">
                 line numbers open the editor
               </span>
-              {DIFF_STYLES.map((style) => (
-                <Button
-                  key={style}
-                  variant={style === diffStyle ? "secondary" : "ghost"}
-                  size="xs"
-                  aria-pressed={style === diffStyle}
-                  onClick={() => setDiffStyle(style)}
-                >
-                  {style === "split" ? "Side by side" : "Unified"}
-                </Button>
-              ))}
+              <Segmented label="Diff layout" value={diffStyle} options={DIFF_STYLE_OPTIONS} onChange={setDiffStyle} />
             </div>
             <FileDiffView
               key={open.path}

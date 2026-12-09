@@ -21,6 +21,9 @@ import {
   AI_PROVIDERS,
   type AiChoice,
   APP_NAME,
+  type AttentionFilter,
+  type CacheKindStats,
+  type CacheStats,
   CLAUDE_MODELS,
   CODEX_MODELS,
   COPILOT_MODELS,
@@ -28,6 +31,9 @@ import {
   DEFAULT_SHORTCUTS,
   EDITORS,
   FORGOTTEN_KINDS,
+  HEALTH_CHECKS,
+  INBOX_REASONS,
+  type InboxReason,
   MAX_INSTRUCTIONS,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
@@ -143,9 +149,48 @@ export function normaliseConfig(input: unknown): Config {
     forgottenKinds: Array.isArray(raw.forgottenKinds)
       ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
       : [...FORGOTTEN_KINDS],
+    attentionFilters: attentionFilters(raw.attentionFilters),
+    healthChecks: Array.isArray(raw.healthChecks)
+      ? HEALTH_CHECKS.filter((check) => (raw.healthChecks as unknown[]).includes(check))
+      : [...HEALTH_CHECKS],
+    healthStaleMonths:
+      typeof raw.healthStaleMonths === "number" && Number.isInteger(raw.healthStaleMonths)
+        ? Math.min(Math.max(raw.healthStaleMonths, 1), 120)
+        : 6,
+    healthPythonFloor: floor(raw.healthPythonFloor),
+    healthNodeFloor: floor(raw.healthNodeFloor),
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
+}
+
+/** A version floor typed in settings, such as ">=3.10": trimmed, short, empty when not a string. */
+function floor(value: unknown): string {
+  return typeof value === "string" ? value.trim().slice(0, 40) : "";
+}
+
+/** Longest name of a saved attention filter. */
+const MAX_FILTER_NAME = 60;
+
+/** Saved attention filters with a name, valid slugs and known reasons; a repeated name keeps the first. */
+function attentionFilters(value: unknown): AttentionFilter[] {
+  const names = new Set<string>();
+  return (Array.isArray(value) ? value : []).flatMap((item) => {
+    if (!isRecord(item) || typeof item.name !== "string") return [];
+    const name = item.name.trim().slice(0, MAX_FILTER_NAME);
+    if (!name || names.has(name)) return [];
+    names.add(name);
+    const reasons = Object.keys(INBOX_REASONS) as InboxReason[];
+    const asked = Array.isArray(item.reasons) ? item.reasons : [];
+    return [
+      {
+        name,
+        repos: [...new Set(strings(item.repos).filter(isSlug))],
+        reasons: reasons.filter((reason) => asked.includes(reason)),
+        unseen: item.unseen === true,
+      },
+    ];
+  });
 }
 
 function isPort(value: unknown): value is number {
@@ -171,12 +216,16 @@ function instructions(value: unknown): string {
 /**
  * Valid combos per action, defaults for an action the input does not mention. A combo bound to two
  * actions that work on the same page stays with the first, so one key press never does two things.
+ * The input's own combos come first, so the default of an action added later never takes a key the
+ * user already gave to another.
  */
 function shortcuts(value: unknown): Shortcuts {
   const raw = isRecord(value) ? value : {};
   const taken = new Map<string, ShortcutAction[]>();
   const result = { ...DEFAULT_SHORTCUTS };
-  for (const action of Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[]) {
+  const actions = Object.keys(SHORTCUT_ACTIONS) as ShortcutAction[];
+  const mentioned = (action: ShortcutAction) => Array.isArray(raw[action]);
+  for (const action of [...actions.filter(mentioned), ...actions.filter((action) => !mentioned(action))]) {
     const combos = Array.isArray(raw[action]) ? strings(raw[action]) : DEFAULT_SHORTCUTS[action];
     result[action] = combos.filter((combo) => {
       const owners = taken.get(combo) ?? [];
@@ -230,18 +279,85 @@ export function saveConfig(config: Config): void {
   writePrivate(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-/** Small persistent key-value cache, used for ETag responses and the last GitHub snapshot. */
+const DAY = 86_400_000;
+const MB = 1024 * 1024;
+/** Writes prune the cache at most this often; opening it prunes too. */
+const PRUNE_EVERY = 3_600_000;
+
+/** How long one kind of cache entry is kept; null means no limit. */
+interface CacheKind {
+  /** Start of the keys of this kind. The first kind that matches a key is its kind. */
+  prefix: string;
+  label: string;
+  /** An entry written longer ago than this is dropped. */
+  keepDays: number | null;
+  /** Past this many bytes of values, the oldest entries of the kind are dropped. */
+  maxBytes: number | null;
+}
+
+const CACHE_KINDS: CacheKind[] = [
+  // log, steps and tests of a finished job: the largest rows, and an old run is rarely opened again.
+  // "job" also takes the "job:" and "job2:" rows earlier versions wrote and no longer read.
+  { prefix: "job", label: "CI job reports", keepDays: 14, maxBytes: 100 * MB },
+  { prefix: "junit:", label: "CI test reports", keepDays: 14, maxBytes: 50 * MB },
+  // only worth keeping while the same request is made again; losing one costs one full request
+  { prefix: "etag:", label: "GitHub responses", keepDays: 7, maxBytes: 50 * MB },
+  // small, and slow or costly to make again
+  { prefix: "summary:", label: "AI summaries", keepDays: 90, maxBytes: 20 * MB },
+  // one row, rewritten on every poll, that shows the board at once on start
+  { prefix: "snapshot", label: "Board snapshot", keepDays: null, maxBytes: null },
+  { prefix: "", label: "Other", keepDays: 30, maxBytes: 10 * MB },
+];
+
+function kindOf(key: string): CacheKind {
+  return CACHE_KINDS.find((kind) => key.startsWith(kind.prefix)) as CacheKind;
+}
+
+/**
+ * Small persistent key-value cache: ETag responses, the last GitHub snapshot, finished job and
+ * test reports, and AI summaries. Entries are dropped by age and size per kind (CACHE_KINDS) when
+ * the cache is opened and at most hourly on a write.
+ */
 export class Cache {
   private readonly db: DatabaseSync;
+  private prunedAt = 0;
 
   constructor(file: string = path.join(homeDir(), "cache.db")) {
-    this.db = new DatabaseSync(file);
+    // another program reading the file (a backup, a database browser) is waited for, not an error
+    this.db = new DatabaseSync(file, { timeout: 5_000 });
     try {
       if (file !== ":memory:") chmodSync(file, 0o600);
     } catch {
       // a file system without permissions, or a file of another user: left as it is
     }
-    this.db.exec("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    this.db.exec(
+      "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, written_at INTEGER NOT NULL DEFAULT 0)",
+    );
+    const columns = this.db.prepare("PRAGMA table_info(kv)").all();
+    if (!columns.some((column) => column.name === "written_at")) {
+      // a file from before entries were dated: its rows count as written now, so none goes at once
+      this.db.exec("ALTER TABLE kv ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0");
+      this.db.prepare("UPDATE kv SET written_at = ?").run(Date.now());
+    }
+    // tidying up must never keep the server from starting; the next start tries again
+    this.tidy("prune", () => this.prune());
+    this.tidy("compact", () => {
+      if (this.db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum === 2) return;
+      // incremental, so a prune can give space back to the file system; a file made before this
+      // only switches when it is rebuilt (which needs free disk space as large as the file), and
+      // that also drops the space pruned just now
+      this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+      this.db.exec("VACUUM");
+    });
+  }
+
+  /** Run a clean-up step, logging a failure instead of throwing it. */
+  private tidy(what: string, step: () => void): void {
+    try {
+      step();
+    } catch (error) {
+      console.error(`Could not ${what} the cache: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   get<T>(key: string): T | null {
@@ -250,8 +366,75 @@ export class Cache {
   }
 
   set(key: string, value: unknown): void {
+    const now = Date.now();
     this.db
-      .prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(key, JSON.stringify(value));
+      .prepare(
+        "INSERT INTO kv (key, value, written_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, written_at = excluded.written_at",
+      )
+      .run(key, JSON.stringify(value), now);
+    // also when the clock went back past the last prune
+    if (now - this.prunedAt >= PRUNE_EVERY || now < this.prunedAt) this.tidy("prune", () => this.prune(now));
+  }
+
+  /**
+   * Mark an entry as still in use, as when GitHub answers that a response has not changed, so it
+   * is not pruned as old. Writes at most once a day per entry, so steady polling does not write.
+   */
+  touch(key: string): void {
+    const now = Date.now();
+    this.db.prepare("UPDATE kv SET written_at = ? WHERE key = ? AND written_at < ?").run(now, key, now - DAY);
+  }
+
+  /**
+   * Drop the entries past the age or size limit of their kind, newest kept first, and give the
+   * space back to the file system.
+   */
+  prune(now: number = Date.now()): void {
+    this.prunedAt = Date.now(); // not `now`: a later one would hold off pruning on a write until then
+    const rows = this.db
+      .prepare("SELECT key, written_at, octet_length(value) AS bytes FROM kv ORDER BY written_at DESC, key")
+      .all();
+    const totals = new Map<CacheKind, number>();
+    const expired: string[] = [];
+    for (const row of rows) {
+      const key = String(row.key);
+      const kind = kindOf(key);
+      const total = (totals.get(kind) ?? 0) + Number(row.bytes);
+      totals.set(kind, total);
+      const old = kind.keepDays !== null && now - Number(row.written_at) > kind.keepDays * DAY;
+      if (old || (kind.maxBytes !== null && total > kind.maxBytes)) expired.push(key);
+    }
+    if (expired.length === 0) return;
+    const remove = this.db.prepare("DELETE FROM kv WHERE key = ?");
+    this.db.exec("BEGIN");
+    try {
+      for (const key of expired) remove.run(key);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    this.db.exec("PRAGMA incremental_vacuum");
+  }
+
+  /** Remove every entry. Settings and paired devices are files of their own and stay as they are. */
+  clear(): void {
+    this.db.exec("DELETE FROM kv");
+    this.db.exec("PRAGMA incremental_vacuum");
+  }
+
+  /** Size of the database file and of each kind of entry in it. */
+  stats(): CacheStats {
+    const kinds = new Map(
+      CACHE_KINDS.map((kind) => [kind, { label: kind.label, entries: 0, bytes: 0, keepDays: kind.keepDays }]),
+    );
+    for (const row of this.db.prepare("SELECT key, octet_length(value) AS bytes FROM kv").all()) {
+      const stats = kinds.get(kindOf(String(row.key))) as CacheKindStats;
+      stats.entries++;
+      stats.bytes += Number(row.bytes);
+    }
+    const pages = Number(this.db.prepare("PRAGMA page_count").get()?.page_count);
+    const pageSize = Number(this.db.prepare("PRAGMA page_size").get()?.page_size);
+    return { bytes: pages * pageSize, kinds: [...kinds.values()] };
   }
 }

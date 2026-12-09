@@ -6,10 +6,10 @@
 
 import type { CreatedPull, NewPull, PullPlan } from "../shared/types.ts";
 import { commitFileDiff, listRefs, mergeBase, rangeLog, rangeMessages } from "./commits.ts";
-import type { Cache } from "./config.ts";
+import { type Cache, isSlug } from "./config.ts";
 import { git, parseSlug, parseStatus } from "./git.ts";
 import { push, pushTo } from "./gitActions.ts";
-import { listBranches, restGet, restSend } from "./github.ts";
+import { type Json, listBranches, restGet, restSend } from "./github.ts";
 import { linkedIssueOf } from "./issues.ts";
 import { COMMIT_DIFF_BUDGET, type CommitFile, commitMaterial } from "./summaries.ts";
 
@@ -25,7 +25,13 @@ const TEMPLATE_PATHS = [
 const TEMPLATE_FOLDER = ".github/PULL_REQUEST_TEMPLATE";
 const MAX_TEMPLATE_BYTES = 64 * 1024;
 
-/** The default branch of a repo on GitHub and, for a fork, its parent. */
+/** A branch name from GitHub, or null when the answer holds none. */
+const branchName = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+
+/**
+ * The default branch of a repo on GitHub and, for a fork, its parent. The parent becomes a repo a
+ * pull request may be opened in, so only an owner/name slug is taken as one.
+ */
 async function repoInfo(
   cache: Cache,
   slug: string,
@@ -33,9 +39,25 @@ async function repoInfo(
   const body = await restGet(cache, `/repos/${slug}`);
   const parent = body?.parent;
   return {
-    defaultBranch: body?.default_branch ?? null,
-    parent: parent?.full_name ? { slug: parent.full_name, defaultBranch: parent.default_branch ?? null } : null,
+    defaultBranch: branchName(body?.default_branch),
+    parent: isSlug(parent?.full_name)
+      ? { slug: parent.full_name, defaultBranch: branchName(parent.default_branch) }
+      : null,
   };
+}
+
+/**
+ * The open pull request GitHub lists for the branch, if any. Creating one is refused while it
+ * exists, so an answer that is not a list cannot be taken as "none".
+ */
+function existingPull(open: unknown): { number: number; url: string } | null {
+  if (!Array.isArray(open)) throw new Error("GitHub did not list the open pull requests of the branch");
+  const first: Json = open[0];
+  if (first === undefined) return null;
+  if (!Number.isSafeInteger(first?.number) || first.number <= 0) {
+    throw new Error("GitHub listed an open pull request of the branch without its number");
+  }
+  return { number: first.number, url: typeof first.html_url === "string" ? first.html_url : "" };
 }
 
 /** A text file of HEAD, or null when it is missing or too large. */
@@ -99,6 +121,8 @@ async function localBase(cwd: string, slug: string, target: string, base: string
 interface Prepared extends PullPlan {
   /** The head branch as GitHub names it in the target: `branch`, or `owner:branch` from a fork. */
   headRef: string;
+  /** The base branch of the open pull request of the branch, when there is one. */
+  existingBase: string | null;
 }
 
 async function prepare(
@@ -134,7 +158,7 @@ async function prepare(
     // "Closes #N" names an issue of the target, so only a pull request into the clone's own repo gets it
     target === slug ? linkedIssueOf(slug, state.remoteBranch).catch(() => null) : null,
   ]);
-  const existing = Array.isArray(open) && open[0] ? { number: open[0].number, url: open[0].html_url } : null;
+  const existing = existingPull(open);
   return {
     slug,
     targets,
@@ -142,6 +166,7 @@ async function prepare(
     head: state.branch,
     remoteBranch: state.remoteBranch,
     headRef,
+    existingBase: existing ? branchName(open[0]?.base?.ref) : null,
     baseBranches,
     base,
     mergeBase: since,
@@ -168,7 +193,7 @@ export async function planPull(
   slug: string,
   wanted: { target?: string; base?: string } = {},
 ): Promise<PullPlan> {
-  const { headRef: _headRef, ...plan } = await prepare(cache, cwd, slug, wanted);
+  const { headRef: _headRef, existingBase: _existingBase, ...plan } = await prepare(cache, cwd, slug, wanted);
   return plan;
 }
 
@@ -194,12 +219,22 @@ export async function pullDraftMaterial(cwd: string, plan: PullPlan): Promise<st
 /**
  * Push the worktree's branch when it needs it, open the pull request, then ask for the reviewers
  * and set the labels and assignees. Those last steps may fail without undoing the pull request;
- * each failure is reported as a warning.
+ * each failure is reported as a warning. An open pull request of the branch is refused, or with
+ * `reuseOpen` returned as it is when it goes into the same base, so a retry never opens a second one.
  */
-export async function createPull(cache: Cache, cwd: string, slug: string, request: NewPull): Promise<CreatedPull> {
+export async function createPull(
+  cache: Cache,
+  cwd: string,
+  slug: string,
+  request: NewPull,
+  { reuseOpen = false }: { reuseOpen?: boolean } = {},
+): Promise<CreatedPull> {
   const title = request.title.trim();
   if (!title) throw new Error("The pull request needs a title");
   const plan = await prepare(cache, cwd, slug, { target: request.target, base: request.base });
+  if (plan.existing && reuseOpen && plan.existingBase === plan.base) {
+    return { slug: plan.target, number: plan.existing.number, url: plan.existing.url, warnings: [], existing: true };
+  }
   if (plan.existing) throw new Error(`${plan.head} already has a pull request: #${plan.existing.number}`);
   // the pull request comes from the branch on origin, which may have another name than the local one
   if (plan.target === slug && plan.remoteBranch === plan.base) throw new Error("The branch is the base branch");
@@ -211,7 +246,11 @@ export async function createPull(cache: Cache, cwd: string, slug: string, reques
     base: plan.base,
     draft: request.draft,
   });
-  const number: number = created.number;
+  // the reviewers, labels and assignees go to this number, so it must be one
+  const number: unknown = created?.number;
+  if (typeof number !== "number" || !Number.isSafeInteger(number) || number <= 0) {
+    throw new Error("GitHub did not say which pull request it opened; look for it on GitHub before trying again");
+  }
   const warnings: string[] = [];
   const step = async (what: string, pathname: string, body: unknown) => {
     try {

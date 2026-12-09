@@ -1,35 +1,55 @@
 /**
  * The release train: the repos on the board that publish a package, upstream first, with what each
- * has had since its latest tag and a release draft to open on GitHub. redpaw never tags itself.
+ * has had since its latest tag, a plain tag to push where CI releases on one (ADR 0020), and a
+ * release draft to open on GitHub. A release run (ADR 0021) releases several of them in order.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ExternalLink, GitPullRequest, RefreshCw, Sparkles } from "lucide-react";
+import { ExternalLink, GitPullRequest, RefreshCw, Rocket, Sparkles, Tag } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { changelog, newReleaseUrl } from "../../shared/releases.ts";
-import { AI_PROVIDERS, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
-import { ago, post, useConfig, useFetchReleases, useReleases } from "../api.ts";
+import type { RepoRow } from "../../shared/board.ts";
+import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
+import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
+import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
 import { repoHref } from "../route.ts";
-import { FilterBox, FilterChip } from "./FilterBox.tsx";
+import { Counted, FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { ReleaseLoading } from "./PageLoading.tsx";
+import { PlanDialog, RunPanel } from "./ReleaseRun.tsx";
+import { STATE, STATES, StateBadge, StateIcon } from "./releaseState.tsx";
 import { ChecksLink } from "./status.tsx";
 
-const STATE: Record<ReleaseState, { label: string; variant: "default" | "secondary" | "destructive" | "outline" }> = {
-  ready: { label: "ready to release", variant: "default" },
-  pending: { label: "CI running", variant: "secondary" },
-  blocked: { label: "blocked by upstream", variant: "secondary" },
-  failing: { label: "CI failing", variant: "destructive" },
-  released: { label: "released", variant: "outline" },
+/** How a repo releases, and what happens once its tag is pushed. */
+const MODE: Record<ReleaseMode, { label: string; after: string }> = {
+  "ci-release": {
+    label: "CI tests, publishes and makes the GitHub release when the tag is pushed",
+    after:
+      "The release workflow then tests, publishes and makes the GitHub release. If it fails, the tag stays; fix and push the next version.",
+  },
+  "ci-publish": {
+    label: "CI publishes when the tag is pushed; the GitHub release is made by hand",
+    after: "The workflow then publishes the package. Draft the GitHub release afterwards if you want one.",
+  },
+  manual: {
+    label: "No workflow releases on a tag; make the release on GitHub",
+    after: "No workflow releases on this tag, so make the release on GitHub afterwards.",
+  },
 };
-
-/** The states in the order the filter offers them. */
-const STATES: ReleaseState[] = ["ready", "failing", "pending", "blocked", "released"];
 
 /** The releases in a state ("all" for any) whose repo or package name contains `needle`, in train order. */
 export function filterReleases(releases: ReleaseRepo[], state: ReleaseState | "all", needle: string): ReleaseRepo[] {
@@ -61,22 +81,39 @@ export function ReleaseCard({
   defaultOpen?: boolean;
 }) {
   const config = useConfig();
+  const run = useReleaseRun();
+  // a repo of a running release run has its tag pushed by the run, not from here
+  const inRun = run?.state === "running" && run.repos.some((repo) => repo.key === release.key);
   const [open, setOpen] = useState(defaultOpen);
   const [tag, setTag] = useState(release.nextTag);
   const more = release.commitCount - release.commits.length;
   const [notes, setNotes] = useState(
     () => changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : ""),
   );
+  // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
+  const fetchTags = useFetchReleases();
+  const fetchClone = fetchTags.mutate;
   const rewrite = useMutation({
     mutationFn: () => post<{ summary: string }>("/api/releases/changelog", { key: release.key }),
     onSuccess: (data) => setNotes(data.summary),
   });
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
-  const state = STATE[release.state];
-  // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
-  const fetchTags = useFetchReleases();
+  const [confirming, setConfirming] = useState(false);
+  const [pushed, setPushed] = useState<string | null>(null);
+  const pushTag = useMutation({
+    mutationFn: (name: string) => post("/api/releases/tag", { key: release.key, sha: release.sha, tag: name }),
+    onSuccess: (_, name) => {
+      setConfirming(false);
+      setPushed(name);
+      // bring the new tag down, so the card moves on to released
+      fetchClone(release.key);
+    },
+  });
+  const refusal = tagRefusal(release, tag.trim());
+  const ciReleases = release.mode !== "manual";
+  const required = release.needs.filter((link) => !link.optional);
+  const optional = release.needs.filter((link) => link.optional);
   const [awaitingFrom, setAwaitingFrom] = useState<string | null | undefined>(undefined);
-  const fetchClone = fetchTags.mutate;
   useEffect(() => {
     if (awaitingFrom === undefined) return;
     if (release.tag !== awaitingFrom) {
@@ -98,8 +135,8 @@ export function ReleaseCard({
         >
           {release.name}
         </a>
-        <Badge variant={state.variant}>{state.label}</Badge>
-        {release.cycle && (
+        <StateBadge release={release} />
+        {release.cycle.length > 0 && (
           <Badge variant="outline" title="These repos depend on each other, so their order is a guess">
             dependency cycle
           </Badge>
@@ -126,14 +163,59 @@ export function ReleaseCard({
           `, ${release.commitCount} commit${release.commitCount === 1 ? "" : "s"} on ${release.defaultBranch ?? "HEAD"} since`}
         {release.packages.map((pkg) => ` - ${pkg.name}${pkg.version ? ` ${pkg.version}` : ""}`).join("")}
       </div>
-      {release.needs.length > 0 && <div className="text-xs text-muted-foreground">Needs {linkList(release.needs)}</div>}
+      <div className="text-xs text-muted-foreground">
+        {release.sha ? (
+          <>
+            Assessing <span className="font-mono">{release.sha.slice(0, 7)}</span>
+          </>
+        ) : (
+          "No commit to assess"
+        )}
+        {release.fetchedAt ? `, last fetched ${ago(release.fetchedAt, now)} ago` : ", never fetched"}
+      </div>
+      {release.checksNote && <div className="text-xs text-muted-foreground">{release.checksNote}</div>}
+      {required.length > 0 && <div className="text-xs text-muted-foreground">Needs {linkList(required)}</div>}
+      {optional.length > 0 && <div className="text-xs text-muted-foreground">Optionally uses {linkList(optional)}</div>}
       {release.neededBy.length > 0 && (
         <div className="text-xs text-muted-foreground">
           Used by{" "}
-          {release.neededBy.map((link) => (link.spec ? `${link.name} (asks ${link.spec})` : link.name)).join(", ")}
+          {release.neededBy
+            .map(
+              (link) =>
+                `${link.spec ? `${link.name} (asks ${link.spec})` : link.name}${link.optional ? " optionally" : ""}`,
+            )
+            .join(", ")}
+        </div>
+      )}
+      {release.cycle.length > 0 && (
+        <div className="text-xs text-muted-foreground">
+          Dependency cycle: {release.cycle.join(" -> ")}. Each needs the next released first, so break the loop by
+          making one link optional or releasing them together.
         </div>
       )}
       {release.error && <p className="text-xs text-destructive">{release.error}</p>}
+      {pushed && (
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          <span>
+            Pushed <span className="font-mono">{pushed}</span>.
+          </span>
+          {release.slug && (
+            <a className="underline" href={tagRunsUrl(release.slug, pushed)} target="_blank" rel="noreferrer">
+              Follow its workflow runs
+            </a>
+          )}
+          {release.mode !== "ci-release" && release.slug && release.defaultBranch && (
+            <a
+              className="underline"
+              href={newReleaseUrl(release.slug, pushed, release.defaultBranch, notes)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Draft its release on GitHub
+            </a>
+          )}
+        </div>
+      )}
       {release.commitCount > 0 && (
         <div className="space-y-2">
           <Button variant="ghost" size="xs" onClick={() => setOpen(!open)}>
@@ -141,6 +223,10 @@ export function ReleaseCard({
           </Button>
           {open && (
             <div className="space-y-2">
+              <div className="text-xs text-muted-foreground">
+                {MODE[release.mode].label}
+                {ciReleases && ` (tags ${release.tagFilters.map((filter) => filter.join(", ")).join(" or ")})`}
+              </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <Input
                   aria-label="Tag"
@@ -159,8 +245,24 @@ export function ReleaseCard({
                     <Sparkles /> {rewrite.isPending ? "Writing" : "Rewrite with AI"}
                   </Button>
                 )}
-                {release.slug && release.defaultBranch && tag.trim() && (
-                  <Button variant="outline" size="xs" asChild>
+                <Button
+                  variant={ciReleases ? "default" : "outline"}
+                  size="xs"
+                  disabled={inRun || refusal !== null || pushTag.isPending}
+                  title={
+                    inRun
+                      ? "Part of the release run"
+                      : (refusal ?? `Push ${tag.trim()} at ${release.sha?.slice(0, 7)} to origin`)
+                  }
+                  onClick={() => {
+                    pushTag.reset();
+                    setConfirming(true);
+                  }}
+                >
+                  <Tag /> Push tag
+                </Button>
+                {release.slug && release.defaultBranch && tag.trim() && !inRun && (
+                  <Button variant={ciReleases ? "outline" : "default"} size="xs" asChild>
                     <a
                       href={newReleaseUrl(release.slug, tag.trim(), release.defaultBranch, notes)}
                       target="_blank"
@@ -172,6 +274,11 @@ export function ReleaseCard({
                   </Button>
                 )}
               </div>
+              {inRun && (
+                <p className="text-xs text-muted-foreground">
+                  Part of the release run, which pushes its tag; follow it on the release train.
+                </p>
+              )}
               <ErrorText error={rewrite.error ?? fetchTags.error} />
               <MarkdownRepo value={release.slug}>
                 <MarkdownEditor
@@ -186,18 +293,42 @@ export function ReleaseCard({
           )}
         </div>
       )}
+      <Dialog open={confirming} onOpenChange={(next) => !next && !pushTag.isPending && setConfirming(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Push {tag.trim()} to {release.slug ?? release.name}?
+            </DialogTitle>
+            <DialogDescription>
+              A plain tag at {release.sha?.slice(0, 7)}, the commit of {release.defaultBranch ?? "the default branch"}{" "}
+              that the board assessed. {MODE[release.mode].after}
+            </DialogDescription>
+          </DialogHeader>
+          <ErrorText error={pushTag.error} />
+          <DialogFooter>
+            <Button variant="outline" disabled={pushTag.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button disabled={refusal !== null || pushTag.isPending} onClick={() => pushTag.mutate(tag.trim())}>
+              <Tag /> {pushTag.isPending ? "Pushing" : "Push tag"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </li>
   );
 }
 
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
-export function ReleasesTab({ now }: { now: number }) {
+export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
   const releases = useReleases();
-  const fetchAll = useFetchReleases();
+  const fetchAll = useFetchReleases(true);
+  const run = useReleaseRun();
+  const [planning, setPlanning] = useState(false);
   const [state, setState] = useState<ReleaseState | "all">("all");
   const [needle, setNeedle] = useState("");
   if (releases.error) return <ErrorText error={releases.error} />;
-  if (releases.isPending) return <p className="text-sm text-muted-foreground">Reading the release train</p>;
+  if (releases.isPending) return <ReleaseLoading />;
   if (releases.data.length === 0) {
     return (
       <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
@@ -207,26 +338,44 @@ export function ReleasesTab({ now }: { now: number }) {
   }
   const shown = filterReleases(releases.data, state, needle);
   const count = (name: ReleaseState) => releases.data.filter((release) => release.state === name).length;
-  const chip = (name: ReleaseState | "all", label: string, total: number) => (
-    <FilterChip
-      key={name}
-      pressed={state === name}
-      onClick={() => setState(state === name ? "all" : name)}
-      count={total}
-    >
-      {label}
-    </FilterChip>
-  );
   return (
     <section aria-label="Release train" className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <FilterBox value={needle} onChange={setNeedle} label="Filter libraries" className="sm:w-56" />
-        {chip("all", "all", releases.data.length)}
-        {STATES.filter((name) => count(name) > 0).map((name) => chip(name, STATE[name].label, count(name)))}
+        <Segmented
+          label="Release state"
+          value={state}
+          options={[
+            { value: "all", label: <Counted count={releases.data.length}>all</Counted> },
+            ...STATES.filter((name) => count(name) > 0).map((name) => ({
+              value: name,
+              label: (
+                <Counted count={count(name)}>
+                  <StateIcon state={name} />
+                  {STATE[name].label}
+                </Counted>
+              ),
+            })),
+          ]}
+          onChange={setState}
+        />
         <Button
           variant="outline"
           size="sm"
           className="ml-auto"
+          disabled={run?.state === "running"}
+          title={
+            run?.state === "running"
+              ? "One release run at a time"
+              : "Release several repos in order, each once the ones it needs are published"
+          }
+          onClick={() => setPlanning(true)}
+        >
+          <Rocket /> Plan release run
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
           title="Fetch every clone on the train, for tags and releases made on GitHub"
           disabled={fetchAll.isPending}
           onClick={() => fetchAll.mutate(undefined)}
@@ -234,10 +383,13 @@ export function ReleasesTab({ now }: { now: number }) {
           <RefreshCw className={cn(fetchAll.isPending && "animate-spin")} /> Fetch
         </Button>
       </div>
-      <ErrorText error={fetchAll.error} />
       <p className="text-xs text-muted-foreground">
-        Upstream first, read from each default branch as last fetched. Tags and releases are made on GitHub.
+        Upstream first, read from each default branch as last fetched; CI counts only when GitHub reports it for that
+        same commit. Optional extras do not hold a release back. Push a tag where CI releases on one; otherwise draft
+        the release on GitHub.
       </p>
+      {run && <RunPanel run={run} rows={rows} now={now} />}
+      <PlanDialog open={planning} train={releases.data} onClose={() => setPlanning(false)} />
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           No library matches the filter.
@@ -257,7 +409,7 @@ export function ReleasesTab({ now }: { now: number }) {
 export function RepoRelease({ repoKey, now }: { repoKey: string; now: number }) {
   const releases = useReleases();
   if (releases.error) return <ErrorText error={releases.error} />;
-  if (releases.isPending) return <p className="text-sm text-muted-foreground">Reading the release train</p>;
+  if (releases.isPending) return <ReleaseLoading />;
   const release = releases.data.find((candidate) => candidate.key === repoKey);
   if (!release) {
     return (

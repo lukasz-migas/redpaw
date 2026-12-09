@@ -4,7 +4,7 @@ redpaw is a free, MIT-licensed, local-first dashboard for managing many git repo
 The reasons behind the design are in [docs/adr](./adr). This file is the build order and the list of
 what is deliberately left out.
 
-Last updated: 2026-12-07.
+Last updated: 2026-12-08.
 
 redpaw is not a replacement for a desktop git client. Local commit handling (branches, discard,
 undo, amend, tags, partial staging, clone) stays in GitHub Desktop or the terminal; redpaw is for
@@ -99,7 +99,8 @@ Open items from step 3:
       only run against a stubbed server
 - [ ] Try a pull request summary for real; only the run summary has been through the `claude` CLI
 - [ ] Try the run page on a run that is still in flight (polling, a job finishing while open)
-- [ ] The cache gains a row per opened job and per summary and nothing removes them
+- [x] The cache gains a row per opened job and per summary and nothing removes them: entries are
+      dropped by age and size per kind, and the settings show the cache size and can clear it (#45)
 - [x] Zip and JUnit reading moved to `fflate` and `fast-xml-parser`
 
 ## Step 4 - Remote access (built)
@@ -141,6 +142,26 @@ Open items from step 4:
 - [x] App icons and logos, Biome lint, a CI workflow
 - [x] Repo page tabs with keyboard shortcuts; log search in the CI job view; diff syntax theme and
       colour-blind change colours in the settings
+- [x] Pull requests tab on the board (`p`): the issue browser's search over `is:pr`, open, merged,
+      closed or all, each opening the pull request page (#26)
+- [ ] Look at the Pull requests tab in a browser and try a search for real
+- [x] Needs attention as a personal inbox (#37): open issues assigned to the viewer, pull requests
+      waiting for their review and open items that mention them, from GitHub search
+      (`assignee:@me`, `user-review-requested:@me`, `mentions:@me`) over the board repos, read with
+      the overview poll and revalidated by ETag, the newest 100 of each search (the tab says how
+      many more GitHub found). Each item opens its page in the app. Seen marks
+      (kept by the server, so every device shares them) and saved filters of repos, reasons and
+      unseen items (in the settings)
+- [ ] Look at the inbox in a browser and try it for real: seen marks across two tabs, a saved filter
+- [x] Run page of a rerun: failed tests set against the attempt before, as newly failing, still
+      failing, passed on rerun, or not run or unknown, each linked to its job and step (#44,
+      ADR 0009)
+- [ ] Try the attempt comparison on a real rerun of failed jobs, and check that GitHub lists the
+      jobs it carried over with their old `run_attempt`
+- [x] Prune finished worktrees (#61, ADR 0018): branches merged into the default branch, or the
+      head of a merged pull request, listed with check boxes and removed with their worktrees;
+      from a repo's Worktrees tab or the board header for every repo
+- [ ] Try prune once for real: a merge-commit branch, a squash-merged one, one with changes
 
 Checked on 2026-12-06: commit diffs load for every file of the last 15 commits of 45 local repos,
 and every text diff of this repo's history draws in the browser. Binary files show "No text
@@ -256,13 +277,23 @@ Release train, for a set of libraries that depend on each other:
       released yet
 - [x] A changelog draft from the commits since the tag (grouped by conventional-commit type when
       the messages use it), with an optional AI rewrite, and a button that opens GitHub's new
-      release page with the draft filled in. redpaw never creates tags or releases itself
+      release page with the draft filled in. redpaw never creates releases itself; pushing a tag
+      came in with step 15 (ADR 0020)
 - [x] Tests: graph building from fixture `pyproject.toml` files, the ordering, the ready and
       blocked rules
 - Notes: a "Release train" board tab. Manifests are read from `origin/<default branch>` as last
   fetched; development dependencies (npm `devDependencies`) do not count. Failing CI wins over
   blocked; "CI running" is its own state. The suggested tag is the manifest version when it is
   newer than the tag, otherwise a semver bump from the conventional-commit types
+- [x] CI counts only for the exact commit assessed: the GitHub poll also reads the default
+      branch's commit. A clone at a different commit is "unknown", with why (behind GitHub, ahead
+      of the last poll, diverged, or no origin ref), as is a repo GitHub has not reported; a
+      commit GitHub reports with no checks at all (no CI) can be ready. Each card shows the commit
+      and when the clone was last fetched (FETCH_HEAD). A required upstream blocks only while it
+      has commits since its tag. Fetching from the train also polls GitHub again
+- [x] Optional extras (npm `optionalDependencies` and optional peers) are shown apart from
+      required dependencies and neither order nor block a release; a repo in a dependency cycle
+      shows its loop, and a cycle comes after whatever it needs outside itself
 
 Same change in many repos:
 
@@ -274,9 +305,17 @@ Same change in many repos:
 - [x] One confirmation, then a result per repo as in "pull all"; a failure in one repo does not
       stop the others
 - [x] Uses only the existing whole-file commit and push (ADR 0007); redpaw does not edit files
+- [x] Each repo reports its commit (with the sha), push and pull request apart, and a failed repo
+      can be retried from the step that failed. A retry checks HEAD is still the commit made, skips
+      a push origin already has, and takes the branch's open pull request instead of opening a
+      second (only into the same base), so nothing is committed or opened twice. A worktree
+      another batch is still working in is left alone, and one whose answer was lost shows as
+      unknown instead of being retried. The worktrees are refreshed together when the batch ends
+      (#36)
 - Notes: "Commit in several repos" on the uncommitted tab; worktrees with conflicts are left out.
   A pull request takes its title and description from the commit message and goes to the
-  default branch
+  default branch. The whole batch is one request, `POST /api/git/commit-many`, answered as JSON
+  lines like "pull all"
 
 My day and my week:
 
@@ -285,6 +324,9 @@ My day and my week:
 - [x] Today, yesterday, this week, or a date range; grouped by day, then repo
 - [x] "Write a standup": an AI summary (done, in progress, waiting on others) to copy as markdown;
       replaces the daily digest that was in "Later"
+- [x] Summary cards and plots above the timeline (#27): commits (and how many are pushed), lines
+      added and deleted in my commits, pull requests opened, merged and reviewed, issues opened and
+      closed; stacked bars per day (per hour for one day) and per repo, plain SVG with hover
 - Notes: a "My activity" board tab, also with a plain markdown copy that needs no AI. Reviews are
   dated by the pull request's last update, since GitHub cannot search by review date
 
@@ -406,7 +448,8 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
 - [x] Optional `port` in `config.json`; `REDPAW_PORT` still wins
 - [x] PATH from the login shell at startup, in the single executable only. Tried with a Finder-like
       environment: `claude`, `codex` and `copilot` were found
-- [ ] Onboarding lists missing tools (`git`, `gh` required)
+- [x] Onboarding lists missing tools (`git`, `gh` required): the empty board shows them, with the
+      folders of clones found in common places, ticked, to add in one click (#102)
 - [x] Logs to `~/.config/redpaw/logs/server.log`, moved to `server.log.1` past 5 MB when the
       server starts (not while it runs)
 - [x] `src-tauri/`: tray only, no window, no dock icon on macOS, single instance. Built on macOS
@@ -434,6 +477,166 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
       (`tests/packaging.test.ts`)
 - [x] Tests for the Tauri side: health check parsing and the port from config.json
       (`cargo test` in `src-tauri/`)
+
+## Step 13 - Action history
+
+A record of what redpaw ran on the user's repos and on GitHub, and a dialog to look through it
+(issue #73). Decided in ADR 0019.
+
+- [x] Record every git or GitHub change and every remote-access change, done or failed, with the
+      commands it ran (no bodies or tokens), in `history.db`: newest 5,000 within 180 days
+- [x] One entry per repo or worktree for Fetch all, Pull all, prune and commit in several repos,
+      sharing a batch
+- [x] `GET /api/actions` with filters and paging, `GET /api/actions/detail`, `POST /api/actions/clear`,
+      and an `action` event on `/api/events`
+- [x] Dialog from the header, the palette and a shortcut: one line per entry under day headings, a
+      batch as one line, commands and error when an entry is opened, more on scrolling, arrow
+      keys and Enter, `/` to search
+- [x] Tests: the store, filters and retention, command capture, the routes that record, the rows
+      of the dialog
+- [ ] Try it by hand with a few hundred entries: Pull all, a failed push, a merge, a remote device
+- [x] Later: "View in history" from the toast of a failed action (step 14)
+
+## Step 14 - Toasts
+
+Make it clear what runs in the background and how it ended (issue #72). The toasts themselves,
+with a progress bar for work done in steps, came first; this step finishes them.
+
+- [x] Release train fetch streams its outcomes as JSON lines (`BulkEvent`), so its toast shows how
+      many clones of how many are fetched
+- [x] "View in history" on the warning or error toast of an action the history records (git and
+      GitHub writes, the bulk dialogs; not opening an editor): opens the Action history dialog with
+      Failed only on and the other filters cleared
+- [x] A line along the bottom edge of a success or info toast runs out with its 4 seconds; the time
+      stands still while the pointer is on the toast or it has focus. Warnings, errors and running
+      work have no line and stay
+- [x] Each kind tinted with its colour (`--ok`, `--warn`, `--bad`, `--info`), with its own icon;
+      running work stays plain
+- [x] A `warning` kind: work in steps where some failed and some worked; all failed stays an error
+- [x] Tests: holding and releasing, warning or error, the link only where asked, the tint and line
+      in the markup, the release fetch stream
+- [ ] Try it by hand: hover a success toast, a partial Pull all, View in history from a failed push
+
+## Step 15 - Push release tags
+
+Most repos on the board release from CI on a pushed `v*` tag, and GitHub's release page published
+the release before CI had run. The release train can now push the tag instead. Decided in ADR 0020.
+
+- [x] How each repo releases, read from `.github/workflows/*.yml` on `origin/<default>`:
+      `ci-release` (a workflow on a pushed tag makes the GitHub release, itself or in a reusable
+      workflow of the repo it calls), `ci-publish` (it only publishes the package), `manual`; with
+      the tag filters of those workflows. Read once per commit sha
+- [x] "Push tag" on the release draft: a confirmation, then
+      `git push --no-follow-tags origin <sha>:refs/tags/<tag>`, a plain tag at the commit assessed,
+      alone, with no local tag. The main button for the two CI modes;
+      the release page link stays on every card and is the main button for `manual`
+- [x] Refused, and not recorded, unless the repo is ready and still at the commit the page showed
+      (hidden repos left out, as on the page), the tag is a valid name that exists neither in the
+      clone nor on origin, and, for the CI modes, a release workflow runs on it. Never forced,
+      moved or deleted
+- [x] Recorded in the action history (`git.tag`); after the push the clone is fetched, and the card
+      links to the tag's workflow runs, and for `ci-publish` and `manual` to the release page with
+      the pushed tag
+- [x] Tests: workflow triggers (block and flow lists, also over several lines, push with no
+      filter, branches only, `tags-ignore`, comments), reusable workflows, the mode, GitHub tag
+      patterns (with `?` and `+` after a wildcard), the refusals, the route against a bare origin
+      with `push.followTags` set, the mode read from origin's default branch
+- [ ] Try it by hand on a library with a release workflow, and on one without
+
+## Step 16 - Guided release runs
+
+Release a chain of libraries in order: redpaw waits for each release to reach PyPI or npm, tells
+the user what requirement to raise downstream, sees the change on GitHub, waits for CI and pushes
+the next tag. redpaw still edits no files. Decided in ADR 0021.
+
+- [x] "Plan release run" on the Release train tab: a dialog with a checkbox per repo, the order
+      from the train's graph, a warning for a ticked repo whose unticked upstream has commits since
+      its tag; repos in a cycle or with no slug cannot be ticked. The list shows each repo's state
+      pill, filters by name, sorts by release order, name or state, and can hide repos with nothing
+      since their tag
+- [x] One confirmation with every planned tag (from `nextTag`, editable) and every bump step; a
+      tag can be changed from the run until it is pushed, then it is fixed
+- [x] Steps per repo: bump (one per required upstream in the run), ready, tag, workflow, registry.
+      A repo starts when every required upstream in the run is on the registry; independent
+      branches run side by side. A repo with no commits since its tag has "nothing to release",
+      and downstream asks for its current tag
+- [x] Bump step: file and line with "Open in editor", the requirement as it is and as suggested
+      (lower bound raised, upper bound, extras and markers kept) with a copy button, `uv lock` or
+      `npm install` when a lock file is there, `version = "X"` for a static version, a warning when
+      the clone is off its default branch, "Commit and push" into the existing commit dialog with
+      the files ticked and the message filled in, and "Skip this bump"
+- [x] Bump done when the manifest on `origin/<default>` asks for a lower bound at least the
+      released version (PEP 508 `>=`, `>`, `==`, `~=`; npm `^`, `~`, `>=`, `>`, exact); checked
+      after each train fetch and from "Check again", which fetches first
+- [x] Workflow step: the tag's run read every 60 s through the CI provider; `manual` repos wait for
+      "It is released"
+- [x] Registry step: the PyPI simple JSON index and the npm abbreviated document per published
+      package, every 30 s; versions compared as
+      versions; a package never on the registry finishes with the workflow, with a note
+- [x] Waiting: user steps never time out; automated waits say "taking longer than usual" after
+      30 minutes; a failure stops that repo and its downstream only; nothing extra polled with no
+      run active
+- [x] An alert (bell and browser notification, step 11) and a tab badge when a step needs the user
+- [x] One run at a time, in the sidecar, saved to `release-run.json` in the config folder after each
+      change and resumed on start. A tag push cut off by a stop is "unknown" and settled by
+      `git ls-remote --tags origin`, never pushed again on its own
+- [x] "Retry" on a failed step (checks run again), "Cancel run" (undoes nothing); a card's own
+      "Push tag" and release page disabled while its repo is in the run
+- [x] Action history (ADR 0019): run start, end, cancel and each tag push, one batch id per run
+- [x] Tests: the step graph (order, side-by-side branches, a failure stopping only downstream,
+      nothing to release), bump detection from fixture manifests (PEP 508 and npm ranges, upper
+      bounds, extras, markers, no lower bound), the suggested requirement, version comparison,
+      the registry rules against a stub (found, not yet, never published), saving and resuming,
+      the unknown tag push settled by a bare origin, the card buttons disabled during a run
+- [ ] Try it by hand on three libraries that depend on each other in a line, and on two that
+      share one upstream
+
+## Step 17 - Dependency updates
+
+Merge the same Renovate or Dependabot update across many repos at once (issue #103). Decided in
+ADR 0022.
+
+- [x] "Dependency updates" board tab (`u`): the bots' open pull requests of the board's repos, from
+      one GraphQL search per bot per 20 owners (`user:`, not `repo:` per repo, ADR 0006), queued
+      with the other searches and read again each minute while shown, grouped by package and target
+      version read from the title, the largest group first, with "7 repos: 6 green, 1 failing" per
+      group. A refused search shows as an error, not an empty list
+- [x] A head with no checks yet is running, not green, in a repo whose default branch has checks
+- [x] Each pull request opens its page in the app; a failing one links to the run page of its first
+      failing check
+- [x] "Merge N green": one confirmation, then per pull request: read again (still open, same head,
+      not a draft, green, a bot's), read its `mergeable_state` and refuse it before approving unless
+      it is `clean` or `blocked` for want of an approval, approve unless already approved, merge
+      with the repo's merge method at the head shown, only when GitHub reports it `clean`;
+      `blocked` is refused, never bypassed. A result per pull request as in "Pull all"
+- [x] "Auto-merge N" for the ones whose checks are running, in repos that allow it; one GitHub
+      could merge now or with conflicts is refused before it is approved
+- [x] A pull request claimed by a running batch is refused by a second batch; a batch asked for
+      while one runs starts when it ends
+- [x] Action history: one entry per pull request (`pull.merge`, `pull.auto-merge`), one batch id
+- [x] Tests: title parsing for both bots, grouping, the states, the searches and their mapping, the
+      checks before a merge (moved, failing, not a bot's, closed, draft, no merge method, blocked,
+      conflicts, not yet known, no checks yet), a refused search, auto-merge, the route's refusals,
+      its streamed results and history, and claims
+- [ ] Look at the tab in a browser and try a batch merge and an auto-merge for real
+
+## Step 18 - Repo health checks
+
+Keep an ecosystem of repos consistent: a Health column on the Repositories tab and a Health tab on
+the repo page. Decided in ADR 0023 (issue 108).
+
+- [x] Checks read with git from `origin/<default>` as last fetched, once per commit sha: license,
+      README, CI workflow, Dependabot or Renovate, `requires-python` and `engines.node` against
+      the board's most common floor (or one pinned in settings), a release workflow and a tag
+      newer than N months for repos that publish a package, actions on the board's newest major
+- [x] pass, warn, fail or n/a per check; the column shows the worst and a count, sortable; the
+      tab lists each check with a link to GitHub. Visible clones only; report only
+- [x] Settings, Repositories: a checkbox per check, the stale months, the Python and Node floors
+- [x] Tests: each check on fixtures, floors and baselines, `uses:` parsing, the summary and sort,
+      and the whole read against temporary git repos
+- [ ] Look at the column and the tab in a browser, at desktop and phone width
+- [ ] Later: GitHub-only repos through the contents API; branch protection where the token can
+      read it
 
 ## Review findings (2026-12-05)
 
@@ -537,7 +740,8 @@ Both need a hosted component, which ADR 0002 rules out for now.
 - Local commit handling, left to GitHub Desktop or the terminal (decided 2026-12-06): deleting
   branches, discarding changes, undoing or amending commits, staging part of a file, tags, cloning,
   rebase, conflict resolution. Switching and creating branches came back in on 2026-12-07
-  (ADR 0016)
+  (ADR 0016), and pruning finished branches with their worktrees on 2026-12-08 (ADR 0018)
 - Force-push
-- Creating releases or tags on GitHub; the release train in step 7 links to GitHub's own page
+- Creating releases on GitHub; the release train in step 7 links to GitHub's own page. Pushing a
+  release tag came back in on 2026-12-08 (ADR 0020); moving or deleting tags stays out
 - Running tests from the dashboard

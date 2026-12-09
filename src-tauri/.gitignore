@@ -1,4 +1,4 @@
 /target
-/gen
+/gen/schemas
 # staged by scripts/stage-sidecar.ts
 /binaries

@@ -1,0 +1,423 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/server/app.ts";
+import type { Board } from "../src/server/board.ts";
+import type { CiProvider } from "../src/server/ci.ts";
+import { Cache } from "../src/server/config.ts";
+import { git } from "../src/server/git.ts";
+import { ActionHistory, commandText, noteCommand, openHistory } from "../src/server/history.ts";
+import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
+import type { ActionDetail, ActionPage } from "../src/shared/actions.ts";
+
+const DAY = 86_400_000;
+
+type Stored = Omit<ActionDetail, "id">;
+
+const entry = (fields: Partial<Stored> = {}): Stored => ({
+  at: Date.now(),
+  type: "git.push",
+  summary: "Pushed main",
+  repo: "o/r",
+  branch: "main",
+  path: "/repos/r",
+  target: null,
+  link: null,
+  status: "ok",
+  durationMs: 10,
+  device: null,
+  batchId: null,
+  batchLabel: null,
+  error: null,
+  commands: [],
+  ...fields,
+});
+
+describe("ActionHistory store", () => {
+  it("lists newest first, with the repos it names, and gives the full detail by id", () => {
+    const history = new ActionHistory(":memory:");
+    history.add(entry({ summary: "first", repo: "o/b" }));
+    const second = history.add(
+      entry({
+        summary: "second",
+        error: "boom",
+        status: "failed",
+        commands: [{ text: "git push", ok: false, durationMs: 3 }],
+      }),
+    );
+    const page = history.list({});
+    expect(page.entries.map((item) => item.summary)).toEqual(["second", "first"]);
+    expect(page.more).toBe(false);
+    expect(page.repos).toEqual(["o/b", "o/r"]);
+    expect(page.entries[0]).not.toHaveProperty("commands");
+    expect(history.detail(second.id)).toMatchObject({
+      summary: "second",
+      error: "boom",
+      commands: [{ text: "git push", ok: false, durationMs: 3 }],
+    });
+    expect(history.detail(9999)).toBeNull();
+  });
+
+  it("filters by text, category, repo, status and time", () => {
+    const history = new ActionHistory(":memory:");
+    const now = Date.now();
+    history.add(entry({ summary: "Pushed feat/x", branch: "feat/x", at: now - 2 * DAY }));
+    history.add(entry({ type: "pull.merge", summary: "Merged #42 (squash)", target: "#42", repo: "o/other" }));
+    history.add(entry({ type: "git.pull", summary: "Pulled main", status: "failed", error: "not a fast-forward" }));
+    const summaries = (page: ActionPage) => page.entries.map((item) => item.summary);
+
+    expect(summaries(history.list({ q: "feat/X" }))).toEqual(["Pushed feat/x"]);
+    expect(summaries(history.list({ q: "fast-forward" }))).toEqual(["Pulled main"]);
+    expect(summaries(history.list({ q: "100%" }))).toEqual([]);
+    expect(summaries(history.list({ category: "pull" }))).toEqual(["Merged #42 (squash)"]);
+    expect(summaries(history.list({ repo: "o/other" }))).toEqual(["Merged #42 (squash)"]);
+    expect(summaries(history.list({ failed: true }))).toEqual(["Pulled main"]);
+    expect(summaries(history.list({ since: now - DAY }))).toEqual(["Pulled main", "Merged #42 (squash)"]);
+  });
+
+  it("pages with a cursor", () => {
+    const history = new ActionHistory(":memory:");
+    for (let n = 1; n <= 5; n += 1) history.add(entry({ summary: `n${n}` }));
+    const first = history.list({ limit: 2 });
+    expect(first.entries.map((item) => item.summary)).toEqual(["n5", "n4"]);
+    expect(first.more).toBe(true);
+    const last = history.list({ limit: 2, before: (first.entries[1] as { id: number }).id });
+    expect(last.entries.map((item) => item.summary)).toEqual(["n3", "n2"]);
+    expect(history.list({ limit: 2, before: (last.entries[1] as { id: number }).id }).more).toBe(false);
+  });
+
+  it("keeps only the newest entries within the age limit", () => {
+    const history = new ActionHistory(":memory:", { maxEntries: 3, keepDays: 10 });
+    history.add(entry({ summary: "old", at: Date.now() - 11 * DAY }));
+    for (let n = 1; n <= 4; n += 1) history.add(entry({ summary: `n${n}` }));
+    expect(history.list({}).entries.map((item) => item.summary)).toEqual(["n4", "n3", "n2"]);
+  });
+
+  it("drops entries that grew too old while it was closed", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-file-"));
+    try {
+      const file = path.join(dir, "history.db");
+      const before = new ActionHistory(file, { keepDays: 365 });
+      before.add(entry({ summary: "old", at: Date.now() - 11 * DAY }));
+      before.close();
+      const after = new ActionHistory(file, { keepDays: 10 });
+      expect(after.list({}).entries).toEqual([]);
+      after.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves out entries past the age limit even before they are dropped", () => {
+    const history = new ActionHistory(":memory:", { keepDays: 10 });
+    history.add(entry({ summary: "new" }));
+    // the entry ages while the server runs and nothing new is added
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 11 * DAY);
+      expect(history.list({})).toMatchObject({ entries: [], repos: [] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is kept in memory when its file cannot be opened", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-bad-"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // a folder where the file should be
+      const history = openHistory(dir);
+      history.add(entry());
+      expect(history.list({}).entries).toHaveLength(1);
+      expect(quiet).toHaveBeenCalled();
+    } finally {
+      quiet.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("clears everything, and tells subscribers about each new entry and the clearing", () => {
+    const history = new ActionHistory(":memory:");
+    const heard: (number | null)[] = [];
+    const stop = history.subscribe((item) => heard.push(item?.id ?? null));
+    const added = history.add(entry());
+    history.clear();
+    stop();
+    history.add(entry());
+    expect(heard).toEqual([added.id, null]);
+    history.clear();
+    expect(history.list({}).entries).toEqual([]);
+  });
+});
+
+describe("commandText", () => {
+  it("keeps only the first line of a commit message and shortens long arguments", () => {
+    expect(commandText("git", ["commit", "--only", "-m", "title\n\nlong body", "--", "a b.txt"])).toBe(
+      'git commit --only -m title -- "a b.txt"',
+    );
+    expect(commandText("git", ["commit", "--message=one\ntwo"])).toBe("git commit --message=one");
+    const long = commandText("git", ["add", "x".repeat(500)]);
+    expect(long.length).toBeLessThan(220);
+    expect(long.endsWith("...")).toBe(true);
+  });
+});
+
+describe("ActionHistory.record", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-history-")));
+    execFileSync("git", ["init", "-q", "-b", "main", root]);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("captures the git commands run inside an action, and none outside one", async () => {
+    const history = new ActionHistory(":memory:");
+    await git(root, ["status", "--porcelain"]);
+    await history.record({ type: "git.fetch", summary: "Fetched r" }, async () => {
+      await git(root, ["rev-parse", "--git-dir"]);
+    });
+    await git(root, ["status", "--porcelain"]);
+    const [only] = history.list({}).entries;
+    const detail = history.detail(only?.id ?? 0);
+    expect(detail?.commands.map((command) => command.text)).toEqual(["git --no-optional-locks rev-parse --git-dir"]);
+    expect(detail?.status).toBe("ok");
+  });
+
+  it("records a failure with its error and throws it on", async () => {
+    const history = new ActionHistory(":memory:");
+    await expect(
+      history.record({ type: "git.switch", summary: "Switched to nope" }, () => git(root, ["switch", "nope"])),
+    ).rejects.toThrow();
+    const detail = history.detail(history.list({}).entries[0]?.id ?? 0);
+    expect(detail?.status).toBe("failed");
+    expect(detail?.error).toMatch(/nope/);
+    expect(detail?.commands).toHaveLength(1);
+    expect(detail?.commands[0]?.ok).toBe(false);
+  });
+
+  it("keeps the commands of actions running at the same time apart", async () => {
+    const history = new ActionHistory(":memory:");
+    await Promise.all(
+      ["a", "b"].map((name) =>
+        history.record({ type: "git.fetch", summary: name }, async () => {
+          await git(root, ["rev-parse", "--git-dir"]);
+          await git(root, ["log", "-1", `--format=${name}`]).catch(() => "");
+        }),
+      ),
+    );
+    for (const item of history.list({}).entries) {
+      const texts = history.detail(item.id)?.commands.map((command) => command.text) ?? [];
+      expect(texts).toHaveLength(2);
+      expect(texts[1]).toContain(`--format=${item.summary}`);
+    }
+  });
+
+  it("lets the action fill in what it learns, and fail without throwing", async () => {
+    const history = new ActionHistory(":memory:");
+    const result = await history.record({ type: "pull.create", summary: "Opened a pull request" }, async (fields) => {
+      fields.summary = "Opened #7";
+      fields.error = "pushed, but GitHub refused the pull request";
+      return 7;
+    });
+    expect(result).toBe(7);
+    expect(history.list({}).entries[0]).toMatchObject({ summary: "Opened #7", status: "failed" });
+  });
+
+  it("marks a command still running when its action ended, and ignores how it ends later", async () => {
+    const history = new ActionHistory(":memory:");
+    let late: (ok: boolean) => void = () => undefined;
+    await history.record({ type: "git.fetch", summary: "Fetched r" }, async () => {
+      late = noteCommand(() => "git fetch");
+    });
+    late(true);
+    const detail = history.detail(history.list({}).entries[0]?.id ?? 0);
+    expect(detail?.commands).toMatchObject([{ text: "git fetch", ok: false, running: true }]);
+  });
+
+  it("still lets the action through when the history cannot be written", async () => {
+    const history = new ActionHistory(":memory:");
+    history.close();
+    await expect(history.record({ type: "git.fetch", summary: "x" }, async () => 1)).resolves.toBe(1);
+  });
+});
+
+describe("routes record actions", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-history-routes-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const LOCAL = { local: true };
+  const noCi = {} as CiProvider;
+  const sh = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+
+  /** A bare upstream and a clone of it with one pushed commit. */
+  const makeClone = (name: string): string => {
+    sh(root, "init", "-q", "--bare", "-b", "main", `${name}.git`);
+    sh(root, "clone", "-q", `${name}.git`, name);
+    const clone = path.join(root, name);
+    for (const [key, value] of [
+      ["user.name", "t"],
+      ["user.email", "t@example.com"],
+      ["commit.gpgsign", "false"],
+    ]) {
+      sh(clone, "config", key as string, value as string);
+    }
+    writeFileSync(path.join(clone, "a.txt"), "one\n");
+    sh(clone, "add", ".");
+    sh(clone, "commit", "-qm", "first");
+    sh(clone, "push", "-q", "-u", "origin", "HEAD:main");
+    return clone;
+  };
+
+  const appWith = (clones: string[]) => {
+    const board = {
+      snapshot: {
+        local: clones.map((clone) => ({
+          path: clone,
+          name: path.basename(clone),
+          origin: "upstream",
+          slug: null,
+          worktrees: [{ path: clone, branch: "main", upstream: "origin/main" }],
+        })),
+        remote: { "o/r": { slug: "o/r" } },
+      },
+      config: { hidden: [] },
+      run: async () => undefined,
+      refreshLocal: async () => undefined,
+    } as unknown as Board;
+    const history = new ActionHistory(":memory:");
+    const remote = new Remote(0, null);
+    const app = createApp(board, new Cache(":memory:"), noCi, remote, undefined, history);
+    const send = (url: string, body: unknown) =>
+      app.request(
+        url,
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+    const read = async <T>(url: string): Promise<T> => {
+      const response = await app.request(url, { headers: { host: "127.0.0.1:4317" } }, LOCAL);
+      expect(response.status).toBe(200);
+      return (await response.json()) as T;
+    };
+    /** A request from a paired phone: through the remote port, so without the local flag. */
+    const phone = (url: string, body: unknown, cookie?: string) =>
+      app.request(url, {
+        method: "POST",
+        headers: {
+          host: "192.168.1.20:4318",
+          "content-type": "application/json",
+          "user-agent": "Mozilla/5.0 (iPhone) Safari/604.1",
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    return { history, remote, send, read, phone };
+  };
+
+  it("a push records one ok entry with the git commands it ran", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    sh(clone, "commit", "-qam", "second");
+    expect((await send("/api/git/push", { path: clone })).status).toBe(200);
+
+    const page = await read<ActionPage>("/api/actions");
+    expect(page.entries).toHaveLength(1);
+    expect(page.entries[0]).toMatchObject({ type: "git.push", status: "ok", repo: "app", branch: "main", path: clone });
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.map((command) => command.text)).toContain("git --no-optional-locks push");
+  });
+
+  it("a refused action is recorded as failed with git's reason", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    expect((await send("/api/git/switch", { path: clone, branch: "nope" })).status).toBe(500);
+    const page = await read<ActionPage>("/api/actions?failed=1");
+    expect(page.entries.map((item) => [item.type, item.status])).toEqual([["git.switch", "failed"]]);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.error).toMatch(/nope/);
+  });
+
+  it("does not record a request refused for its input, which never ran", async () => {
+    const { send, history } = appWith([]);
+    for (const [url, body, error] of [
+      ["/api/pull/merge", { slug: "o/r", number: 3, method: "fast", headSha: "abc" }, "method must be merge"],
+      ["/api/pull/comment", { slug: "o/r", number: 3, body: " " }, "The comment is empty"],
+      ["/api/issue/close", { slug: "o/r", number: 3, reason: "foo" }, "reason must be completed"],
+    ] as const) {
+      const response = await send(url, body);
+      expect([url, response.status, ((await response.json()) as { error: string }).error]).toEqual([
+        url,
+        400,
+        expect.stringContaining(error),
+      ]);
+    }
+    expect(history.list({}).entries).toEqual([]);
+  });
+
+  it("pull all records one entry per worktree, sharing a batch", async () => {
+    const clones = [makeClone("one"), makeClone("two")];
+    const { send, read } = appWith(clones);
+    const response = await send("/api/git/bulk", { action: "pull" });
+    await response.text();
+    const page = await read<ActionPage>("/api/actions?category=git");
+    expect(page.entries).toHaveLength(2);
+    expect(new Set(page.entries.map((item) => item.repo))).toEqual(new Set(["one", "two"]));
+    const batch = page.entries[0]?.batchId;
+    expect(batch).toBeTruthy();
+    expect(page.entries.every((item) => item.batchId === batch && item.batchLabel === "Pull all")).toBe(true);
+  });
+
+  it("clears the history", async () => {
+    const clone = makeClone("app");
+    const { send, read, history } = appWith([clone]);
+    await send("/api/git/fetch", { path: clone });
+    expect(history.list({}).entries).toHaveLength(1);
+    expect((await send("/api/actions/clear", {})).status).toBe(200);
+    expect((await read<ActionPage>("/api/actions")).entries).toEqual([]);
+  });
+
+  it("records a commit whose pull request was refused up front as failed, without claiming a push", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const items = [{ path: clone, files: ["a.txt"], message: "second", push: false, pull: { title: "x" } }];
+    await (await send("/api/git/commit-many", { items })).text();
+    const [only] = (await read<ActionPage>("/api/actions")).entries;
+    expect(only).toMatchObject({ type: "git.commit", status: "failed", summary: 'Committed "second"' });
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${only?.id}`);
+    expect(detail.error).toMatch(/^pull failed: /);
+  });
+
+  it("records a pairing only when the code was right", async () => {
+    const { phone, remote, history } = appWith([]);
+    expect((await phone("/api/pair", { code: "guess" })).status).toBe(400);
+    expect(history.list({}).entries).toEqual([]);
+    expect((await phone("/api/pair", { code: remote.startPairing().code })).status).toBe(200);
+    expect(history.list({}).entries).toMatchObject([{ type: "remote.pair", device: "iPhone, Safari" }]);
+  });
+
+  it("lets only this computer clear the history", async () => {
+    const { phone, remote, history } = appWith([]);
+    history.add(entry());
+    const token = remote.pair(remote.startPairing().code, "Phone") as string;
+    const response = await phone("/api/actions/clear", {}, `${DEVICE_COOKIE}=${token}`);
+    expect(response.status).toBe(403);
+    expect(history.list({}).entries).toHaveLength(1);
+  });
+
+  it("refuses filters it does not know", async () => {
+    const { read } = appWith([]);
+    await expect(read("/api/actions?category=nope")).rejects.toThrow();
+    await expect(read("/api/actions?before=x")).rejects.toThrow();
+  });
+});

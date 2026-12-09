@@ -1,8 +1,10 @@
 /**
  * The only operations that change a clone: stage whole files and commit, push, fetch,
  * fast-forward pull, switching or creating a branch, starting an issue's branch (in a clean
- * worktree or a new one), and checking out a pull request. Nothing here force-pushes, discards
- * changes or deletes a branch, and none of it runs a command taken from a request (ADR 0007).
+ * worktree or a new one), checking out a pull request, pruning a finished branch with its
+ * worktree, and pushing a release tag (ADR 0020). Nothing here force-pushes or discards changes, a
+ * branch is deleted only once it is known to have landed (ADR 0018), and none of it runs a command
+ * taken from a request (ADR 0007).
  */
 
 import { execFile, spawn } from "node:child_process";
@@ -18,9 +20,11 @@ import {
   type FileChange,
   type LocalRepo,
   type TerminalId,
+  type WorktreeState,
 } from "../shared/types.ts";
 import { listRefs, MissingFile, readBlob } from "./commits.ts";
 import { git, parseStatus } from "./git.ts";
+import { commandText, noteCommand } from "./history.ts";
 
 /** Hooks, signing and network round trips can be slow. */
 const WRITE_TIMEOUT_MS = 120_000;
@@ -249,6 +253,50 @@ export async function startBranch(
   return { path: dir, sha };
 }
 
+/**
+ * Remove a finished branch (ADR 0018): first its linked worktree, with `git worktree remove`,
+ * which refuses while anything in it is modified or untracked; then the local branch. The caller
+ * has checked that the commit `sha` landed in the default branch; the branch is deleted only while
+ * its tip is still that commit, and the worktree removed only while it still has the branch
+ * checked out (the board's view of it may be a few seconds old). Returns what was removed.
+ */
+export async function pruneBranch(
+  clone: string,
+  branch: string,
+  sha: string,
+  worktree: string | null,
+): Promise<string> {
+  const tip = async () =>
+    (await git(clone, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).catch(() => "")).trim();
+  if ((await tip()) !== sha) throw new Error(`${branch} has moved since it was checked`);
+  if (worktree) {
+    const head = (await git(worktree, ["symbolic-ref", "-q", "HEAD"]).catch(() => "")).trim();
+    if (head !== `refs/heads/${branch}`) throw new Error(`The worktree is no longer on ${branch}`);
+    await write(clone, ["worktree", "remove", worktree]);
+  }
+  if ((await tip()) !== sha) {
+    throw new Error(
+      worktree
+        ? `Removed the worktree, but kept the branch: ${branch} moved while it was being removed`
+        : `${branch} has moved since it was checked`,
+    );
+  }
+  // -D because a squash-merged branch is not merged as far as git can see; the checks above stand
+  // in for git's own, and git still refuses a branch checked out in any worktree
+  await write(clone, ["branch", "-D", branch]);
+  return worktree ? "Removed the worktree and the branch" : "Deleted the branch";
+}
+
+/**
+ * Push a lightweight tag at `sha` to origin, without making a local one (ADR 0020); the next fetch
+ * brings it down. Only that tag: `--no-follow-tags` keeps `push.followTags` from sending other
+ * tags along. Never forces, so a tag already on origin is never moved. The checks on the name come
+ * first (newTagProblem in releases.ts).
+ */
+export async function pushTag(cwd: string, sha: string, tag: string): Promise<void> {
+  await write(cwd, ["push", "--no-follow-tags", "origin", `${sha}:refs/tags/${tag}`]);
+}
+
 /** Fetch every remote of a repo. */
 export async function fetchRepo(cwd: string): Promise<void> {
   await write(cwd, ["fetch", "--all"]);
@@ -280,17 +328,29 @@ export function bulkSize(action: "fetch" | "pull", repos: LocalRepo[]): number {
 /**
  * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch.
  * One failure never stops the rest; each repo or worktree reports its own outcome, also to
- * `onResult` as soon as it is known, for showing progress.
+ * `onResult` as soon as it is known, for showing progress. `around` runs the work of each one,
+ * for recording it as an action.
  */
 export async function bulk(
   action: "fetch" | "pull",
   repos: LocalRepo[],
   onResult?: (result: BulkResult) => void,
+  around: (repo: LocalRepo, worktree: WorktreeState | null, run: () => Promise<string>) => Promise<string> = (
+    _repo,
+    _worktree,
+    run,
+  ) => run(),
 ): Promise<BulkResult[]> {
-  const attempt = async (path: string, name: string, run: () => Promise<string>): Promise<BulkResult> => {
+  const attempt = async (
+    repo: LocalRepo,
+    worktree: WorktreeState | null,
+    name: string,
+    run: () => Promise<string>,
+  ): Promise<BulkResult> => {
+    const path = worktree?.path ?? repo.path;
     let result: BulkResult;
     try {
-      result = { path, name, ok: true, message: await run() };
+      result = { path, name, ok: true, message: await around(repo, worktree, run) };
     } catch (error) {
       result = { path, name, ok: false, message: error instanceof Error ? error.message : String(error) };
     }
@@ -300,14 +360,14 @@ export async function bulk(
   const perRepo = await Promise.all(
     bulkRepos(repos).map(async (repo): Promise<BulkResult[]> => {
       if (action === "fetch") {
-        return [await attempt(repo.path, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
+        return [await attempt(repo, null, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
       }
       const results: BulkResult[] = [];
       // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
       for (const worktree of repo.worktrees) {
         if (!worktree.upstream) continue;
         const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
-        results.push(await attempt(worktree.path, name, () => pull(worktree.path)));
+        results.push(await attempt(repo, worktree, name, () => pull(worktree.path)));
       }
       return results;
     }),
@@ -324,12 +384,18 @@ export async function checkoutPull(cwd: string, number: number): Promise<void> {
   if (await hasTrackedChanges(cwd)) {
     throw new Error("This clone has uncommitted changes. Commit or stash them first.");
   }
+  const args = ["pr", "checkout", String(number)];
+  const done = noteCommand(() => commandText("gh", args));
   await new Promise<void>((resolve, reject) => {
     execFile(
       "gh",
-      ["pr", "checkout", String(number)],
+      args,
       { cwd, timeout: WRITE_TIMEOUT_MS, env: { ...process.env, ...WRITE_ENV, GH_PROMPT_DISABLED: "1" } },
-      (error, _stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve()),
+      (error, _stdout, stderr) => {
+        done(!error);
+        if (error) reject(new Error(stderr.trim() || error.message));
+        else resolve();
+      },
     );
   });
 }

@@ -12,11 +12,12 @@ import {
   FilePlus,
   GitBranch,
   LoaderCircle,
+  TriangleAlert,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals } from "../../shared/board.ts";
-import type { CheckState, LocalRepo, RunSummary, WorktreeState } from "../../shared/types.ts";
+import type { CheckState, HealthStatus, LocalRepo, RunSummary, WorktreeState } from "../../shared/types.ts";
 import { navigate, repoHref, runHref } from "../route.ts";
 
 export type Tone = "ok" | "bad" | "busy" | "off";
@@ -57,6 +58,29 @@ export function ToneIcon({ tone, label, className }: { tone: Tone; label: string
         aria-label={label}
         className={cn("size-4 shrink-0", TONE_CLASS[tone], tone === "busy" && "animate-spin", className)}
       />
+    </span>
+  );
+}
+
+const HEALTH_ICON: Record<HealthStatus, { icon: typeof CircleCheck; className: string }> = {
+  pass: { icon: CircleCheck, className: "text-ok" },
+  warn: { icon: TriangleAlert, className: "text-warn" },
+  fail: { icon: CircleX, className: "text-bad" },
+  "n/a": { icon: CircleDashed, className: "text-muted-foreground/60" },
+};
+
+/** The outcome of a repo health check (ADR 0023), as an icon with a label. */
+export function HealthIcon({ status, label, className }: { status: HealthStatus; label: string; className?: string }) {
+  const { icon: Icon, className: tone } = HEALTH_ICON[status];
+  return <Icon aria-label={label} className={cn("size-4 shrink-0", tone, className)} />;
+}
+
+/** Marks GitHub data that the last refresh could not update, with the reason in its label. */
+export function StaleMark({ reason }: { reason: string }) {
+  const label = `GitHub data is out of date: ${reason}`;
+  return (
+    <span title={label} className="inline-flex">
+      <TriangleAlert aria-label={label} className="size-4 shrink-0 text-warn" />
     </span>
   );
 }

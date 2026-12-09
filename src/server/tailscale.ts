@@ -6,6 +6,7 @@
 
 import { execFile } from "node:child_process";
 import type { TailscaleStatus } from "../shared/types.ts";
+import { commandText, noteCommand } from "./history.ts";
 
 /** Where the CLI is found: on the PATH, or inside the macOS app. */
 const BINARIES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
@@ -14,8 +15,10 @@ const BINARIES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tails
 const SERVE_PORT = 443;
 
 function exec(binary: string, args: string[], timeout: number): Promise<string> {
+  const done = noteCommand(() => commandText(binary, args));
   return new Promise((resolve, reject) => {
     execFile(binary, args, { timeout }, (error, stdout, stderr) => {
+      done(!error);
       if (!error) resolve(stdout);
       else reject(Object.assign(new Error((stderr || stdout || error.message).trim()), { code: error.code }));
     });

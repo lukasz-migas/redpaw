@@ -1,12 +1,24 @@
 /**
  * The release train: which repos on the board depend on which (from the pyproject.toml and
  * package.json on each default branch), what each has had since its latest tag, and the order to
- * release them in. Read only; redpaw never creates tags or releases.
+ * release them in, and how each releases (from its workflows). Read only; the one write, pushing a
+ * tag (ADR 0020), is in gitActions.ts.
  */
 
+import { stat } from "node:fs/promises";
+import path from "node:path";
 import { buildRows, type RepoRow } from "../shared/board.ts";
 import { nextTag } from "../shared/releases.ts";
-import type { CheckState, ReleaseLink, ReleasePackage, ReleaseRepo, ReleaseState, Snapshot } from "../shared/types.ts";
+import type {
+  CheckState,
+  ReleaseLink,
+  ReleaseMode,
+  ReleasePackage,
+  ReleaseRepo,
+  ReleaseState,
+  RemoteRepo,
+  Snapshot,
+} from "../shared/types.ts";
 import { git } from "./git.ts";
 
 /** Commits since a tag listed per repo, at most. */
@@ -20,6 +32,8 @@ export interface Requirement {
   ecosystem: Ecosystem;
   name: string;
   spec: string;
+  /** Asked for only by an optional extra or as an npm optional dependency. */
+  optional: boolean;
 }
 
 /** What one repo publishes and what it asks for. */
@@ -73,12 +87,25 @@ function tomlStrings(value: string): string[] {
 }
 
 /**
- * The name, version and dependencies (required and every optional extra) of a pyproject.toml.
- * Reads only what the release train needs, so not a full TOML parser: keys of `[project]` and
- * `[project.optional-dependencies]`, with string and array-of-string values.
+ * The name, version, Python requirement, required dependencies and the dependencies of every
+ * optional extra of a pyproject.toml. Reads only what the release train and the health checks
+ * need, so not a full TOML parser: keys of `[project]` and `[project.optional-dependencies]`,
+ * with string and array-of-string values.
  */
-export function parsePyproject(text: string): { name: string | null; version: string | null; dependencies: string[] } {
-  const result = { name: null as string | null, version: null as string | null, dependencies: [] as string[] };
+export function parsePyproject(text: string): {
+  name: string | null;
+  version: string | null;
+  requiresPython: string | null;
+  dependencies: string[];
+  optional: string[];
+} {
+  const result = {
+    name: null as string | null,
+    version: null as string | null,
+    requiresPython: null as string | null,
+    dependencies: [] as string[],
+    optional: [] as string[],
+  };
   const lines = text.split(/\r?\n/);
   let table = "";
   for (let index = 0; index < lines.length; index++) {
@@ -98,9 +125,10 @@ export function parsePyproject(text: string): { name: string | null; version: st
     if (table === "project") {
       if (key === "name") result.name = tomlStrings(value)[0] ?? null;
       else if (key === "version") result.version = tomlStrings(value)[0] ?? null;
+      else if (key === "requires-python") result.requiresPython = tomlStrings(value)[0] ?? null;
       else if (key === "dependencies") result.dependencies.push(...tomlStrings(value));
     } else if (table === "project.optional-dependencies") {
-      result.dependencies.push(...tomlStrings(value));
+      result.optional.push(...tomlStrings(value));
     }
   }
   return result;
@@ -117,17 +145,73 @@ export function parseRequirement(requirement: string): { name: string; spec: str
   return { name: match[1], spec };
 }
 
+/**
+ * A required dependency of a manifest as written, for a bump of a release run (ADR 0021): for a
+ * pyproject.toml the PEP 508 string from `[project].dependencies`, for a package.json the
+ * `"name": "spec"` entry of `dependencies` or `peerDependencies`; with its version spec. Null
+ * when the manifest does not require the package.
+ */
+export function findRequirement(
+  text: string,
+  ecosystem: Ecosystem,
+  name: string,
+): { requirement: string; spec: string } | null {
+  const wanted = normaliseName(name, ecosystem);
+  if (ecosystem === "python") {
+    for (const dependency of parsePyproject(text).dependencies) {
+      const parsed = parseRequirement(dependency);
+      if (parsed && normaliseName(parsed.name, "python") === wanted) {
+        return { requirement: dependency, spec: parsed.spec };
+      }
+    }
+    return null;
+  }
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  for (const field of ["dependencies", "peerDependencies"]) {
+    const dependencies = json?.[field];
+    if (!dependencies || typeof dependencies !== "object") continue;
+    for (const [key, spec] of Object.entries(dependencies)) {
+      if (normaliseName(key, "npm") === wanted && typeof spec === "string") {
+        return { requirement: `"${key}": "${spec}"`, spec };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The line, from 1, of a requirement as findRequirement gives it in the text of its manifest, or
+ * null when it is not there as written.
+ */
+export function requirementLine(text: string, requirement: string): number | null {
+  const lines = text.split(/\r?\n/);
+  const npm = /^"([^"]+)"\s*:/.exec(requirement);
+  const index = npm
+    ? lines.findIndex((line) => new RegExp(`^\\s*"${npm[1]?.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}"\\s*:`).test(line))
+    : lines.findIndex((line) => line.includes(`"${requirement}"`) || line.includes(`'${requirement}'`));
+  return index === -1 ? null : index + 1;
+}
+
 /** What a pyproject.toml and a package.json (either may be missing) publish and ask for. */
 export function readManifest(key: string, pyproject: string | null, packageJson: string | null): Manifest {
   const manifest: Manifest = { key, packages: [], requires: [] };
   if (pyproject) {
     const project = parsePyproject(pyproject);
     if (project.name) manifest.packages.push({ ecosystem: "python", name: project.name, version: project.version });
-    for (const dependency of project.dependencies) {
+    const add = (dependency: string, optional: boolean) => {
       const parsed = parseRequirement(dependency);
-      if (parsed)
-        manifest.requires.push({ ecosystem: "python", name: normaliseName(parsed.name, "python"), spec: parsed.spec });
-    }
+      if (parsed) {
+        const name = normaliseName(parsed.name, "python");
+        manifest.requires.push({ ecosystem: "python", name, spec: parsed.spec, optional });
+      }
+    };
+    for (const dependency of project.dependencies) add(dependency, false);
+    for (const dependency of project.optional) add(dependency, true);
   }
   if (packageJson) {
     let json: Record<string, unknown> | null = null;
@@ -144,18 +228,28 @@ export function readManifest(key: string, pyproject: string | null, packageJson:
       });
     }
     // development dependencies do not hold back a release
+    const peerMeta = json?.peerDependenciesMeta as Record<string, { optional?: unknown } | undefined> | undefined;
     for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
       const dependencies = json?.[field];
       if (!dependencies || typeof dependencies !== "object") continue;
       for (const [name, spec] of Object.entries(dependencies)) {
-        manifest.requires.push({ ecosystem: "npm", name: normaliseName(name, "npm"), spec: String(spec) });
+        manifest.requires.push({
+          ecosystem: "npm",
+          name: normaliseName(name, "npm"),
+          spec: String(spec),
+          optional:
+            field === "optionalDependencies" || (field === "peerDependencies" && peerMeta?.[name]?.optional === true),
+        });
       }
     }
   }
   return manifest;
 }
 
-/** For each repo, the other repos whose packages it asks for: one link per upstream repo. */
+/**
+ * For each repo, the other repos whose packages it asks for: one link per upstream repo, required
+ * when any of its packages is required.
+ */
 export function linkRepos(manifests: Manifest[]): Map<string, ReleaseLink[]> {
   const owners = new Map<string, { key: string; name: string }>();
   for (const manifest of manifests) {
@@ -166,32 +260,101 @@ export function linkRepos(manifests: Manifest[]): Map<string, ReleaseLink[]> {
   const needs = new Map<string, ReleaseLink[]>();
   for (const manifest of manifests) {
     const links: ReleaseLink[] = [];
-    for (const requirement of manifest.requires) {
+    // required first, so a package asked for both ways links as required
+    const requires = [...manifest.requires].sort((a, b) => Number(a.optional) - Number(b.optional));
+    for (const requirement of requires) {
       const owner = owners.get(`${requirement.ecosystem}:${requirement.name}`);
       if (!owner || owner.key === manifest.key || links.some((link) => link.key === owner.key)) continue;
-      links.push({ key: owner.key, name: owner.name, spec: requirement.spec });
+      links.push({ key: owner.key, name: owner.name, spec: requirement.spec, optional: requirement.optional });
     }
     needs.set(manifest.key, links);
   }
   return needs;
 }
 
+/** A path of keys from `start` along `edges` back to `start`, or null when there is none. */
+function loopThrough(start: string, edges: Map<string, Set<string>>): string[] | null {
+  const seen = new Set<string>();
+  const walk = (key: string, path: string[]): string[] | null => {
+    for (const next of edges.get(key) ?? []) {
+      if (next === start) return [...path, start];
+      if (seen.has(next)) continue;
+      seen.add(next);
+      const found = walk(next, [...path, next]);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(start, [start]);
+}
+
+/** The strongly connected components of a graph (Tarjan), each a list of its keys. */
+function components(edges: Map<string, Set<string>>): string[][] {
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const found: string[][] = [];
+  const visit = (key: string) => {
+    index.set(key, index.size);
+    low.set(key, index.get(key) ?? 0);
+    stack.push(key);
+    onStack.add(key);
+    for (const next of edges.get(key) ?? []) {
+      if (!index.has(next)) {
+        visit(next);
+        low.set(key, Math.min(low.get(key) ?? 0, low.get(next) ?? 0));
+      } else if (onStack.has(next)) {
+        low.set(key, Math.min(low.get(key) ?? 0, index.get(next) ?? 0));
+      }
+    }
+    if (low.get(key) === index.get(key)) {
+      const component: string[] = [];
+      let member: string | undefined;
+      do {
+        member = stack.pop();
+        if (member === undefined) break;
+        onStack.delete(member);
+        component.push(member);
+      } while (member !== key);
+      found.push(component);
+    }
+  };
+  for (const key of edges.keys()) if (!index.has(key)) visit(key);
+  return found;
+}
+
 /**
- * Upstream first: each repo after every repo it needs, otherwise by name. Repos in a dependency
- * cycle come last, by name, and are named in `cycle`.
+ * Upstream first: each repo after every repo it requires, otherwise by name; optional links and
+ * links to repos not in `names` do not count. When only dependency cycles are left, the cycles
+ * that need nothing outside themselves go next, by name, each repo with its loop (keys, starting
+ * and ending with it) in `cycles`; the order then carries on as before.
  */
 export function releaseOrder(
   names: Map<string, string>,
   needs: Map<string, ReleaseLink[]>,
-): { order: string[]; cycle: Set<string> } {
-  const waiting = new Map(
-    [...names.keys()].map((key) => [key, new Set((needs.get(key) ?? []).map((link) => link.key))]),
-  );
+): { order: string[]; cycles: Map<string, string[]> } {
+  const required = (key: string) =>
+    (needs.get(key) ?? []).filter((link) => !link.optional && names.has(link.key)).map((link) => link.key);
+  const waiting = new Map([...names.keys()].map((key) => [key, new Set(required(key))]));
   const byName = (a: string, b: string) => (names.get(a) ?? a).localeCompare(names.get(b) ?? b);
   const order: string[] = [];
-  for (;;) {
-    const ready = [...waiting].filter(([, upstream]) => upstream.size === 0).map(([key]) => key);
-    if (ready.length === 0) break;
+  const cycles = new Map<string, string[]>();
+  while (waiting.size > 0) {
+    let ready = [...waiting].filter(([, upstream]) => upstream.size === 0).map(([key]) => key);
+    if (ready.length === 0) {
+      // a cycle whose members need only each other: none of them can wait for anything else
+      for (const component of components(waiting)) {
+        const members = new Set(component);
+        if (!component.every((key) => [...(waiting.get(key) ?? [])].every((upstream) => members.has(upstream))))
+          continue;
+        const inside = new Map(component.map((key) => [key, waiting.get(key) ?? new Set<string>()]));
+        for (const key of component) cycles.set(key, loopThrough(key, inside) ?? [key, key]);
+        ready.push(...component);
+      }
+      // cannot happen (a finite graph always has such a cycle), but never loop forever
+      if (ready.length === 0) ready = [...waiting.keys()];
+    }
     ready.sort(byName);
     for (const key of ready) {
       order.push(key);
@@ -199,31 +362,286 @@ export function releaseOrder(
     }
     for (const upstream of waiting.values()) for (const key of ready) upstream.delete(key);
   }
-  const cycle = [...waiting.keys()].sort(byName);
-  return { order: [...order, ...cycle], cycle: new Set(cycle) };
+  return { order, cycles };
+}
+
+/** A YAML line without its comment: a "#" at the start or after a space, outside quotes. */
+export function stripYamlComment(line: string): string {
+  let quote: string | null = null;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index];
+    if (quote) {
+      if (char === quote) quote = null;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === "#" && (index === 0 || /\s/.test(line[index - 1] ?? ""))) return line.slice(0, index);
+  }
+  return line;
+}
+
+/** The items of a YAML scalar or flow list, such as `v*` or `["v*", 'release-*']`, unquoted. */
+function yamlItems(value: string): string[] {
+  const text = value.trim();
+  const items = text.startsWith("[") ? text.replace(/^\[|\]$/g, "").split(",") : [text];
+  return items.map((item) => item.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean);
+}
+
+/** Steps that make a GitHub release, and steps that publish a package. */
+const RELEASE_STEP = /action-gh-release|\bgh\s+release\s+create\b/;
+const PUBLISH_STEP = /pypi-publish|\btwine\s+upload\b|\buv\s+publish\b|\bnpm\s+publish\b/;
+
+/** Reusable workflows of the same repo that a workflow calls, by file name. */
+const LOCAL_CALL = /\buses:\s*["']?\.\/\.github\/workflows\/([^"'\s@]+)/g;
+
+/** A workflow as parseWorkflow reads it. */
+export interface Workflow {
+  /** The tag filter it runs on (GitHub patterns, "!" for one ignored; `**` for any tag), or null. */
+  tags: string[] | null;
+  /** It has a step that makes a GitHub release. */
+  release: boolean;
+  /** It has a step that publishes a package. */
+  publish: boolean;
+  /** The file names of the reusable workflows of the same repo it calls. */
+  calls: string[];
 }
 
 /**
- * Nothing since the tag is released. Otherwise failing CI comes first, then an upstream repo that
- * still has something to release, then CI that has not finished; the rest is ready.
+ * Whether a GitHub Actions workflow runs on a pushed tag, which steps it has, and which reusable
+ * workflows of the repo it calls. Comments are ignored. Not a full YAML parser: reads the `on:`
+ * trigger in block style, `on: push` and `on: [push, ...]`; flow lists may span lines.
  */
-export function releaseState(commitCount: number, checks: CheckState, upstream: ReleaseState[]): ReleaseState {
+export function parseWorkflow(text: string): Workflow {
+  const lines = text.split(/\r?\n/).map(stripYamlComment);
+  const body = lines.join("\n");
+  const found = { push: false, branches: false, tags: [] as string[], ignored: [] as string[] };
+  const stack: { indent: number; key: string }[] = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    let content = line.trim();
+    // a list may sit at the same indent as its key
+    const item = content.startsWith("- ");
+    const parent = (top: { indent: number }) => top.indent < indent || (item && top.indent === indent);
+    while (stack.length > 0 && !parent(stack.at(-1) ?? { indent: 0 })) stack.pop();
+    const where = stack.map((entry) => entry.key).join(".");
+    // in the trigger, a flow list that does not close on its line goes on to the line that closes it
+    const inTrigger = where === "on" || where.startsWith("on.") || /^(["']?)on\1\s*:/.test(content);
+    if (inTrigger && /(^-\s+|:\s+)\[[^\]]*$/.test(content)) {
+      while (!content.includes("]") && index + 1 < lines.length) content += ` ${(lines[++index] ?? "").trim()}`;
+    }
+    if (item) {
+      const values = yamlItems(content.slice(2));
+      if (where === "on" && values.includes("push")) found.push = true;
+      else if (where === "on.push.tags") found.tags.push(...values);
+      else if (where === "on.push.tags-ignore") found.ignored.push(...values);
+      continue;
+    }
+    const pair = /^(["']?)([\w.-]+)\1\s*:(?:\s+(.*))?$/.exec(content);
+    if (!pair) continue;
+    const key = pair[2] ?? "";
+    const value = pair[3]?.trim() ?? "";
+    const path = where ? `${where}.${key}` : key;
+    if (path === "on" && value) found.push = yamlItems(value).includes("push");
+    else if (path === "on.push") found.push = true;
+    else if (path === "on.push.branches" || path === "on.push.branches-ignore") found.branches = true;
+    else if (path === "on.push.tags" && value) found.tags.push(...yamlItems(value));
+    else if (path === "on.push.tags-ignore" && value) found.ignored.push(...yamlItems(value));
+    if (!value) stack.push({ indent, key });
+  }
+  let tags: string[] | null = null;
+  if (found.tags.length > 0) tags = found.tags;
+  else if (found.ignored.length > 0) tags = ["**", ...found.ignored.map((pattern) => `!${pattern}`)];
+  // a push trigger with only a branch filter runs on no tag; with no filter, on every tag
+  else if (found.push && !found.branches) tags = ["**"];
+  const calls = [...body.matchAll(LOCAL_CALL)].map((match) => match[1] ?? "");
+  return { tags, release: RELEASE_STEP.test(body), publish: PUBLISH_STEP.test(body), calls };
+}
+
+/**
+ * How a repo with these workflows (file name and text) releases (ADR 0020), and the tag filters of
+ * the workflows that say so: `ci-release` when a workflow that runs on a pushed tag makes a GitHub
+ * release, itself or through a reusable workflow it calls; `ci-publish` when one only publishes a
+ * package; otherwise `manual`.
+ */
+export function releaseMode(workflows: { name: string; text: string }[]): {
+  mode: ReleaseMode;
+  tagFilters: string[][];
+} {
+  const parsed = new Map(workflows.map((workflow) => [workflow.name, parseWorkflow(workflow.text)]));
+  const has = (name: string, step: "release" | "publish", seen: Set<string>): boolean => {
+    const workflow = parsed.get(name);
+    if (!workflow || seen.has(name)) return false;
+    seen.add(name);
+    return workflow[step] || workflow.calls.some((called) => has(called, step, seen));
+  };
+  const onTag = [...parsed].filter(([, workflow]) => workflow.tags !== null);
+  const filters = (chosen: typeof onTag) => chosen.map(([, workflow]) => workflow.tags ?? []);
+  const releasing = onTag.filter(([name]) => has(name, "release", new Set()));
+  if (releasing.length > 0) return { mode: "ci-release", tagFilters: filters(releasing) };
+  const publishing = onTag.filter(([name]) => has(name, "publish", new Set()));
+  if (publishing.length > 0) return { mode: "ci-publish", tagFilters: filters(publishing) };
+  return { mode: "manual", tagFilters: [] };
+}
+
+/**
+ * Why `tag` cannot be pushed from the clone at `cwd` (ADR 0020), or null when it can: a name git
+ * does not take for a tag (400), or a tag that exists in the clone or on origin (409). Throws when
+ * origin cannot be asked.
+ */
+export async function newTagProblem(cwd: string, tag: string): Promise<{ status: 400 | 409; error: string } | null> {
+  const ref = `refs/tags/${tag}`;
+  const valid = await git(cwd, ["check-ref-format", ref]).then(
+    () => true,
+    () => false,
+  );
+  if (!valid) return { status: 400, error: `${tag} is not a name git takes for a tag` };
+  if ((await git(cwd, ["rev-parse", "--verify", "--quiet", ref], { okCodes: [1] })).trim()) {
+    return { status: 409, error: `${tag} already exists in the clone` };
+  }
+  const remote = await git(cwd, ["ls-remote", "--tags", "origin", ref], {
+    timeout: 60_000,
+    env: { GIT_TERMINAL_PROMPT: "0" },
+  });
+  return remote.trim() ? { status: 409, error: `${tag} already exists on origin` } : null;
+}
+
+/**
+ * How the commit assessed stands against GitHub's default branch: the same commit, a different one
+ * (`stale`), or not known because GitHub has not reported the branch.
+ */
+export type CommitMatch = "same" | "stale" | "unreported";
+
+/**
+ * Unknown when the commit count could not be read (null) or while the commit assessed is not
+ * GitHub's (`stale`), since its commits and checks may be out of date. Otherwise nothing since the
+ * tag is released; failing CI comes first, then a required upstream repo with commits since its tag
+ * or with history that could not be read (`upstreamWaiting`), then CI that has not finished; then
+ * unknown when GitHub has not reported the commit at all. The rest is ready, including a commit
+ * GitHub reports with no checks (a repo without CI). `checks` must be those of the commit assessed.
+ */
+export function releaseState(
+  commitCount: number | null,
+  checks: CheckState,
+  upstreamWaiting: boolean,
+  match: CommitMatch = "same",
+): ReleaseState {
+  if (commitCount === null || match === "stale") return "unknown";
   if (commitCount === 0) return "released";
   if (checks === "FAILURE" || checks === "ERROR") return "failing";
-  if (upstream.some((state) => state !== "released")) return "blocked";
+  if (upstreamWaiting) return "blocked";
   if (checks === "PENDING" || checks === "EXPECTED") return "pending";
+  if (match === "unreported") return "unknown";
   return "ready";
 }
 
+/** A commit count printed by git, or an error when the output is not one. */
+export function parseCount(output: string): number {
+  const text = output.trim();
+  if (!/^\d+$/.test(text)) throw new Error(`git did not print a commit count: ${text.slice(0, 80)}`);
+  return Number(text);
+}
+
+/**
+ * Where the commit assessed is against GitHub's when they differ: an older commit (the clone needs
+ * a fetch), a newer one (GitHub was polled before the fetch), neither, or HEAD because the clone
+ * has no copy of origin's default branch.
+ */
+export type Drift = "behind" | "ahead" | "apart" | "head";
+
+/**
+ * The checks GitHub reports for the commit the clone is at, how that commit matches GitHub's, and
+ * a note when the checks are not known or there are none. `remote` is what the last GitHub poll
+ * saw of the default branch; `drift` says how the commits differ when they do.
+ */
+export function matchChecks(
+  sha: string | null,
+  remote: { sha: string | null; checks: CheckState } | null,
+  drift: Drift = "behind",
+): { checks: CheckState; match: CommitMatch; note?: string } {
+  if (!remote?.sha) {
+    return { checks: null, match: "unreported", note: "GitHub has not reported this repo's default branch" };
+  }
+  if (sha !== remote.sha) {
+    const local = sha ? sha.slice(0, 7) : "no commit";
+    const github = remote.sha.slice(0, 7);
+    const at = `The clone is at ${local}, GitHub's default branch at ${github}`;
+    const note = {
+      behind: `${at}; fetch to compare`,
+      ahead: `${at} as of the last GitHub poll; the next poll reports checks for ${local}`,
+      apart: `${at}, and neither contains the other`,
+      head: `The clone has no copy of origin's default branch, so HEAD (${local}) is assessed, not GitHub's ${github}`,
+    }[drift];
+    return { checks: null, match: "stale", note };
+  }
+  if (remote.checks === null) return { checks: null, match: "same", note: `No checks reported for ${sha.slice(0, 7)}` };
+  return { checks: remote.checks, match: "same" };
+}
+
+/** How the commit at `ref` differs from GitHub's `remoteSha`, or null when it does not. */
+async function driftFrom(
+  cwd: string,
+  ref: string,
+  sha: string | null,
+  remoteSha: string | null,
+): Promise<Drift | null> {
+  if (!sha || !remoteSha || sha === remoteSha) return null;
+  if (ref === "HEAD") return "head";
+  const ok = (args: string[]) =>
+    git(cwd, args).then(
+      () => true,
+      () => false,
+    );
+  // a commit the clone does not have yet is newer than anything it fetched
+  if (!(await ok(["cat-file", "-e", `${remoteSha}^{commit}`]))) return "behind";
+  if (await ok(["merge-base", "--is-ancestor", sha, remoteSha])) return "behind";
+  if (await ok(["merge-base", "--is-ancestor", remoteSha, sha])) return "ahead";
+  return "apart";
+}
+
 /** A file of a commit, or null when it is missing or too large. */
-async function fileAt(cwd: string, ref: string, file: string): Promise<string | null> {
+export async function fileAt(cwd: string, ref: string, file: string): Promise<string | null> {
   const size = await git(cwd, ["cat-file", "-s", `${ref}:${file}`]).catch(() => null);
   if (size === null || Number(size) > MAX_MANIFEST_BYTES) return null;
   return git(cwd, ["cat-file", "blob", `${ref}:${file}`]).catch(() => null);
 }
 
+/** The workflow files of a commit, by file name; none when it has no `.github/workflows`. */
+async function workflowsAt(cwd: string, ref: string): Promise<{ name: string; text: string }[]> {
+  const names = await git(cwd, ["ls-tree", "-z", "--name-only", `${ref}:.github/workflows`]).catch(() => "");
+  const files = names.split("\0").filter((name) => /\.ya?ml$/.test(name));
+  const texts = await Promise.all(files.map((name) => fileAt(cwd, ref, `.github/workflows/${name}`)));
+  return files.flatMap((name, index) => {
+    const text = texts[index];
+    return text == null ? [] : [{ name, text }];
+  });
+}
+
+/** How a commit releases, by its sha: a commit's workflows never change, so each is read once. */
+const modes = new Map<string, ReturnType<typeof releaseMode>>();
+const MAX_MODES = 1000;
+
+/** How the commit at `ref` (`sha` when known) releases, from its workflows. */
+async function releaseModeAt(cwd: string, ref: string, sha: string | null): Promise<ReturnType<typeof releaseMode>> {
+  const known = sha ? modes.get(sha) : undefined;
+  if (known) return known;
+  const mode = releaseMode(await workflowsAt(cwd, ref));
+  if (sha) {
+    if (modes.size >= MAX_MODES) modes.clear();
+    modes.set(sha, mode);
+  }
+  return mode;
+}
+
+/** When the clone was last fetched, from the time FETCH_HEAD was written; null when it never was. */
+async function lastFetch(cwd: string): Promise<string | null> {
+  const file = await git(cwd, ["rev-parse", "--git-path", "FETCH_HEAD"]).catch(() => null);
+  if (!file) return null;
+  const info = await stat(path.resolve(cwd, file.trim())).catch(() => null);
+  return info ? info.mtime.toISOString() : null;
+}
+
 /** The local copy of the default branch on origin, else HEAD; and the branch's name. */
-async function defaultRef(cwd: string, known: string | null): Promise<{ ref: string; branch: string | null }> {
+export async function defaultRef(cwd: string, known: string | null): Promise<{ ref: string; branch: string | null }> {
   const branch =
     known ??
     (await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
@@ -252,13 +670,17 @@ export async function sinceTag(cwd: string, ref: string) {
       const [sha = "", subject = ""] = line.split("\x1f");
       return { sha, subject };
     });
-  return { tag, tagDate, commits, commitCount: Number(count) || 0 };
+  return { tag, tagDate, commits, commitCount: parseCount(count) };
 }
 
 interface Read {
   row: RepoRow;
   manifest: Manifest;
   branch: string | null;
+  sha: string | null;
+  drift: Drift | null;
+  fetchedAt: string | null;
+  release: ReturnType<typeof releaseMode>;
   since: Awaited<ReturnType<typeof sinceTag>> | null;
   error?: string;
 }
@@ -273,11 +695,33 @@ async function readRow(row: RepoRow): Promise<Read | null> {
   ]);
   const manifest = readManifest(row.key, pyproject, packageJson);
   if (manifest.packages.length === 0) return null;
+  const [sha, fetchedAt] = await Promise.all([
+    git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
+      .then((out) => out.trim() || null)
+      .catch(() => null),
+    lastFetch(cwd),
+  ]);
+  const [drift, release] = await Promise.all([
+    driftFrom(cwd, ref, sha, row.remote?.defaultBranchSha ?? null),
+    releaseModeAt(cwd, ref, sha),
+  ]);
+  const read = { row, manifest, branch, sha, drift, fetchedAt, release };
   try {
-    return { row, manifest, branch, since: await sinceTag(cwd, ref) };
+    return { ...read, since: await sinceTag(cwd, ref) };
   } catch (error) {
-    return { row, manifest, branch, since: null, error: error instanceof Error ? error.message : String(error) };
+    return { ...read, since: null, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/**
+ * Why the GitHub data of a clone cannot be trusted for its default branch CI, or null when it can
+ * or there is none to judge. A clone on GitHub with no GitHub data (not read yet, or never
+ * readable), with a read that failed, or with data kept from an earlier read has CI that is not
+ * known. A clone with no GitHub data and no slug is left to matchChecks, which reports it unreported.
+ */
+export function ciProblem(slug: string | null, remote: RemoteRepo | null | undefined): string | null {
+  if (!remote) return slug ? "GitHub has not been read for this repository" : null;
+  return remote.error ?? remote.stale ?? null;
 }
 
 /** The release train of every clone on the board that publishes a package, upstream first. */
@@ -286,22 +730,34 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
   const reads = (await Promise.all(rows.map(readRow))).filter((read): read is Read => read !== null);
   const byKey = new Map(reads.map((read) => [read.row.key, read]));
   const needs = linkRepos(reads.map((read) => read.manifest));
-  const { order, cycle } = releaseOrder(new Map(reads.map((read) => [read.row.key, read.row.name])), needs);
-  const states = new Map<string, ReleaseState>();
+  const names = new Map(reads.map((read) => [read.row.key, read.row.name]));
+  const { order, cycles } = releaseOrder(names, needs);
   return order.map((key): ReleaseRepo => {
     const read = byKey.get(key) as Read;
     const own = needs.get(key) ?? [];
-    const checks = read.row.remote?.defaultBranchChecks ?? null;
+    const remote = read.row.remote;
+    // CI that GitHub could not be read for, or was read for only earlier, is not known, not passing
+    const ciUnknown = ciProblem(read.row.local?.slug ?? null, remote);
+    const matched: ReturnType<typeof matchChecks> = ciUnknown
+      ? { checks: null, match: "unreported", note: `CI is not known: ${ciUnknown}` }
+      : matchChecks(
+          read.sha,
+          remote ? { sha: remote.defaultBranchSha, checks: remote.defaultBranchChecks } : null,
+          read.drift ?? undefined,
+        );
     const commitCount = read.since?.commitCount ?? 0;
-    const upstream = own
-      .map((link) => states.get(link.key))
-      .filter((state): state is ReleaseState => state !== undefined);
-    const state = releaseState(commitCount, checks, upstream);
-    states.set(key, state);
+    // a required upstream holds this one back while it has commits since its tag, or while its
+    // history could not be read, whatever else it is
+    const upstreamWaiting = own.some((link) => {
+      if (link.optional) return false;
+      const since = byKey.get(link.key)?.since;
+      return since === null || (since?.commitCount ?? 0) > 0;
+    });
+    const state = releaseState(read.since?.commitCount ?? null, matched.checks, upstreamWaiting, matched.match);
     const neededBy = reads.flatMap((other) =>
       (needs.get(other.row.key) ?? [])
         .filter((link) => link.key === key)
-        .map((link) => ({ key: other.row.key, name: other.row.name, spec: link.spec })),
+        .map((link) => ({ key: other.row.key, name: other.row.name, spec: link.spec, optional: link.optional })),
     );
     const tag = read.since?.tag ?? null;
     const commits = read.since?.commits ?? [];
@@ -314,19 +770,24 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
       needs: own,
       neededBy,
       defaultBranch: read.branch,
+      sha: read.sha,
+      fetchedAt: read.fetchedAt,
       tag,
       tagDate: read.since?.tagDate ?? null,
       commits,
       commitCount,
-      checks,
+      checks: matched.checks,
+      ...(matched.note ? { checksNote: matched.note } : {}),
       openPulls: (read.row.remote?.pulls ?? []).filter((pull) => pull.baseRef === read.branch).length,
       state,
-      cycle: cycle.has(key),
+      cycle: (cycles.get(key) ?? []).map((member) => names.get(member) ?? member),
       nextTag: nextTag(
         tag,
         commits.map((commit) => commit.subject),
         version,
       ),
+      mode: read.release.mode,
+      tagFilters: read.release.tagFilters,
       ...(read.error ? { error: read.error } : {}),
     };
   });

@@ -29,16 +29,28 @@ import type { CloseReason, IssueDetail, IssueEvent, IssueLink } from "../../shar
 import { ago, issueKey, post, useIssue, useIssueOptions } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { isEditDraft, isText, useDraft } from "../drafts.ts";
-import { issueHref, navigate, pullHref, repoHref } from "../route.ts";
+import { issueHref, navigate, pullHref, type Route, repoHref } from "../route.ts";
 import { useShortcut } from "../shortcuts.ts";
+import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText, SELECT, Toggles, toggled } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { DetailLoading } from "./PageLoading.tsx";
 import { Section } from "./Section.tsx";
 import { StartWorkDialog } from "./StartWorkDialog.tsx";
 
 type IssueAction = "comment" | "close" | "reopen" | "labels" | "assignees" | "edit";
+
+/** What each write says in its toast, while it runs and once it is done. */
+const ACTION_TEXT: Record<IssueAction, { busy: string; done: string }> = {
+  comment: { busy: "Commenting on", done: "Commented on" },
+  close: { busy: "Closing", done: "Closed" },
+  reopen: { busy: "Reopening", done: "Reopened" },
+  labels: { busy: "Saving the labels of", done: "Saved the labels of" },
+  assignees: { busy: "Saving the assignees of", done: "Saved the assignees of" },
+  edit: { busy: "Saving", done: "Saved" },
+};
 
 const REASON: Record<string, string> = {
   COMPLETED: "completed",
@@ -56,7 +68,12 @@ function useIssueWrite(issue: IssueDetail) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ action, ...body }: { action: IssueAction } & Record<string, unknown>) =>
-      post(`/api/issue/${action}`, { slug: issue.slug, number: issue.number, ...body }),
+      tracked(
+        () => post(`/api/issue/${action}`, { slug: issue.slug, number: issue.number, ...body }),
+        `${ACTION_TEXT[action].busy} issue #${issue.number}`,
+        `${ACTION_TEXT[action].done} issue #${issue.number}`,
+        { history: true },
+      ),
     onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
   });
 }
@@ -164,12 +181,15 @@ function Title({ issue }: { issue: IssueDetail }) {
   );
 }
 
-/** Why an edit failed; a reload shows what changed on GitHub while the draft stays. */
+/**
+ * After a failed edit (its reason is in a toast): a reload shows what changed on GitHub while the
+ * draft stays.
+ */
 function EditError({ error, onReload }: { error: unknown; onReload: () => void }) {
   if (!error) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <ErrorText error={error} />
+      <span className="text-xs text-bad">Not saved.</span>
       <Button variant="outline" size="xs" onClick={onReload}>
         Reload issue
       </Button>
@@ -390,7 +410,6 @@ function Actions({ issue }: { issue: IssueDetail }) {
           </Button>
         )}
       </div>
-      <ErrorText error={write.error} />
     </div>
   );
 }
@@ -458,7 +477,6 @@ function Picker({ issue, kind }: { issue: IssueDetail; kind: "labels" | "assigne
             </Button>
           </div>
           <ErrorText error={options.error} />
-          <ErrorText error={write.error} />
         </div>
       ) : current.length === 0 ? (
         <p className="text-sm text-muted-foreground">None.</p>
@@ -539,12 +557,13 @@ export function IssuePage({
     if (isPull) navigate(pullHref(slug, number), true);
   }, [isPull, slug, number]);
 
-  const back = <Breadcrumbs slug={slug} repoTab="issues" />;
+  const route: Route = { page: isPull ? "pull" : "issue", slug, number };
+  if (isLoading || isPull) return <DetailLoading route={route} />;
+  const back = <Breadcrumbs route={route} />;
   if (!data || !("issue" in data)) {
     return (
       <div className="space-y-3">
         {back}
-        {(isLoading || isPull) && <p className="text-sm text-muted-foreground">Loading issue</p>}
         <ErrorText error={error} className="text-sm" />
       </div>
     );

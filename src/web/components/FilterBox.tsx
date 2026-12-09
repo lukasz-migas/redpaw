@@ -54,29 +54,11 @@ export function FilterBox({
   );
 }
 
-/** A toggle chip of a state filter, with the number of entries in that state. */
-export function FilterChip({
-  pressed,
-  onClick,
-  count,
-  children,
-}: {
-  pressed: boolean;
-  onClick: () => void;
-  count: number;
-  children: ReactNode;
-}) {
+/** The label of a state filter, with the number of entries in that state. */
+export function Counted({ count, children }: { count: number; children: ReactNode }) {
   return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={cn(
-        "flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        pressed ? "border-foreground bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {children} <span className="tabular-nums text-muted-foreground">{count}</span>
-    </button>
+    <>
+      {children} <span className="font-normal tabular-nums">{count}</span>
+    </>
   );
 }

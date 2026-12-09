@@ -1,8 +1,11 @@
 /** Client for the local API: live snapshot over server-sent events, config, pin picker data. */
 
 import {
+  type InfiniteData,
   keepPreviousData,
   type QueryClient,
+  type UseInfiniteQueryResult,
+  type UseQueryResult,
   useInfiniteQuery,
   useMutation,
   useQueries,
@@ -10,41 +13,74 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import type { ActionCategory, ActionDetail, ActionPage } from "../shared/actions.ts";
 import type {
   Activity,
   AiStatus,
+  AttemptComparison,
+  BulkEvent,
+  BulkResult,
+  CacheStats,
   CommitDetail,
   CommitLog,
   CommitRemote,
   Config,
+  DepUpdates,
   FileChange,
+  FolderSuggestion,
   ForgottenRepo,
+  FoundIssue,
+  FoundPull,
+  GitHubUsage,
+  InboxItem,
   IssueFilters,
   IssueLookup,
   IssueOptions,
-  IssueSearchPage,
   JobReport,
   Mention,
+  PruneList,
   PullDetail,
+  PullFilters,
   PullPlan,
   ReleaseRepo,
+  ReleaseRun,
   RemoteStatus,
   RepoCommitMatches,
+  RepoHealth,
   RepoRefs,
   RepoRun,
   RunDetail,
+  SearchFilters,
+  SearchPage,
   Session,
+  SetupTools,
   Snapshot,
   Summary,
   SummaryKind,
   TestReport,
   Workflow,
 } from "../shared/types.ts";
+import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
+
+/** The error of a request the server answered with a failure, with its HTTP status. */
+export class RequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** The error of a failed answer: the server's message, else its status. */
+function requestError(response: Response, body: { error?: string } | null): RequestError {
+  return new RequestError(body?.error ?? `${response.status} ${response.statusText}`, response.status);
+}
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
+  if (!response.ok) throw requestError(response, body);
   return body as T;
 }
 
@@ -67,10 +103,7 @@ export async function postLines<T>(url: string, body: unknown, onLine: (line: T)
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!response.ok || !response.body) {
-    const error = await response.json().catch(() => null);
-    throw new Error(error?.error ?? `${response.status} ${response.statusText}`);
-  }
+  if (!response.ok || !response.body) throw requestError(response, await response.json().catch(() => null));
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let pending = "";
   for (;;) {
@@ -251,12 +284,27 @@ export function useForgotten(enabled: boolean) {
   });
 }
 
+/**
+ * Finished branches and their worktrees, for the prune dialog: of the clones that own the given
+ * worktrees, or of every clone not hidden when it is null. Read each time the dialog opens.
+ */
+export function usePruneList(paths: string[] | null) {
+  const query = paths ? `?${new URLSearchParams(paths.map((path) => ["path", path]))}` : "";
+  return useQuery({
+    queryKey: ["prune", paths],
+    queryFn: () => json<PruneList>(`/api/git/prune${query}`),
+    staleTime: 0,
+    gcTime: 0,
+  });
+}
+
 /** The user's activity between two dates (YYYY-MM-DD), read when the activity tab shows it. */
 export function useActivity(from: string, to: string) {
   return useQuery({
     queryKey: ["activity", from, to],
     queryFn: () => json<Activity>(`/api/activity?from=${from}&to=${to}`),
-    staleTime: 60_000,
+    // a partial answer (GitHub could not be read, e.g. its search limit was hit) is asked for again next time
+    staleTime: (query) => (query.state.data?.problems.length ? 0 : 60_000),
   });
 }
 
@@ -277,9 +325,117 @@ export function useReleases() {
   });
 }
 
-/** Fetch the clones on the release train, or the one with `key`; the train reads itself again after. */
-export function useFetchReleases() {
-  return useMutation({ mutationFn: (key?: string) => post("/api/releases/fetch", key ? { key } : {}) });
+/**
+ * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
+ * the board changes, and after the health settings are saved.
+ */
+export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+  });
+  // the settings are not part of the key: they change on the page before the server has them, so
+  // useSaveConfig refetches once the server answers
+  const { data, error } = useQuery({
+    queryKey: ["health", version],
+    queryFn: () => json<RepoHealth[]>("/api/repo-health"),
+    enabled: version !== undefined,
+    placeholderData: keepPreviousData,
+    select: healthByKey,
+  });
+  return { health: data, error };
+}
+
+/** Settings the health checks read; hiding a repo changes the board baselines too. */
+const HEALTH_SETTINGS: (keyof Config)[] = [
+  "healthChecks",
+  "healthStaleMonths",
+  "healthPythonFloor",
+  "healthNodeFloor",
+  "hidden",
+];
+
+/** Health by row key; outside the hook so the map is only built again when the answer changes. */
+function healthByKey(repos: RepoHealth[]): Map<string, RepoHealth> {
+  return new Map(repos.map((repo) => [repo.key, repo]));
+}
+
+/** The release run (ADR 0021), which comes with the board; null when there is none. */
+export function useReleaseRun(): ReleaseRun | null {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: () => json<Snapshot>("/api/snapshot"),
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.releaseRun ?? null,
+  });
+  return data ?? null;
+}
+
+/**
+ * Ask the release run to do something: `path` is the action under /api/releases/run ("" starts a
+ * run). The answer is the run as it now is, which shows at once, before its patch comes.
+ */
+export function useRunAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ path, body }: { path: string; body?: unknown }) =>
+      post<ReleaseRun | null>(`/api/releases/run${path}`, body ?? {}),
+    onSuccess: (run) => {
+      client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, releaseRun: run } : old));
+    },
+    onError: (error) => showToast("error", errorMessage(error)),
+  });
+}
+
+/**
+ * Fetch the clones on the release train, or the one with `key`; the train reads itself again after.
+ * With `toast`, its progress and outcome show in a toast, for a fetch the user asked for. Rejects
+ * naming the clones that could not be fetched.
+ */
+export function useFetchReleases(toast = false) {
+  return useMutation({
+    mutationFn: async (key?: string) => {
+      const results: BulkResult[] = [];
+      let total: number | null = null;
+      const id = toast ? showProgress("Fetching the release train", 0, null) : null;
+      try {
+        await postLines<BulkEvent>("/api/releases/fetch", key ? { key } : {}, (event) => {
+          if ("total" in event) total = event.total;
+          else results.push(event.result);
+          if (id !== null) showProgress("Fetching the release train", results.length, total, id);
+        });
+      } catch (error) {
+        if (id !== null) showToast("error", errorMessage(error), id);
+        throw error;
+      }
+      if (id !== null) finishSteps(id, results, "Fetched the release train", total);
+      const failed = results.filter((result) => !result.ok).map((result) => result.name);
+      if (failed.length > 0) throw new Error(`Could not fetch ${failed.join(", ")}`);
+      if (total !== null && results.length < total) throw new Error("The fetch ended before every clone answered");
+    },
+  });
+}
+
+/**
+ * Open Renovate and Dependabot pull requests of the repos `slugs`, grouped by update (ADR 0022),
+ * read when the Dependency updates tab shows and again a minute later.
+ */
+export function useDepUpdates(slugs: string[], enabled: boolean) {
+  return useQuery({
+    queryKey: ["deps", slugs],
+    queryFn: () => {
+      const query = new URLSearchParams();
+      for (const slug of slugs) query.append("repo", slug);
+      return json<DepUpdates>(`/api/deps?${query}`);
+    },
+    enabled: enabled && slugs.length > 0,
+    staleTime: 60_000,
+    // only while the tab shows; a hidden page is not polled
+    refetchInterval: 60_000,
+    placeholderData: keepPreviousData,
+  });
 }
 
 /** Labels and assignable people of a repo, fetched when the new-issue dialog selects it. */
@@ -288,8 +444,17 @@ export function useFetchReleases() {
  * `fetchNextPage`. Asked for only when `enabled` and there is a repo to search.
  */
 export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
+  return useBoardSearch<FoundIssue>("issues", filters, enabled);
+}
+
+/** The pull request browser, as `useIssueSearch`. */
+export function usePullSearch(filters: PullFilters, enabled: boolean) {
+  return useBoardSearch<FoundPull>("pulls", filters, enabled);
+}
+
+function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<string>, enabled: boolean) {
   return useInfiniteQuery({
-    queryKey: ["issue-search", filters],
+    queryKey: [`${kind}-search`, filters],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({
         state: filters.state,
@@ -300,7 +465,7 @@ export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
         page: String(pageParam),
       });
       for (const slug of filters.repos) query.append("repo", slug);
-      return json<IssueSearchPage>(`/api/issues/search?${query}`);
+      return json<SearchPage<Item>>(`/api/${kind}/search?${query}`);
     },
     initialPageParam: 1,
     getNextPageParam: (last, pages) => (last.hasMore ? pages.length + 1 : undefined),
@@ -422,9 +587,46 @@ export function useRunReports(run: RunDetail) {
   });
 }
 
+/** Failed tests of a finished rerun set against the attempt before it; off for a first attempt. */
+export function useAttemptComparison(run: RunDetail) {
+  const query = `slug=${encodeURIComponent(run.slug)}&runId=${run.run.id}&attempt=${run.attempt}`;
+  return useQuery({
+    queryKey: ["run-compare", run.slug.toLowerCase(), run.run.id, run.attempt],
+    queryFn: () => json<AttemptComparison>(`/api/run/compare?${query}`),
+    enabled: run.run.status === "completed" && run.attempt > 1,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
 /** Which AI providers the server's machine has, for the settings dialog. */
 export function useAiStatus(enabled: boolean) {
   return useQuery({ queryKey: ["ai"], queryFn: () => json<AiStatus>("/api/ai"), enabled, staleTime: 30_000 });
+}
+
+/**
+ * Folders of clones found on the server's machine, for the first run. Read once: each read scans
+ * the home folder.
+ */
+export function useSetupFolders(enabled: boolean): UseQueryResult<FolderSuggestion[]> {
+  return useQuery({
+    queryKey: ["setup", "folders"],
+    queryFn: () => json<FolderSuggestion[]>("/api/setup/folders"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/**
+ * Whether git, gh and the AI CLIs are installed on the server's machine, for the first run. Read
+ * once, as each read starts several processes; `refetch` checks again.
+ */
+export function useSetupTools(enabled: boolean): UseQueryResult<SetupTools> {
+  return useQuery({
+    queryKey: ["setup", "tools"],
+    queryFn: () => json<SetupTools>("/api/setup/tools"),
+    enabled,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 }
 
 /** The key under which a summary is kept in the query cache. */
@@ -462,8 +664,41 @@ export function useRemote(enabled: boolean) {
   });
 }
 
+/** The GitHub rate limits and what the server sent against them, re-read while the settings are open. */
+export function useGitHubUsage() {
+  return useQuery({
+    queryKey: ["github-usage"],
+    queryFn: () => json<GitHubUsage>("/api/github-usage"),
+    refetchInterval: 15_000,
+  });
+}
+
+/** Size of the response cache on the server, for the settings. */
+export function useCacheStats() {
+  return useQuery({ queryKey: ["cache"], queryFn: () => json<CacheStats>("/api/cache") });
+}
+
+/**
+ * Empty the response cache on the server; the settings then show its new size, and the summaries
+ * and CI reports this page kept are read again rather than shown from before.
+ */
+export function useClearCache() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: () => post<CacheStats>("/api/cache/clear", {}),
+    onSuccess: (stats) => {
+      client.setQueryData(["cache"], stats);
+      for (const key of ["summary", "commit-explain", "job", "run-reports"]) {
+        void client.invalidateQueries({ queryKey: [key] });
+      }
+    },
+  });
+}
+
 /** Wait before opening a new event stream after the server answered with an error. */
 const RECONNECT_MS = 5_000;
+/** How long the action history waits after a new entry before it reads its pages again. */
+const HISTORY_DELAY_MS = 500;
 
 /** The board snapshot, kept current by the server pushing patches. */
 export function useSnapshot(): { snapshot: Snapshot | undefined; connected: boolean } {
@@ -478,7 +713,15 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
   useEffect(() => {
     let events: EventSource;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    /** The id of the open stream, by which the server hears that this page was hidden or shown. */
+    let streamId: string | null = null;
+    // while every page is hidden the server polls GitHub less often
+    const reportVisibility = () => {
+      if (streamId) post("/api/events/visibility", { id: streamId, visible: !document.hidden }).catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", reportVisibility);
     const connect = () => {
+      streamId = null;
       events = new EventSource("/api/events");
       events.onopen = () => setConnected(true);
       events.onerror = () => {
@@ -489,6 +732,9 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
       };
       events.addEventListener("snapshot", (event) => {
         client.setQueryData(["snapshot"], JSON.parse(event.data));
+        // the snapshot carries the id of the stream; a stream starts out as shown
+        streamId = event.lastEventId || null;
+        if (document.hidden) reportVisibility();
       });
       events.addEventListener("patch", (event) => {
         const patch = JSON.parse(event.data) as Partial<Snapshot>;
@@ -498,9 +744,17 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
       events.addEventListener("config", (event) => {
         client.setQueryData(["config"], JSON.parse(event.data));
       });
+      // an open action history reads its pages again, once for a burst such as "Pull all"
+      events.addEventListener("action", () => {
+        clearTimeout(historyTimer);
+        historyTimer = setTimeout(() => void client.invalidateQueries({ queryKey: ["actions"] }), HISTORY_DELAY_MS);
+      });
     };
+    let historyTimer: ReturnType<typeof setTimeout> | undefined;
     connect();
     return () => {
+      document.removeEventListener("visibilitychange", reportVisibility);
+      clearTimeout(historyTimer);
       clearTimeout(retry);
       events.close();
     };
@@ -534,7 +788,10 @@ export function useSaveConfig(): (config: Config) => void {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(changes),
       }),
-    onSuccess: (config) => client.setQueryData(["config"], config),
+    onSuccess: (config, changes) => {
+      client.setQueryData(["config"], config);
+      if (HEALTH_SETTINGS.some((key) => key in changes)) client.invalidateQueries({ queryKey: ["health"] });
+    },
     onError: () => client.invalidateQueries({ queryKey: ["config"] }),
   });
   return useCallback(
@@ -543,6 +800,27 @@ export function useSaveConfig(): (config: Config) => void {
       client.setQueryData(["config"], config); // shown at once; the answer or an error corrects it
     },
     [client, mutate],
+  );
+}
+
+/**
+ * Mark inbox items seen at the change shown. The page shows it at once; the server tells every
+ * page, and the snapshot is read again if it refuses.
+ */
+export function useMarkSeen(): (items: InboxItem[]) => void {
+  const client = useQueryClient();
+  return useCallback(
+    (items: InboxItem[]) => {
+      if (items.length === 0) return;
+      const marks = items.map(({ url, updatedAt }) => ({ url, updatedAt }));
+      client.setQueryData<Snapshot>(["snapshot"], (old) =>
+        old
+          ? { ...old, inboxSeen: { ...old.inboxSeen, ...Object.fromEntries(marks.map((m) => [m.url, m.updatedAt])) } }
+          : old,
+      );
+      post("/api/inbox/seen", { items: marks }).catch(() => client.invalidateQueries({ queryKey: ["snapshot"] }));
+    },
+    [client],
   );
 }
 
@@ -631,4 +909,51 @@ export function ago(iso: string | null | undefined, now: number): string {
   if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h`;
   if (seconds < 86_400 * 60) return `${Math.floor(seconds / 86_400)}d`;
   return `${Math.floor(seconds / (86_400 * 30))}mo`;
+}
+
+/** What the action history dialog narrows its list to. */
+export interface HistoryFilters {
+  q: string;
+  category: ActionCategory | "";
+  repo: string;
+  failed: boolean;
+  /** Milliseconds since the epoch, or null for all of the history. */
+  since: number | null;
+}
+
+/**
+ * The action history, newest first, a page at a time as `fetchNextPage` asks for more. Read only
+ * while `enabled` (the dialog is open), so new actions do not read it again in the background.
+ */
+export function useActionHistory(
+  filters: HistoryFilters,
+  enabled: boolean,
+): UseInfiniteQueryResult<InfiniteData<ActionPage, number | null>> {
+  return useInfiniteQuery({
+    queryKey: ["actions", filters],
+    queryFn: ({ pageParam }) => {
+      const query = new URLSearchParams();
+      if (filters.q.trim()) query.set("q", filters.q.trim());
+      if (filters.category) query.set("category", filters.category);
+      if (filters.repo) query.set("repo", filters.repo);
+      if (filters.failed) query.set("failed", "1");
+      if (filters.since !== null) query.set("since", String(filters.since));
+      if (pageParam !== null) query.set("before", String(pageParam));
+      return json<ActionPage>(`/api/actions?${query}`);
+    },
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => (last.more ? (last.entries.at(-1)?.id ?? undefined) : undefined),
+    placeholderData: keepPreviousData,
+    enabled,
+  });
+}
+
+/** One action history entry with its error and commands, which never change once recorded. */
+export function useActionDetail(id: number | null): UseQueryResult<ActionDetail> {
+  return useQuery({
+    queryKey: ["action", id],
+    queryFn: () => json<ActionDetail>(`/api/actions/detail?id=${id}`),
+    enabled: id !== null,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
 }

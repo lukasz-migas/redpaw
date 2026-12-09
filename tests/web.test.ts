@@ -4,9 +4,17 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normaliseConfig } from "../src/server/config.ts";
+import {
+  ACTION_TYPES,
+  type ActionEntry,
+  actionCategory,
+  isActionCategory,
+  periodStart,
+} from "../src/shared/actions.ts";
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, parsePatch, patchSides } from "../src/shared/diff.ts";
 import {
+  type AttemptComparison,
   type CheckState,
   type Config,
   DEFAULT_SHORTCUTS,
@@ -18,15 +26,20 @@ import {
   type PullDetail,
   type PullPlan,
   type ReleaseRepo,
+  type ReleaseRun,
   type RemoteRepo,
   type RunDetail,
+  type RunRepo,
+  type Snapshot,
   type Summary,
   shortcutsClash,
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
+import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import { configChanges, readClock, subscribeClock } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
+import { ActivityTab } from "../src/web/components/ActivityTab.tsx";
 import {
   allItems,
   appCommands,
@@ -57,10 +70,15 @@ import {
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
-import { filterReleases } from "../src/web/components/ReleasesTab.tsx";
+import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
+import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
+import { RepoActions } from "../src/web/components/RepoActions.tsx";
+import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { sortRows } from "../src/web/components/RepoTable.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
+import { StateBadge } from "../src/web/components/releaseState.tsx";
 import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWorkDialog.tsx";
+import { Toaster } from "../src/web/components/Toaster.tsx";
 import {
   commitMessage,
   pathRange,
@@ -71,20 +89,33 @@ import {
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
   issueHref,
-  issuesHref,
-  issuesRepo,
   parseRoute,
   parseTab,
   pullHref,
   repoHref,
   runHref,
   runIdOf,
+  searchHref,
+  searchRepo,
   TABS,
   tabHref,
 } from "../src/web/route.ts";
 import { stepRow } from "../src/web/rowNav.ts";
 import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
-import { currentToasts, dismissToast, MAX_TOASTS, showToast, TOAST_MS, toastWhile } from "../src/web/toast.ts";
+import {
+  currentToasts,
+  dismissToast,
+  finishSteps,
+  holdToast,
+  LISTED_FAILURES,
+  MAX_TOASTS,
+  releaseToast,
+  showProgress,
+  showToast,
+  TOAST_MS,
+  toastWhile,
+  tracked,
+} from "../src/web/toast.ts";
 
 describe("configChanges", () => {
   it("names only the settings that differ, so saving leaves the rest to the server", () => {
@@ -289,13 +320,16 @@ describe("routes", () => {
     expect(parseTab("#/pull/Org/app/1")).toBe("attention");
   });
 
-  it("keeps the repo of the Issues tab in its address", () => {
-    const href = issuesHref("Org/my.app");
-    expect(parseTab(href)).toBe("issues");
-    expect(parseRoute(href)).toBe(null);
-    expect(issuesRepo(href)).toBe("Org/my.app");
-    expect(issuesRepo("#/issues")).toBe(null);
-    expect(issuesRepo("#/repos?repo=Org/app")).toBe(null);
+  it("keeps the repo of the Issues and Pull requests tabs in their address", () => {
+    for (const tab of ["issues", "pulls"] as const) {
+      const href = searchHref(tab, "Org/my.app");
+      expect(parseTab(href)).toBe(tab);
+      expect(parseRoute(href)).toBe(null);
+      expect(searchRepo(tab, href)).toBe("Org/my.app");
+      expect(searchRepo(tab, `#/${tab}`)).toBe(null);
+      expect(searchRepo(tab, "#/repos?repo=Org/app")).toBe(null);
+    }
+    expect(searchRepo("issues", searchHref("pulls", "Org/app"))).toBe(null);
   });
 
   it("round-trips a run link, and finds the run in a GitHub address", () => {
@@ -526,6 +560,144 @@ describe("RunPage", () => {
     expect(written.includes("<img")).toBe(false);
     expect(written).toContain('<a href="https://evil.example/?q=secret"');
   });
+
+  it("sets the failed tests of a rerun against the attempt before, grouped, with job and step links", () => {
+    const ref = { id: 7, name: "unit tests", url: job.url, step: { number: 2, name: "Run pytest" } };
+    const comparison: AttemptComparison = {
+      attempt: 2,
+      previous: 1,
+      tests: [
+        {
+          kind: "still",
+          name: "tests/test_a.py::test_b",
+          source: "pytest",
+          message: "AssertionError: boom",
+          job: ref,
+          previousJob: ref,
+          reason: null,
+        },
+        {
+          kind: "recovered",
+          name: "tests/test_a.py::test_c",
+          source: "pytest",
+          message: "flaky",
+          job: ref,
+          previousJob: ref,
+          reason: null,
+        },
+        {
+          kind: "unknown",
+          name: "tests/test_d.py::test_d",
+          source: "pytest",
+          message: "",
+          job: { ...ref, id: 8, name: "lint", step: null },
+          previousJob: null,
+          reason: "the job was not run again in attempt 2",
+        },
+      ],
+    };
+    const client = new QueryClient();
+    client.setQueryData(["run", "org/app", 3], run);
+    client.setQueryData(["run-compare", "org/app", 3, 2], comparison);
+    client.setQueryData(["config"], { summaryAi: { provider: "none" } });
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(RunPage, { slug: "Org/App", runId: 3, now: Date.parse("2026-01-04T00:00:00Z") }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    for (const text of [
+      "Tests against attempt 1",
+      "Still failing",
+      "Passed on rerun",
+      "Not run or unknown",
+      `href="${job.url}#step:2:1"`,
+      "unit tests / Run pytest",
+      `href="${job.url}"`,
+      "lint</a>: the job was not run again in attempt 2",
+    ]) {
+      expect([text, html.includes(text)]).toEqual([text, true]);
+    }
+    expect(html.includes("Newly failing")).toBe(false);
+    // a recovered test passed, so its old message is not shown
+    expect(html.includes("flaky")).toBe(false);
+  });
+});
+
+describe("Repository tab loading", () => {
+  it("shows commit placeholders while keeping the search and branch controls available", () => {
+    const repo: LocalRepo = {
+      name: "app",
+      path: "/r/app",
+      origin: null,
+      slug: null,
+      lastCommit: null,
+      worktrees: [
+        {
+          path: "/r/app",
+          branch: "main",
+          head: "abc1234",
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+          changed: 0,
+          untracked: 0,
+          conflicted: 0,
+          isMain: true,
+        },
+      ],
+    };
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoCommits, { repo, githubSlug: null, now: 0, params: {}, onParams: () => {} }),
+      ),
+    );
+    expect(html).toContain('aria-label="Branch"');
+    expect(html).toContain('aria-label="Search commits"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading commits/);
+    expect(html).not.toContain("No commits yet.");
+  });
+
+  it("shows workflow run placeholders while keeping the GitHub link available", () => {
+    const remote: RemoteRepo = {
+      slug: "Org/App",
+      url: "https://github.com/Org/App",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchSha: null,
+      defaultBranchChecks: null,
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+    };
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoActions, { remote, now: 0, pinnedIds: new Set<string>(), onPin: () => {} }),
+      ),
+    );
+    expect(html).toContain('href="https://github.com/Org/App/actions"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading workflow runs/);
+    expect(html).not.toContain("No workflow runs yet.");
+  });
+});
+
+describe("ActivityTab", () => {
+  it("keeps the date controls available and announces that results are loading", () => {
+    const html = renderToString(
+      createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ActivityTab)),
+    );
+    expect(html).toContain('aria-label="From"');
+    expect(html).toContain('aria-label="To"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading activity/);
+    expect(html).not.toContain("Nothing in this range.");
+  });
 });
 
 describe("PullPage", () => {
@@ -594,9 +766,9 @@ describe("PullPage", () => {
   };
 
   /** The page as text-bearing HTML, without the comment markers React puts between text pieces. */
-  const render = (data: PullDetail): string => {
+  const render = (data?: PullDetail): string => {
     const client = new QueryClient();
-    client.setQueryData(["pull", "org/app", 5], data);
+    if (data) client.setQueryData(["pull", "org/app", 5], data);
     return renderToString(
       createElement(
         QueryClientProvider,
@@ -612,8 +784,16 @@ describe("PullPage", () => {
   };
   const missing = (html: string, texts: string[]) => texts.filter((text) => !html.includes(text));
 
+  it("keeps the repository breadcrumb and announces which pull request is loading", () => {
+    const html = render();
+    expect(html).toContain('href="#/repo/org/app?tab=pulls"');
+    expect(html).toMatch(/role="status"[^>]*>.*Loading pull request #5/);
+    expect(html).not.toContain("Add the thing");
+  });
+
   it("renders checks, conversation, actions and the diff with its threads", () => {
     const html = render(pull);
+    expect(html).toContain('href="#/repo/org/app?tab=pulls"');
     expect(
       missing(html, [
         "Add the thing",
@@ -647,6 +827,15 @@ describe("PullPage", () => {
     const own = render({ ...pull, viewerIsAuthor: true });
     expect(own.includes("Leave a comment")).toBe(true);
     expect(own.includes("Approve")).toBe(false);
+  });
+
+  it("shows a segmented control for the allowed merge methods with the first selected", () => {
+    const html = render(pull);
+    expect(html).toContain('<fieldset aria-label="Merge method" data-slot="segmented"');
+    expect(html).toMatch(/aria-pressed="true"[^>]*>Squash and merge<\/button>/);
+    expect(html).toMatch(/aria-pressed="false"[^>]*>Merge commit<\/button>/);
+    expect(html).not.toContain("Rebase and merge");
+    expect(render({ ...pull, mergeMethods: ["squash"] })).not.toContain('aria-label="Merge method"');
   });
 });
 
@@ -841,6 +1030,26 @@ describe("repo table sorting", () => {
       row("a", "new", { commit: "2026-06-01T00:00:00Z" }),
     ];
     expect(names(sortRows(dated, { key: "commit", descending: true }))).toEqual(["new", "old"]);
+  });
+
+  it("sorts by health: failing first, then warning, then passing, more issues first, unchecked last", () => {
+    const rows = ["clean", "warned", "failed", "twice", "unchecked"].map((name) => row("a", name));
+    const result = (status: "pass" | "warn" | "fail") => ({ id: "license" as const, status, message: "" });
+    const health = new Map(
+      Object.entries({
+        clean: [result("pass")],
+        warned: [result("warn"), result("pass")],
+        failed: [result("fail")],
+        twice: [result("warn"), result("warn")],
+      }).map(([name, results]) => [`a/${name}`, { key: `a/${name}`, sha: "x", fromHead: false, results }]),
+    );
+    expect(names(sortRows(rows, { key: "health", descending: true }, health))).toEqual([
+      "failed",
+      "twice",
+      "warned",
+      "clean",
+      "unchecked",
+    ]);
   });
 });
 
@@ -1060,8 +1269,8 @@ describe("shortcut combos", () => {
   });
 
   it("picks the shortcut that works on the current page", () => {
-    const shortcuts = { ...DEFAULT_SHORTCUTS, goPins: ["p"] };
-    expect(actionFor(shortcuts, "p", "board")).toBe("goPins");
+    const shortcuts = DEFAULT_SHORTCUTS;
+    expect(actionFor(shortcuts, "p", "board")).toBe("goPulls");
     expect(actionFor(shortcuts, "p", "repo")).toBe("repoPulls");
     expect(actionFor(shortcuts, "w", "board")).toBeNull();
     expect(actionFor(shortcuts, "n", "repo")).toBe("newIssue");
@@ -1070,7 +1279,7 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "a", "issue")).toBe("issueAssignees");
     expect(actionFor(shortcuts, "a", "repo")).toBe("repoActions");
     expect(actionFor(shortcuts, "e", "board")).toBeNull();
-    expect(actionFor(shortcuts, "p", "issue")).toBe("goPins");
+    expect(actionFor(shortcuts, "p", "issue")).toBe("goPulls");
     expect(shortcutsClash("goPins", "issueLabels")).toBe(true);
     expect(shortcutsClash("repoActions", "issueAssignees")).toBe(false);
   });
@@ -1201,6 +1410,8 @@ describe("filterReleases", () => {
     needs: [],
     neededBy: [],
     defaultBranch: "main",
+    sha: null,
+    fetchedAt: null,
     tag: null,
     tagDate: null,
     commits: [],
@@ -1208,8 +1419,10 @@ describe("filterReleases", () => {
     checks: null,
     openPulls: 0,
     state,
-    cycle: false,
+    cycle: [],
     nextTag: "v0.1.0",
+    mode: "manual",
+    tagFilters: [],
   });
   const train = [release("core", "ready"), release("io", "failing", "core-io"), release("app", "blocked")];
 
@@ -1222,6 +1435,140 @@ describe("filterReleases", () => {
   it("matches repo and package names, ignoring case, together with the state", () => {
     expect(filterReleases(train, "all", " CORE ").map((r) => r.name)).toEqual(["core", "io"]);
     expect(filterReleases(train, "ready", "core").map((r) => r.name)).toEqual(["core"]);
+  });
+});
+
+describe("the plan of a release run", () => {
+  const release = (name: string, state: ReleaseRepo["state"], commitCount: number, pkg = name): ReleaseRepo =>
+    ({
+      key: `org/${name}`,
+      slug: `org/${name}`,
+      name,
+      packages: [{ ecosystem: "python", name: pkg, version: null }],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      tag: "v0.1.0",
+      commits: [],
+      commitCount,
+      state,
+      cycle: [],
+      nextTag: "v0.2.0",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    }) as unknown as ReleaseRepo;
+  const train = [
+    release("zeta", "failing", 2),
+    release("alpha", "released", 0),
+    release("mid", "ready", 1, "core-mid"),
+  ];
+  const names = (list: ReleaseRepo[]) => list.map((item) => item.name);
+
+  it("sorts by release order, name or state, filters by name, and hides repos with nothing since their tag", () => {
+    const all = { needle: "", sort: "order" as const, hideQuiet: false };
+    expect(names(planList(train, all))).toEqual(["zeta", "alpha", "mid"]);
+    expect(names(planList(train, { ...all, sort: "name" }))).toEqual(["alpha", "mid", "zeta"]);
+    expect(names(planList(train, { ...all, sort: "state" }))).toEqual(["mid", "zeta", "alpha"]);
+    expect(names(planList(train, { ...all, needle: " CORE " }))).toEqual(["mid"]);
+    expect(names(planList(train, { ...all, hideQuiet: true }))).toEqual(["zeta", "mid"]);
+  });
+
+  it("shows a repo's state as the same pill as the train", () => {
+    expect(renderToString(createElement(StateBadge, { release: train[0] as ReleaseRepo }))).toContain("CI failing");
+    expect(renderToString(createElement(StateBadge, { release: train[2] as ReleaseRepo }))).toContain(
+      "ready to release",
+    );
+  });
+});
+
+describe("release run on the page", () => {
+  const app: RunRepo = {
+    key: "org/app",
+    name: "app",
+    slug: "org/app",
+    path: "/r/app",
+    defaultBranch: "main",
+    mode: "ci-release",
+    packages: [{ ecosystem: "python", name: "app", version: null }],
+    tag: "v1.0.0",
+    upstream: ["org/core"],
+    bumps: [
+      {
+        upstream: "org/core",
+        upstreamName: "core",
+        ecosystem: "python",
+        package: "core",
+        file: "pyproject.toml",
+        version: "0.4.0",
+        current: "core>=0.3",
+        suggested: "core>=0.4.0",
+        line: 12,
+        state: "todo",
+      },
+    ],
+    lockFiles: ["uv.lock"],
+    staticVersion: false,
+    phase: "bump",
+    since: "2026-01-04T00:00:00Z",
+    problem: null,
+    note: null,
+    pushing: false,
+    sha: null,
+    version: null,
+    runUrl: null,
+  };
+  const run: ReleaseRun = {
+    id: "r1",
+    batch: { id: "b1", label: "Release run" },
+    startedAt: "2026-01-04T00:00:00Z",
+    endedAt: null,
+    state: "running",
+    repos: [app],
+  };
+  const now = Date.parse("2026-01-04T00:05:00Z");
+  const render = (element: Parameters<typeof renderToString>[0]): string => {
+    const client = new QueryClient();
+    client.setQueryData(["snapshot"], { releaseRun: run } as Snapshot);
+    return renderToString(createElement(QueryClientProvider, { client }, element)).replaceAll("<!-- -->", "");
+  };
+
+  it("guides the bump of a repo waiting for it", () => {
+    const html = render(createElement(RunPanel, { run, rows: [], now }));
+    expect(html).toContain('pyproject.toml</span><span class="font-mono">:12');
+    expect(html).toContain("core&gt;=0.4.0");
+    expect(html).toContain("uv lock");
+    expect(html).toContain("Commit and push");
+    expect(html).toContain("Skip this bump");
+    expect(html).toContain("Cancel run");
+  });
+
+  it("leaves the tag push of a repo in the run to the run", () => {
+    const release: ReleaseRepo = {
+      key: "org/app",
+      slug: "org/app",
+      name: "app",
+      packages: [{ ecosystem: "python", name: "app", version: null }],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      sha: "abc1234",
+      fetchedAt: null,
+      tag: "v0.9.0",
+      tagDate: null,
+      commits: [{ sha: "abc1234", subject: "feat: x" }],
+      commitCount: 1,
+      checks: "SUCCESS",
+      openPulls: 0,
+      state: "ready",
+      cycle: [],
+      nextTag: "v1.0.0",
+      mode: "ci-release",
+      tagFilters: [["v*"]],
+    } as ReleaseRepo;
+    const html = render(createElement(ReleaseCard, { release, now, defaultOpen: true }));
+    expect(html).toContain("Part of the release run");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*title="Part of the release run"/);
+    expect(html).not.toContain("Draft release on GitHub");
   });
 });
 
@@ -1431,6 +1778,210 @@ describe("toasts", () => {
     expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "not a fast-forward" });
     expect(currentToasts()).toHaveLength(2);
   });
+
+  it("keeps running work when newer toasts push the oldest out", () => {
+    showProgress("Fetching all repositories", 0, null);
+    for (let index = 0; index < MAX_TOASTS + 1; index++) showToast("error", `error ${index}`);
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["error 3", "error 2", "Fetching all repositories"]);
+  });
+
+  it("hides the oldest running work when only running work is left to push out", () => {
+    const ids = ["one", "two", "three", "four"].map((name) => showProgress(`Pushing ${name}`, 0, null));
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["Pushing four", "Pushing three", "Pushing two"]);
+    showProgress("Pushing one", 1, 1, ids[0]);
+    expect(currentToasts()).toHaveLength(MAX_TOASTS);
+    // its outcome shows on top, as the oldest running work left hides in turn
+    showToast("success", "Pushed one", ids[0]);
+    expect(currentToasts().map((toast) => toast.message)).toEqual(["Pushed one", "Pushing four", "Pushing three"]);
+  });
+
+  it("hides closed running work until it ends", () => {
+    const id = showProgress("Pulling all repositories", 1, 4);
+    dismissToast(id);
+    showProgress("Pulling all repositories", 2, 4, id);
+    expect(currentToasts()).toEqual([]);
+    showToast("error", "1 of 4 failed", id);
+    expect(currentToasts()).toMatchObject([{ id, kind: "error", message: "1 of 4 failed" }]);
+  });
+
+  it("moves progress on in place and ends it with the outcome", () => {
+    const id = showProgress("Pruning", 0, null);
+    showToast("info", "newer");
+    showProgress("Pruning", 2, 5, id);
+    expect(currentToasts()).toMatchObject([
+      { kind: "info", message: "newer" },
+      { id, kind: "loading", progress: { done: 2, total: 5 } },
+    ]);
+    showToast("success", "Pruned 5", id);
+    expect(currentToasts()[1]).toEqual({ id, kind: "success", message: "Pruned 5" });
+  });
+
+  it("tracks a mutation's work without swallowing its error", async () => {
+    await expect(
+      tracked(
+        () => Promise.resolve(12),
+        "Creating",
+        (number) => `Created #${number}`,
+      ),
+    ).resolves.toBe(12);
+    expect(currentToasts()[0]).toMatchObject({ kind: "success", message: "Created #12" });
+    const failure = new Error("rejected: non-fast-forward");
+    await expect(tracked(() => Promise.reject(failure), "Pushing", "Pushed")).rejects.toBe(failure);
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "rejected: non-fast-forward" });
+  });
+
+  it("ends work in steps with a success, or the failures by name", () => {
+    const ok = (name: string) => ({ name, ok: true, message: "done" });
+    const bad = (name: string) => ({ name, ok: false, message: `${name} broke\nmore detail` });
+    const first = showProgress("Pulling", 2, 2);
+    finishSteps(first, [ok("a"), ok("b")], "Pulled 2 repositories");
+    expect(currentToasts()[0]).toMatchObject({ kind: "success", message: "Pulled 2 repositories" });
+
+    const second = showProgress("Pulling", 5, 5);
+    const failed = ["b", "c", "d", "e"].slice(0, LISTED_FAILURES + 1).map(bad);
+    finishSteps(second, [ok("a"), ...failed], "Pulled 5 repositories");
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      history: true,
+      message: [
+        `${failed.length} of 5 failed`,
+        ...failed.slice(0, LISTED_FAILURES).map((result) => `${result.name}: ${result.name} broke`),
+        "and 1 more",
+      ].join("\n"),
+    });
+  });
+
+  it("ends work in steps where every step failed with an error", () => {
+    const id = showProgress("Fetching", 2, 2);
+    finishSteps(
+      id,
+      ["a", "b"].map((name) => ({ name, ok: false, message: "offline" })),
+      "Fetched 2 repositories",
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "error",
+      history: true,
+      message: "2 of 2 failed\na: offline\nb: offline",
+    });
+  });
+
+  it("counts the steps that never answered as failed", () => {
+    const ok = (name: string) => ({ name, ok: true, message: "Fetched" });
+    finishSteps(showProgress("Fetching", 2, 4), [ok("a"), ok("b")], "Fetched 4 repositories", 4);
+    expect(currentToasts()[0]).toMatchObject({ kind: "warning", message: "2 of 4 failed\n2 never answered" });
+    finishSteps(showProgress("Fetching", 0, 3), [], "Fetched 3 repositories", 3);
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "3 of 3 failed\n3 never answered" });
+  });
+
+  it("does not link a request the server refused to the history, as it never ran", async () => {
+    const refusal = Object.assign(new Error("unknown worktree"), { status: 404 });
+    await toastWhile(() => Promise.reject(refusal), "Pushing", "Pushed", { history: true });
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "unknown worktree" });
+    expect(currentToasts()[0]).not.toHaveProperty("history");
+    const conflict = Object.assign(new Error("edited on GitHub meanwhile"), { status: 409 });
+    await toastWhile(() => Promise.reject(conflict), "Saving", "Saved", { history: true });
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", history: true });
+  });
+
+  it("links a failure to the history only for work that asks for it", async () => {
+    await toastWhile(() => Promise.reject(new Error("rejected")), "Pushing", "Pushed", { history: true });
+    expect(currentToasts()[0]).toMatchObject({ kind: "error", history: true });
+    await toastWhile(() => Promise.reject(new Error("no editor")), "Opening", "Opened");
+    expect(currentToasts()[0]).not.toHaveProperty("history");
+    await toastWhile(() => Promise.resolve(), "Pulling", "Pulled", { history: true });
+    expect(currentToasts()[0]).toEqual({ id: expect.any(Number), kind: "success", message: "Pulled" });
+    showToast("info", "nothing to do", undefined, { history: true });
+    expect(currentToasts()[0]).not.toHaveProperty("history");
+  });
+
+  it("holds the time of a toast while the pointer is on it, then runs out what was left", () => {
+    vi.useFakeTimers();
+    const id = showToast("success", "Pushed");
+    vi.advanceTimersByTime(TOAST_MS - 1_000);
+    holdToast(id, "pointer");
+    expect(currentToasts()[0]).toMatchObject({ id, paused: true });
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()).toHaveLength(1);
+    releaseToast(id, "pointer");
+    expect(currentToasts()[0]).not.toHaveProperty("paused");
+    vi.advanceTimersByTime(999);
+    expect(currentToasts()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("starts the time of work that ends under the pointer only once the pointer leaves", () => {
+    vi.useFakeTimers();
+    const id = showToast("loading", "Pulling");
+    holdToast(id, "pointer");
+    expect(currentToasts()[0]).not.toHaveProperty("paused"); // running work has no time to hold
+    showToast("success", "Pulled", id);
+    expect(currentToasts()[0]).toMatchObject({ kind: "success", paused: true });
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()).toHaveLength(1);
+    releaseToast(id, "pointer");
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("waits until neither the pointer nor focus holds a toast", () => {
+    vi.useFakeTimers();
+    const id = showToast("success", "Pushed");
+    holdToast(id, "focus");
+    holdToast(id, "pointer");
+    releaseToast(id, "pointer");
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()[0]).toMatchObject({ id, paused: true });
+    releaseToast(id, "focus");
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("keeps the time of a toast replaced by one of the same kind, as its line does", () => {
+    vi.useFakeTimers();
+    const id = showToast("success", "Pushed");
+    vi.advanceTimersByTime(TOAST_MS - 1_000);
+    showToast("success", "Pushed and checked", id);
+    vi.advanceTimersByTime(1_000);
+    expect(currentToasts()).toEqual([]);
+    // a new kind starts the time over, as its line does
+    const other = showToast("info", "Nothing to push");
+    vi.advanceTimersByTime(TOAST_MS - 1_000);
+    showToast("success", "Pushed", other);
+    vi.advanceTimersByTime(1_000);
+    expect(currentToasts()).toHaveLength(1);
+  });
+
+  it("forgets the hold of a toast that is closed", () => {
+    vi.useFakeTimers();
+    const id = showToast("loading", "Pulling");
+    holdToast(id, "pointer");
+    dismissToast(id);
+    // the pointer left with the toast, so its outcome is not held
+    showToast("success", "Pulled", id);
+    vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("tints each kind, links failures to the history and shows the time left of what closes by itself", () => {
+    showToast("success", "Pushed main");
+    showToast("warning", "1 of 3 failed", undefined, { history: true });
+    showToast("error", "no editor");
+    const html = renderToString(createElement(Toaster, { onHistory: () => {} }));
+    expect(html.match(/View in history/g)).toHaveLength(1);
+    expect(html.match(/data-slot="toast-time"/g)).toHaveLength(1);
+    expect(html).toContain('data-kind="warning"');
+    expect(html).toContain("--tone:var(--warn)");
+    expect(html.match(/role="alert"/g)).toHaveLength(2);
+  });
+
+  it("draws a bar with how far the work got", () => {
+    showProgress("Removing finished worktrees", 2, 5);
+    const html = renderToString(createElement(Toaster, { onHistory: () => {} }));
+    expect(html).toContain("Removing finished worktrees");
+    expect(html).toContain("2 of 5");
+    expect(html).toContain('role="progressbar"');
+  });
 });
 
 describe("MarkdownEditor", () => {
@@ -1538,5 +2089,82 @@ describe("shared clock", () => {
     const stop = subscribeClock(2_000, () => {});
     expect(readClock(2_000)).toBe(Date.now());
     stop();
+  });
+});
+
+describe("action history", () => {
+  const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime();
+  const entry = (id: number, time: number, fields: Partial<ActionEntry> = {}): ActionEntry => ({
+    id,
+    at: time,
+    type: "git.pull",
+    summary: `entry ${id}`,
+    repo: "o/r",
+    branch: "main",
+    path: null,
+    target: null,
+    link: null,
+    status: "ok",
+    durationMs: 1,
+    device: null,
+    batchId: null,
+    batchLabel: null,
+    ...fields,
+  });
+  const now = new Date(2026, 11, 8, 15);
+
+  it("puts entries under day headings with their counts, and a batch on one row where its newest entry is", () => {
+    const batch = { batchId: "b", batchLabel: "Pull all" };
+    const rows = historyRows(
+      [
+        entry(6, at(8, 14)),
+        entry(5, at(8, 12), { ...batch, status: "failed" }),
+        entry(4, at(8, 12)),
+        entry(3, at(8, 11), batch),
+        entry(2, at(7, 9), { batchId: "single", batchLabel: "Fetch all" }),
+        entry(1, at(1, 9)),
+      ],
+      now,
+    );
+    expect(
+      rows.map((row) =>
+        row.kind === "day"
+          ? `${row.label} ${row.count}`
+          : row.kind === "batch"
+            ? `${row.label} ${row.entries.length} ${row.failed}`
+            : row.entry.summary,
+      ),
+    ).toEqual([
+      "Today 4",
+      "entry 6",
+      "Pull all 2 1",
+      "entry 4",
+      "Yesterday 1",
+      "entry 2",
+      `${dayLabel(at(1, 0), now)} 1`,
+      "entry 1",
+    ]);
+  });
+
+  it("leaves out a day whose entries all belong to a newer day's batch", () => {
+    const batch = { batchId: "b", batchLabel: "Prune" };
+    const rows = historyRows([entry(2, at(8, 0), batch), entry(1, at(7, 23), batch)], now);
+    expect(rows.map((row) => row.kind)).toEqual(["day", "batch"]);
+  });
+
+  it("starts each time preset where it should, and groups types by category", () => {
+    expect(periodStart("today", now)).toBe(at(8, 0));
+    expect(periodStart("hour", now)).toBe(now.getTime() - 3_600_000);
+    expect(periodStart("week", now)).toBe(now.getTime() - 7 * 86_400_000);
+    expect(periodStart("all", now)).toBeNull();
+    expect(actionCategory("pull.request-changes")).toBe("pull");
+    expect(actionCategory("git.start-work")).toBe("git");
+    expect(ACTION_TYPES.every((type) => isActionCategory(actionCategory(type)))).toBe(true);
+    expect(isActionCategory("toString")).toBe(false);
+  });
+
+  it("names where an entry ran, leaving out what is missing", () => {
+    expect(whereOf({ repo: "o/r", branch: "main" })).toBe("o/r · main");
+    expect(whereOf({ repo: "o/r", branch: null })).toBe("o/r");
   });
 });

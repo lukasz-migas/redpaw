@@ -2,11 +2,21 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { myCommits, myGitHubActivity, standupMaterial, validRange } from "../src/server/activity.ts";
+import {
+  myCommits,
+  myGitHubActivity,
+  recentGitHubActivity,
+  SEARCH_REUSE_MS,
+  standupMaterial,
+  validRange,
+} from "../src/server/activity.ts";
 import { Cache } from "../src/server/config.ts";
-import { activityMarkdown, groupActivity, presetRange } from "../src/shared/activity.ts";
+import { activityMarkdown, groupActivity, presetRange, summarizeActivity } from "../src/shared/activity.ts";
 import type { ActivityItem, LocalRepo } from "../src/shared/types.ts";
+import { ActivitySummaryPanel, niceTicks } from "../src/web/components/ActivitySummary.tsx";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -126,6 +136,140 @@ describe("myCommits", () => {
     expect(commits.map((commit) => commit.title)).toEqual(["Mine on a branch", "Mine in range"]);
     expect(commits[0]).toMatchObject({ kind: "commit", repo: "app", key: root, url: null });
     expect(commits[0]?.sha).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("counts the lines each commit changed and marks the ones on a remote-tracking branch as pushed", async () => {
+    git("update-ref", "refs/remotes/origin/main", "main");
+    const commits = await myCommits(repo(), "2026-03-01", "2026-03-04");
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    expect(commits.map(({ title, additions, deletions, pushed }) => ({ title, additions, deletions, pushed }))).toEqual(
+      [
+        { title: "Mine on a branch", additions: 1, deletions: 1, pushed: false },
+        { title: "Mine in range", additions: 1, deletions: 1, pushed: true },
+        { title: "Mine before", additions: 1, deletions: 0, pushed: true },
+      ],
+    );
+  });
+});
+
+describe("recentGitHubActivity", () => {
+  it("reuses the searches of a range for a while, but not a failed one", async () => {
+    let calls = 0;
+    let fail = true;
+    vi.stubGlobal("fetch", async () => {
+      calls += 1;
+      return fail
+        ? new Response("limit", { status: 403 })
+        : new Response(JSON.stringify({ items: [] }), { status: 200 });
+    });
+    const cache = new Cache(":memory:");
+    const search = (from: string, now: number) => recentGitHubActivity(cache, "me", from, "2026-03-10", now);
+    await expect(search("2026-03-01", 0)).rejects.toThrow("403");
+    const failed = calls;
+    fail = false;
+    await search("2026-03-01", 1);
+    expect(calls).toBe(failed + 5);
+    // the same range again, inside the window: no new searches
+    await search("2026-03-01", SEARCH_REUSE_MS - 1);
+    expect(calls).toBe(failed + 5);
+    // another range searches
+    await search("2026-03-02", 2);
+    expect(calls).toBe(failed + 10);
+    // after the window: searches again
+    await search("2026-03-01", SEARCH_REUSE_MS + 1);
+    expect(calls).toBe(failed + 15);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("summarizeActivity", () => {
+  it("totals each kind, the lines and pushed commits, and fills every day of the range", () => {
+    const summary = summarizeActivity(
+      [
+        item({ sha: "a", additions: 10, deletions: 2, pushed: true, date: "2026-03-02T09:00:00" }),
+        item({ sha: "b", additions: 5, deletions: 0, pushed: false, date: "2026-03-04T15:00:00" }),
+        item({ kind: "review", repo: "org/web", number: 7, date: "2026-03-04T11:00:00" }),
+      ],
+      "2026-03-02",
+      "2026-03-04",
+    );
+    expect(summary).toMatchObject({ pushed: 1, additions: 15, deletions: 2, unit: "day" });
+    expect(summary.counts).toMatchObject({ commit: 2, review: 1, "pull-merged": 0 });
+    expect(summary.timeline.map((bar) => [bar.key, bar.total])).toEqual([
+      ["2026-03-02", 1],
+      ["2026-03-03", 0],
+      ["2026-03-04", 2],
+    ]);
+    expect(summary.repos.map((bar) => [bar.key, bar.total])).toEqual([
+      ["org/app", 2],
+      ["org/web", 1],
+    ]);
+  });
+
+  it("counts by hour for a single day", () => {
+    const summary = summarizeActivity([item({ date: "2026-03-04T09:30:00" })], "2026-03-04", "2026-03-04");
+    expect(summary.unit).toBe("hour");
+    expect(summary.timeline).toHaveLength(24);
+    expect(summary.timeline[9]).toMatchObject({ key: "09", total: 1 });
+  });
+
+  it("folds the least active repos into Other", () => {
+    const items = Array.from({ length: 10 }, (_, index) =>
+      Array.from({ length: 10 - index }, () => item({ repo: `org/r${index}` })),
+    ).flat();
+    const repos = summarizeActivity(items, "2026-03-04", "2026-03-04").repos;
+    expect(repos.map((bar) => bar.key)).toEqual([
+      "org/r0",
+      "org/r1",
+      "org/r2",
+      "org/r3",
+      "org/r4",
+      "org/r5",
+      "org/r6",
+      "org/r7",
+      "Other",
+    ]);
+    // r8 has 2 items and r9 has 1
+    expect(repos.at(-1)).toMatchObject({ total: 3, counts: { commit: 3 } });
+  });
+});
+
+describe("niceTicks", () => {
+  it("steps by 1, 2 or 5 times a power of ten from 0 past the largest value", () => {
+    expect(niceTicks(164)).toEqual([0, 100, 200]);
+    expect(niceTicks(253)).toEqual([0, 100, 200, 300]);
+    expect(niceTicks(5)).toEqual([0, 2, 4, 6]);
+    expect(niceTicks(1)).toEqual([0, 1]);
+    expect(niceTicks(30)).toEqual([0, 10, 20, 30]);
+  });
+});
+
+describe("ActivitySummaryPanel", () => {
+  const summary = summarizeActivity(
+    [
+      item({ sha: "a", additions: 12, deletions: 3, pushed: true }),
+      item({ kind: "pull-merged", repo: "org/web", number: 2, date: "2026-03-04T11:00:00" }),
+    ],
+    "2026-03-04",
+    "2026-03-04",
+  );
+  const render = (github: boolean) =>
+    renderToString(createElement(ActivitySummaryPanel, { summary, github })).replace(/<!-- -->/g, "");
+
+  it("shows the totals in cards and draws both plots", () => {
+    const html = render(true);
+    expect(html).toContain("1 pushed");
+    expect(html).toContain("+12");
+    expect(html).toContain("-3");
+    expect(html).toContain("PRs merged");
+    expect(html).toContain('aria-label="Activity per hour"');
+    expect(html).toContain("org/web");
+  });
+
+  it("shows a dash rather than zero when GitHub was not read", () => {
+    const html = render(false);
+    expect(html).toContain("GitHub not read");
+    expect(html).not.toContain("updated in range");
   });
 });
 

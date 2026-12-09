@@ -1,15 +1,19 @@
 /** Entry point: start the API on loopback and, when a build exists, serve the web app too. */
 
 import type { Server } from "node:http";
+import path from "node:path";
 import { isSea } from "node:sea";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { APP_NAME, type Config } from "../shared/types.ts";
+import { aiProvider } from "./ai.ts";
 import { createApp } from "./app.ts";
 import { Board } from "./board.ts";
 import { githubActions } from "./ci.ts";
 import { Cache, homeDir, loadConfig } from "./config.ts";
+import { openHistory } from "./history.ts";
 import { adoptLoginShellPath } from "./loginPath.ts";
+import { ReleaseRunner } from "./releaseRun.ts";
 import { Remote } from "./remote.ts";
 import { webApp } from "./webApp.ts";
 
@@ -40,7 +44,15 @@ const cache = new Cache();
 const ci = githubActions(cache);
 const board = new Board(config, cache, ci);
 const remote = new Remote(remotePort);
-const app = createApp(board, cache, ci, remote);
+const history = openHistory();
+// a run saved by an earlier start carries on (ADR 0021)
+const runner = new ReleaseRunner({ board, ci, history, file: path.join(homeDir(), "release-run.json") });
+runner
+  .load()
+  .catch((error) =>
+    console.error(`Could not resume the release run: ${error instanceof Error ? error.message : String(error)}`),
+  );
+const app = createApp(board, cache, ci, remote, aiProvider, history, runner);
 
 const web = webApp(dist);
 if (web) app.use("*", web);

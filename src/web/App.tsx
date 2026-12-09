@@ -4,19 +4,20 @@ import {
   Bell,
   CirclePlus,
   CloudDownload,
-  Moon,
+  GitBranchMinus,
+  History,
   RefreshCw,
   Search,
   Settings,
   Smartphone,
-  Sun,
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
 import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, localKey, pinId, type RepoRow, reuseRows } from "../shared/board.ts";
+import { buildAttention, buildRows, isUnseen, localKey, pinId, type RepoRow, reuseRows } from "../shared/board.ts";
+import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
   EDITORS,
@@ -35,6 +36,7 @@ import {
   AttentionTab,
   IssuesTab,
   LocalTab,
+  PullsTab,
   ReviewsTab,
   scopeIssues,
   TAB_SHORTCUT,
@@ -48,13 +50,17 @@ import {
   repoShortcutItem,
   runRepoCommand,
 } from "./components/CommandPalette.tsx";
+import { DepsTab } from "./components/DepsTab.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { OnboardingDialog, onboardingSeen } from "./components/OnboardingDialog.tsx";
+import { ActivityLoading, DetailLoading, ListLoading, ReleaseLoading } from "./components/PageLoading.tsx";
 import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
+import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
+import { SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
@@ -115,6 +121,11 @@ function lazyDialog<P extends { open: boolean; onClose: () => void }>(
 const settings = lazyDialog(() => import("./components/SettingsDialog.tsx").then((m) => m.SettingsDialog), "settings");
 const newIssue = lazyDialog(() => import("./components/IssueDialog.tsx").then((m) => m.IssueDialog), "the issue form");
 const remote = lazyDialog(() => import("./components/RemoteDialog.tsx").then((m) => m.RemoteDialog), "remote access");
+const actionHistory = lazyDialog(
+  () => import("./components/ActionHistoryDialog.tsx").then((m) => m.ActionHistoryDialog),
+  "the action history",
+);
+const ActionHistoryDialog = actionHistory.Dialog;
 const SettingsDialog = settings.Dialog;
 const IssueDialog = newIssue.Dialog;
 const RemoteDialog = remote.Dialog;
@@ -155,11 +166,19 @@ function shortcutsBlocked(target: EventTarget | null): boolean {
   );
 }
 
+function AppLoading({ label }: { label: string }) {
+  return (
+    <main className="mx-auto w-full max-w-(--page-width) px-4 py-6">
+      <ListLoading label={label} />
+    </main>
+  );
+}
+
 /** The board for this machine and for paired devices; anything else gets the pairing screen. */
 export function App() {
   useApplyTheme();
   const session = useSession();
-  if (!session) return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+  if (!session) return <AppLoading label={`Opening ${APP_NAME}`} />;
   if (!session.local && !session.paired) return <PairPage code={pairCode(window.location.hash)} />;
   return <Board local={session.local} readOnly={session.readOnly} />;
 }
@@ -186,9 +205,14 @@ function Board({
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
+  const [pruning, setPruning] = useState(false);
   const [commitMany, setCommitMany] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  // counts the openings from the toast of a failed action since the dialog last closed, each
+  // showing failures only; 0 when opened otherwise
+  const [historyFailed, setHistoryFailed] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // the welcome tour opens by itself on the first visit to the board in this browser; a link to a
   // page leaves it for a later visit, as the user came to do something there
@@ -205,6 +229,7 @@ function Board({
   const settingsLoaded = useOpenedOnce(settingsOpen);
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
+  const historyLoaded = useOpenedOnce(historyOpen);
   // fetched once the board is up, so the first open rarely waits on the network
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -235,7 +260,10 @@ function Board({
   const hiddenKeys = config?.hidden;
   const hidden = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
-  const attention = useMemo(() => buildAttention(shown, snapshot?.viewer ?? null), [shown, snapshot?.viewer]);
+  const attention = useMemo(
+    () => buildAttention(shown, snapshot?.viewer ?? null, snapshot?.inbox),
+    [shown, snapshot?.viewer, snapshot?.inbox],
+  );
   const tableRows = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     return (showHidden ? rows : shown).filter(
@@ -253,6 +281,7 @@ function Board({
   } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? attention.reviewRequested : null,
+    run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -309,8 +338,13 @@ function Board({
       else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
-      else if (action === "toggleTheme") setDark(!document.documentElement.classList.contains("dark"));
-      else if (action === "nextRow") moveRow(1);
+      else if (action === "actionHistory") setHistoryOpen(true);
+      else if (action === "toggleTheme") {
+        // a named theme such as Dracula is light or dark by itself; switching would throw it away
+        if (document.documentElement.dataset.theme)
+          showToast("info", "This theme is either light or dark; pick another one in Settings, Appearance");
+        else setDark(!document.documentElement.classList.contains("dark"));
+      } else if (action === "nextRow") moveRow(1);
       else if (action === "previousRow") moveRow(-1);
       else if (action === "openRowOnGitHub") openRowOnGitHub();
       else if (tab) window.location.hash = tabHref(tab);
@@ -346,7 +380,7 @@ function Board({
   );
 
   if (!snapshot || !config) {
-    return <p className="p-8 text-sm text-muted-foreground">Loading</p>;
+    return <AppLoading label="Loading board" />;
   }
 
   // pins the user just removed disappear at once, before the server confirms
@@ -355,13 +389,19 @@ function Board({
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const signedIn = Boolean(snapshot.viewer);
   const counts: Partial<Record<Tab, number>> = {
-    attention: attention.failingCi.length + attention.myPulls.length,
+    attention:
+      attention.failingCi.length +
+      attention.myPulls.length +
+      attention.inbox.filter(({ item }) => isUnseen(item, snapshot.inboxSeen)).length,
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
     issues: scopeIssues(attention.issues, "assigned", snapshot.viewer).length,
     repos: shown.length,
     pins: pins.length,
   };
+  // the release train shows a count only while a release run waits for the user
+  const waiting = waitingForYou(snapshot.releaseRun ?? null).length;
+  if (waiting > 0) counts.releases = waiting;
   const addPin = (pin: Pin) => {
     if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
   };
@@ -455,6 +495,25 @@ function Board({
             <Button
               variant="ghost"
               size="icon-sm"
+              aria-label="Prune worktrees and branches"
+              title="Prune worktrees and branches"
+              disabled={bulkCount === 0}
+              onClick={() => setPruning(true)}
+            >
+              <GitBranchMinus />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Action history"
+              title="Action history"
+              onClick={() => setHistoryOpen(true)}
+            >
+              <History />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
               className="relative"
               aria-label={alerts.length > 0 ? `Alerts, ${alerts.length} new` : "Alerts"}
               title="Alerts"
@@ -466,15 +525,6 @@ function Board({
                   {alerts.length}
                 </span>
               )}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
-              title={dark ? "Switch to light theme" : "Switch to dark theme"}
-              onClick={() => setDark(!dark)}
-            >
-              {dark ? <Sun /> : <Moon />}
             </Button>
             {local && (
               <Button
@@ -522,7 +572,7 @@ function Board({
           )}
 
           {route ? (
-            <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
+            <Suspense fallback={<DetailLoading route={route} />}>
               {route.page === "pull" ? (
                 <PullPage
                   key={`${routeKey}#${route.number}`}
@@ -564,29 +614,37 @@ function Board({
               )}
             </Suspense>
           ) : unconfigured ? (
-            <section className="mx-auto max-w-md space-y-3 rounded-lg border bg-card p-6 text-center">
-              <h2 className="font-medium">Add your repositories</h2>
-              <p className="text-sm text-muted-foreground">
-                Point {APP_NAME} at a folder of clones, or add repositories one by one.
-              </p>
-              <Button onClick={() => setSettingsOpen(true)}>Choose repositories</Button>
-            </section>
+            <SetupPanel
+              local={local}
+              readOnly={readOnly}
+              onAddFolders={(paths) => saveConfig({ ...config, roots: [...config.roots, ...paths] })}
+              onChoose={() => setSettingsOpen(true)}
+            />
           ) : (
             <>
               <TabBar tab={tab} counts={counts} />
 
               {tab === "attention" && (
                 <div className="space-y-4">
-                  <AttentionTab attention={attention} now={now} />
+                  <AttentionTab
+                    attention={attention}
+                    rows={shown}
+                    seen={snapshot.inboxSeen}
+                    inboxError={snapshot.inboxError}
+                    leftOut={snapshot.inboxLeftOut}
+                    now={now}
+                  />
                   <ForgottenWork now={now} />
                 </div>
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
+              {tab === "pulls" && <PullsTab rows={shown} now={now} signedIn={signedIn} />}
+              {tab === "deps" && <DepsTab rows={shown} now={now} signedIn={signedIn} />}
               {tab === "issues" && <IssuesTab rows={shown} now={now} signedIn={signedIn} />}
               {(tab === "activity" || tab === "releases") && (
-                <Suspense fallback={<p className="text-sm text-muted-foreground">Loading</p>}>
-                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} />}
+                <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
+                  {tab === "activity" ? <ActivityTab /> : <ReleasesTab now={now} rows={rows} />}
                 </Suspense>
               )}
               {tab === "repos" && (
@@ -620,42 +678,45 @@ function Board({
         </main>
       </BoardSlugs>
 
-      <footer className="mx-auto flex w-full max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 border-t px-4 py-4 text-xs text-muted-foreground">
-        <span>
-          {APP_NAME} {__APP_VERSION__}
-        </span>
-        <button type="button" onClick={() => setTourOpen(true)} className="hover:text-foreground hover:underline">
-          Welcome tour
-        </button>
-        {WHATS_NEW.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setWhatsNew(WHATS_NEW)}
+      {/* the line runs the whole width, as the header's does; the links keep to the page width */}
+      <footer className="border-t text-xs text-muted-foreground">
+        <div className="mx-auto flex max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4">
+          <span>
+            {APP_NAME} {__APP_VERSION__}
+          </span>
+          <button type="button" onClick={() => setTourOpen(true)} className="hover:text-foreground hover:underline">
+            Welcome tour
+          </button>
+          {WHATS_NEW.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setWhatsNew(WHATS_NEW)}
+              className="hover:text-foreground hover:underline"
+            >
+              What's new
+            </button>
+          )}
+          <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
+            Source on GitHub
+          </a>
+          <a
+            href={`${REPO_URL}/issues`}
+            target="_blank"
+            rel="noreferrer"
             className="hover:text-foreground hover:underline"
           >
-            What's new
-          </button>
-        )}
-        <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
-          Source on GitHub
-        </a>
-        <a
-          href={`${REPO_URL}/issues`}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-foreground hover:underline"
-        >
-          Report a problem
-        </a>
-        <a
-          href={`${REPO_URL}/blob/main/LICENSE`}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-foreground hover:underline"
-        >
-          MIT License
-        </a>
-        <span className="sm:ml-auto">Made by Lukasz Migas</span>
+            Report a problem
+          </a>
+          <a
+            href={`${REPO_URL}/blob/main/LICENSE`}
+            target="_blank"
+            rel="noreferrer"
+            className="hover:text-foreground hover:underline"
+          >
+            MIT License
+          </a>
+          <span className="sm:ml-auto">Made by Lukasz Migas</span>
+        </div>
       </footer>
 
       <CommandPalette
@@ -698,9 +759,22 @@ function Board({
         </Suspense>
       )}
       <BulkDialog action={bulk} count={bulkCount} onClose={() => setBulk(null)} />
+      {pruning && <PruneDialog paths={null} onClose={() => setPruning(false)} />}
       {commitMany && (
         <Suspense fallback={null}>
           <MultiCommitDialog open rows={rows} onClose={() => setCommitMany(false)} />
+        </Suspense>
+      )}
+      {historyLoaded && (
+        <Suspense fallback={<DialogLoading />}>
+          <ActionHistoryDialog
+            open={historyOpen}
+            failedOnly={historyFailed}
+            onClose={() => {
+              setHistoryOpen(false);
+              setHistoryFailed(0);
+            }}
+          />
         </Suspense>
       )}
       <AlertsDialog
@@ -714,12 +788,10 @@ function Board({
       <OnboardingDialog
         open={tourOpen}
         dark={dark}
-        unconfigured={unconfigured}
         onClose={() => {
           setTourOpen(false);
           markWhatsNewSeen();
         }}
-        onAddRepos={() => setSettingsOpen(true)}
       />
       <WhatsNewDialog
         open={whatsNew !== null}
@@ -735,7 +807,12 @@ function Board({
           <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />
         </Suspense>
       )}
-      <Toaster />
+      <Toaster
+        onHistory={() => {
+          setHistoryFailed((count) => count + 1);
+          setHistoryOpen(true);
+        }}
+      />
       <AlertToasts toasts={alertToasts} onDismiss={dismissAlertToast} />
     </div>
   );

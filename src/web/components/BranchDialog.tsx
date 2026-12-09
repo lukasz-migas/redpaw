@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import type { WorktreeState } from "../../shared/types.ts";
 import { post, useRefs } from "../api.ts";
+import { tracked } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
 
 function BranchList({
@@ -58,7 +59,12 @@ export function BranchDialog({ worktree, onClose }: { worktree: WorktreeState; o
   // the board refreshes itself when the server is done
   const change = useMutation({
     mutationFn: ({ branch, create }: { branch: string; create: boolean }) =>
-      post("/api/git/switch", { path: worktree.path, branch, create }),
+      tracked(
+        () => post("/api/git/switch", { path: worktree.path, branch, create }),
+        create ? `Creating branch ${branch}` : `Switching to ${branch}`,
+        create ? `Created branch ${branch} and switched to it` : `Switched to ${branch}`,
+        { history: true },
+      ),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["refs", worktree.path] });
       onClose();
@@ -122,7 +128,7 @@ export function BranchDialog({ worktree, onClose }: { worktree: WorktreeState; o
             <p className="text-xs text-muted-foreground">No branch matches.</p>
           )}
         </div>
-        <ErrorText error={refs.error ?? change.error} />
+        <ErrorText error={refs.error} />
       </DialogContent>
     </Dialog>
   );

@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
 import {
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -11,18 +13,21 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/server/config.ts";
 import { mapRepository } from "../src/server/github.ts";
+import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import {
   type Config,
   DEFAULT_SHORTCUTS,
+  HEALTH_CHECKS,
   type JobSummary,
+  type ReleaseRepo,
   type RunDetail,
   type Snapshot,
   type Summary,
@@ -63,7 +68,28 @@ describe("normaliseConfig", () => {
       shortcuts: DEFAULT_SHORTCUTS,
       forgottenDays: 14,
       forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
+      attentionFilters: [],
+      healthChecks: [...HEALTH_CHECKS],
+      healthStaleMonths: 6,
+      healthPythonFloor: "",
+      healthNodeFloor: "",
     });
+  });
+
+  it("keeps saved attention filters with a name, valid repos and known reasons, each name once", () => {
+    const { attentionFilters } = normaliseConfig({
+      attentionFilters: [
+        { name: " Work ", repos: ["o/a", "../x", "o/a"], reasons: ["mentioned", "spam", "assigned"], unseen: true },
+        { name: "Work", repos: [], reasons: [] },
+        { name: "  ", repos: ["o/b"] },
+        "junk",
+        { name: "Libs", repos: "o/c", reasons: "assigned", unseen: "yes" },
+      ],
+    });
+    expect(attentionFilters).toEqual([
+      { name: "Work", repos: ["o/a"], reasons: ["assigned", "mentioned"], unseen: true },
+      { name: "Libs", repos: [], reasons: [], unseen: false },
+    ]);
   });
 
   it("keeps valid shortcuts, each combo for one action only", () => {
@@ -85,6 +111,12 @@ describe("normaliseConfig", () => {
     expect(shortcuts.repoPulls).toEqual(["p"]);
     expect(shortcuts.repoActions).toEqual([]);
     expect(normaliseConfig({}).shortcuts.repoIssues).toEqual(["i"]);
+  });
+
+  it("keeps a key the user chose over the default of an action the config does not mention", () => {
+    // goPulls is listed before goPins and defaults to "p"
+    expect(normaliseConfig({ shortcuts: { goPins: ["p"] } }).shortcuts).toMatchObject({ goPins: ["p"], goPulls: [] });
+    expect(normaliseConfig({}).shortcuts.goPulls).toEqual(["p"]);
   });
 
   it("accepts only known editors and terminals", () => {
@@ -304,8 +336,10 @@ const noCi: CiProvider = {
   listWorkflows: async () => [],
   listRuns: async () => [],
   listRepoRuns: async () => [],
+  tagRuns: async () => [],
   getRun: async () => failedRun,
   getJob: async () => failedJob,
+  attemptJobs: async (_slug, _runId, attempt) => [{ ...failedJob, ranIn: attempt }],
   jobLog: async () =>
     "2026-01-01T00:04:00.0000000Z E   boom\n2026-01-01T00:04:01.0000000Z ##[error]Process completed with exit code 1.\n",
   annotations: async () => [],
@@ -313,6 +347,16 @@ const noCi: CiProvider = {
   rerun: async () => undefined,
   cancel: async () => undefined,
 };
+
+describe("repo health route", () => {
+  it("answers on its own path and leaves /api/health to the tray app", async () => {
+    const board = { snapshot: { local: [], remote: {} }, config: normaliseConfig({}) } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
+    expect(await (await get("/api/repo-health")).json()).toEqual([]);
+    expect(await (await get("/api/health")).json()).toMatchObject({ app: "redpaw" });
+  });
+});
 
 describe("write routes", () => {
   const refreshed: string[] = [];
@@ -324,6 +368,7 @@ describe("write routes", () => {
     },
     config: { hidden: [] },
     run: async (slice: string) => void refreshed.push(slice),
+    refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
   } as unknown as Board;
   const ci: CiProvider = {
     ...noCi,
@@ -378,7 +423,15 @@ describe("write routes", () => {
       "/api/issues/search?repo=org/app&page=0",
       "/api/issues/search?repo=org/app&q=crash%20repo:other/secret",
       "/api/issues/search?repo=org/app&q=org:other",
+      "/api/pulls/search",
+      "/api/pulls/search?repo=other/repo",
+      "/api/pulls/search?repo=org/app&state=draft",
+      "/api/pulls/search?repo=org/app&author=x%20repo:other/repo",
+      "/api/pulls/search?repo=org/app&page=0",
+      "/api/pulls/search?repo=org/app&q=user:other",
       "/api/pull/plan?path=/etc",
+      "/api/deps",
+      "/api/deps?repo=org/app&repo=other/repo",
       `/api/commit-info?slug=other/repo&shas=${"a".repeat(40)}`,
       "/api/commit-info?slug=org/app&shas=HEAD",
     ]) {
@@ -395,6 +448,7 @@ describe("write routes", () => {
       ["/api/runs/rerun", { slug: "other/repo", runId: 1 }],
       ["/api/issues", { slug: "other/repo", title: "t" }],
       ["/api/pull/merge", { slug: "other/repo", number: 1, method: "merge", headSha: "abc" }],
+      ["/api/deps/merge", { action: "merge", pulls: [{ slug: "other/repo", number: 1, headSha: "a".repeat(40) }] }],
       ["/api/pull/comment", { slug: "org/app", number: "1; drop", body: "hi" }],
       ["/api/issue/comment", { slug: "other/repo", number: 1, body: "hi" }],
       ["/api/issue/close", { slug: "other/repo", number: 1, reason: "completed" }],
@@ -407,6 +461,30 @@ describe("write routes", () => {
 
   it("validates the rest of a request before acting", async () => {
     expect((await post("/api/git/bulk", { action: "push" })).status).toBe(400);
+    const head = "a".repeat(40);
+    for (const [body, error] of [
+      [
+        { action: "close", pulls: [{ slug: "org/app", number: 1, headSha: head }] },
+        "action must be merge or auto-merge",
+      ],
+      [{ action: "merge", pulls: [] }, "pulls must list 1 to 100 pull requests"],
+      [
+        { action: "merge", pulls: [{ slug: "org/app", number: 1, headSha: "main" }] },
+        "each pull request needs a repository on the board, a number and a head sha",
+      ],
+      [
+        {
+          action: "auto-merge",
+          pulls: [
+            { slug: "org/app", number: 1, headSha: head },
+            { slug: "ORG/APP", number: 1, headSha: head },
+          ],
+        },
+        "Org/App#1 is listed twice",
+      ],
+    ] as const) {
+      expect(await (await post("/api/deps/merge", body)).json()).toEqual({ error });
+    }
     expect((await post("/api/open", { path: "/r/app", target: "sh" })).status).toBe(400);
     expect((await post("/api/runs/cancel", { slug: "org/app", runId: "1" })).status).toBe(400);
     expect((await post("/api/issues", { slug: "org/app", title: "  " })).status).toBe(400);
@@ -507,6 +585,12 @@ describe("test view and summary routes", () => {
       ],
     });
     expect(await (await get("/api/run/reports?slug=org/app&runId=3&attempt=2")).json()).toEqual([]);
+    // the stub's log names no tests, so there is nothing to set side by side
+    expect(await (await get("/api/run/compare?slug=org/app&runId=3&attempt=2")).json()).toEqual({
+      attempt: 2,
+      previous: 1,
+      tests: [],
+    });
   });
 
   it("refuses repos that are not on the board and ids that are not numbers", async () => {
@@ -516,6 +600,8 @@ describe("test view and summary routes", () => {
       "/api/job?slug=other/repo&jobId=7",
       "/api/job?slug=org/app",
       "/api/run/reports?slug=org/app&runId=3",
+      "/api/run/compare?slug=org/app&runId=3&attempt=1",
+      "/api/run/compare?slug=other/repo&runId=3&attempt=2",
       "/api/summary?kind=run&slug=other/repo&ref=3:2",
       "/api/summary?kind=issue&slug=org/app&ref=3:2",
       `/api/summary?kind=run&slug=org/app&ref=${encodeURIComponent("3:2' OR 1")}`,
@@ -907,6 +993,36 @@ describe("PUT /api/config", () => {
   });
 });
 
+describe("POST /api/inbox/seen", () => {
+  const marked: unknown[] = [];
+  const board = { snapshot: {}, config: {}, markSeen: (items: unknown) => void marked.push(items) } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  const post = (body: unknown) =>
+    app.request(
+      "/api/inbox/seen",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
+
+  it("marks the items it names, leaving out those without a url or a time", async () => {
+    const url = "https://github.com/o/r/issues/1";
+    const response = await post({
+      items: [{ url, updatedAt: "2026-12-01T01:00:00+01:00", extra: 1 }, { url }, { url, updatedAt: "soon" }, "x"],
+    });
+    expect(response.status).toBe(200);
+    expect(marked).toEqual([[{ url, updatedAt: "2026-12-01T00:00:00.000Z" }]]); // one way of writing a time
+  });
+
+  it("refuses a body that names no item", async () => {
+    for (const body of [{}, { items: [] }, { items: "x" }]) expect((await post(body)).status).toBe(400);
+    expect(marked).toHaveLength(1);
+  });
+});
+
 describe("GET /api/events", () => {
   const listeners = new Set<(patch: Partial<Snapshot>) => void>();
   const board = {
@@ -917,6 +1033,7 @@ describe("GET /api/events", () => {
       return () => listeners.delete(listener);
     },
     setConfig: () => undefined,
+    setVisible: vi.fn(),
   } as unknown as Board;
   const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
   const open = () => app.request("/api/events", { headers: { host: "localhost" } }, LOCAL);
@@ -956,6 +1073,28 @@ describe("GET /api/events", () => {
     expect(text).toContain('event: patch\ndata: {"viewer":"new"}');
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(listeners.size).toBe(0);
+  });
+
+  it("tells the board when the page of a stream is hidden or shown, by the id the snapshot carries", async () => {
+    const reader = (await open()).body!.getReader();
+    let text = "";
+    while (!text.includes("event: snapshot")) text += new TextDecoder().decode((await reader.read()).value);
+    const id = /event: snapshot\ndata: [^\n]*\nid: ([\w-]+)/.exec(text)?.[1];
+    const report = (body: unknown) =>
+      app.request(
+        "/api/events/visibility",
+        {
+          method: "POST",
+          headers: { host: "localhost", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+    expect((await report({ id, visible: false })).status).toBe(200);
+    expect(board.setVisible).toHaveBeenCalledWith(expect.any(Function), false);
+    expect((await report({ id: "nope", visible: true })).status).toBe(404);
+    expect((await report({ id })).status).toBe(400);
+    await reader.cancel();
   });
 
   it("sends the settings after the snapshot, and again when any page saves them", async () => {
@@ -1010,21 +1149,142 @@ describe("release train fetch", () => {
       snapshot: { local: [{ path: clone, name: "core", origin: "upstream", slug: null, worktrees: [] }], remote: {} },
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
     const train = async () =>
       (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as { tag: string | null }[];
 
+    const fetchTrain = async () => {
+      const response = await app.request(
+        "/api/releases/fetch",
+        { method: "POST", headers, body: JSON.stringify({ key: clone }) },
+        LOCAL,
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+      return (await response.text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    };
+
     expect((await train()).map((release) => release.tag)).toEqual([null]);
-    const response = await app.request(
-      "/api/releases/fetch",
-      { method: "POST", headers, body: JSON.stringify({ key: clone }) },
-      LOCAL,
-    );
-    expect(response.status).toBe(200);
-    expect(refreshed).toEqual(["local"]);
+    // how many outcomes to expect, then each one as JSON lines, so the page can show progress
+    expect(await fetchTrain()).toEqual([
+      { total: 1 },
+      { result: { path: clone, name: "core", ok: true, message: "Fetched" } },
+    ]);
+    expect(refreshed).toEqual([`clone ${clone}`, "remote"]); // only the clone that was fetched, and GitHub
     expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
+
+    // a clone that cannot be fetched is an outcome too, not a refused request
+    renameSync(path.join(root, "upstream.git"), path.join(root, "moved.git"));
+    expect(await fetchTrain()).toMatchObject([{ total: 1 }, { result: { name: "core", ok: false } }]);
+  });
+});
+
+describe("release train tag", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-tag-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("pushes a plain tag at the commit assessed, only when the repo is ready for it", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+        { cwd, encoding: "utf8" },
+      ).trim();
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    writeFileSync(path.join(seed, "pyproject.toml"), '[project]\nname = "core"\n');
+    mkdirSync(path.join(seed, ".github", "workflows"), { recursive: true });
+    writeFileSync(
+      path.join(seed, ".github", "workflows", "ci.yml"),
+      "on:\n  push:\n    tags: ['v*']\njobs:\n  x:\n    steps:\n      - uses: softprops/action-gh-release@v3\n",
+    );
+    git(seed, "add", ".");
+    git(seed, "commit", "-qm", "feat: first");
+    git(seed, "commit", "-qm", "fix: second", "--allow-empty");
+    const upstream = path.join(root, "upstream.git");
+    git(root, "clone", "-q", "--bare", seed, upstream);
+    git(root, "clone", "-q", "upstream.git", "core");
+    const clone = path.join(root, "core");
+    const sha = git(clone, "rev-parse", "HEAD");
+    // an annotated tag only the clone has, which push.followTags would send along
+    git(clone, "config", "push.followTags", "true");
+    git(clone, "tag", "-a", "-m", "never pushed", "local-only", "HEAD~1");
+
+    const remote = {
+      slug: "o/core",
+      url: "https://github.com/o/core",
+      isPrivate: false,
+      isArchived: false,
+      defaultBranch: "main",
+      defaultBranchSha: sha,
+      defaultBranchChecks: "SUCCESS",
+      pulls: [],
+      pullCount: 0,
+      issues: [],
+      issueCount: 0,
+    };
+    const config = { hidden: [] as string[] };
+    const board = {
+      snapshot: {
+        local: [{ path: clone, name: "core", origin: "upstream", slug: "o/core", worktrees: [] }],
+        remote: { "o/core": remote },
+      },
+      config,
+    } as unknown as Board;
+    const history = new ActionHistory(":memory:");
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), undefined, history);
+    const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
+    const tag = (body: Record<string, unknown>) =>
+      app.request("/api/releases/tag", { method: "POST", headers, body: JSON.stringify(body) }, LOCAL);
+    const train = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
+    expect(train.map((release) => [release.state, release.mode, release.nextTag])).toEqual([
+      ["ready", "ci-release", "v0.1.0"],
+    ]);
+
+    // refused: no workflow runs on it, the commit moved, a name git does not take, not a clone
+    const refused = async (body: Record<string, unknown>, status: number) => {
+      const response = await tag(body);
+      expect(response.status).toBe(status);
+      return ((await response.json()) as { error: string }).error;
+    };
+    expect(await refused({ key: "o/core", sha, tag: "release-1" }, 409)).toContain("No release workflow runs");
+    expect(await refused({ key: "o/core", sha: "b".repeat(40), tag: "v0.1.0" }, 409)).toContain("has moved");
+    expect(await refused({ key: "o/core", sha, tag: "v0..1" }, 400)).toContain("not a name git takes");
+    expect(await refused({ key: "o/core", sha, tag: "local-only" }, 409)).toContain("No release workflow runs");
+    expect(await refused({ key: "o/other", sha, tag: "v0.1.0" }, 400)).toContain("not a clone");
+    expect(git(upstream, "tag")).toBe("");
+
+    // pushed to origin at the commit assessed, alone, with no tag made in the clone
+    expect((await tag({ key: "o/core", sha, tag: "v0.1.0" })).status).toBe(200);
+    expect(git(upstream, "rev-parse", "refs/tags/v0.1.0")).toBe(sha);
+    expect(git(upstream, "cat-file", "-t", "v0.1.0")).toBe("commit"); // a plain tag, not annotated
+    expect(git(upstream, "tag")).toBe("v0.1.0");
+    expect(git(clone, "tag")).toBe("local-only");
+
+    // never twice: the tag already on origin is not moved; refusals are not recorded
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 409)).toContain("already exists on origin");
+    const pushes = history.list({ q: "Pushed tag" }).entries;
+    expect(pushes.map((entry) => [entry.type, entry.status, entry.target])).toEqual([["git.tag", "ok", "v0.1.0"]]);
+
+    // a hidden repo is not on the train the page shows, so it is not tagged either
+    config.hidden = ["o/core"];
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.1" }, 400)).toContain("not on the release train");
+    config.hidden = [];
+
+    // once fetched, the tag is the clone's too, and nothing is left to release
+    git(clone, "tag", "-d", "local-only");
+    git(clone, "fetch", "-q", "--tags");
+    const after = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
+    expect(after.map((release) => [release.state, release.tag])).toEqual([["released", "v0.1.0"]]);
   });
 });
 
@@ -1058,6 +1318,7 @@ describe("bulk actions", () => {
       snapshot: { local: [repo(clone, "app"), repo(missing, "gone")], remote: {} },
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const response = await app.request(
@@ -1080,6 +1341,184 @@ describe("bulk actions", () => {
       events.slice(1).map((event: { result: { name: string; ok: boolean } }) => [event.result.name, event.result.ok]),
     );
     expect(outcomes).toEqual({ app: true, gone: false });
-    expect(refreshed).toEqual(["local"]);
+    expect(refreshed).toEqual([`clone ${clone},${missing}`]);
+  });
+
+  it("commits in several worktrees, one failure stopping only its own, and refreshes them together at the end", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    const clones = ["app", "other"].map((name) => {
+      git(root, "clone", "-q", "upstream.git", name);
+      const clone = path.join(root, name);
+      git(clone, "config", "user.name", "t");
+      git(clone, "config", "user.email", "t@example.com");
+      git(clone, "config", "commit.gpgsign", "false");
+      writeFileSync(path.join(clone, `${name}.txt`), "one\n");
+      return clone;
+    });
+    const [app, other] = clones as [string, string];
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: {
+        local: clones.map((clone) => ({
+          path: clone,
+          name: "x",
+          origin: "upstream",
+          slug: null,
+          worktrees: [{ path: clone }],
+        })),
+        remote: {},
+      },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    } as unknown as Board;
+    const server = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = (items: unknown) =>
+      server.request(
+        "/api/git/commit-many",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify({ items }),
+        },
+        LOCAL,
+      );
+    const item = (dir: string, file: string) => ({
+      path: dir,
+      files: [file],
+      message: "first",
+      push: true,
+      pull: null,
+    });
+
+    const lines = async (items: unknown) =>
+      (await (await post(items)).text())
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+
+    // only a malformed body is refused as a whole
+    for (const items of [[], [{ path: app }], ["x"], [{ ...item(app, "app.txt"), push: "yes" }]]) {
+      expect((await post(items)).status).toBe(400);
+    }
+    expect(refreshed).toEqual([]);
+
+    const response = await post([
+      item("/etc", "passwd"),
+      item(other, "missing.txt"),
+      item(app, "app.txt"),
+      item(app, "app.txt"),
+    ]);
+    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+    const outcomes = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const failed = (dir: string, step: string, error: string) => ({
+      path: dir,
+      commit: null,
+      pushed: false,
+      pull: null,
+      failed: { step, error },
+    });
+    expect(outcomes).toEqual([
+      failed("/etc", "commit", "path is not a worktree on the board"),
+      failed(other, "commit", "Not a changed file: missing.txt"),
+      { path: app, commit: git(app, "rev-parse", "HEAD"), pushed: true, pull: null, failed: null },
+      failed(app, "commit", "This worktree is named twice in the batch"),
+    ]);
+    expect(git(app, "rev-parse", "@{upstream}")).toBe(git(app, "rev-parse", "HEAD"));
+    expect(refreshed).toEqual([`clone ${other},${app}`]);
+
+    // a bad sha is that entry's problem; a SHA-256 one is taken and checked against HEAD
+    expect(await lines([{ ...item(other, "other.txt"), commit: "HEAD" }])).toEqual([
+      failed(other, "commit", "commit must be a full commit sha"),
+    ]);
+
+    // a pull request that cannot be asked for fails its own step, after the commit and push
+    git(other, "checkout", "-q", "-b", "other-work");
+    const [noPull] = await lines([{ ...item(other, "other.txt"), pull: { base: "main", title: "t" } }]);
+    expect(noPull).toEqual({
+      path: other,
+      commit: git(other, "rev-parse", "HEAD"),
+      pushed: true,
+      pull: null,
+      failed: { step: "pull", error: "A pull request needs a repository on GitHub, a base branch and a title" },
+    });
+
+    const [sha256] = await lines([{ ...item(other, "other.txt"), commit: "a".repeat(64) }]);
+    expect(sha256).toMatchObject({ commit: "a".repeat(64), failed: { step: "commit" } });
+    expect(sha256.failed.error).toContain("HEAD moved away");
+  });
+});
+
+describe("local actions", () => {
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-actions-")));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  // a full rescan after each action is what issue 40 removed; this fails if a route goes back to it
+  it("refresh only the worktree or clone they touched, never the whole board", async () => {
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    const clone = path.join(root, "app");
+    for (const [key, value] of [
+      ["user.name", "t"],
+      ["user.email", "t@example.com"],
+      ["commit.gpgsign", "false"],
+    ]) {
+      git(clone, "config", key as string, value as string);
+    }
+    writeFileSync(path.join(clone, "a.txt"), "one\n");
+    git(clone, "add", ".");
+    git(clone, "commit", "-qm", "first");
+    git(clone, "push", "-q", "-u", "origin", "HEAD:main");
+
+    const refreshed: string[] = [];
+    const board = {
+      snapshot: {
+        local: [{ path: clone, name: "app", origin: "upstream", slug: null, worktrees: [{ path: clone }] }],
+        remote: {},
+      },
+      config: { hidden: [] },
+      run: async (slice: string) => void refreshed.push(slice),
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = async (url: string, body: unknown) => {
+      refreshed.length = 0;
+      const response = await app.request(
+        url,
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+      expect(response.status, `${url}: ${await response.clone().text()}`).toBe(200);
+      return [...refreshed];
+    };
+
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    expect(await post("/api/git/commit", { path: clone, files: ["a.txt"], message: "second" })).toEqual([
+      `worktree ${clone}`,
+    ]);
+    writeFileSync(path.join(clone, "a.txt"), "three\n");
+    expect(await post("/api/git/commit", { path: clone, files: ["a.txt"], message: "third", push: true })).toEqual([
+      `clone ${clone}`,
+    ]);
+    expect(await post("/api/git/push", { path: clone })).toEqual([`clone ${clone}`]);
+    expect(await post("/api/git/pull", { path: clone })).toEqual([`clone ${clone}`]);
+    expect(await post("/api/git/fetch", { path: clone })).toEqual([`clone ${clone}`]);
+    expect(await post("/api/git/switch", { path: clone, branch: "topic", create: true })).toEqual([
+      `worktree ${clone}`,
+    ]);
   });
 });

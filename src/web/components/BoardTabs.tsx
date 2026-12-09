@@ -1,35 +1,63 @@
 /** The tab bar of the board and the list behind each "needs you" tab. */
 
-import { CircleCheck, CircleDot, CircleX, GitCommit, GitPullRequest, type LucideIcon } from "lucide-react";
+import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
+import {
+  AtSign,
+  BellDot,
+  Check,
+  CircleCheck,
+  CircleDot,
+  CircleX,
+  Eye,
+  GitCommit,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  Inbox,
+  type LucideIcon,
+  UserCheck,
+} from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import type { Attention, RepoRow } from "../../shared/board.ts";
-import { hasLocalWork } from "../../shared/board.ts";
+import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
+import { hasLocalWork, isUnseen, scopeAttention } from "../../shared/board.ts";
 import {
+  type AttentionFilter,
   type FoundIssue,
+  type FoundPull,
+  INBOX_REASONS,
+  type InboxItem,
+  type InboxReason,
   ISSUE_PAGE_SIZE,
-  type IssueFilters,
+  ISSUE_STATES,
   LOGIN_FILTER,
+  PULL_STATES,
   SCOPE_QUALIFIER,
+  type SearchFilters,
+  type SearchPage,
   type ShortcutAction,
 } from "../../shared/types.ts";
-import { ago, useConfig, useIssueSearch } from "../api.ts";
+import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
 import {
   issueHref,
-  issuesHref,
   navigate,
   pullHref,
   repoHref,
+  type SearchTab,
+  searchHref,
   TABS,
   type Tab,
   tabHref,
-  useIssuesRepo,
+  useSearchRepo,
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
-import { ErrorText, SELECT } from "./form.tsx";
+import { ErrorText } from "./form.tsx";
+import { ListLoading } from "./PageLoading.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, WorkChips } from "./status.tsx";
 
@@ -37,6 +65,8 @@ const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
   local: "Uncommitted or unpushed",
   reviews: "Reviews",
+  pulls: "Pull requests",
+  deps: "Dependency updates",
   issues: "Issues",
   repos: "Repositories",
   pins: "Pinned workflows",
@@ -49,6 +79,8 @@ export const TAB_SHORTCUT = {
   attention: "goAttention",
   local: "goLocal",
   reviews: "goReviews",
+  pulls: "goPulls",
+  deps: "goDeps",
   issues: "goIssues",
   repos: "goRepos",
   pins: "goPins",
@@ -58,6 +90,9 @@ export const TAB_SHORTCUT = {
 
 /** Tabs whose count is how many there are rather than how many want something. */
 const TOTAL_TABS = new Set<Tab>(["repos", "pins"]);
+
+/** How far the tab bar fades out at an end with tabs scrolled out of sight. */
+const TAB_FADE = "2.5rem";
 
 /** Links styled as tabs, each with the number of entries behind it when there is one. */
 export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, number>> }) {
@@ -75,8 +110,42 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, 
       bar.scrollLeft = left - (bar.clientWidth - current.offsetWidth) / 2;
     }
   }, [tab]);
+  // which ends have tabs scrolled out of sight, to fade them out there
+  const [hidden, setHidden] = useState({ start: false, end: false });
+  useEffect(() => {
+    const bar = nav.current;
+    if (!bar) return;
+    const update = () => {
+      // a pixel of slack: the scroll position can be fractional on high-density screens
+      const start = bar.scrollLeft > 1;
+      const end = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
+      setHidden((before) => (before.start === start && before.end === end ? before : { start, end }));
+    };
+    update();
+    bar.addEventListener("scroll", update, { passive: true });
+    // the bar follows the window, the list its tabs, whose counts change width as they update
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    if (bar.firstElementChild) observer.observe(bar.firstElementChild);
+    return () => {
+      bar.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, []);
+  const fade =
+    hidden.start || hidden.end
+      ? `linear-gradient(to right, ${hidden.start ? "transparent" : "black"}, black ${TAB_FADE}, black calc(100% - ${TAB_FADE}), ${hidden.end ? "transparent" : "black"})`
+      : undefined;
+  // no scrollbar: the bar is often only a few pixels too wide for the page width, and a scrollbar
+  // there looks broken. A fade marks the end that has more tabs; the bar scrolls by swipe, wheel
+  // or keyboard, and the current tab is kept in view.
   return (
-    <nav ref={nav} aria-label="Board" className="-mx-4 overflow-x-auto px-4">
+    <nav
+      ref={nav}
+      aria-label="Board"
+      className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      style={{ maskImage: fade }}
+    >
       <ul className="flex min-w-max gap-1 border-b">
         {TABS.map((name) => (
           <li key={name}>
@@ -163,38 +232,319 @@ function pullLink(row: RepoRow, number: number, fallback: string): string {
   return row.remote ? pullHref(row.remote.slug, number) : fallback;
 }
 
-/** Failing default branches and the viewer's own pull requests that want something. */
-export function AttentionTab({ attention, now }: { attention: Attention; now: number }) {
-  if (attention.failingCi.length + attention.myPulls.length === 0) {
-    return <Empty>Nothing needs you right now</Empty>;
-  }
+/** The scope of the attention tab when no filter is chosen: everything. */
+const EVERYTHING: AttentionScope = { repos: [], reasons: [], unseen: false };
+/** The icon of each reason an item is in the inbox. */
+const REASON_ICON: Record<InboxReason, LucideIcon> = {
+  assigned: UserCheck,
+  "review-requested": Eye,
+  mentioned: AtSign,
+};
+/** The key of Everything among the saved filters, whose names are never empty. */
+const EVERYTHING_NAME = "";
+
+/** True when two scopes show the same, whatever the order or case of their repos and reasons. */
+function sameScope(a: AttentionScope, b: AttentionScope): boolean {
+  const key = (scope: AttentionScope) =>
+    JSON.stringify([scope.repos.map((slug) => slug.toLowerCase()).sort(), [...scope.reasons].sort(), scope.unseen]);
+  return key(a) === key(b);
+}
+
+/**
+ * Failing default branches, the viewer's own pull requests that want something, and the inbox:
+ * issues assigned to them, review requests and mentions, each marked when it changed since it was
+ * last seen. Filters narrow the tab to some repos, reasons or unseen items, and can be saved.
+ */
+export function AttentionTab({
+  attention,
+  rows,
+  seen,
+  inboxError,
+  leftOut,
+  now,
+}: {
+  attention: Attention;
+  rows: RepoRow[];
+  seen: Record<string, string>;
+  inboxError: string | null;
+  /** Matches the inbox searches found past what they read (see Snapshot). */
+  leftOut: number;
+  now: number;
+}) {
+  const config = useConfig();
+  const saveConfig = useSaveConfig();
+  const markSeen = useMarkSeen();
+  const [scope, setScope] = useState<AttentionScope>(EVERYTHING);
+  const shown = scopeAttention(attention, scope, seen);
+  const saved = config?.attentionFilters ?? [];
+  const saveFilters = (attentionFilters: AttentionFilter[]) => {
+    if (config) saveConfig({ ...config, attentionFilters });
+  };
+  const unseen = shown.inbox.filter(({ item }) => isUnseen(item, seen)).map(({ item }) => item);
+  const toggleReason = (reason: InboxReason) =>
+    setScope({
+      ...scope,
+      reasons: scope.reasons.includes(reason) ? scope.reasons.filter((r) => r !== reason) : [...scope.reasons, reason],
+    });
   return (
     <div className="space-y-4">
-      {attention.failingCi.length > 0 && (
-        <List icon={CircleX} title="Failing on default branch">
-          {attention.failingCi.map((row) => (
-            <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
-              <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
-              <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
-            </Item>
-          ))}
-        </List>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Segmented
+          label="Saved filters"
+          value={
+            sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
+          }
+          options={[
+            { value: EVERYTHING_NAME, label: "Everything" },
+            ...saved.map((filter) => ({
+              value: filter.name,
+              label: filter.name,
+              remove: {
+                label: `Delete the filter ${filter.name}`,
+                onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
+              },
+            })),
+          ]}
+          onChange={(name) => {
+            const filter = saved.find((other) => other.name === name);
+            setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
+          }}
+        />
+        <fieldset className="flex flex-wrap gap-1">
+          <legend className="sr-only">Show</legend>
+          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
+            const Icon = REASON_ICON[reason];
+            return (
+              <Button
+                key={reason}
+                type="button"
+                size="xs"
+                variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
+                aria-pressed={scope.reasons.includes(reason)}
+                onClick={() => toggleReason(reason)}
+              >
+                <Icon aria-hidden />
+                {INBOX_REASONS[reason]}
+              </Button>
+            );
+          })}
+          <Button
+            type="button"
+            size="xs"
+            variant={scope.unseen ? "secondary" : "ghost"}
+            aria-pressed={scope.unseen}
+            onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
+          >
+            <BellDot aria-hidden />
+            Unseen only
+          </Button>
+        </fieldset>
+        <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
+        {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
+          <SaveFilter
+            taken={saved.map((filter) => filter.name)}
+            onSave={(name) => saveFilters([...saved, { name, ...scope }])}
+          />
+        )}
+      </div>
+      {shown.failingCi.length + shown.myPulls.length + shown.inbox.length === 0 ? (
+        <Empty>Nothing needs you right now</Empty>
+      ) : (
+        <>
+          {shown.inbox.length > 0 && (
+            <section className="overflow-hidden rounded-lg border bg-card">
+              <h3 className="flex items-center gap-1.5 border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
+                <Inbox className="size-3.5" />
+                For you
+                {unseen.length > 0 && (
+                  <Button type="button" size="xs" variant="ghost" className="ml-auto" onClick={() => markSeen(unseen)}>
+                    <Check /> Mark {unseen.length} seen
+                  </Button>
+                )}
+              </h3>
+              <ul className="divide-y">
+                {shown.inbox.map(({ item }) => (
+                  <InboxRow
+                    key={item.url}
+                    item={item}
+                    isNew={isUnseen(item, seen)}
+                    now={now}
+                    onSeen={() => markSeen([item])}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+          {shown.failingCi.length > 0 && (
+            <List icon={CircleX} title="Failing on default branch">
+              {shown.failingCi.map((row) => (
+                <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
+                  <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
+                  <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
+                </Item>
+              ))}
+            </List>
+          )}
+          {shown.myPulls.length > 0 && (
+            <List icon={GitPullRequest} title="Your pull requests">
+              {shown.myPulls.map(({ row, pull, reason }) => (
+                <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
+                  <CheckIcon state={pull.checks} />
+                  <Lines
+                    title={pull.title}
+                    detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
+                  />
+                  <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
+                </Item>
+              ))}
+            </List>
+          )}
+        </>
       )}
-      {attention.myPulls.length > 0 && (
-        <List icon={GitPullRequest} title="Your pull requests">
-          {attention.myPulls.map(({ row, pull, reason }) => (
-            <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
-              <CheckIcon state={pull.checks} />
-              <Lines
-                title={pull.title}
-                detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
-              />
-              <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
-            </Item>
-          ))}
-        </List>
+      {leftOut > 0 && (
+        <p className="text-xs text-muted-foreground">
+          The inbox reads the newest 100 of each kind from all of GitHub; {leftOut} more matched, some perhaps in repos
+          not on the board. Narrow it with the Issues or Pull requests tab.
+        </p>
       )}
+      {inboxError && <p className="text-xs text-muted-foreground">Could not read your inbox: {inboxError}</p>}
     </div>
+  );
+}
+
+/**
+ * One inbox item: a link to its page in the app, which also marks it seen, and a button that marks
+ * it seen without opening it. A dot marks an item that changed since it was last seen.
+ */
+function InboxRow({ item, isNew, now, onSeen }: { item: InboxItem; isNew: boolean; now: number; onSeen: () => void }) {
+  const Icon = item.kind === "pull" ? GitPullRequest : CircleDot;
+  return (
+    <li className="flex items-center hover:bg-muted/50">
+      <a
+        href={item.kind === "pull" ? pullHref(item.slug, item.number) : issueHref(item.slug, item.number)}
+        data-row={item.url}
+        onClick={onSeen}
+        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm"
+      >
+        <span className={cn("size-1.5 shrink-0 rounded-full", isNew ? "bg-blue-500" : "bg-transparent")}>
+          {isNew && <span className="sr-only">Changed since you last saw it</span>}
+        </span>
+        <Icon className="size-4 shrink-0 text-green-600" aria-label={item.kind === "pull" ? "Pull request" : "Issue"} />
+        <Lines
+          title={<span className={cn(isNew && "font-medium")}>{item.title}</span>}
+          detail={`${item.slug} #${item.number} by ${item.author ?? "unknown"}, updated ${ago(item.updatedAt, now)} ago`}
+        />
+        <span className="hidden shrink-0 gap-1 sm:flex">
+          {item.reasons.map((reason) => (
+            <Badge key={reason} variant="outline">
+              {INBOX_REASONS[reason]}
+            </Badge>
+          ))}
+        </span>
+      </a>
+      {isNew && (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          className="mr-2"
+          aria-label={`Mark ${item.slug} #${item.number} seen`}
+          title="Mark seen"
+          onClick={onSeen}
+        >
+          <Check />
+        </Button>
+      )}
+    </li>
+  );
+}
+
+/** The slugs of `chosen` that are not a GitHub repo among `rows`, whatever their case. */
+export function reposNotShown(chosen: string[], rows: RepoRow[]): string[] {
+  const shown = new Set(rows.flatMap((row) => (row.remote ? [row.key] : [])));
+  return chosen.filter((slug) => !shown.has(slug.toLowerCase()));
+}
+
+/**
+ * The board's GitHub repos to tick, for the repos an attention filter shows. Repos a saved filter
+ * names that are no longer shown on the board are listed too, so they can be unticked.
+ */
+function RepoPicker({
+  rows,
+  chosen,
+  onChange,
+}: {
+  rows: RepoRow[];
+  chosen: string[];
+  onChange: (repos: string[]) => void;
+}) {
+  const picked = new Set(chosen.map((slug) => slug.toLowerCase()));
+  const toggle = (slug: string) =>
+    onChange(
+      picked.has(slug.toLowerCase())
+        ? chosen.filter((other) => other.toLowerCase() !== slug.toLowerCase())
+        : [...chosen, slug],
+    );
+  const count = chosen.length;
+  const gone = reposNotShown(chosen, rows);
+  return (
+    <details className="relative text-xs">
+      <summary className="cursor-pointer rounded-md px-2 py-1 text-muted-foreground hover:bg-muted">
+        {count === 0 ? "All repositories" : `${count} ${count === 1 ? "repository" : "repositories"}`}
+      </summary>
+      <fieldset className="absolute z-10 mt-1 max-h-72 w-64 overflow-y-auto rounded-lg border bg-popover p-2 shadow-md">
+        <legend className="sr-only">Repositories</legend>
+        {rows.flatMap((row) =>
+          row.remote ? (
+            <label key={row.key} className="flex items-center gap-2 py-0.5">
+              <input type="checkbox" checked={picked.has(row.key)} onChange={() => toggle(row.remote?.slug ?? "")} />
+              <span className="truncate">
+                {row.owner}/{row.name}
+              </span>
+            </label>
+          ) : (
+            []
+          ),
+        )}
+        {gone.map((slug) => (
+          <label key={slug} className="flex items-center gap-2 py-0.5 text-muted-foreground">
+            <input type="checkbox" checked onChange={() => toggle(slug)} />
+            <span className="truncate">{slug} (not on the board)</span>
+          </label>
+        ))}
+      </fieldset>
+    </details>
+  );
+}
+
+/** A name box and button that save the filters chosen now under that name. */
+function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string) => void }) {
+  const [name, setName] = useState("");
+  const clean = name.trim();
+  const problem = taken.includes(clean) ? "A filter has that name" : null;
+  return (
+    <form
+      className="flex items-center gap-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!clean || problem) return;
+        onSave(clean);
+        setName("");
+      }}
+    >
+      <Input
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="Filter name"
+        aria-label="Name of the filter to save"
+        maxLength={60}
+        className="h-6 w-32 text-xs"
+        title={problem ?? undefined}
+      />
+      <Button type="submit" size="xs" variant="outline" disabled={!clean || problem !== null}>
+        Save filter
+      </Button>
+    </form>
   );
 }
 
@@ -287,12 +637,28 @@ export function scopeIssues(
   );
 }
 
-/** The issue browser's filters apart from the repos, as typed. */
-type IssueFields = Omit<IssueFilters, "repos">;
+/** A browser's filters apart from the repos, as typed. */
+type SearchFields<State extends string> = Omit<SearchFilters<State>, "repos">;
 
-const STATE_LABEL: Record<IssueFilters["state"], string> = { open: "Open", closed: "Closed", all: "All" };
+const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
+  open: "Open",
+  merged: "Merged",
+  closed: "Closed",
+  all: "All",
+};
 
-const FIRST_FIELDS: IssueFields = { state: "open", text: "", label: "", assignee: "", author: "" };
+/** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
+const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
+  issues: {
+    open: <CircleDot aria-hidden className="size-3 shrink-0 text-green-600" />,
+    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-purple-600" />,
+  },
+  pulls: {
+    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-green-600" />,
+    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-purple-600" />,
+    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-red-600" />,
+  },
+};
 
 /**
  * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
@@ -315,16 +681,20 @@ function chosenRepo(repo: string | null, rows: RepoRow[]): string | null {
 }
 
 /**
- * The search GitHub runs for the browser: the repo `repo` when it is on the board, otherwise
+ * The search GitHub runs for a browser: the repo `repo` when it is on the board, otherwise
  * every repo of `rows` that is on GitHub.
  */
-export function issueFilters(fields: IssueFields, repo: string | null, rows: RepoRow[]): IssueFilters {
+export function searchFilters<State extends string>(
+  fields: SearchFields<State>,
+  repo: string | null,
+  rows: RepoRow[],
+): SearchFilters<State> {
   const chosen = chosenRepo(repo, rows);
   return { ...fields, repos: chosen ? [chosen] : rows.flatMap((row) => (row.remote ? [row.remote.slug] : [])) };
 }
 
 /** Why the filters cannot be searched as typed, or null when they can. */
-export function issueFieldsProblem(fields: IssueFields): string | null {
+export function searchFieldsProblem(fields: SearchFields<string>): string | null {
   if (SCOPE_QUALIFIER.test(fields.text)) return "Choose repositories with the repository filter, not repo: or org:";
   for (const [name, value] of [
     ["Assignee", fields.assignee],
@@ -341,17 +711,67 @@ export function issueFieldsProblem(fields: IssueFields): string | null {
  * lives in the address, so back, reload and links from a repo page pick it.
  */
 export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
-  const [fields, setFields] = useState<IssueFields>(FIRST_FIELDS);
-  const repo = chosenRepo(useIssuesRepo(), rows);
-  const problem = issueFieldsProblem(fields);
+  return (
+    <SearchBrowser
+      tab="issues"
+      noun={["issue", "issues"]}
+      states={ISSUE_STATES}
+      useSearch={useIssueSearch}
+      rows={rows}
+      signedIn={signedIn}
+      list={(issues) => <IssueList issues={issues} now={now} />}
+    />
+  );
+}
+
+/** Pull requests of the repos on the board, open, merged or closed, searched as the Issues tab searches issues. */
+export function PullsTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
+  return (
+    <SearchBrowser
+      tab="pulls"
+      noun={["pull request", "pull requests"]}
+      states={PULL_STATES}
+      useSearch={usePullSearch}
+      rows={rows}
+      signedIn={signedIn}
+      list={(pulls) => <PullList pulls={pulls} now={now} />}
+    />
+  );
+}
+
+/** What a browser's search hook hands back (see `useIssueSearch`). */
+type SearchResult<Item> = UseInfiniteQueryResult<InfiniteData<SearchPage<Item>>>;
+
+/** The issue or pull request browser of the board; `useSearch` must be the same hook on every render. */
+function SearchBrowser<State extends string, Item extends { url: string }>({
+  tab,
+  noun: [one, many],
+  states,
+  useSearch,
+  rows,
+  signedIn,
+  list,
+}: {
+  tab: SearchTab;
+  noun: [string, string];
+  states: readonly [State, ...State[]];
+  useSearch: (filters: SearchFilters<State>, enabled: boolean) => SearchResult<Item>;
+  rows: RepoRow[];
+  signedIn: boolean;
+  list: (items: Item[]) => ReactNode;
+}) {
+  const [first] = useState<SearchFields<State>>({ state: states[0], text: "", label: "", assignee: "", author: "" });
+  const [fields, setFields] = useState(first);
+  const repo = chosenRepo(useSearchRepo(tab), rows);
+  const problem = searchFieldsProblem(fields);
   // a half-typed filter is not searched for; the last search stays up meanwhile
   const settled = useSettled(problem ? null : JSON.stringify(fields), 300);
   const filters = useMemo(
-    () => issueFilters(settled ? (JSON.parse(settled) as IssueFields) : FIRST_FIELDS, repo, rows),
-    [settled, repo, rows],
+    () => searchFilters(settled ? (JSON.parse(settled) as SearchFields<State>) : first, repo, rows),
+    [settled, first, repo, rows],
   );
-  const search = useIssueSearch(filters, signedIn);
-  // suggestions from the open issues the board polls
+  const search = useSearch(filters, signedIn);
+  // suggestions from the open issues and pull requests the board polls
   const suggest = useMemo(() => {
     const labels = new Set<string>();
     const people = new Set<string>();
@@ -360,42 +780,42 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
         for (const label of issue.labels) labels.add(label.name);
         for (const login of [issue.author, ...issue.assignees]) if (login) people.add(login);
       }
+      for (const pull of row.remote?.pulls ?? []) if (pull.author) people.add(pull.author);
     }
     return { labels: [...labels].sort(), people: [...people].sort() };
   }, [rows]);
 
-  if (!signedIn) return <Empty>Sign in to GitHub to see issues</Empty>;
+  if (!signedIn) return <Empty>Sign in to GitHub to see {many}</Empty>;
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
-  const set = (change: Partial<IssueFields>) => setFields((current) => ({ ...current, ...change }));
-  const chooseRepo = (slug: string) => navigate(slug ? issuesHref(slug) : tabHref("issues"), true);
+  const set = (change: Partial<SearchFields<State>>) => setFields((current) => ({ ...current, ...change }));
+  const chooseRepo = (slug: string) => navigate(slug ? searchHref(tab, slug) : tabHref(tab), true);
   const toggleMe = (field: "assignee" | "author") => set({ [field]: fields[field] === "@me" ? "" : "@me" });
 
   const pages = search.data?.pages ?? [];
-  // an issue updated between two pages moves and can come back on the next one
+  // an item updated between two pages moves and can come back on the next one
   const seen = new Set<string>();
-  const issues = pages.flatMap((page) => page.items).filter((issue) => !seen.has(issue.url) && seen.add(issue.url));
+  const items = pages.flatMap((page) => page.items).filter((item) => !seen.has(item.url) && seen.add(item.url));
   const last = pages.at(-1);
   const total = pages[0]?.total ?? 0;
   return (
-    <section aria-label="Issues" className="space-y-2">
+    <section aria-label={TAB_LABEL[tab]} className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <FilterBox value={fields.text} onChange={(text) => set({ text })} label="Search issues or #number" />
-        <fieldset className="flex gap-1">
-          <legend className="sr-only">State</legend>
-          {(Object.keys(STATE_LABEL) as IssueFilters["state"][]).map((state) => (
-            <Button
-              key={state}
-              type="button"
-              size="xs"
-              variant={state === fields.state ? "secondary" : "ghost"}
-              aria-pressed={state === fields.state}
-              onClick={() => set({ state })}
-            >
-              {STATE_LABEL[state]}
-            </Button>
-          ))}
-        </fieldset>
+        <FilterBox value={fields.text} onChange={(text) => set({ text })} label={`Search ${many} or #number`} />
+        <Segmented
+          label="State"
+          value={fields.state}
+          options={states.map((state) => ({
+            value: state,
+            label: (
+              <>
+                {STATE_ICON[tab][state]}
+                {STATE_LABEL[state as keyof typeof STATE_LABEL]}
+              </>
+            ),
+          }))}
+          onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
+        />
         <fieldset className="flex gap-1">
           <legend className="sr-only">Mine</legend>
           <Button
@@ -419,23 +839,11 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
         </fieldset>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <select
-          className={cn(SELECT, "w-full sm:w-56")}
-          aria-label="Repository"
-          value={repo ?? ""}
-          onChange={(event) => chooseRepo(event.target.value)}
-        >
-          <option value="">All repositories</option>
-          {rows.flatMap((row) =>
-            row.remote ? (
-              <option key={row.key} value={row.remote.slug}>
-                {row.owner}/{row.name}
-              </option>
-            ) : (
-              []
-            ),
-          )}
-        </select>
+        <RepoFilter
+          repo={repo}
+          slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
+          onChoose={chooseRepo}
+        />
         <FilterInput label="Label" value={fields.label} onChange={(label) => set({ label })} options={suggest.labels} />
         <FilterInput
           label="Assignee"
@@ -456,18 +864,18 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
         </p>
       )}
       {search.isPending ? (
-        <Empty>Searching issues</Empty>
-      ) : issues.length === 0 && !search.error ? (
-        <Empty>No issue matches the search</Empty>
+        <ListLoading label={`Searching ${many}`} />
+      ) : items.length === 0 && !search.error ? (
+        <Empty>No {one} matches the search</Empty>
       ) : (
-        issues.length > 0 && <IssueList issues={issues} now={now} />
+        items.length > 0 && list(items)
       )}
       {last && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <p aria-live="polite">
-            {issues.length} of {total} {total === 1 ? "issue" : "issues"}
+            {items.length} of {total} {total === 1 ? one : many}
             {total > 1000 && ". GitHub search hands out the first 1000; narrow the search to see the others"}
-            {last.incomplete && ". GitHub ran out of time, so some issues may be missing"}
+            {last.incomplete && `. GitHub ran out of time, so some ${many} may be missing`}
           </p>
           {search.hasNextPage && (
             <Button
@@ -478,7 +886,7 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
               onClick={() => search.fetchNextPage()}
             >
               {search.isFetchingNextPage
-                ? "Loading issues"
+                ? `Loading ${many}`
                 : `Load ${Math.min(ISSUE_PAGE_SIZE, Math.min(total, 1000) - pages.length * ISSUE_PAGE_SIZE)} more`}
             </Button>
           )}
@@ -489,7 +897,14 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
   );
 }
 
-/** A small text box with suggestions, for one filter of the issue browser. */
+/** The suggestions that hold what was typed; all of them while the box is empty or holds one already. */
+export function matchOptions(options: string[], typed: string): string[] {
+  const query = typed.trim().toLowerCase();
+  if (!query || options.includes(typed.trim())) return options;
+  return options.filter((option) => option.toLowerCase().includes(query));
+}
+
+/** A small text box with suggestions, for one filter of a browser; any text is a filter. */
 function FilterInput({
   label,
   value,
@@ -501,23 +916,188 @@ function FilterInput({
   onChange: (value: string) => void;
   options: string[];
 }) {
-  const id = useId();
   return (
-    <>
+    <SuggestBox
+      label={label}
+      text={value}
+      options={options}
+      onType={onChange}
+      onPick={onChange}
+      className="w-full sm:w-36"
+    />
+  );
+}
+
+const ALL_REPOS = "All repositories";
+
+/** A searchable picker of the repo a browser shows; what is typed only narrows the list. */
+function RepoFilter({
+  repo,
+  slugs,
+  onChoose,
+}: {
+  repo: string | null;
+  slugs: string[];
+  onChoose: (slug: string) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <SuggestBox
+      label="Repository"
+      placeholder={ALL_REPOS}
+      text={draft ?? repo ?? ""}
+      selected={repo ?? ALL_REPOS}
+      options={[ALL_REPOS, ...slugs]}
+      strict
+      onType={setDraft}
+      onPick={(option) => {
+        setDraft(null);
+        onChoose(option === ALL_REPOS ? "" : option);
+      }}
+      onDismiss={() => setDraft(null)}
+      className="w-full sm:w-56"
+    />
+  );
+}
+
+/**
+ * A text box with a list of suggestions under it.
+ *
+ * A native datalist opens only on a second click in WebKit and Chromium, so the list is drawn here.
+ * A `strict` box highlights the first match while typing, so Enter picks it.
+ */
+function SuggestBox({
+  label,
+  placeholder = label,
+  text,
+  selected = text,
+  options,
+  strict = false,
+  onType,
+  onPick,
+  onDismiss,
+  className,
+}: {
+  label: string;
+  placeholder?: string;
+  text: string;
+  selected?: string;
+  options: string[];
+  strict?: boolean;
+  onType: (text: string) => void;
+  onPick: (option: string) => void;
+  onDismiss?: () => void;
+  className?: string;
+}) {
+  const listId = useId();
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const matches = open ? matchOptions(options, text) : [];
+  const shown = matches.length > 0;
+  // the list may have shrunk since a row was highlighted
+  const current = Math.min(active, matches.length - 1);
+  const optionId = (index: number) => `${listId}-${index}`;
+
+  useEffect(() => {
+    if (current >= 0) document.getElementById(optionId(current))?.scrollIntoView({ block: "nearest" });
+  });
+
+  const show = (highlight = -1) => {
+    setOpen(true);
+    setActive(highlight);
+  };
+  const close = () => {
+    setOpen(false);
+    onDismiss?.();
+  };
+  const choose = (option: string) => {
+    onPick(option);
+    setOpen(false);
+  };
+
+  return (
+    <div className={cn("relative", className)}>
       <Input
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder={label}
+        value={text}
+        placeholder={placeholder}
         aria-label={label}
-        list={id}
-        className="h-8 w-full sm:w-36"
+        role="combobox"
+        autoComplete="off"
+        aria-autocomplete="list"
+        aria-expanded={shown}
+        aria-controls={shown ? listId : undefined}
+        aria-activedescendant={shown && current >= 0 ? optionId(current) : undefined}
+        className="h-8"
+        onMouseDown={() => !open && show()}
+        onBlur={close}
+        onChange={(event) => {
+          onType(event.target.value);
+          show(strict ? 0 : -1);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+          if (step) {
+            event.preventDefault();
+            if (!shown) return show();
+            const from = current < 0 ? (step > 0 ? -1 : 0) : current;
+            setActive((from + step + matches.length) % matches.length);
+          } else if (event.key === "Enter" && matches[current] !== undefined) {
+            event.preventDefault();
+            choose(matches[current]);
+          } else if (event.key === "Escape") {
+            if (shown) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+            close();
+          }
+        }}
       />
-      <datalist id={id}>
-        {options.map((option) => (
-          <option key={option} value={option} />
-        ))}
-      </datalist>
-    </>
+      {shown && (
+        <div
+          id={listId}
+          role="listbox"
+          aria-label={`${label} suggestions`}
+          className="absolute top-full left-0 z-50 mt-1 max-h-64 w-max min-w-full max-w-72 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
+        >
+          {matches.map((option, index) => (
+            <div
+              key={option}
+              id={optionId(index)}
+              role="option"
+              aria-selected={index === current}
+              tabIndex={-1}
+              // keeps the focus in the box, which would otherwise close the list before the click
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(option)}
+              onKeyDown={(event) => event.key === "Enter" && choose(option)}
+              onMouseEnter={() => setActive(index)}
+              className={cn(
+                "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs pointer-coarse:min-h-11",
+                index === current && "bg-muted ring-1 ring-foreground/50 ring-inset",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{option}</span>
+              {option === selected && <Check aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Labels({ labels }: { labels: FoundIssue["labels"] }) {
+  return (
+    <span className="hidden shrink-0 gap-1 sm:flex">
+      {labels.map((label) => (
+        <Badge key={label.name} variant="outline">
+          <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
+          {label.name}
+        </Badge>
+      ))}
+    </span>
   );
 }
 
@@ -535,14 +1115,36 @@ function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
             title={issue.title}
             detail={`${issue.slug} #${issue.number} by ${issue.author ?? "unknown"}, updated ${ago(issue.updatedAt, now)} ago`}
           />
-          <span className="hidden shrink-0 gap-1 sm:flex">
-            {issue.labels.map((label) => (
-              <Badge key={label.name} variant="outline">
-                <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
-                {label.name}
-              </Badge>
-            ))}
-          </span>
+          <Labels labels={issue.labels} />
+        </Item>
+      ))}
+    </List>
+  );
+}
+
+function PullStateIcon({ pull }: { pull: FoundPull }) {
+  if (pull.state === "merged") return <GitMerge className="size-4 shrink-0 text-purple-600" aria-label="Merged" />;
+  if (pull.state === "closed") {
+    return <GitPullRequestClosed className="size-4 shrink-0 text-red-600" aria-label="Closed" />;
+  }
+  if (pull.isDraft) {
+    return <GitPullRequestDraft className="size-4 shrink-0 text-muted-foreground" aria-label="Draft" />;
+  }
+  return <GitPullRequest className="size-4 shrink-0 text-green-600" aria-label="Open" />;
+}
+
+function PullList({ pulls, now }: { pulls: FoundPull[]; now: number }) {
+  return (
+    <List>
+      {pulls.map((pull) => (
+        <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
+          <PullStateIcon pull={pull} />
+          <Lines
+            title={pull.title}
+            detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago`}
+          />
+          {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
+          <Labels labels={pull.labels} />
         </Item>
       ))}
     </List>

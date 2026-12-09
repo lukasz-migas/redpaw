@@ -15,7 +15,8 @@ control for every configured repo and will be reachable from a phone (ADR 0012).
 Allowed: stage whole files, commit, push, fetch, fast-forward pull, including "fetch all" and
 "pull all" across repos.
 
-Never: force-push, discard or reset local changes, delete branches.
+Never: force-push, discard or reset local changes, delete branches (except a finished branch with
+its worktree, ADR 0018).
 
 Merges and every bulk action ask for confirmation.
 
@@ -26,6 +27,9 @@ Switching to a branch, or creating one at HEAD, with the uncommitted changes com
 
 Starting a branch for an issue from origin's default branch, in a worktree without changes to
 tracked files or in a new worktree next to the clone (ADR 0017).
+
+Removing a finished branch, one whose work landed in the default branch, with its worktree
+(ADR 0018).
 
 ## Considered Options
 
@@ -45,6 +49,9 @@ tracked files or in a new worktree next to the clone (ADR 0017).
   files stay staged and are not committed.
 - File names from a request must be paths `git status` reports, and are passed to git as literal
   names, never as patterns.
+- "Commit in several repos" reports the commit, push and pull request of each worktree apart. A
+  retry names the commit made before instead of the files: HEAD must still be that commit, and
+  the push is skipped when the upstream already has it, so a retry never commits twice.
 - Every write names a worktree by path, and the path must be a worktree already on the board.
 - "Open in" starts one of a fixed list of editors and terminals, chosen in the settings by id. The
   command line is never taken from a request or from the config file.

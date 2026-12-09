@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
 import { post, useIssueOptions } from "../api.ts";
 import { issueHref, navigate } from "../route.ts";
+import { tracked } from "../toast.ts";
 import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -42,13 +43,19 @@ export function IssueDialog({
   const options = useIssueOptions(open ? slug : null);
   const create = useMutation({
     mutationFn: () =>
-      post<{ number: number; url: string }>("/api/issues", {
-        slug,
-        title,
-        body,
-        labels: [...labels],
-        assignees: [...assignees],
-      }),
+      tracked(
+        () =>
+          post<{ number: number; url: string }>("/api/issues", {
+            slug,
+            title,
+            body,
+            labels: [...labels],
+            assignees: [...assignees],
+          }),
+        `Creating an issue in ${slug}`,
+        (created) => `Created issue #${created.number} in ${slug}`,
+        { history: true },
+      ),
   });
 
   const clear = () => {
@@ -156,7 +163,6 @@ export function IssueDialog({
               onToggle={(name) => setAssignees((old) => toggled(old, name))}
             />
             <ErrorText error={options.error} />
-            <ErrorText error={create.error} />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={onClose}>
                 Cancel

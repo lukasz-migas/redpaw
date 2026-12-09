@@ -1,6 +1,7 @@
 /**
- * Settings, in five categories: where repos come from and which of them the board shows, which
- * apps open them and forgotten work, keyboard shortcuts, AI summaries, and the look of the page.
+ * Settings, in six categories: where repos come from, which of them the board shows and their
+ * health checks, which apps open them and forgotten work, keyboard shortcuts, AI summaries, the look of the page, and
+ * maintenance (GitHub rate limits and the response cache).
  */
 
 import {
@@ -13,15 +14,18 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { commitChoice, effectiveEffort, effortsFor } from "../../shared/ai.ts";
 import { type RepoRow, slugFromInput } from "../../shared/board.ts";
+import { HEALTH_LABEL, pinnedFloor } from "../../shared/health.ts";
 import {
   AI_EFFORTS,
   AI_PROVIDERS,
@@ -42,6 +46,7 @@ import {
   type EditorId,
   FORGOTTEN_KINDS,
   type ForgottenKind,
+  HEALTH_CHECKS,
   MAX_INSTRUCTIONS,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
@@ -51,7 +56,7 @@ import {
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
-import { useAiStatus } from "../api.ts";
+import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage } from "../api.ts";
 import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
@@ -59,16 +64,19 @@ import {
   DIFF_WORDS,
   FILE_LIST_WIDTH,
   FONT_SIZE,
+  isNamedTheme,
   PAGE_WIDTH,
   PALETTE,
   type Setting,
   setSetting,
   setTheme,
   THEMES,
+  type ThemeChoice,
   useSetting,
   useTheme,
 } from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
+import { formatBytes } from "./ImageDiff.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "excluded";
 
@@ -78,6 +86,7 @@ const CATEGORIES = {
   shortcuts: { label: "Shortcuts", icon: Keyboard },
   ai: { label: "AI", icon: Sparkles },
   appearance: { label: "Appearance", icon: Palette },
+  maintenance: { label: "Maintenance", icon: Wrench },
 } as const satisfies Record<string, { label: string; icon: LucideIcon }>;
 type Category = keyof typeof CATEGORIES;
 
@@ -208,35 +217,6 @@ function Choice<K extends string>({
   );
 }
 
-/** Buttons for a few choices side by side, one of them pressed. */
-function Segmented<K extends string>({
-  label,
-  value,
-  choices,
-  onChange,
-}: {
-  label: string;
-  value: K;
-  choices: Record<K, string>;
-  onChange: (value: K) => void;
-}) {
-  return (
-    <fieldset aria-label={label} className="inline-flex min-w-0 gap-1 rounded-lg border p-0.5">
-      {(Object.entries(choices) as [K, string][]).map(([id, name]) => (
-        <Button
-          key={id}
-          size="sm"
-          variant={id === value ? "secondary" : "ghost"}
-          aria-pressed={id === value}
-          onClick={() => onChange(id)}
-        >
-          {name}
-        </Button>
-      ))}
-    </fieldset>
-  );
-}
-
 const FORGOTTEN_DAYS: Record<string, string> = {
   "3": "3 days",
   "7": "a week",
@@ -294,7 +274,105 @@ function RepositorySettings({ config, onSave, rows }: CategoryProps & { rows: Re
           onRemove={remove("excluded")}
         />
       )}
+      <HealthSettings config={config} onSave={onSave} />
     </>
+  );
+}
+
+const STALE_MONTHS: Record<string, string> = {
+  "3": "3 months",
+  "6": "6 months",
+  "12": "a year",
+  "24": "2 years",
+};
+
+/** A version floor, saved when the field loses focus, with a note when it pins none. */
+function FloorInput({
+  kind,
+  label,
+  placeholder,
+  value,
+  onSave,
+}: {
+  kind: "python" | "node";
+  label: string;
+  placeholder: string;
+  value: string;
+  onSave: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const ignored = value !== "" && pinnedFloor(value, kind) === null;
+  // a change saved elsewhere (another browser) shows up here
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <Field label={label}>
+      <Input
+        value={draft}
+        placeholder={placeholder}
+        maxLength={40}
+        className="font-mono text-xs"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => draft.trim() !== value && onSave(draft.trim())}
+        aria-invalid={ignored}
+      />
+      {ignored && <span className="text-xs text-warn">Sets no lower bound; the board's most common is used</span>}
+    </Field>
+  );
+}
+
+/** Which repo health checks run (ADR 0023), and their thresholds. */
+function HealthSettings({ config, onSave }: CategoryProps) {
+  return (
+    <Group
+      title="Repo health"
+      help="Checks shown in the Health column of the Repositories tab, read from each clone's default branch as last fetched. Version floors left empty use the most common one on the board."
+    >
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {HEALTH_CHECKS.map((check) => (
+          <label key={check} className="flex items-center gap-1.5 text-sm">
+            <input
+              type="checkbox"
+              checked={config.healthChecks.includes(check)}
+              onChange={(event) =>
+                onSave({
+                  ...config,
+                  healthChecks: event.target.checked
+                    ? [...config.healthChecks, check]
+                    : config.healthChecks.filter((other) => other !== check),
+                })
+              }
+            />
+            {HEALTH_LABEL[check]}
+          </label>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
+        <Choice<string>
+          label="A release is stale after"
+          value={String(config.healthStaleMonths)}
+          // a number set in the config file by hand is offered too
+          choices={{ [String(config.healthStaleMonths)]: `${config.healthStaleMonths} months`, ...STALE_MONTHS }}
+          onChange={(months) => onSave({ ...config, healthStaleMonths: Number(months) })}
+        />
+        <FloorInput
+          kind="python"
+          label="Python floor"
+          placeholder=">=3.10"
+          value={config.healthPythonFloor}
+          onSave={(healthPythonFloor) => onSave({ ...config, healthPythonFloor })}
+        />
+        <FloorInput
+          kind="node"
+          label="Node floor"
+          placeholder=">=20"
+          value={config.healthNodeFloor}
+          onSave={(healthNodeFloor) => onSave({ ...config, healthNodeFloor })}
+        />
+      </div>
+    </Group>
   );
 }
 
@@ -356,6 +434,138 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
         </div>
       </Group>
     </>
+  );
+}
+
+/** How GitHub names its rate limits, as shown here. */
+const LIMIT_LABELS: Record<string, string> = {
+  core: "REST",
+  graphql: "GraphQL",
+  search: "Search",
+  code_search: "Code search",
+};
+
+function clockTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** The GitHub rate limits, what this server sent against them in the last hour, and recent refusals. */
+function GitHubUsageSettings() {
+  const { data, error } = useGitHubUsage();
+  const sentBy = (resource: string) =>
+    (data?.requests ?? []).filter((tally) => tally.resource === resource).reduce((sum, tally) => sum + tally.points, 0);
+  return (
+    <Group
+      title="GitHub rate limits"
+      help="Shared by everything signed in to your GitHub account, such as the gh CLI, agents and editors, so the account can use more than this server sent. Answers that GitHub says have not changed are free."
+    >
+      {data && data.limits.length === 0 && <p className="text-sm text-muted-foreground">No GitHub requests yet.</p>}
+      {data && data.limits.length > 0 && (
+        <ul className="space-y-0.5 text-sm">
+          {data.limits.map((limit) => (
+            <li key={limit.resource} className="flex justify-between gap-3">
+              <span>{LIMIT_LABELS[limit.resource] ?? limit.resource}</span>
+              <span className="text-muted-foreground tabular-nums">
+                {limit.used} of {limit.limit} used, {sentBy(limit.resource)} by {APP_NAME} in the last hour, resets{" "}
+                {clockTime(limit.resetAt)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data && data.requests.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">Requests in the last hour</summary>
+          <ul className="space-y-0.5 pt-1">
+            {data.requests.map((tally) => (
+              <li key={`${tally.resource} ${tally.kind}`} className="flex justify-between gap-3">
+                <span className="min-w-0 truncate font-mono text-xs" title={tally.kind}>
+                  {tally.kind}
+                </span>
+                <span className="shrink-0 text-muted-foreground tabular-nums">
+                  {tally.points} {tally.resource === "graphql" ? "points" : "counted"}, {tally.sent} sent
+                  {tally.free > 0 && `, ${tally.free} free`}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {data && data.refusals.length > 0 && (
+        <div className="space-y-0.5 pt-1 text-sm">
+          <p className="font-medium">Refused by GitHub</p>
+          <ul className="space-y-1">
+            {data.refusals.map((refusal) => (
+              <li key={`${refusal.at} ${refusal.kind}`}>
+                <span className="tabular-nums">{clockTime(refusal.at)}</span>{" "}
+                {refusal.secondary ? "secondary limit" : `${LIMIT_LABELS[refusal.resource] ?? refusal.resource} limit`},
+                paused until {clockTime(refusal.until)}: <span className="font-mono text-xs">{refusal.kind}</span>
+                {refusal.message && <p className="text-xs text-muted-foreground">{refusal.message}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <ErrorText error={error} />
+    </Group>
+  );
+}
+
+/** Size of the server's response cache, with a button that empties it. */
+function CacheSettings() {
+  const { data, error } = useCacheStats();
+  const clear = useClearCache();
+  const [confirming, setConfirming] = useState(false);
+  const kinds = data?.kinds.filter((kind) => kind.entries > 0) ?? [];
+  return (
+    <Group
+      title="Cache"
+      help="GitHub responses, CI reports and AI summaries kept on the machine that runs the server, so pages open fast. Old entries are removed on their own. Clearing keeps the settings and paired devices."
+    >
+      {data && kinds.length === 0 && <p className="text-sm text-muted-foreground">Nothing cached.</p>}
+      {kinds.length > 0 && (
+        <ul className="space-y-0.5 text-sm">
+          {kinds.map((kind) => (
+            <li key={kind.label} className="flex justify-between gap-3">
+              <span>{kind.label}</span>
+              <span className="text-muted-foreground tabular-nums">
+                {kind.entries} {kind.entries === 1 ? "entry" : "entries"}, {formatBytes(kind.bytes)}
+                {kind.keepDays !== null && `, kept ${kind.keepDays} days`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {confirming ? (
+        <div className="space-y-2 pt-1">
+          <p className="text-sm">
+            AI summaries and commit explanations are lost and must be asked for again, which uses the AI provider. CI
+            reports and GitHub responses are downloaded again when next needed.
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={clear.isPending}
+              onClick={() => clear.mutate(undefined, { onSettled: () => setConfirming(false) })}
+            >
+              <Trash2 /> Clear cache
+            </Button>
+            <Button variant="outline" size="sm" disabled={clear.isPending} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-center gap-3 pt-1">
+          <Button variant="outline" size="sm" onClick={() => setConfirming(true)}>
+            <Trash2 /> Clear cache
+          </Button>
+          {data && <span className="text-xs text-muted-foreground">{formatBytes(data.bytes)} on disk</span>}
+        </div>
+      )}
+      <ErrorText error={error ?? clear.error} />
+    </Group>
   );
 }
 
@@ -849,8 +1059,81 @@ function SettingButtons<K extends string>({
   const value = useSetting(setting);
   return (
     <Group title={title} help={help}>
-      <Segmented label={title} value={value} choices={setting.labels} onChange={(next) => setSetting(setting, next)} />
+      <Segmented
+        label={title}
+        value={value}
+        options={(Object.entries(setting.labels) as [K, string][]).map(([id, name]) => ({ value: id, label: name }))}
+        onChange={(next) => setSetting(setting, next)}
+      />
     </Group>
+  );
+}
+
+/** A small window drawn in the colours of one theme: title bar, sidebar, lines of text and two buttons. */
+function ThemePreview({ theme, name }: { theme: Exclude<ThemeChoice, "system">; name: string }) {
+  const palette = useSetting(PALETTE);
+  return (
+    <div
+      data-theme={theme}
+      // Light and Dark show the palette picked below, as the page does; named themes ignore it
+      data-palette={isNamedTheme(theme) ? undefined : palette}
+      className="flex h-24 flex-col bg-background text-foreground"
+    >
+      <div className="flex items-center gap-2 bg-card px-2 py-1">
+        <span className="min-w-0 flex-1 truncate text-left text-xs font-semibold">{name}</span>
+        {(["bg-ok", "bg-warn", "bg-bad", "bg-info"] as const).map((colour) => (
+          <span key={colour} className={cn("size-1.5 shrink-0 rounded-full", colour)} />
+        ))}
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex w-1/5 flex-col gap-1 bg-muted px-1.5 py-2">
+          <span className="h-1 rounded-full bg-primary" />
+          <span className="h-1 rounded-full bg-muted-foreground/50" />
+          <span className="h-1 rounded-full bg-muted-foreground/50" />
+        </div>
+        <div className="flex flex-1 flex-col gap-1 px-2 py-2">
+          <span className="h-1 w-3/4 rounded-full bg-foreground/70" />
+          <span className="h-1 w-1/2 rounded-full bg-muted-foreground/60" />
+          <span className="h-1 w-3/5 rounded-full bg-muted-foreground/60" />
+          <span className="mt-auto flex gap-1.5">
+            <span className="h-3 w-1/3 rounded-sm bg-primary" />
+            <span className="h-3 w-1/3 rounded-sm bg-accent" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Every theme as a card showing its colours; System shows light and dark split across the corner. */
+function ThemeCards({ value, onChange }: { value: ThemeChoice; onChange: (theme: ThemeChoice) => void }) {
+  return (
+    <fieldset aria-label="Theme" className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
+      {(Object.entries(THEMES) as [ThemeChoice, string][]).map(([id, name]) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={id === value}
+          title={name}
+          onClick={() => onChange(id)}
+          className={cn(
+            "overflow-hidden rounded-lg border outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            id === value ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : "hover:border-ring",
+          )}
+        >
+          {id === "system" ? (
+            <div className="relative">
+              <ThemePreview theme="light" name={name} />
+              <div className="absolute inset-0 [clip-path:polygon(100%_0,100%_100%,0_100%)]">
+                <ThemePreview theme="dark" name={name} />
+              </div>
+            </div>
+          ) : (
+            <ThemePreview theme={id} name={name} />
+          )}
+        </button>
+      ))}
+    </fieldset>
   );
 }
 
@@ -861,13 +1144,15 @@ function AppearanceSettings() {
   return (
     <>
       <Group title="Theme" help="System follows the light or dark setting of this device.">
-        <Segmented label="Theme" value={theme} choices={THEMES} onChange={setTheme} />
+        <ThemeCards value={theme} onChange={setTheme} />
       </Group>
-      <SettingButtons
-        title="Colours"
-        help="Tints the page and colours its main buttons, in light and dark."
-        setting={PALETTE}
-      />
+      {!isNamedTheme(theme) && (
+        <SettingButtons
+          title="Colours"
+          help="Tints the page and colours its main buttons, in light and dark."
+          setting={PALETTE}
+        />
+      )}
       <SettingButtons title="Text size" help="Scales the whole page." setting={FONT_SIZE} />
       <SettingButtons
         title="Page width"
@@ -965,6 +1250,12 @@ export function SettingsDialog({
             {category === "shortcuts" && <ShortcutSettings config={config} onSave={onSave} />}
             {category === "ai" && <AiSettings config={config} onSave={onSave} enabled={open} />}
             {category === "appearance" && <AppearanceSettings />}
+            {category === "maintenance" && (
+              <>
+                <GitHubUsageSettings />
+                <CacheSettings />
+              </>
+            )}
           </div>
         </div>
       </DialogContent>

@@ -16,16 +16,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Segmented } from "@/components/ui/segmented";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import { imageType } from "../../shared/files.ts";
 import type { MergeMethod, PullDetail, PullFile, PullReview, PullThread } from "../../shared/types.ts";
 import { ago, post, pullBlobUrl, usePull } from "../api.ts";
-import { runHref, runIdOf } from "../route.ts";
+import { type Route, runHref, runIdOf } from "../route.ts";
+import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { Diff, type DiffStyle, Thread } from "./Diff.tsx";
-import { ErrorText, SELECT } from "./form.tsx";
+import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread } from "./Diff.tsx";
+import { ErrorText } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { DetailLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -33,9 +36,17 @@ import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 
 type PullAction = "comment" | "approve" | "request-changes" | "merge" | "checkout";
 
+/** What each action says in its toast, while it runs and once it is done. */
+const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
+  comment: { busy: "Commenting on", done: "Commented on" },
+  approve: { busy: "Approving", done: "Approved" },
+  "request-changes": { busy: "Requesting changes on", done: "Requested changes on" },
+  merge: { busy: "Merging", done: "Merged" },
+  checkout: { busy: "Checking out", done: "Checked out" },
+};
+
 /** Diffs longer than this start collapsed, so a huge file does not bury the rest. */
 const LARGE_FILE_LINES = 400;
-const DIFF_STYLES: DiffStyle[] = ["unified", "split"];
 /** One shared empty list, so a file without threads gets the same array on every render. */
 const NO_THREADS: PullThread[] = [];
 
@@ -215,17 +226,27 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
   const act = useMutation({
-    mutationFn: (action: PullAction) =>
-      post(`/api/pull/${action}`, {
-        slug: pull.slug,
-        number: pull.number,
-        body: text,
-        method,
-        headSha: pull.headSha,
-      }),
+    mutationFn: (action: PullAction) => {
+      const name = `pull request #${pull.number}`;
+      return tracked(
+        () =>
+          post(`/api/pull/${action}`, {
+            slug: pull.slug,
+            number: pull.number,
+            body: text,
+            method,
+            headSha: pull.headSha,
+          }),
+        `${ACTION_TEXT[action].busy} ${name}`,
+        `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}`,
+        { history: true },
+      );
+    },
     onSuccess: (_data, action) => {
       if (action === "checkout") return;
       setText("");
+      // the Dependency updates tab reads GitHub apart from this page, and lists only open ones
+      if (action === "merge") void client.invalidateQueries({ queryKey: ["deps"] });
       return client.invalidateQueries({ queryKey: ["pull", pull.slug.toLowerCase(), pull.number] });
     },
     onSettled: () => setConfirming(false),
@@ -277,29 +298,18 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         {pull.mergeMethods.length > 1 && (
-          <select
-            className={`${SELECT} w-auto`}
-            aria-label="Merge method"
+          <Segmented
+            label="Merge method"
             value={method}
-            onChange={(event) => setMethod(event.target.value as MergeMethod)}
-          >
-            {pull.mergeMethods.map((name) => (
-              <option key={name} value={name}>
-                {METHOD[name]}
-              </option>
-            ))}
-          </select>
+            options={pull.mergeMethods.map((value) => ({ value, label: METHOD[value] }))}
+            onChange={setMethod}
+          />
         )}
         <Button size="sm" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>
           <GitMerge /> Merge
         </Button>
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
-
-      {act.isSuccess && act.variables === "checkout" && (
-        <p className="text-xs text-muted-foreground">Checked out in {clonePath}.</p>
-      )}
-      <ErrorText error={act.error} />
 
       <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
         <DialogContent className="sm:max-w-md">
@@ -340,12 +350,13 @@ export function PullPage({
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull?.threads ?? [], (thread) => thread.path), [pull?.threads]);
-  const back = <Breadcrumbs slug={slug} repoTab="pulls" />;
+  const route: Route = { page: "pull", slug, number };
+  if (isLoading) return <DetailLoading route={route} />;
+  const back = <Breadcrumbs route={route} />;
   if (!pull) {
     return (
       <div className="space-y-3">
         {back}
-        {isLoading && <p className="text-sm text-muted-foreground">Loading pull request</p>}
         <ErrorText error={error} className="text-sm" />
       </div>
     );
@@ -410,19 +421,7 @@ export function PullPage({
             </>
           }
           aside={
-            <div className="flex gap-1">
-              {DIFF_STYLES.map((style) => (
-                <Button
-                  key={style}
-                  variant={style === diffStyle ? "secondary" : "ghost"}
-                  size="xs"
-                  aria-pressed={style === diffStyle}
-                  onClick={() => setDiffStyle(style)}
-                >
-                  {style === "split" ? "Side by side" : "Unified"}
-                </Button>
-              ))}
-            </div>
+            <Segmented label="Diff layout" value={diffStyle} options={DIFF_STYLE_OPTIONS} onChange={setDiffStyle} />
           }
         >
           {pull.files.map((file) => (

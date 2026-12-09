@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { buildAttention, buildRows, localTotals, reuseRows, slugFromInput } from "../src/shared/board.ts";
-import type { LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
+import {
+  buildAttention,
+  buildRows,
+  isUnseen,
+  localTotals,
+  reuseRows,
+  scopeAttention,
+  slugFromInput,
+} from "../src/shared/board.ts";
+import type { InboxItem, LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
 
 const worktree = (over: Partial<WorktreeState> = {}): WorktreeState => ({
   path: "/r/app",
@@ -44,6 +52,7 @@ const remote = (over: Partial<RemoteRepo> = {}): RemoteRepo => ({
   isPrivate: true,
   isArchived: false,
   defaultBranch: "main",
+  defaultBranchSha: null,
   defaultBranchChecks: "SUCCESS",
   pulls: [],
   pullCount: 0,
@@ -56,6 +65,10 @@ const snapshot = (over: Partial<Snapshot>): Snapshot => ({
   local: [],
   remote: {},
   pins: [],
+  inbox: [],
+  inboxLeftOut: 0,
+  inboxError: null,
+  inboxSeen: {},
   githubError: null,
   localAt: null,
   remoteAt: null,
@@ -233,5 +246,60 @@ describe("buildAttention", () => {
       }),
     );
     expect(buildAttention(two, null).issues.map((item) => item.issue.number)).toEqual([1, 3, 2]);
+  });
+});
+
+describe("the inbox on the attention tab", () => {
+  const entry = (number: number, slug: string, reasons: InboxItem["reasons"]): InboxItem => ({
+    slug,
+    number,
+    kind: "issue",
+    title: "t",
+    url: `https://github.com/${slug}/issues/${number}`,
+    updatedAt: "2026-12-05T00:00:00Z",
+    author: "them",
+    reasons,
+  });
+  const rows = buildRows(
+    snapshot({
+      remote: {
+        "org/app": remote({ defaultBranchChecks: "FAILURE", pulls: [pull({ number: 4, checks: "FAILURE" })] }),
+        "org/lib": remote({ slug: "Org/Lib" }),
+      },
+    }),
+  );
+  const inbox = [
+    entry(1, "Org/App", ["assigned"]),
+    entry(2, "org/lib", ["review-requested", "mentioned"]),
+    entry(3, "Org/Hidden", ["mentioned"]),
+  ];
+  const attention = buildAttention(rows, "me", inbox);
+
+  it("keeps only items of the repos shown, whatever the case of their slug", () => {
+    expect(attention.inbox.map(({ row, item }) => [row.name, item.number])).toEqual([
+      ["App", 1],
+      ["Lib", 2],
+    ]);
+  });
+
+  it("counts an item as unseen until it is seen at or after its last change", () => {
+    const item = entry(1, "Org/App", ["assigned"]);
+    expect(isUnseen(item, {})).toBe(true);
+    expect(isUnseen(item, { [item.url]: "2026-12-01T00:00:00Z" })).toBe(true);
+    expect(isUnseen(item, { [item.url]: "2026-12-05T00:00:00Z" })).toBe(false);
+    // the same time written another way (with milliseconds) is no change
+    expect(isUnseen(item, { [item.url]: "2026-12-05T00:00:00.000Z" })).toBe(false);
+  });
+
+  it("narrows every list to the repos of a filter, and the inbox to its reasons and unseen items", () => {
+    const numbers = (scope: Parameters<typeof scopeAttention>[1], seen: Record<string, string> = {}) => {
+      const shown = scopeAttention(attention, scope, seen);
+      return [shown.failingCi.length, shown.myPulls.length, shown.inbox.map(({ item }) => item.number)];
+    };
+    expect(numbers({ repos: [], reasons: [], unseen: false })).toEqual([1, 1, [1, 2]]);
+    expect(numbers({ repos: ["ORG/LIB"], reasons: [], unseen: false })).toEqual([0, 0, [2]]);
+    expect(numbers({ repos: [], reasons: ["mentioned"], unseen: false })).toEqual([1, 1, [2]]);
+    const seen = { "https://github.com/Org/App/issues/1": "2026-12-05T00:00:00Z" };
+    expect(numbers({ repos: [], reasons: [], unseen: true }, seen)).toEqual([1, 1, [2]]);
   });
 });

@@ -1,6 +1,15 @@
 /** Pure functions that turn a snapshot into what the board displays. */
 
-import type { IssueSummary, LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "./types.ts";
+import type {
+  AttentionFilter,
+  InboxItem,
+  IssueSummary,
+  LocalRepo,
+  PullSummary,
+  RemoteRepo,
+  Snapshot,
+  WorktreeState,
+} from "./types.ts";
 
 /** One row of the board: a local clone, its GitHub side, or both. */
 export interface RepoRow {
@@ -145,14 +154,19 @@ export interface Attention {
   issues: { row: RepoRow; issue: IssueSummary }[];
   /** Repos with uncommitted or unpushed work in any worktree. */
   localWork: RepoRow[];
+  /** The viewer's inbox (see Snapshot), in the repos of the rows only. */
+  inbox: { row: RepoRow; item: InboxItem }[];
 }
 
 function isFailing(state: PullSummary["checks"]): boolean {
   return state === "FAILURE" || state === "ERROR";
 }
 
-/** Work out what needs the viewer's attention. Rows are expected to be already filtered. */
-export function buildAttention(rows: RepoRow[], viewer: string | null): Attention {
+/**
+ * Work out what needs the viewer's attention. Rows are expected to be already filtered; inbox items
+ * of repos that are not among them are left out.
+ */
+export function buildAttention(rows: RepoRow[], viewer: string | null, inbox: InboxItem[] = []): Attention {
   const me = viewer?.toLowerCase() ?? null;
   const attention: Attention = {
     failingCi: [],
@@ -160,7 +174,13 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
     myPulls: [],
     issues: [],
     localWork: [],
+    inbox: [],
   };
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  for (const item of inbox) {
+    const row = byKey.get(item.slug.toLowerCase());
+    if (row) attention.inbox.push({ row, item });
+  }
   for (const row of rows) {
     if (row.local?.worktrees.some(hasLocalWork)) attention.localWork.push(row);
     const remote = row.remote;
@@ -183,4 +203,36 @@ export function buildAttention(rows: RepoRow[], viewer: string | null): Attentio
   // ISO dates sort as text
   attention.issues.sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt));
   return attention;
+}
+
+/** True when the viewer has not seen an inbox item since it last changed. */
+export function isUnseen(item: InboxItem, seen: Record<string, string>): boolean {
+  const at = seen[item.url];
+  return !at || Date.parse(at) < Date.parse(item.updatedAt);
+}
+
+/** What a filter of the attention tab picks: the repos, inbox reasons and unseen state to show. */
+export type AttentionScope = Omit<AttentionFilter, "name">;
+
+/**
+ * The failing default branches, the viewer's pull requests and the inbox items that `scope` shows.
+ * Repos apply to all three; reasons and unseen to the inbox only.
+ */
+export function scopeAttention(
+  attention: Attention,
+  scope: AttentionScope,
+  seen: Record<string, string>,
+): Pick<Attention, "failingCi" | "myPulls" | "inbox"> {
+  const repos = new Set(scope.repos.map((slug) => slug.toLowerCase()));
+  const inRepos = (row: RepoRow) => repos.size === 0 || repos.has(row.key);
+  return {
+    failingCi: attention.failingCi.filter(inRepos),
+    myPulls: attention.myPulls.filter(({ row }) => inRepos(row)),
+    inbox: attention.inbox.filter(
+      ({ row, item }) =>
+        inRepos(row) &&
+        (scope.reasons.length === 0 || item.reasons.some((reason) => scope.reasons.includes(reason))) &&
+        (!scope.unseen || isUnseen(item, seen)),
+    ),
+  };
 }

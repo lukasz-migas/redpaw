@@ -2,14 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Board } from "../src/server/board.ts";
+import { Board, pinInterval } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import type { LocalRepo } from "../src/shared/types.ts";
+import type { InboxItem, LocalRepo, Pin, RunSummary, Snapshot } from "../src/shared/types.ts";
 
-const git = vi.hoisted(() => ({ readLocalRepos: vi.fn() }));
-const github = vi.hoisted(() => ({ fetchRepos: vi.fn() }));
-vi.mock("../src/server/git.ts", () => git);
+const git = vi.hoisted(() => ({ scan: vi.fn(), refresh: vi.fn() }));
+const github = vi.hoisted(() => ({ fetchRepos: vi.fn(), fetchInbox: vi.fn() }));
+vi.mock("../src/server/git.ts", () => ({
+  LocalScanner: class {
+    scan = git.scan;
+    refresh = git.refresh;
+  },
+}));
 vi.mock("../src/server/github.ts", () => github);
 
 const ci = { listRuns: async () => [] } as unknown as CiProvider;
@@ -36,8 +41,10 @@ describe("Board polling", () => {
     home = mkdtempSync(path.join(os.tmpdir(), "redpaw-board-"));
     process.env.REDPAW_HOME = home; // setConfig saves the config
     errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    git.readLocalRepos.mockReset();
+    git.scan.mockReset();
+    git.refresh.mockReset();
     github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+    github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
   });
 
   afterEach(() => {
@@ -50,7 +57,7 @@ describe("Board polling", () => {
 
   it("fetches GitHub once, after a slow local scan, with the repos it found", async () => {
     const scan = deferred<LocalRepo[]>();
-    git.readLocalRepos.mockReturnValue(scan.promise);
+    git.scan.mockReturnValue(scan.promise);
     const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
     const stop = board.subscribe(() => undefined);
 
@@ -59,22 +66,48 @@ describe("Board polling", () => {
 
     scan.resolve([clone]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(github.fetchRepos.mock.calls).toEqual([[["Org/App"]]]);
+    expect(github.fetchRepos.mock.calls).toEqual([[["Org/App"], {}]]);
     stop();
   });
 
+  it("reads GitHub every 10 minutes while every page is hidden, and at once when one is shown again", async () => {
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+    const shown = () => undefined;
+    const hidden = () => undefined;
+    const stopShown = board.subscribe(shown);
+    const stopHidden = board.subscribe(hidden);
+    board.setVisible(hidden, false);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2); // a page is shown: every 3 minutes
+
+    board.setVisible(shown, false);
+    await vi.advanceTimersByTimeAsync(400_000); // 600 seconds: still the last read at 180
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(200_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(3); // at 780 seconds, 10 minutes on
+
+    stopShown(); // a page that left does not count as shown
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(3);
+    board.setVisible(hidden, true); // more than 3 minutes since the last read: read at the next tick
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(4);
+    stopHidden();
+  });
+
   it("logs a failed scan and still fetches GitHub after it", async () => {
-    git.readLocalRepos.mockRejectedValue(new Error("disk gone"));
+    git.scan.mockRejectedValue(new Error("disk gone"));
     const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), new Cache(":memory:"), ci);
     const stop = board.subscribe(() => undefined);
     await vi.advanceTimersByTimeAsync(0);
-    expect(github.fetchRepos.mock.calls).toEqual([[["o/r"]]]);
+    expect(github.fetchRepos.mock.calls).toEqual([[["o/r"], {}]]);
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("disk gone"));
     stop();
   });
 
   it("logs a failed refresh after a settings change instead of stopping the server", async () => {
-    git.readLocalRepos.mockRejectedValue(new Error("disk gone"));
+    git.scan.mockRejectedValue(new Error("disk gone"));
     const cache = new Cache(":memory:");
     const board = new Board(normaliseConfig({}), cache, ci);
     vi.spyOn(cache, "set").mockImplementation(() => {
@@ -84,5 +117,235 @@ describe("Board polling", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(github.fetchRepos).toHaveBeenCalledOnce(); // remote ran although local failed
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("disk gone"));
+  });
+
+  it("saves a change of only the attention filters without refreshing the board", async () => {
+    git.scan.mockResolvedValue([]);
+    const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), new Cache(":memory:"), ci);
+    const filter = { name: "Mine", repos: ["o/r"], reasons: [], unseen: true };
+    board.setConfig(normaliseConfig({ remoteOnly: ["o/r"], attentionFilters: [filter] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(board.config.attentionFilters).toEqual([filter]);
+    expect(git.scan).not.toHaveBeenCalled();
+    expect(github.fetchRepos).not.toHaveBeenCalled();
+
+    board.setConfig(normaliseConfig({ remoteOnly: ["o/r", "o/s"], attentionFilters: [filter] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(github.fetchRepos).toHaveBeenCalledOnce();
+  });
+
+  it("reads every clone from scratch at first and every five minutes, and only status in between", async () => {
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+    const stop = board.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(300_000);
+    const full = git.scan.mock.calls.map((call) => call[3]);
+    expect(full).toEqual([true, ...Array(9).fill(false), true]); // a pass every 30 seconds
+    stop();
+  });
+
+  it("reads from scratch when asked to refresh by hand", async () => {
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+    const stop = board.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(git.scan.mock.calls.at(-1)?.[3]).toBe(false);
+    await board.refresh();
+    expect(git.scan.mock.calls.at(-1)?.[3]).toBe(true);
+    stop();
+  });
+
+  it("refreshes only what an action touched, without moving the polling schedule", async () => {
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+    const patches: Partial<Snapshot>[] = [];
+    const stop = board.subscribe((patch) => patches.push(patch));
+    await vi.advanceTimersByTimeAsync(20_000);
+    patches.length = 0;
+
+    const changed = { ...clone, lastCommit: { subject: "new", date: "2026-12-07T00:00:00Z" } } as LocalRepo;
+    git.refresh.mockResolvedValue([changed]);
+    await board.refreshLocal(["/r/app"], "worktree");
+    expect(git.refresh.mock.calls).toEqual([[["/r/app"], "worktree"]]);
+    // only the changed list: the rest of the board was not looked at, so "updated ... ago" stays
+    expect(patches).toEqual([{ local: [changed] }]);
+    await board.refreshLocal(["/r/app"], "worktree");
+    expect(patches).toHaveLength(1); // nothing changed, nothing sent
+
+    expect(git.scan).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10_000); // 30 seconds after the last poll, not after the action
+    expect(git.scan).toHaveBeenCalledTimes(2);
+    stop();
+  });
+});
+
+describe("the inbox on the board", () => {
+  const item = (number: number, updatedAt = "2026-12-05T00:00:00Z"): InboxItem => ({
+    slug: "o/r",
+    number,
+    kind: "issue",
+    title: "t",
+    url: `https://github.com/o/r/issues/${number}`,
+    updatedAt,
+    author: null,
+    reasons: ["assigned"],
+  });
+
+  beforeEach(() => {
+    git.scan.mockReset().mockResolvedValue([]);
+    github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+    github.fetchInbox.mockReset().mockResolvedValue({ items: [item(1), item(2)], leftOut: 0 });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the inbox of the board's repos with the overview, and keeps the last one when it fails", async () => {
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), cache, ci);
+    github.fetchInbox.mockResolvedValue({ items: [item(1), item(2)], leftOut: 7 });
+    await board.run("remote");
+    expect(github.fetchInbox.mock.calls).toEqual([[cache, ["o/r"]]]);
+    expect(board.snapshot.inbox.map((entry) => entry.number)).toEqual([1, 2]);
+    expect(board.snapshot.inboxLeftOut).toBe(7);
+
+    github.fetchInbox.mockRejectedValue(new Error("rate limit"));
+    await board.run("remote");
+    expect(board.snapshot.inbox).toHaveLength(2);
+    expect(board.snapshot.inboxError).toBe("rate limit");
+    expect(board.snapshot.remoteAt).not.toBeNull(); // the repos were still read
+    expect(board.snapshot.inboxLeftOut).toBe(7);
+    // the next start shows the last inbox before GitHub answers
+    const restarted = new Board(normaliseConfig({}), cache, ci).snapshot;
+    expect(restarted.inbox).toHaveLength(2);
+    expect(restarted.inboxLeftOut).toBe(7);
+  });
+
+  it("keeps seen marks, tells every page, and drops marks of items that left once their change is old", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-08T00:00:00Z"));
+    const [one, two, old] = [item(1), item(2), item(3, "2026-08-01T00:00:00Z")];
+    github.fetchInbox.mockResolvedValue({ items: [one, two, old], leftOut: 0 });
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), cache, ci);
+    await board.run("remote");
+    const patches: Partial<Snapshot>[] = [];
+    const stop = board.subscribe((patch) => patches.push(patch));
+
+    board.markSeen([
+      { url: one.url, updatedAt: one.updatedAt },
+      { url: "https://github.com/o/r/issues/99", updatedAt: one.updatedAt },
+    ]);
+    board.markSeen([{ url: one.url, updatedAt: "2026-01-01T00:00:00Z" }]); // an older look changes nothing
+    board.markSeen([{ url: one.url, updatedAt: "2026-12-05T00:00:00.000Z" }]); // the same time, written otherwise
+    board.markSeen([
+      { url: two.url, updatedAt: two.updatedAt },
+      { url: old.url, updatedAt: old.updatedAt },
+    ]);
+    const marks = { [one.url]: one.updatedAt, [two.url]: two.updatedAt, [old.url]: old.updatedAt };
+    expect(board.snapshot.inboxSeen).toEqual(marks);
+    expect(patches).toContainEqual({ inboxSeen: { [one.url]: one.updatedAt } });
+    expect(new Board(normaliseConfig({}), cache, ci).snapshot.inboxSeen).toEqual(marks);
+    stop();
+
+    // item 2 may only have been missing from one read, so its recent mark stays; item 3's is 129 days old
+    github.fetchInbox.mockResolvedValue({ items: [one], leftOut: 0 });
+    await board.run("remote");
+    const kept = { [one.url]: one.updatedAt, [two.url]: two.updatedAt };
+    expect(board.snapshot.inboxSeen).toEqual(kept);
+    expect(new Board(normaliseConfig({}), cache, ci).snapshot.inboxSeen).toEqual(kept);
+  });
+});
+
+describe("pin polling", () => {
+  const run = (status: string, minutesAgo: number, now = Date.now()): RunSummary =>
+    ({ id: 1, status, updatedAt: new Date(now - minutesAgo * 60_000).toISOString() }) as RunSummary;
+
+  it("reads active and recently changed pins every 20 seconds and backs off for idle ones", () => {
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    expect(pinInterval([run("in_progress", 600, now)], now)).toBe(20_000);
+    expect(pinInterval([run("queued", 600, now), run("completed", 600, now)], now)).toBe(20_000);
+    expect(pinInterval([run("completed", 5, now)], now)).toBe(20_000);
+    expect(pinInterval([run("completed", 30, now)], now)).toBe(60_000);
+    expect(pinInterval([run("completed", 120, now)], now)).toBe(180_000);
+    expect(pinInterval([], now)).toBe(180_000);
+  });
+
+  describe("on the board", () => {
+    const previousHome = process.env.REDPAW_HOME;
+    let home = "";
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      home = mkdtempSync(path.join(os.tmpdir(), "redpaw-pins-"));
+      process.env.REDPAW_HOME = home;
+      git.scan.mockReset().mockResolvedValue([]);
+      git.refresh.mockReset();
+      github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
+      github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      if (previousHome === undefined) delete process.env.REDPAW_HOME;
+      else process.env.REDPAW_HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    it("polls an active pin every 20 seconds, an idle one every 3 minutes, and all when asked", async () => {
+      const pin = (id: string): Pin => ({ id, slug: "o/r", workflowId: 1, workflowName: id, branch: "main" });
+      const reads: string[] = [];
+      const listRuns = vi.fn(async (_slug: string, _workflow: number, branch: string) => {
+        reads.push(branch);
+        return branch === "busy" ? [run("in_progress", 1)] : [run("completed", 120)];
+      });
+      const pins = [
+        { ...pin("busy"), branch: "busy" },
+        { ...pin("idle"), branch: "idle" },
+      ];
+      const board = new Board(normaliseConfig({ pins }), new Cache(":memory:"), { listRuns } as unknown as CiProvider);
+      const stop = board.subscribe(() => undefined);
+      const count = (branch: string) => reads.filter((read) => read === branch).length;
+
+      await vi.advanceTimersByTimeAsync(170_000);
+      expect([count("busy"), count("idle")]).toEqual([9, 1]); // at 0, 20, ... 160 seconds
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([count("busy"), count("idle")]).toEqual([10, 2]); // 180 seconds: the idle pin is due
+
+      await board.run("pins"); // asked for, as after a rerun: every pin at once
+      expect([count("busy"), count("idle")]).toEqual([11, 3]);
+      expect(board.snapshot.pins.map((state) => state.runs[0]?.status)).toEqual(["in_progress", "completed"]);
+      stop();
+    });
+
+    it("polls an active pin once a minute while every page is hidden", async () => {
+      const pins: Pin[] = [{ id: "busy", slug: "o/r", workflowId: 1, workflowName: "busy", branch: "main" }];
+      const listRuns = vi.fn(async () => [run("in_progress", 1)]);
+      const board = new Board(normaliseConfig({ pins }), new Cache(":memory:"), { listRuns } as unknown as CiProvider);
+      const listener = () => undefined;
+      const stop = board.subscribe(listener);
+      board.setVisible(listener, false);
+      await vi.advanceTimersByTimeAsync(170_000);
+      expect(listRuns).toHaveBeenCalledTimes(3); // at 0, 60 and 120 seconds
+      stop();
+    });
+
+    it("moves pinsAt only when a pin was read, not when every idle pin was skipped", async () => {
+      const pins: Pin[] = [{ id: "idle", slug: "o/r", workflowId: 1, workflowName: "idle", branch: "main" }];
+      const listRuns = vi.fn(async () => [run("completed", 120)]);
+      const board = new Board(normaliseConfig({ pins }), new Cache(":memory:"), { listRuns } as unknown as CiProvider);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const first = board.snapshot.pinsAt;
+      expect(first).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(100_000); // pins runs at 20, 40, ... 100 seconds skip the idle pin
+      expect(listRuns).toHaveBeenCalledTimes(1);
+      expect(board.snapshot.pinsAt).toBe(first);
+      await vi.advanceTimersByTimeAsync(80_000); // 180 seconds: read again
+      expect(listRuns).toHaveBeenCalledTimes(2);
+      expect(board.snapshot.pinsAt).not.toBe(first);
+      stop();
+    });
   });
 });

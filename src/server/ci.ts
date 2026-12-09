@@ -14,6 +14,15 @@ export interface ReportFile {
   text: string;
 }
 
+/** A job as one attempt of a run lists it, with the attempt it actually ran in. */
+export interface AttemptJob extends JobSummary {
+  /**
+   * Earlier than the attempt asked for when a rerun of failed jobs carried the job over from an
+   * attempt before, without running it again.
+   */
+  ranIn: number;
+}
+
 export interface CiProvider {
   /** Workflows (pipelines) defined in a repo. */
   listWorkflows(slug: string): Promise<Workflow[]>;
@@ -21,9 +30,13 @@ export interface CiProvider {
   listRuns(slug: string, workflowId: number, branch: string): Promise<RunSummary[]>;
   /** Recent runs of every workflow of a repo, newest first, without jobs. */
   listRepoRuns(slug: string): Promise<RepoRun[]>;
+  /** The runs a pushed tag started, newest first, without jobs. */
+  tagRuns(slug: string, tag: string): Promise<RunSummary[]>;
   /** One run with the jobs of its latest attempt. */
   getRun(slug: string, runId: number): Promise<RunDetail>;
   getJob(slug: string, jobId: number): Promise<JobSummary>;
+  /** The jobs of one attempt of a run, including those it carried over from an earlier attempt. */
+  attemptJobs(slug: string, runId: number, attempt: number): Promise<AttemptJob[]>;
   /** The end of a finished job's log as plain text, as the CI system wrote it. */
   jobLog(slug: string, jobId: number): Promise<string>;
   /** Messages a job attached to files or to the run. */
@@ -44,6 +57,8 @@ const ARTIFACT_BYTES = 20_000_000;
 const REPORT_BYTES = 5_000_000;
 const MAX_ARTIFACTS = 5;
 const MAX_REPORTS = 20;
+/** Pages of 100 jobs read for one attempt at most: a thousand jobs. */
+const MAX_JOB_PAGES = 10;
 /** Runs listed on a repo page. */
 const REPO_RUNS = 20;
 
@@ -127,6 +142,12 @@ export function githubActions(cache: Cache): CiProvider {
       );
     },
 
+    async tagRuns(slug, tag) {
+      const query = new URLSearchParams({ event: "push", branch: tag, per_page: "20" });
+      const body = await restGet(cache, `/repos/${slug}/actions/runs?${query}`);
+      return (body.workflow_runs ?? []).map(mapRun);
+    },
+
     async getRun(slug, runId) {
       const [run, jobs] = await Promise.all([
         restGet(null, `/repos/${slug}/actions/runs/${runId}`),
@@ -144,6 +165,17 @@ export function githubActions(cache: Cache): CiProvider {
 
     async getJob(slug, jobId) {
       return mapJob(await restGet(null, `/repos/${slug}/actions/jobs/${jobId}`));
+    },
+
+    async attemptJobs(slug, runId, attempt) {
+      const jobs: AttemptJob[] = [];
+      for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
+        const path = `/repos/${slug}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
+        const listed: Json[] = (await restGet(null, path)).jobs ?? [];
+        jobs.push(...listed.map((job): AttemptJob => ({ ...mapJob(job), ranIn: job.run_attempt ?? attempt })));
+        if (listed.length < 100) break;
+      }
+      return jobs;
     },
 
     async jobLog(slug, jobId) {

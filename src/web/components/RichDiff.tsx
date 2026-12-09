@@ -6,7 +6,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { imageType, type RichKind, richKind } from "../../shared/files.ts";
 import {
@@ -65,18 +65,16 @@ export function RichDiff({
   if (!kind) return <>{text()}</>;
   return (
     <div>
-      <div className="flex gap-1 px-3 pt-2">
-        {[true, false].map((value) => (
-          <Button
-            key={String(value)}
-            variant={rendered === value ? "secondary" : "ghost"}
-            size="xs"
-            aria-pressed={rendered === value}
-            onClick={() => setRendered(value)}
-          >
-            {value ? RENDERED_LABEL[kind] : "Text"}
-          </Button>
-        ))}
+      <div className="px-3 pt-2">
+        <Segmented
+          label="View"
+          value={rendered}
+          options={[
+            { value: true, label: RENDERED_LABEL[kind] },
+            { value: false, label: "Text" },
+          ]}
+          onChange={setRendered}
+        />
       </div>
       {rendered ? <RenderedSides kind={kind} file={file} before={before} after={after} text={text} /> : text()}
     </div>

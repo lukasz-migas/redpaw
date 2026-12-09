@@ -15,6 +15,12 @@ const RECORD = "\x1e";
 /** Each record starts with RECORD, so the `--shortstat` line git writes after it stays in the same record. */
 const LOG_FORMAT = `%x1e${["%H", "%h", "%an", "%ae", "%aI", "%P", "%D", "%s"].join("%x1f")}`;
 const SHORTSTAT = /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/;
+
+/** Files changed, lines added and lines deleted from the `--shortstat` line in `text`, zeros when there is none. */
+export function parseShortstat(text: string): { fileCount: number; additions: number; deletions: number } {
+  const stat = SHORTSTAT.exec(text);
+  return { fileCount: Number(stat?.[1] ?? 0), additions: Number(stat?.[2] ?? 0), deletions: Number(stat?.[3] ?? 0) };
+}
 const SHOW_FORMAT = ["%H", "%h", "%an", "%ae", "%aI", "%P", "%D", "%s", "%cn", "%ce", "%cI", "%b"].join("%x1f");
 
 /** File names from a request are names, never patterns. */
@@ -29,7 +35,6 @@ export function parseLog(output: string): CommitSummary[] {
       // the fields fill the first line; the stat line, if the commit changed anything, follows
       const newline = record.indexOf("\n");
       const line = newline === -1 ? record : record.slice(0, newline);
-      const stat = SHORTSTAT.exec(newline === -1 ? "" : record.slice(newline));
       const [sha = "", shortSha = "", author = "", authorEmail = "", date = "", parents = "", refs = "", subject = ""] =
         line.split(FIELD);
       return {
@@ -42,9 +47,7 @@ export function parseLog(output: string): CommitSummary[] {
         parents: parents.split(" ").filter(Boolean),
         refs: refs.split(", ").filter(Boolean),
         unpushed: false,
-        fileCount: Number(stat?.[1] ?? 0),
-        additions: Number(stat?.[2] ?? 0),
-        deletions: Number(stat?.[3] ?? 0),
+        ...parseShortstat(newline === -1 ? "" : record.slice(newline)),
       };
     });
 }

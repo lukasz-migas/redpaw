@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type { IssueSummary, PinState, RunSummary } from "../src/shared/types.ts";
-import { issueFieldsProblem, issueFilters, scopeIssues } from "../src/web/components/BoardTabs.tsx";
+import {
+  matchOptions,
+  reposNotShown,
+  scopeIssues,
+  searchFieldsProblem,
+  searchFilters,
+} from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
 
 function pinState(slug: string, workflowName: string, run?: Pick<RunSummary, "status" | "conclusion">): PinState {
@@ -32,7 +38,7 @@ describe("filterPins", () => {
   });
 });
 
-describe("issueFilters", () => {
+describe("searchFilters", () => {
   const row = (owner: string, name: string, onGitHub = true) =>
     ({
       key: `${owner}/${name}`.toLowerCase(),
@@ -45,7 +51,7 @@ describe("issueFilters", () => {
   const fields = { state: "open", text: "crash", label: "", assignee: "@me", author: "" } as const;
 
   it("searches every repo of the board on GitHub when no repo is chosen", () => {
-    expect(issueFilters(fields, null, rows)).toEqual({
+    expect(searchFilters(fields, null, rows)).toEqual({
       repos: ["Org/App", "Org/Lib"],
       state: "open",
       text: "crash",
@@ -56,24 +62,29 @@ describe("issueFilters", () => {
   });
 
   it("searches the chosen repo, ignoring case, and every repo when it is not on the board", () => {
-    expect(issueFilters(fields, "org/lib", rows).repos).toEqual(["Org/Lib"]);
-    expect(issueFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
+    expect(searchFilters(fields, "org/lib", rows).repos).toEqual(["Org/Lib"]);
+    expect(searchFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
+  });
+
+  it("lists the repos of a saved filter that left the board, so they can be unticked", () => {
+    const chosen = ["org/app", "Gone/Away", "me/local-only"];
+    expect(reposNotShown(chosen, rows)).toEqual(["Gone/Away", "me/local-only"]);
   });
 });
 
-describe("issueFieldsProblem", () => {
+describe("searchFieldsProblem", () => {
   const fields = { state: "open", text: "", label: "", assignee: "", author: "" } as const;
 
   it("lets a search go when every filter is complete", () => {
-    expect(issueFieldsProblem({ ...fields, text: "crash no:milestone", assignee: "@me", author: "octo-cat" })).toBe(
+    expect(searchFieldsProblem({ ...fields, text: "crash no:milestone", assignee: "@me", author: "octo-cat" })).toBe(
       null,
     );
   });
 
   it("holds the search on a half-typed person or a repo qualifier in the text", () => {
-    expect(issueFieldsProblem({ ...fields, assignee: "@" })).toMatch(/Assignee/);
-    expect(issueFieldsProblem({ ...fields, author: "@m" })).toMatch(/Author/);
-    expect(issueFieldsProblem({ ...fields, text: "crash repo:someone/secret" })).toMatch(/repository filter/);
+    expect(searchFieldsProblem({ ...fields, assignee: "@" })).toMatch(/Assignee/);
+    expect(searchFieldsProblem({ ...fields, author: "@m" })).toMatch(/Author/);
+    expect(searchFieldsProblem({ ...fields, text: "crash repo:someone/secret" })).toMatch(/repository filter/);
   });
 });
 
@@ -95,5 +106,23 @@ describe("scopeIssues", () => {
   it("has nothing of the viewer's own before the viewer is known", () => {
     expect(scopeIssues(issues, "assigned", null)).toEqual([]);
     expect(numbers(scopeIssues(issues, "all", null))).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe("matchOptions", () => {
+  const options = ["bug", "Docs", "good first issue"];
+
+  it("offers every suggestion while the box is empty", () => {
+    expect(matchOptions(options, "  ")).toEqual(options);
+  });
+
+  it("keeps the suggestions that hold the text, ignoring case", () => {
+    expect(matchOptions(options, "DO")).toEqual(["Docs"]);
+    expect(matchOptions(options, "first")).toEqual(["good first issue"]);
+    expect(matchOptions(options, "nope")).toEqual([]);
+  });
+
+  it("offers every suggestion again once one is chosen", () => {
+    expect(matchOptions(options, "bug")).toEqual(options);
   });
 });

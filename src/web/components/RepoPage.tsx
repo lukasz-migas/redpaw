@@ -1,24 +1,28 @@
 /**
  * One repo on its own page, in tabs: worktrees with their changes and commit form, the commit history,
- * pull requests, issues, Actions runs and the release draft.
+ * pull requests, issues, Actions runs, the release draft and the health checks.
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { CirclePlus, ExternalLink, Eye, EyeOff, Pin, RefreshCw } from "lucide-react";
+import { CirclePlus, ExternalLink, Eye, EyeOff, GitBranchMinus, Pin, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
+import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
-import { ago, post, useConfig } from "../api.ts";
-import { issueHref, issuesHref, navigate, pullHref, type RepoParams, repoHref } from "../route.ts";
+import { ago, post, useConfig, useHealth } from "../api.ts";
+import { issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
+import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
-import { ErrorText } from "./form.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
+import { PruneDialog } from "./PruneDialog.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
+import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink } from "./status.tsx";
@@ -30,7 +34,7 @@ const REVIEW_LABEL = {
   REVIEW_REQUIRED: "review required",
 } as const;
 
-type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release";
+type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
 
 /** The shortcut that shows each tab. */
 const TAB_SHORTCUT = {
@@ -40,6 +44,7 @@ const TAB_SHORTCUT = {
   issues: "repoIssues",
   actions: "repoActions",
   release: "repoRelease",
+  health: "repoHealth",
 } as const satisfies Record<RepoTab, ShortcutAction>;
 
 const TAB_LABEL: Record<RepoTab, string> = {
@@ -49,6 +54,7 @@ const TAB_LABEL: Record<RepoTab, string> = {
   issues: "Issues",
   actions: "Actions",
   release: "Release",
+  health: "Health",
 };
 
 function AllOnGitHub({ href, shown, total }: { href: string; shown: number; total: number }) {
@@ -101,7 +107,16 @@ export function RepoPage({
   useShortcut("repoIssues", () => setTab("issues"));
   useShortcut("repoActions", () => setTab("actions"));
   useShortcut("repoRelease", () => setTab("release"));
-  const fetchRemotes = useMutation({ mutationFn: (path: string) => post("/api/git/fetch", { path }) });
+  useShortcut("repoHealth", () => setTab("health"));
+  const { health: allHealth, error: healthError } = useHealth();
+  const health = allHealth?.get(repoKey);
+  const fetchRemotes = useMutation({
+    mutationFn: (path: string) => {
+      const name = row?.name ?? path;
+      return tracked(() => post("/api/git/fetch", { path }), `Fetching ${name}`, `Fetched ${name}`, { history: true });
+    },
+  });
+  const [pruning, setPruning] = useState(false);
   const back = <Breadcrumbs />;
   if (!row) {
     return (
@@ -116,7 +131,7 @@ export function RepoPage({
   const tabs: RepoTab[] = [
     ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
-    ...(local ? (["release"] as const) : []),
+    ...(local ? (["release", "health"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
   const shown = tab && tabs.includes(tab) ? tab : tabs[0];
@@ -126,6 +141,7 @@ export function RepoPage({
     worktrees: local?.worktrees.length,
     pulls: onGitHub?.pullCount,
     issues: onGitHub?.issueCount,
+    health: health && healthSummary(health).issues.length,
   };
 
   return (
@@ -161,6 +177,11 @@ export function RepoPage({
               <RefreshCw className={cn(fetchRemotes.isPending && "animate-spin")} /> Fetch
             </Button>
           )}
+          {local?.origin && local.worktrees.length > 0 && (
+            <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
+              <GitBranchMinus /> Prune
+            </Button>
+          )}
           {onGitHub && (
             <Button variant="outline" size="sm" onClick={onPin}>
               <Pin /> Pin workflow
@@ -170,8 +191,15 @@ export function RepoPage({
             {hidden ? <Eye /> : <EyeOff />} {hidden ? "Show on board" : "Hide from board"}
           </Button>
         </div>
-        <ErrorText error={fetchRemotes.error} />
+        {pruning && local && (
+          // one worktree of each clone on this row names that clone; a row can hold several clones
+          <PruneDialog
+            paths={[...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()]}
+            onClose={() => setPruning(false)}
+          />
+        )}
         {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
+        {remote?.stale && <p className="text-sm text-warn">GitHub data is out of date: {remote.stale}</p>}
       </header>
 
       {tabs.length > 0 && (
@@ -248,11 +276,24 @@ export function RepoPage({
         </div>
       )}
 
+      {shown === "health" && local && (
+        <div role="tabpanel">
+          <RepoHealthPanel health={health} error={healthError} hidden={hidden} />
+        </div>
+      )}
+
       {shown === "pulls" && remote && (
         <div role="tabpanel">
           <Section
             title={`Open pull requests ${remote.pullCount}`}
-            aside={<AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />}
+            aside={
+              <div className="flex items-center gap-3">
+                <a className="text-xs text-muted-foreground hover:underline" href={searchHref("pulls", remote.slug)}>
+                  search all pull requests
+                </a>
+                <AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />
+              </div>
+            }
           >
             {remote.pulls.length === 0 ? (
               <p className="text-sm text-muted-foreground">No open pull requests.</p>
@@ -289,7 +330,7 @@ export function RepoPage({
             title={`Open issues ${remote.issueCount}`}
             aside={
               <div className="flex items-center gap-3">
-                <a className="text-xs text-muted-foreground hover:underline" href={issuesHref(remote.slug)}>
+                <a className="text-xs text-muted-foreground hover:underline" href={searchHref("issues", remote.slug)}>
                   search all issues
                 </a>
                 <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>

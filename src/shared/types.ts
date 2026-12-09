@@ -93,6 +93,7 @@ export const SHORTCUT_ACTIONS = {
   refresh: "Refresh",
   settings: "Open settings",
   toggleTheme: "Switch light and dark",
+  actionHistory: "Open the action history",
   nextRow: "Move to the next row of a list",
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",
@@ -100,6 +101,8 @@ export const SHORTCUT_ACTIONS = {
   goAttention: "Go to Needs attention",
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
+  goPulls: "Go to Pull requests",
+  goDeps: "Go to Dependency updates",
   goIssues: "Go to Issues",
   goRepos: "Go to Repositories",
   goPins: "Go to Pinned workflows",
@@ -111,6 +114,7 @@ export const SHORTCUT_ACTIONS = {
   repoIssues: "Show Issues",
   repoActions: "Show Actions",
   repoRelease: "Show Release",
+  repoHealth: "Show Health",
   repoPull: "Pull the repository shown",
   repoPush: "Push the repository shown",
   repoFetch: "Fetch the repository shown",
@@ -160,6 +164,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   refresh: [],
   settings: [],
   toggleTheme: [],
+  actionHistory: [],
   nextRow: ["j"],
   previousRow: ["k"],
   openRowOnGitHub: ["o"],
@@ -167,6 +172,8 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   goAttention: [],
   goLocal: [],
   goReviews: [],
+  goPulls: ["p"],
+  goDeps: ["u"],
   goIssues: [],
   goRepos: [],
   goPins: [],
@@ -178,6 +185,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   repoIssues: ["i"],
   repoActions: ["a"],
   repoRelease: ["t"],
+  repoHealth: ["h"],
   repoPull: [],
   repoPush: [],
   repoFetch: [],
@@ -257,11 +265,17 @@ export interface IssueSummary {
   labels: { name: string; color: string }[];
 }
 
-/** What the issue browser of the board asks GitHub search for. */
-export interface IssueFilters {
+/** The states the issue browser of the board can show. */
+export const ISSUE_STATES = ["open", "closed", "all"] as const;
+
+/** The states the pull request browser of the board can show; "closed" leaves merged ones out. */
+export const PULL_STATES = ["open", "merged", "closed", "all"] as const;
+
+/** What the issue or pull request browser of the board asks GitHub search for. */
+export interface SearchFilters<State extends string> {
   /** Slugs of the repos to search; at least one. */
   repos: string[];
-  state: "open" | "closed" | "all";
+  state: State;
   /** Free text, which may hold further GitHub search qualifiers. */
   text: string;
   label: string;
@@ -271,30 +285,73 @@ export interface IssueFilters {
   author: string;
 }
 
+export type IssueFilters = SearchFilters<(typeof ISSUE_STATES)[number]>;
+export type PullFilters = SearchFilters<(typeof PULL_STATES)[number]>;
+
 /** An issue found by the issue browser. */
 export interface FoundIssue extends IssueSummary {
   slug: string;
   state: "open" | "closed";
 }
 
-/** Issues per page of the issue browser. */
+/** A pull request found by the pull request browser. */
+export interface FoundPull extends Omit<FoundIssue, "state"> {
+  state: "open" | "closed" | "merged";
+  isDraft: boolean;
+}
+
+/** Results per page of the issue and pull request browsers. */
 export const ISSUE_PAGE_SIZE = 50;
 
-/** An assignee or author filter of the issue browser: a GitHub login (a bot's too) or `@me`. */
+/** An assignee or author filter of the issue and pull request browsers: a GitHub login (a bot's too) or `@me`. */
 export const LOGIN_FILTER = /^(@me|[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?)$/;
 
-/** A qualifier in the issue browser's text that would widen its search beyond the repos it names. */
+/** A qualifier in a browser's search text that would widen its search beyond the repos it names. */
 export const SCOPE_QUALIFIER = /(?:^|[^\w-])-?(?:repo|org|user|owner):/i;
 
-/** One page of the issue browser. */
-export interface IssueSearchPage {
-  /** Issues matching the search, of which GitHub hands out the first 1000 at most. */
+/** One page of the issue or pull request browser. */
+export interface SearchPage<Item> {
+  /** Matches of the search, of which GitHub hands out the first 1000 at most. */
   total: number;
-  items: FoundIssue[];
+  items: Item[];
   /** Another page can be read; worked out from what GitHub counts, not from `items`. */
   hasMore: boolean;
-  /** GitHub ran out of time and the results may miss some issues. */
+  /** GitHub ran out of time and the results may miss some matches. */
   incomplete: boolean;
+}
+export type IssueSearchPage = SearchPage<FoundIssue>;
+export type PullSearchPage = SearchPage<FoundPull>;
+
+/** Why an item is in the viewer's inbox on the attention tab, with what the tab calls it. */
+export const INBOX_REASONS = {
+  assigned: "Assigned",
+  "review-requested": "Review requested",
+  mentioned: "Mentioned",
+} as const;
+export type InboxReason = keyof typeof INBOX_REASONS;
+
+/** An open issue or pull request of a repo on the board that asks something of the viewer. */
+export interface InboxItem {
+  slug: string;
+  number: number;
+  kind: "issue" | "pull";
+  title: string;
+  url: string;
+  updatedAt: string;
+  author: string | null;
+  /** Every reason it is in the inbox, in the order of INBOX_REASONS. */
+  reasons: InboxReason[];
+}
+
+/** A saved filter of the attention tab: repos and inbox reasons to show. */
+export interface AttentionFilter {
+  name: string;
+  /** Slugs of the repos it shows; empty for every repo. */
+  repos: string[];
+  /** Inbox reasons it shows; empty for every reason. */
+  reasons: InboxReason[];
+  /** Only inbox items not seen since they last changed. */
+  unseen: boolean;
 }
 
 /** An issue or pull request that a "#" typed in a text box can refer to. */
@@ -312,6 +369,8 @@ export interface RemoteRepo {
   isPrivate: boolean;
   isArchived: boolean;
   defaultBranch: string | null;
+  /** The commit at the tip of the default branch on GitHub, which `defaultBranchChecks` belong to. */
+  defaultBranchSha: string | null;
   defaultBranchChecks: CheckState;
   /** Most recently updated open PRs (capped); pullCount is the true total. */
   pulls: PullSummary[];
@@ -320,6 +379,8 @@ export interface RemoteRepo {
   issues: IssueSummary[];
   issueCount: number;
   error?: string;
+  /** Set when the last refresh of this repo failed: the data is from an earlier one, and this says why. */
+  stale?: string;
 }
 
 /** A pinned workflow: one workflow on one branch of one repo. */
@@ -424,6 +485,16 @@ export interface Config {
   forgottenDays: number;
   /** Kinds of forgotten work listed on the attention tab. */
   forgottenKinds: ForgottenKind[];
+  /** Saved filters of the attention tab, for triage. */
+  attentionFilters: AttentionFilter[];
+  /** Repo health checks that run (ADR 0023). */
+  healthChecks: HealthCheckId[];
+  /** Months after the last tag at which a repo's release counts as stale. */
+  healthStaleMonths: number;
+  /** The `requires-python` every repo should ask for, such as ">=3.10"; empty to use the board's most common. */
+  healthPythonFloor: string;
+  /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
+  healthNodeFloor: string;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -444,6 +515,10 @@ export interface ActivityItem {
   /** A commit: its full sha and the board row key of its clone. */
   sha: string | null;
   key: string | null;
+  /** A commit: lines it added and deleted, and whether a remote-tracking branch has it. */
+  additions?: number;
+  deletions?: number;
+  pushed?: boolean;
 }
 
 export interface Activity {
@@ -454,9 +529,17 @@ export interface Activity {
 
 /**
  * Where a repo stands in the release train: nothing since its tag, ready to tag, waiting for CI,
- * CI failing, or waiting for an upstream repo it needs to be released first.
+ * CI failing, waiting for an upstream repo it needs to be released first, or unknown because its
+ * history could not be read (`error` says why), the clone is not at GitHub's commit, or no checks
+ * are known for the commit it is at (`checksNote` says why).
  */
-export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked";
+export type ReleaseState = "released" | "ready" | "pending" | "failing" | "blocked" | "unknown";
+
+/**
+ * How a repo releases, from its workflows (ADR 0020): CI makes the GitHub release when a tag is
+ * pushed (`ci-release`), CI only publishes the package on a pushed tag (`ci-publish`), or neither.
+ */
+export type ReleaseMode = "ci-release" | "ci-publish" | "manual";
 
 /** A package a repo publishes, from its pyproject.toml or package.json. */
 export interface ReleasePackage {
@@ -471,6 +554,8 @@ export interface ReleaseLink {
   name: string;
   /** The version constraint, such as ">=0.3"; empty when any version will do. */
   spec: string;
+  /** Only an optional extra (or npm optional dependency), so it neither orders nor blocks a release. */
+  optional: boolean;
 }
 
 /** One repo of the release train, in the order the train lists them: upstream first. */
@@ -485,21 +570,115 @@ export interface ReleaseRepo {
   /** Repos on the board that depend on this one, with the version each asks for. */
   neededBy: ReleaseLink[];
   defaultBranch: string | null;
+  /** The commit of the default branch as last fetched, which the train assesses. */
+  sha: string | null;
+  /** When the clone was last fetched (FETCH_HEAD), or null when it never was. */
+  fetchedAt: string | null;
   /** The newest tag reachable from the default branch. */
   tag: string | null;
   tagDate: string | null;
   /** Commits on the default branch since the tag, newest first (capped). */
   commits: { sha: string; subject: string }[];
   commitCount: number;
+  /** CI on `sha`; null when GitHub reports none or reports them for a different commit. */
   checks: CheckState;
+  /** Why CI is not known for `sha` (the state is then "unknown"), or that it has no checks at all. */
+  checksNote?: string;
   /** Open pull requests into the default branch, among those the board shows. */
   openPulls: number;
   state: ReleaseState;
-  /** Part of a dependency cycle, so its place in the order is only a guess. */
-  cycle: boolean;
+  /**
+   * Repo names of a dependency loop through this repo, starting and ending with it, such as
+   * ["a", "b", "a"]; empty when it is in none. Its place in the order is then only a guess.
+   */
+  cycle: string[];
   /** Suggested next tag. */
   nextTag: string;
+  mode: ReleaseMode;
+  /**
+   * The tag filters of the workflows that give the mode, one list of GitHub patterns per workflow,
+   * such as [["v*"]]; a tag starts a release when it passes any of them. Empty for `manual`.
+   */
+  tagFilters: string[][];
   error?: string;
+}
+
+/**
+ * Where a repo of a release run is (ADR 0021): waiting for its upstream repos, raising its
+ * requirements on them, waiting for green CI, pushing its tag, waiting for the release workflow,
+ * waiting for the registry, released, or with nothing to release.
+ */
+export type RunPhase = "waiting" | "bump" | "ready" | "tag" | "workflow" | "registry" | "done" | "nothing";
+
+/** A requirement on an upstream repo of the run that the user raises by hand (ADR 0021). */
+export interface RunBump {
+  /** Board row key of the upstream repo. */
+  upstream: string;
+  upstreamName: string;
+  ecosystem: ReleasePackage["ecosystem"];
+  /** The package of the upstream repo that is asked for. */
+  package: string;
+  /** The manifest, relative to the clone: pyproject.toml or package.json. */
+  file: string;
+  /** The version to ask for at least: the upstream's released version, once it is known. */
+  version: string | null;
+  /** The requirement as origin's default branch has it, as last read; null when it was not found. */
+  current: string | null;
+  /** The requirement as it should be, or null when no suggestion can be made. */
+  suggested: string | null;
+  /** The line of the requirement in the clone's own copy of the file, from 1; null when not found. */
+  line: number | null;
+  /** `todo` once the upstream is released and until the change is on origin or skipped. */
+  state: "waiting" | "todo" | "done" | "skipped";
+}
+
+/** One repo of a release run. */
+export interface RunRepo {
+  key: string;
+  name: string;
+  slug: string;
+  /** The clone the run works in. */
+  path: string;
+  defaultBranch: string | null;
+  mode: ReleaseMode;
+  /** What it publishes, looked for on the registry once its workflow is done. */
+  packages: ReleasePackage[];
+  /** The tag planned for it; fixed once pushed. */
+  tag: string;
+  /** Keys of the repos of the run that it requires. */
+  upstream: string[];
+  bumps: RunBump[];
+  /** Lock files the clone has, to update along with a bump. */
+  lockFiles: string[];
+  /** The manifest sets its own version, so a bump also sets it to the planned tag's version. */
+  staticVersion: boolean;
+  phase: RunPhase;
+  /** When the phase began. */
+  since: string;
+  /** Why it stopped: a step failed, or how a tag push ended is not known. Cleared by Retry. */
+  problem: { kind: "failed" | "unknown"; message: string } | null;
+  /** What it waits for, when it says more than the phase. */
+  note: string | null;
+  /** A tag push is running. Saved, so a push cut off by a stop is known on the next start. */
+  pushing: boolean;
+  /** The commit the tag was pushed at. */
+  sha: string | null;
+  /** The version downstream repos ask for once it is done, or of its current tag when it had nothing to release. */
+  version: string | null;
+  /** The workflow run of the tag, once one is seen. */
+  runUrl: string | null;
+}
+
+/** A release run (ADR 0021): repos released in dependency order, one at a time per branch of the graph. */
+export interface ReleaseRun {
+  id: string;
+  /** The action history batch of its entries. */
+  batch: { id: string; label: string };
+  startedAt: string;
+  endedAt: string | null;
+  state: "running" | "finished" | "cancelled";
+  /** Upstream first. */
+  repos: RunRepo[];
 }
 
 export const REVIEW_KINDS = ["bug", "secret", "debug", "todo", "other"] as const;
@@ -520,6 +699,46 @@ export interface CommitReview {
 
 export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;
 export type ForgottenKind = (typeof FORGOTTEN_KINDS)[number];
+
+/** The repo health checks (ADR 0023), in the order they are listed. */
+export const HEALTH_CHECKS = [
+  "license",
+  "readme",
+  "ci",
+  "deps-bot",
+  "python",
+  "node",
+  "release-workflow",
+  "release-age",
+  "actions",
+] as const;
+export type HealthCheckId = (typeof HEALTH_CHECKS)[number];
+
+/** How a repo does on one health check; `n/a` when the check does not apply to it. */
+export type HealthStatus = "pass" | "warn" | "fail" | "n/a";
+
+/** The outcome of one health check on one repo. */
+export interface HealthResult {
+  id: HealthCheckId;
+  status: HealthStatus;
+  message: string;
+  /** Where to see it on GitHub, when the repo is there. */
+  url?: string;
+}
+
+/** The health checks of one clone, read from its default branch as last fetched. */
+export interface RepoHealth {
+  /** Board row key. */
+  key: string;
+  /** The commit read; null when the clone has none. */
+  sha: string | null;
+  /** Read from HEAD, since the clone has no `origin/<default>`. */
+  fromHead: boolean;
+  /** One per check that is turned on, in the order of HEALTH_CHECKS; none when `error` is set. */
+  results: HealthResult[];
+  /** Why the commit could not be read; it is read again on the next request. */
+  error?: string;
+}
 
 /** Work in one clone that is easy to forget. */
 export interface ForgottenRepo {
@@ -602,6 +821,45 @@ export interface JobReport {
   tests: TestReport[];
 }
 
+/**
+ * How a test fared from one attempt of a run to the next (ADR 0009): failing in the later one only
+ * (new), in both (still), failing before and seen passing after (recovered), or not known because
+ * one side has no result for it (unknown).
+ */
+export type TestChangeKind = "new" | "still" | "recovered" | "unknown";
+
+/** A job of one attempt, and the step a comparison points at in it when there is one. */
+export interface AttemptJobRef {
+  id: number;
+  name: string;
+  url: string;
+  step: { number: number; name: string } | null;
+}
+
+/** One test that failed in either of two attempts of a run. */
+export interface TestChange {
+  kind: TestChangeKind;
+  /** The test as its tool printed it. */
+  name: string;
+  /** The tool the result was read from, for example "pytest". */
+  source: string;
+  /** The failure message, from the later attempt when the test failed there. */
+  message: string;
+  /** The job in the later attempt; null when that attempt has no job of that name. */
+  job: AttemptJobRef | null;
+  /** The job in the earlier attempt; null when that attempt has no job of that name. */
+  previousJob: AttemptJobRef | null;
+  /** Why the change is unknown; null when it is not. */
+  reason: string | null;
+}
+
+/** Failed tests of one attempt of a run set against the attempt before it. */
+export interface AttemptComparison {
+  attempt: number;
+  previous: number;
+  tests: TestChange[];
+}
+
 /** What an AI summary is about: a pull request, a failed run, or one failed step of a job. */
 export type SummaryKind = "pull" | "run" | "step";
 
@@ -620,6 +878,22 @@ export interface AiStatus {
   copilot: boolean;
   ollama: boolean;
   ollamaModels: string[];
+}
+
+/** A folder of clones found in a common place, offered on first run. */
+export interface FolderSuggestion {
+  path: string;
+  /** Git repos directly inside it. */
+  repos: number;
+}
+
+/** The tools a first run needs, as found on the server's machine. */
+export interface SetupTools {
+  git: boolean;
+  gh: boolean;
+  /** `gh` has a token for github.com. */
+  ghLoggedIn: boolean;
+  ai: AiStatus;
 }
 
 /** A phone or other browser that was paired and may use the app from off this machine (ADR 0012). */
@@ -669,6 +943,72 @@ export interface RemoteStatus {
   /** Why the port for remote devices could not be opened, if it could not. */
   doorError: string | null;
   devices: Device[];
+}
+
+/** One kind of entry in the response cache (cache.db) and how long it is kept. */
+export interface CacheKindStats {
+  label: string;
+  entries: number;
+  /** Bytes of the stored values. */
+  bytes: number;
+  /** Days an entry is kept after it was written, or null when it is kept until replaced. */
+  keepDays: number | null;
+}
+
+/** Size of the response cache, for the settings. */
+export interface CacheStats {
+  /** Size of the database file. */
+  bytes: number;
+  kinds: CacheKindStats[];
+}
+
+/** A GitHub rate limit as GitHub last reported it in an answer. */
+export interface RateLimitStatus {
+  /** GitHub's name of the limit: "core" (REST), "graphql", "search", ... */
+  resource: string;
+  limit: number;
+  remaining: number;
+  /** Used by the account in this window, by every app and token, not only this server. */
+  used: number;
+  /** ISO 8601. */
+  resetAt: string;
+}
+
+/** Requests of one kind this server sent in the last hour. */
+export interface RequestTally {
+  resource: string;
+  /** What asks, such as `GET /repos/:repo/actions/runs` or `graphql RepoOverview`. */
+  kind: string;
+  sent: number;
+  /** Answered "not modified", which does not count against the limit. */
+  free: number;
+  /** What they counted against the limit: one per REST answer, the query cost for GraphQL. */
+  points: number;
+}
+
+/** A request GitHub refused because of a rate limit. */
+export interface RateLimitRefusal {
+  /** ISO 8601. */
+  at: string;
+  /** When requests of this limit are sent again, ISO 8601. */
+  until: string;
+  /** The limit the request counts against. */
+  resource: string;
+  /** A secondary limit (too many requests at once or per minute), which holds back every request. */
+  secondary: boolean;
+  kind: string;
+  status: number;
+  /** GitHub's explanation. */
+  message: string;
+}
+
+/** How this server uses the GitHub rate limits, for the settings. */
+export interface GitHubUsage {
+  limits: RateLimitStatus[];
+  /** The last hour, most points first. */
+  requests: RequestTally[];
+  /** Newest first. */
+  refusals: RateLimitRefusal[];
 }
 
 /** One changed path in a worktree, as listed in the commit dialog. */
@@ -783,6 +1123,45 @@ export interface BulkResult {
  */
 export type BulkEvent = { total: number } | { result: BulkResult };
 
+/**
+ * A local branch whose work has landed, with the worktree it is checked out in, offered for
+ * removal (ADR 0018). The main clone's branch and the default branch are never offered.
+ */
+export interface PruneCandidate {
+  /** Main path of the clone. */
+  clone: string;
+  /** Name of the clone's repo, for showing. */
+  repo: string;
+  branch: string;
+  /** Full sha of the branch tip that was checked. A prune is refused when the branch has moved. */
+  sha: string;
+  /** Linked worktree the branch is checked out in, or null. */
+  worktree: string | null;
+  /** The default branch on origin it landed in. */
+  base: string;
+  /** The merged pull request it was the head of, or null when its tip is in the default branch itself. */
+  pull: number | null;
+  /** Committer date of the branch tip. */
+  date: string;
+  /** Changed, untracked and conflicted files in its worktree. A worktree with any is not removed. */
+  changes: number;
+  /** Why it may still be in use, or null. Such a branch is listed but starts unchecked. */
+  doubt: string | null;
+}
+
+/** What the prune dialog lists, with what could not be checked (a GitHub error). */
+export interface PruneList {
+  candidates: PruneCandidate[];
+  warnings: string[];
+}
+
+/** One branch to prune, as the dialog saw it. */
+export interface PruneRequest {
+  clone: string;
+  branch: string;
+  sha: string;
+}
+
 export type RunAction = "rerun" | "rerun-failed" | "cancel";
 
 /** Labels and people that can be put on a new issue. */
@@ -856,6 +1235,36 @@ export interface CreatedPull {
   url: string;
   /** Steps after creating it that failed, such as a reviewer GitHub refused. */
   warnings: string[];
+  /** True when the branch already had this open pull request, so none was opened. */
+  existing?: boolean;
+}
+
+/** One worktree of "commit in several repos", as sent to `POST /api/git/commit-many`. */
+export interface MultiCommitItem {
+  path: string;
+  files: string[];
+  message: string;
+  push: boolean;
+  /** The pull request to open after the push, or null for none. */
+  pull: NewPull | null;
+  /**
+   * On a retry, the commit an earlier attempt made here. HEAD must still be that commit, and
+   * nothing is committed again; null commits the files.
+   */
+  commit: string | null;
+}
+
+/** What happened in one worktree of "commit in several repos", streamed as soon as it is known. */
+export interface MultiCommitOutcome {
+  path: string;
+  /** The commit made, or found again on a retry; null when the commit step failed. */
+  commit: string | null;
+  /** Whether origin has the commit: pushed now, or found pushed already. */
+  pushed: boolean;
+  /** The pull request opened, or the open one the branch already had. */
+  pull: CreatedPull | null;
+  /** The step that failed and why; the steps after it did not run. */
+  failed: { step: "commit" | "push" | "pull"; error: string } | null;
 }
 
 export interface PullComment {
@@ -936,6 +1345,56 @@ export interface PullDetail {
   mergeMethods: MergeMethod[];
 }
 
+/** The bots whose pull requests the Dependency updates tab lists (ADR 0022). */
+export const DEP_BOTS = ["renovate", "dependabot"] as const;
+export type DepBot = (typeof DEP_BOTS)[number];
+
+/** An open pull request of a dependency bot, as the Dependency updates tab lists it. */
+export interface DepPull {
+  slug: string;
+  number: number;
+  title: string;
+  url: string;
+  bot: DepBot;
+  /** Full commit id of the head; a batch merge is refused for a pull request that moved since. */
+  headSha: string;
+  isDraft: boolean;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  checks: CheckState;
+  /** Address of the first failing check, to open its run. */
+  failedCheckUrl: string | null;
+  /** The merge method used for it: the repo's default when allowed, else the first allowed; null when none is. */
+  mergeMethod: MergeMethod | null;
+  /** The repo allows auto-merge. */
+  autoMergeAllowed: boolean;
+  /** Auto-merge is already on for it. */
+  autoMerge: boolean;
+  updatedAt: string;
+}
+
+/** Bot pull requests that make the same update (package and target version) in different repos. */
+export interface DepGroup {
+  /** The package, or the whole title when it names none (a grouped update, lock file maintenance). */
+  name: string;
+  /** The version it updates to, without a leading "v"; null when the title names none. */
+  to: string | null;
+  pulls: DepPull[];
+}
+
+/** The Dependency updates tab: its groups, largest first, and how many matches did not fit. */
+export interface DepUpdates {
+  groups: DepGroup[];
+  /** Pull requests GitHub found beyond the 100 per search that are read. */
+  leftOut: number;
+}
+
+/** A pull request a batch is asked to act on, with the head it was shown at. */
+export interface DepTarget {
+  slug: string;
+  number: number;
+  headSha: string;
+}
+
 /** An issue or pull request named on an issue page: a linked pull request or a reference. */
 export interface IssueLink {
   kind: "issue" | "pull";
@@ -1007,9 +1466,22 @@ export interface Snapshot {
   /** Keyed by lower-cased slug. */
   remote: Record<string, RemoteRepo>;
   pins: PinState[];
+  /**
+   * Open issues and pull requests of the repos on the board that are assigned to the viewer, wait
+   * for their review or mention them, newest first. Read with the GitHub overview.
+   */
+  inbox: InboxItem[];
+  /** Matches the inbox searches found past the newest they read, so `inbox` is missing some. */
+  inboxLeftOut: number;
+  /** Set when the last inbox search failed; `inbox` is then from an earlier one. */
+  inboxError: string | null;
+  /** Inbox items the viewer has seen, by url: the item's `updatedAt` when it was seen. */
+  inboxSeen: Record<string, string>;
   /** Set when GitHub cannot be reached at all (for example gh is not logged in). */
   githubError: string | null;
   localAt: string | null;
   remoteAt: string | null;
   pinsAt: string | null;
+  /** The release run (ADR 0021), active or finished and not dismissed yet. */
+  releaseRun?: ReleaseRun | null;
 }

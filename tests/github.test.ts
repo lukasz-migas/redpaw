@@ -4,12 +4,18 @@ import { githubActions } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import {
   attachmentLocation,
+  checkState,
   commitInfo,
   createIssue,
+  fetchInbox,
+  inboxPaths,
   issueSearchQuery,
   listMentions,
+  mapRepository,
+  pullSearchQuery,
   restDownload,
   searchIssues,
+  searchPulls,
 } from "../src/server/github.ts";
 import {
   changeAssignees,
@@ -25,7 +31,7 @@ import {
   reopenIssue,
 } from "../src/server/issues.ts";
 import { commentOnPull, mapPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
-import { type IssueFilters, LOGIN_FILTER, SCOPE_QUALIFIER } from "../src/shared/types.ts";
+import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -390,6 +396,42 @@ describe("mapIssue", () => {
     });
     expect(mapIssue("o/r", repository("WRITE", true)).can.comment).toBe(true);
   });
+
+  it("gives no permission GitHub did not plainly grant", () => {
+    const odd = repository("READ");
+    const issue: Record<string, unknown> = {
+      ...odd.issueOrPullRequest,
+      viewerCanUpdate: "true",
+      viewerCanClose: 1,
+      viewerCanReopen: undefined,
+    };
+    delete issue.locked;
+    const can = mapIssue("o/r", { viewerPermission: undefined, issueOrPullRequest: issue }).can;
+    expect(can).toEqual({ comment: false, edit: false, close: false, reopen: false, label: false, assign: false });
+    // a write permission still comments whatever the lock says
+    expect(mapIssue("o/r", { viewerPermission: "WRITE", issueOrPullRequest: issue }).can.comment).toBe(true);
+  });
+});
+
+describe("checkState", () => {
+  it("passes the states GitHub documents, and never reads an unknown one as passing", () => {
+    expect(checkState("SUCCESS")).toBe("SUCCESS");
+    expect(checkState("FAILURE")).toBe("FAILURE");
+    expect(checkState(null)).toBeNull();
+    expect(checkState(undefined)).toBeNull();
+    expect(checkState("NEUTRAL")).toBe("PENDING");
+    expect(checkState("success")).toBe("PENDING");
+    expect(checkState(true)).toBe("PENDING");
+  });
+
+  it("is applied to the default branch of a repo", () => {
+    const node = {
+      nameWithOwner: "o/r",
+      url: "https://github.com/o/r",
+      defaultBranchRef: { name: "main", target: { statusCheckRollup: { state: "SOMETHING_NEW" } } },
+    };
+    expect(mapRepository(node).defaultBranchChecks).toBe("PENDING");
+  });
 });
 
 describe("attachmentLocation", () => {
@@ -600,6 +642,27 @@ describe("mapPull", () => {
     };
     expect(mapPull("o/r", bare, [])).toMatchObject({ checks: null, checkRuns: [], files: [] });
   });
+
+  it("offers no merge method and no mergeable state GitHub did not plainly give", () => {
+    const odd = {
+      ...repository,
+      mergeCommitAllowed: "true",
+      squashMergeAllowed: 1,
+      rebaseMergeAllowed: true,
+      pullRequest: {
+        ...repository.pullRequest,
+        mergeable: "YES",
+        commits: { nodes: [{ commit: { statusCheckRollup: { state: "SOMETHING_NEW", contexts: { nodes: [] } } } }] },
+      },
+    };
+    expect(mapPull("o/r", odd, [])).toMatchObject({
+      mergeMethods: ["rebase"],
+      mergeable: "UNKNOWN",
+      checks: "PENDING",
+    });
+    const missing = { ...repository, pullRequest: { ...repository.pullRequest, mergeable: undefined } };
+    expect(mapPull("o/r", missing, []).mergeable).toBe("UNKNOWN");
+  });
 });
 
 describe("GitHub Actions reads", () => {
@@ -670,6 +733,35 @@ describe("GitHub Actions reads", () => {
         },
       ],
     });
+  });
+
+  it("lists the jobs of one attempt with the attempt each ran in", async () => {
+    serve({
+      "/actions/runs/42/attempts/2/jobs?per_page=100&page=1": {
+        jobs: [
+          { id: 7, name: "lint", status: "completed", conclusion: "success", html_url: "j7", run_attempt: 1 },
+          { id: 9, name: "tests", status: "completed", conclusion: "failure", html_url: "j9" },
+        ],
+      },
+    });
+    expect((await ci.attemptJobs("o/r", 42, 2)).map((job) => [job.id, job.ranIn])).toEqual([
+      [7, 1],
+      [9, 2],
+    ]);
+  });
+
+  it("reads every page of the jobs of an attempt", async () => {
+    const page = (from: number, count: number) => ({
+      jobs: Array.from({ length: count }, (_, index) => ({ id: from + index, name: `job ${from + index}`, steps: [] })),
+    });
+    const urls = serve({
+      "/attempts/1/jobs?per_page=100&page=1": page(1, 100),
+      "/attempts/1/jobs?per_page=100&page=2": page(101, 3),
+    });
+    const jobs = await ci.attemptJobs("o/r", 42, 1);
+    expect(jobs).toHaveLength(103);
+    expect(jobs.at(-1)).toMatchObject({ id: 103, ranIn: 1 });
+    expect(urls).toHaveLength(2);
   });
 
   it("reads a job's log and its annotations", async () => {
@@ -923,5 +1015,194 @@ describe("searchIssues", () => {
       items: [expect.objectContaining({ number: 12 })],
     });
     expect((await searchIssues({ ...filters, text: "12" }, 2)).items).toEqual([]);
+  });
+});
+
+describe("inboxPaths", () => {
+  it("asks for assignments, review requests and mentions of the viewer anywhere, without naming repos", () => {
+    const queries = inboxPaths().map(({ reason, path }) => {
+      const url = new URL(path, "https://api.github.com");
+      expect(url.searchParams.get("sort")).toBe("updated");
+      expect(url.searchParams.get("per_page")).toBe("100");
+      return [reason, url.searchParams.get("q")];
+    });
+    // every query names is:issue or is:pr, which GitHub search requires, so mentions take two
+    expect(queries).toEqual([
+      ["assigned", "is:issue is:open archived:false assignee:@me"],
+      ["review-requested", "is:pr is:open archived:false user-review-requested:@me"],
+      ["mentioned", "is:issue is:open archived:false mentions:@me"],
+      ["mentioned", "is:pr is:open archived:false mentions:@me"],
+    ]);
+  });
+});
+
+describe("fetchInbox", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const item = (number: number, updated: string, repo = "o/r", pull = false) => ({
+    number,
+    title: `Item ${number}`,
+    html_url: `https://github.com/${repo}/issues/${number}`,
+    repository_url: `https://api.github.com/repos/${repo}`,
+    updated_at: updated,
+    state: "open",
+    user: { login: "them" },
+    ...(pull ? { pull_request: { merged_at: null } } : {}),
+  });
+
+  it("lists each item once with all its reasons, newest first, only from the repos asked", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const q = new URL(url).searchParams.get("q") ?? "";
+      const items = q.includes("assignee:@me")
+        ? [item(1, "2026-12-01T00:00:00Z"), item(9, "2026-12-09T00:00:00Z", "someone/secret")]
+        : q.includes("review-requested")
+          ? [item(2, "2026-12-03T00:00:00Z", "o/r", true)]
+          : q.includes("is:issue")
+            ? [item(1, "2026-12-01T00:00:00Z"), item(3, "2026-11-01T00:00:00Z", "O/R")]
+            : [item(4, "2026-12-02T10:00:00.500Z", "o/r", true)];
+      return new Response(JSON.stringify({ total_count: items.length, items }));
+    });
+    const { items: inbox, leftOut } = await fetchInbox(new Cache(":memory:"), ["o/r"]);
+    expect(leftOut).toBe(0);
+    expect(inbox).toEqual([
+      {
+        slug: "o/r",
+        number: 2,
+        kind: "pull",
+        title: "Item 2",
+        url: "https://github.com/o/r/issues/2",
+        updatedAt: "2026-12-03T00:00:00Z",
+        author: "them",
+        reasons: ["review-requested"],
+      },
+      expect.objectContaining({ number: 4, kind: "pull", reasons: ["mentioned"] }),
+      expect.objectContaining({ number: 1, kind: "issue", reasons: ["assigned", "mentioned"] }),
+      expect.objectContaining({ number: 3, slug: "O/R", reasons: ["mentioned"] }),
+    ]);
+  });
+
+  it("revalidates each search by ETag, so an unchanged inbox is read from the cache", async () => {
+    const sent: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const etag = (init.headers as Record<string, string>)["If-None-Match"] ?? null;
+      if (new URL(url).searchParams.get("q")?.includes("assignee")) sent.push(etag);
+      if (etag) return new Response(null, { status: 304 });
+      return new Response(JSON.stringify({ items: [item(1, "2026-12-01T00:00:00Z")] }), { headers: { etag: '"v1"' } });
+    });
+    const cache = new Cache(":memory:");
+    const first = await fetchInbox(cache, ["o/r"]);
+    const second = await fetchInbox(cache, ["o/r"]);
+    expect(sent).toEqual([null, '"v1"']);
+    expect(second).toEqual(first);
+  });
+
+  it("sends no request without repos", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    expect(await fetchInbox(new Cache(":memory:"), ["not a slug"])).toEqual({ items: [], leftOut: 0 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("counts the matches past the page each search reads", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const assigned = new URL(url).searchParams.get("q")?.includes("assignee");
+      const items = assigned ? [item(1, "2026-12-01T00:00:00Z")] : [];
+      return new Response(JSON.stringify({ total_count: assigned ? 130 : 0, items }));
+    });
+    const { items, leftOut } = await fetchInbox(new Cache(":memory:"), ["o/r"]);
+    expect(items).toHaveLength(1);
+    expect(leftOut).toBe(129);
+  });
+
+  it("fails as a whole when GitHub did not finish a search, so no item seems to have left", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const incomplete = new URL(url).searchParams.get("q")?.includes("mentions") ?? false;
+      return new Response(JSON.stringify({ total_count: 1, incomplete_results: incomplete, items: [] }));
+    });
+    await expect(fetchInbox(new Cache(":memory:"), ["o/r"])).rejects.toThrow(/ran out of time/);
+  });
+});
+
+describe("pullSearchQuery", () => {
+  const filters: PullFilters = { repos: ["o/a"], state: "open", text: "", label: "", assignee: "", author: "" };
+
+  it("asks for pull requests only, telling merged ones from those closed without merging", () => {
+    expect(pullSearchQuery(filters)).toBe("is:pr repo:o/a state:open");
+    expect(pullSearchQuery({ ...filters, state: "merged" })).toBe("is:pr repo:o/a is:merged");
+    expect(pullSearchQuery({ ...filters, state: "closed" })).toBe("is:pr repo:o/a state:closed is:unmerged");
+    expect(pullSearchQuery({ ...filters, state: "all" })).toBe("is:pr repo:o/a");
+  });
+
+  it("adds the label, the people and the free text as the issue query does", () => {
+    expect(pullSearchQuery({ ...filters, text: "fix", label: "deps", assignee: "@me", author: "renovate[bot]" })).toBe(
+      'is:pr repo:o/a state:open label:"deps" assignee:@me author:renovate[bot] fix',
+    );
+  });
+});
+
+describe("searchPulls", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const item = (number: number, pull: { merged_at: string | null } | null, extra: object = {}) => ({
+    number,
+    title: `Item ${number}`,
+    html_url: `https://github.com/o/r/pull/${number}`,
+    repository_url: "https://api.github.com/repos/o/r",
+    updated_at: "2026-12-01T00:00:00Z",
+    state: "open",
+    user: { login: "me" },
+    assignees: [],
+    labels: [],
+    ...(pull ? { pull_request: pull } : {}),
+    ...extra,
+  });
+  const filters: PullFilters = { repos: ["o/r"], state: "all", text: "", label: "", assignee: "", author: "" };
+
+  it("maps open, draft, merged and closed pull requests and leaves out issues", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      const items = [
+        item(5, { merged_at: null }),
+        item(4, { merged_at: null }, { draft: true }),
+        item(3, { merged_at: "2026-11-30T00:00:00Z" }, { state: "closed" }),
+        item(2, { merged_at: null }, { state: "closed" }),
+        item(1, null),
+      ];
+      return new Response(JSON.stringify({ total_count: 5, items }));
+    });
+
+    const page = await searchPulls(filters, 1);
+
+    expect(new URL(urls[0] as string).searchParams.get("q")).toBe("is:pr repo:o/r");
+    expect(page.items.map((pull) => [pull.number, pull.state, pull.isDraft])).toEqual([
+      [5, "open", false],
+      [4, "open", true],
+      [3, "merged", false],
+      [2, "closed", false],
+    ]);
+    expect(page.items[0]).toEqual({
+      slug: "o/r",
+      number: 5,
+      title: "Item 5",
+      url: "https://github.com/o/r/pull/5",
+      updatedAt: "2026-12-01T00:00:00Z",
+      state: "open",
+      isDraft: false,
+      author: "me",
+      assignees: [],
+      labels: [],
+    });
+  });
+
+  it("reads pull request #N of each repo when the text is a number, leaving out issues", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.includes("/repos/o/issues/")
+        ? new Response(JSON.stringify(item(7, null)))
+        : new Response(JSON.stringify(item(7, { merged_at: null }))),
+    );
+    const page = await searchPulls({ ...filters, repos: ["o/r", "o/issues"], text: "#7" }, 1);
+    expect(page.items.map((pull) => pull.number)).toEqual([7]);
+    expect(page.total).toBe(1);
   });
 });

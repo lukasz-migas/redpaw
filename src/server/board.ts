@@ -1,16 +1,48 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
-import type { Config, PinState, Snapshot } from "../shared/types.ts";
+import type { Config, PinState, ReleaseRun, RunSummary, Snapshot } from "../shared/types.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
-import { readLocalRepos } from "./git.ts";
-import { fetchRepos } from "./github.ts";
+import { LocalScanner, type LocalScope } from "./git.ts";
+import { fetchInbox, fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
+/** Status of every known worktree; the clone layout is reused unless something shows it changed. */
 const LOCAL_EVERY_MS = 30_000;
+/** Read every clone from scratch, for layout changes that leave no cheap trace (see LocalScanner). */
+const LOCAL_FULL_EVERY_MS = 300_000;
 const REMOTE_EVERY_MS = 180_000;
 const PINS_EVERY_MS = 20_000;
+/** A pin whose last run changed this recently still counts as active, since a follow-up run is likely. */
+const PIN_RECENT_MS = 10 * 60_000;
+/** A pin with no change for this long is quiet and read least often. */
+const PIN_QUIET_MS = 60 * 60_000;
+/**
+ * A seen mark of an item missing from the inbox is kept until the change it marks is this old, so
+ * an item that is left out of one read (a failed scan, a capped search) does not come back unseen.
+ */
+const SEEN_KEEP_MS = 90 * 24 * 3_600_000;
+/**
+ * While every open page is hidden (a background tab, a phone left on the page), the overview is
+ * read this often and no pin more often than HIDDEN_PINS_EVERY_MS, so a forgotten tab does not use
+ * up the GitHub rate limit; alerts still come, only later.
+ */
+const HIDDEN_REMOTE_EVERY_MS = 10 * 60_000;
+const HIDDEN_PINS_EVERY_MS = 60_000;
+
+/**
+ * How long to wait before reading a pin from GitHub again, from its runs as last read: every 20
+ * seconds while a run is queued or in progress or the last change was under 10 minutes ago, every
+ * minute after that, and every 3 minutes once nothing has changed for an hour (or it has no runs).
+ */
+export function pinInterval(runs: RunSummary[], now: number): number {
+  if (runs.some((run) => run.status !== "completed")) return PINS_EVERY_MS;
+  const changed = Math.max(0, ...runs.map((run) => Date.parse(run.updatedAt) || 0));
+  if (now - changed < PIN_RECENT_MS) return PINS_EVERY_MS;
+  if (now - changed < PIN_QUIET_MS) return 60_000;
+  return REMOTE_EVERY_MS;
+}
 
 /** The independently refreshed parts of the snapshot. */
 export type Slice = "local" | "remote" | "pins";
@@ -31,6 +63,8 @@ export class Board {
   private readonly cache: Cache;
   private readonly ci: CiProvider;
   private readonly listeners = new Set<Listener>();
+  /** Listeners whose page is hidden; see HIDDEN_REMOTE_EVERY_MS. */
+  private readonly hidden = new Set<Listener>();
   private readonly busy = new Set<Slice>();
   private readonly lastRun: Record<Slice, number> = { local: 0, remote: 0, pins: 0 };
   private readonly queue: Record<Slice, Promise<void>> = {
@@ -41,6 +75,14 @@ export class Board {
   private timer: NodeJS.Timeout | null = null;
   /** A remote run is waiting for the local scan in progress to supply the repo list. */
   private remoteQueued = false;
+  private readonly scanner = new LocalScanner();
+  private lastFullScan = 0;
+  /** The next local run reads every clone from scratch. */
+  private fullScanDue = true;
+  /** When each pin (by id) was last read from GitHub, for the backoff of idle pins. */
+  private readonly pinReadAt = new Map<string, number>();
+  /** The next pins run reads every pin, not only those due: someone asked for it. */
+  private pinsForced = false;
 
   constructor(config: Config, cache: Cache, ci: CiProvider) {
     this.config = config;
@@ -53,11 +95,22 @@ export class Board {
       local: [],
       remote: saved?.remote ?? {},
       pins: saved?.pins ?? [],
+      inbox: saved?.inbox ?? [],
+      inboxLeftOut: saved?.inboxLeftOut ?? 0,
+      inboxError: null,
+      inboxSeen: cache.get<Record<string, string>>("inboxSeen") ?? {},
       githubError: null,
       localAt: null,
       remoteAt: saved?.remoteAt ?? null,
       pinsAt: saved?.pinsAt ?? null,
+      releaseRun: null,
     };
+  }
+
+  /** Put the release run (ADR 0021) in the snapshot and send it to every open page. */
+  setReleaseRun(run: ReleaseRun | null): void {
+    this.snapshot.releaseRun = run;
+    for (const listener of this.listeners) listener({ releaseRun: run });
   }
 
   /** Receive patches as slices change. Polling runs only while there is at least one listener. */
@@ -69,6 +122,7 @@ export class Board {
     }
     return () => {
       this.listeners.delete(listener);
+      this.hidden.delete(listener);
       if (this.listeners.size === 0 && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
@@ -76,11 +130,16 @@ export class Board {
     };
   }
 
-  /** Replace the settings and persist them. The refresh that follows runs in the background. */
+  /**
+   * Replace the settings and persist them. The refresh that follows runs in the background; it is
+   * left out when only the saved attention filters changed, which the board does not read.
+   */
   setConfig(config: Config): void {
+    const withoutFilters = (settings: Config) => JSON.stringify({ ...settings, attentionFilters: [] });
+    const refresh = withoutFilters(config) !== withoutFilters(this.config);
     this.config = config;
     saveConfig(config);
-    this.refresh().catch(logFailure("the board"));
+    if (refresh) this.refresh().catch(logFailure("the board"));
   }
 
   /**
@@ -88,18 +147,35 @@ export class Board {
    * slice runs even when an earlier one fails; the first failure is thrown at the end.
    */
   async refresh(): Promise<void> {
+    this.fullScanDue = true;
     const local = await Promise.allSettled([this.run("local")]);
     const rest = await Promise.allSettled([this.run("remote"), this.run("pins")]);
     const failed = [...local, ...rest].find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
   }
 
+  /**
+   * Say whether the page of a listener is shown. While no page is, GitHub is polled less often;
+   * once one is shown again, whatever is overdue is read at the next tick.
+   */
+  setVisible(listener: Listener, visible: boolean): void {
+    if (!this.listeners.has(listener)) return;
+    if (visible) this.hidden.delete(listener);
+    else this.hidden.add(listener);
+  }
+
+  /** Some open page is shown, so GitHub is polled at the full rate. */
+  private get seen(): boolean {
+    return this.hidden.size < this.listeners.size;
+  }
+
   private tick(): void {
     const now = Date.now();
     const due = (slice: Slice, every: number) => !this.busy.has(slice) && now - this.lastRun[slice] >= every;
+    const remoteEvery = this.seen ? REMOTE_EVERY_MS : HIDDEN_REMOTE_EVERY_MS;
     // remote reads its repo list from the local scan, so it waits while a scan is running or a
     // remote run is already queued behind one
-    const remoteDue = due("remote", REMOTE_EVERY_MS) && !this.busy.has("local") && !this.remoteQueued;
+    const remoteDue = due("remote", remoteEvery) && !this.busy.has("local") && !this.remoteQueued;
     if (due("local", LOCAL_EVERY_MS)) {
       if (remoteDue) this.remoteQueued = true;
       this.run("local")
@@ -111,43 +187,81 @@ export class Board {
         })
         .catch(logFailure("GitHub data"));
     } else if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
-    if (due("pins", PINS_EVERY_MS)) this.run("pins").catch(logFailure("pinned workflows"));
+    if (due("pins", PINS_EVERY_MS)) this.run("pins", true).catch(logFailure("pinned workflows"));
   }
 
   /**
    * Refresh one slice, for example "local" after a commit. Calls for the same slice are
    * serialised, so a refresh always sees the latest config and the latest state on disk.
+   * Only a pins refresh `fromTick` (the polling timer) skips the idle pins that are not due yet;
+   * any other call reads every pin.
    */
-  run(slice: Slice): Promise<void> {
-    const next = this.queue[slice].then(() => this.runNow(slice));
+  run(slice: Slice, fromTick = false): Promise<void> {
+    if (slice === "pins" && !fromTick) this.pinsForced = true;
+    return this.enqueue(slice, () => this[slice](), true);
+  }
+
+  /**
+   * Refresh only the clones that own the given worktree or clone paths, after a local action, as
+   * far as `scope` says. It queues with the other local refreshes and leaves the polling schedule
+   * and "updated ... ago" alone, because the rest of the board was not looked at.
+   */
+  refreshLocal(paths: string[], scope: LocalScope): Promise<void> {
+    return this.enqueue("local", async () => ({ local: await this.scanner.refresh(paths, scope) }), false);
+  }
+
+  /**
+   * Read only some repos from GitHub, as a release run waiting for their CI does (ADR 0021), and
+   * merge them into the board. One small query instead of the whole poll, without the fingerprint
+   * query first, since a change is expected; like refreshLocal, it leaves the polling schedule and
+   * "updated ... ago" alone.
+   */
+  refreshRemote(slugs: string[]): Promise<void> {
+    return this.enqueue(
+      "remote",
+      async () => {
+        const { repos } = await fetchRepos(slugs, this.snapshot.remote, false);
+        return { remote: { ...this.snapshot.remote, ...repos } };
+      },
+      false,
+    );
+  }
+
+  private enqueue(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
+    const next = this.queue[slice].then(() => this.runNow(slice, produce, scheduled));
     this.queue[slice] = next.catch(() => undefined);
     return next;
   }
 
-  private async runNow(slice: Slice): Promise<void> {
+  private async runNow(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
     this.busy.add(slice);
-    this.lastRun[slice] = Date.now();
+    if (scheduled) this.lastRun[slice] = Date.now();
     try {
-      const patch = await this[slice]();
+      const patch = await produce();
       const changed = (Object.keys(patch) as (keyof Snapshot)[]).some(
         (key) => !key.endsWith("At") && JSON.stringify(patch[key]) !== JSON.stringify(this.snapshot[key]),
       );
       Object.assign(this.snapshot, patch);
       if (slice !== "local") {
-        const { viewer, remote, pins, remoteAt, pinsAt } = this.snapshot;
-        this.cache.set("snapshot", { viewer, remote, pins, remoteAt, pinsAt });
+        const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt } = this.snapshot;
+        this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt });
       }
+      if ("inboxSeen" in patch) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
       // an unchanged slice still reports its new timestamp, so "updated ... ago" stays truthful
       const timestamp = `${slice}At` as const;
-      const out = changed ? patch : { [timestamp]: patch[timestamp] };
-      for (const listener of this.listeners) listener(out);
+      const out = changed ? patch : timestamp in patch ? { [timestamp]: patch[timestamp] } : null;
+      if (out) for (const listener of this.listeners) listener(out);
     } finally {
       this.busy.delete(slice);
     }
   }
 
   private async local(): Promise<Partial<Snapshot>> {
-    const local = await readLocalRepos(this.config.roots, this.config.repos, this.config.excluded);
+    const full = this.fullScanDue || Date.now() - this.lastFullScan >= LOCAL_FULL_EVERY_MS;
+    this.fullScanDue = false;
+    if (full) this.lastFullScan = Date.now();
+    const { roots, repos, excluded } = this.config;
+    const local = await this.scanner.scan(roots, repos, excluded, full);
     return { local, localAt: new Date().toISOString() };
   }
 
@@ -155,25 +269,87 @@ export class Board {
     const slugs = new Map<string, string>();
     for (const repo of this.snapshot.local) if (repo.slug) slugs.set(repo.slug.toLowerCase(), repo.slug);
     for (const slug of this.config.remoteOnly) slugs.set(slug.toLowerCase(), slug);
+    const inbox = this.inbox([...slugs.values()]);
     try {
-      const { viewer, repos } = await fetchRepos([...slugs.values()]);
-      return { viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() };
+      // repos of a query that fails keep their last good data, marked stale
+      const { viewer, repos } = await fetchRepos([...slugs.values()], this.snapshot.remote);
+      const fresh = { viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() };
+      return this.withSeen({ ...fresh, ...(await inbox) });
     } catch (error) {
-      return { githubError: message(error) }; // keep showing the last good data
+      return this.withSeen({ githubError: message(error), ...(await inbox) }); // keep showing the last good data
     }
   }
 
+  /** The inbox read again. Never throws: when the search fails, the last inbox stays with the reason. */
+  private async inbox(slugs: string[]): Promise<Partial<Snapshot>> {
+    try {
+      const { items, leftOut } = await fetchInbox(this.cache, slugs);
+      return { inbox: items, inboxLeftOut: leftOut, inboxError: null };
+    } catch (error) {
+      return { inboxError: message(error) };
+    }
+  }
+
+  /**
+   * A patch with a new inbox also drops the seen marks of items no longer in it whose change is
+   * older than SEEN_KEEP_MS, so marks do not pile up. Worked out from the marks as they are now, so
+   * none made while GitHub was read is lost.
+   */
+  private withSeen(patch: Partial<Snapshot>): Partial<Snapshot> {
+    if (!patch.inbox) return patch;
+    const urls = new Set(patch.inbox.map((item) => item.url));
+    const oldest = Date.now() - SEEN_KEEP_MS;
+    const seen = Object.entries(this.snapshot.inboxSeen).filter(
+      ([url, at]) => urls.has(url) || Date.parse(at) >= oldest,
+    );
+    return { ...patch, inboxSeen: Object.fromEntries(seen) };
+  }
+
+  /**
+   * Mark inbox items as seen at the `updatedAt` the viewer saw, so a later change shows them as new
+   * again. Items not in the inbox are ignored. Saved at once and sent to every open page.
+   */
+  markSeen(items: { url: string; updatedAt: string }[]): void {
+    const known = new Set(this.snapshot.inbox.map((item) => item.url));
+    const inboxSeen = { ...this.snapshot.inboxSeen };
+    for (const { url, updatedAt } of items) {
+      const before = inboxSeen[url];
+      if (known.has(url) && (!before || Date.parse(before) < Date.parse(updatedAt))) inboxSeen[url] = updatedAt;
+    }
+    this.snapshot.inboxSeen = inboxSeen;
+    this.cache.set("inboxSeen", inboxSeen);
+    for (const listener of this.listeners) listener({ inboxSeen });
+  }
+
   private async pins(): Promise<Partial<Snapshot>> {
+    const forced = this.pinsForced;
+    this.pinsForced = false;
+    const now = Date.now();
+    const ids = new Set(this.config.pins.map((pin) => pin.id));
+    let read = false;
+    const seen = this.seen;
+    for (const id of this.pinReadAt.keys()) if (!ids.has(id)) this.pinReadAt.delete(id);
     const pins = await Promise.all(
       this.config.pins.map(async (pin): Promise<PinState> => {
+        const previous = this.snapshot.pins.find((state) => state.pin.id === pin.id);
+        const readAt = this.pinReadAt.get(pin.id);
+        // a tick of slack, so a pin due at the next pins run is not pushed back a whole round
+        const every = previous
+          ? Math.max(pinInterval(previous.runs, now), seen ? 0 : HIDDEN_PINS_EVERY_MS)
+          : PINS_EVERY_MS;
+        if (!forced && previous && readAt !== undefined && now - readAt < every - TICK_MS) {
+          return { ...previous, pin };
+        }
+        this.pinReadAt.set(pin.id, now);
+        read = true;
         try {
           return { pin, runs: await this.ci.listRuns(pin.slug, pin.workflowId, pin.branch) };
         } catch (error) {
-          const previous = this.snapshot.pins.find((state) => state.pin.id === pin.id);
           return { pin, runs: previous?.runs ?? [], error: message(error) };
         }
       }),
     );
-    return { pins, pinsAt: new Date().toISOString() };
+    // "updated ... ago" moves only when GitHub was asked; a run that skipped every idle pin read nothing
+    return read || this.config.pins.length === 0 ? { pins, pinsAt: new Date().toISOString() } : { pins };
   }
 }
