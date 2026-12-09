@@ -440,6 +440,37 @@ describe("write actions on real repos", () => {
     expect(await listChanges(fresh)).toEqual([{ path: "q.txt", kind: "untracked", staged: false }]);
   });
 
+  it("concludes a merge once its conflicts are resolved", async () => {
+    git(root, "init", "-b", "main", "merging");
+    const repo = path.join(root, "merging");
+    git(repo, "config", "user.name", "t");
+    git(repo, "config", "user.email", "t@example.com");
+    git(repo, "config", "commit.gpgsign", "false");
+    write(repo, "clash.txt", "base\n");
+    write(repo, "clean.txt", "base\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "base");
+    git(repo, "switch", "-q", "-c", "side");
+    write(repo, "clash.txt", "side\n");
+    write(repo, "clean.txt", "side\n");
+    git(repo, "commit", "-am", "on side");
+    git(repo, "switch", "-q", "main");
+    write(repo, "clash.txt", "main\n");
+    git(repo, "commit", "-am", "on main");
+    expect(() => git(repo, "merge", "side")).toThrow();
+
+    write(repo, "clash.txt", "resolved\n");
+    git(repo, "add", "clash.txt"); // marked resolved, as an editor's merge tool does
+    write(repo, "later.txt", "not part of the merge\n");
+    await commit(repo, ["clash.txt"], "merge side");
+
+    expect(git(repo, "log", "-1", "--format=%s")).toBe("merge side");
+    expect(git(repo, "log", "-1", "--format=%P").split(" ")).toHaveLength(2);
+    expect(git(repo, "show", "HEAD:clash.txt")).toBe("resolved");
+    expect(git(repo, "show", "HEAD:clean.txt")).toBe("side");
+    expect(await listChanges(repo)).toEqual([{ path: "later.txt", kind: "untracked", staged: false }]);
+  });
+
   it("pushes to the upstream, and publishes a branch that has none", async () => {
     await push(app);
     expect(git(root, "--git-dir=upstream.git", "log", "-1", "--format=%s", "main")).toBe("folder and odd name");
