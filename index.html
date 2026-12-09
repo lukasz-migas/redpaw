@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-palette="redpaw">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -25,7 +25,8 @@
         const named = theme && theme !== "light" && theme !== "dark";
         if (named) document.documentElement.dataset.theme = theme;
         const palette = localStorage.getItem("redpaw-palette");
-        if (palette && !named) document.documentElement.dataset.palette = palette;
+        if (named) delete document.documentElement.dataset.palette;
+        else if (["neutral", "slate", "rust", "forest"].includes(palette)) document.documentElement.dataset.palette = palette;
         const sizes = {
           "font-size": ["redpaw-font-size", { small: "14px", large: "18px" }],
           "--page-width": ["redpaw-page-width", { wide: "100rem", full: "100%" }],

@@ -4,12 +4,12 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import type { WhatsNewItem, WhatsNewRelease } from "../whatsNew.ts";
+import { releaseDay, type WhatsNewItem, type WhatsNewRelease } from "../whatsNew.ts";
 import { PageDots } from "./OnboardingDialog.tsx";
 
 /** The day a release shipped, as the browser writes dates, e.g. "Dec 6, 2026". */
 export function releaseDate(id: string): string {
-  const date = new Date(`${id}T00:00:00`);
+  const date = new Date(`${releaseDay(id)}T00:00:00`);
   return Number.isNaN(date.getTime()) ? id : date.toLocaleDateString(undefined, { dateStyle: "medium" });
 }
 

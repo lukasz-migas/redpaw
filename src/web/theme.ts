@@ -63,10 +63,10 @@ interface SizeSetting<K extends string> extends Setting<K> {
 }
 
 /** Colours of the whole page, each with a light and a dark variant; keep in step with index.css. */
-export const PALETTE: Setting<"neutral" | "slate" | "rust" | "forest"> = {
+export const PALETTE: Setting<"redpaw" | "neutral" | "slate" | "rust" | "forest"> = {
   key: "redpaw-palette",
-  labels: { neutral: "Neutral", slate: "Slate", rust: "Rust", forest: "Forest" },
-  fallback: "neutral",
+  labels: { redpaw: "Redpaw", neutral: "Neutral", slate: "Slate", rust: "Rust", forest: "Forest" },
+  fallback: "redpaw",
 };
 
 /** Syntax colours of the diff viewer, each a pair of light and dark themes (components/Diff.tsx). */
@@ -223,7 +223,7 @@ export function useApplyTheme(): void {
     if (isNamedTheme(theme)) data.theme = theme;
     else delete data.theme;
     // a named theme has its own colours, which a palette would override
-    if (palette === PALETTE.fallback || isNamedTheme(theme)) delete data.palette;
+    if (isNamedTheme(theme)) delete data.palette;
     else data.palette = palette;
   }, [theme, palette]);
   useEffect(() => applySize(FONT_SIZE, fontSize), [fontSize]);
