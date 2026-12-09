@@ -4,6 +4,7 @@ import {
   buildRows,
   isUnseen,
   localTotals,
+  reuseRows,
   scopeAttention,
   slugFromInput,
 } from "../src/shared/board.ts";
@@ -143,6 +144,41 @@ describe("localTotals", () => {
       }),
     );
     expect(totals).toEqual({ changed: 2, untracked: 3, ahead: 1, behind: 0, busyWorktrees: 2 });
+  });
+});
+
+describe("reuseRows", () => {
+  const second = local({ path: "/r/app-2", worktrees: [worktree({ path: "/r/app-2" })] });
+  const other = local({ path: "/r/lib", name: "lib", slug: "Org/Lib", origin: "git@github.com:Org/Lib.git" });
+
+  it("returns the previous rows when nothing changed, even for a repo cloned twice", () => {
+    const state = { local: [local(), second, other], remote: { "org/app": remote() } };
+    const previous = buildRows(state);
+    // a timestamp-only update or a fresh copy of the same data
+    expect(reuseRows(previous, buildRows(state))).toBe(previous);
+    expect(reuseRows(previous, buildRows(structuredClone(state)))).toBe(previous);
+  });
+
+  it("keeps the rows that did not change and takes the new ones", () => {
+    const previous = buildRows({ local: [local(), other], remote: { "org/app": remote() } });
+    const next = reuseRows(
+      previous,
+      buildRows({ local: [local(), other], remote: { "org/app": remote({ pullCount: 2 }) } }),
+    );
+    expect(next).not.toBe(previous);
+    expect(next[0]?.remote?.pullCount).toBe(2);
+    expect(next[0]).not.toBe(previous[0]);
+    expect(next[1]).toBe(previous[1]);
+  });
+
+  it("returns a new list when a row is added or removed, keeping the rows that stay", () => {
+    const previous = buildRows({ local: [local()], remote: {} });
+    const added = reuseRows(previous, buildRows({ local: [local(), other], remote: {} }));
+    expect(added).not.toBe(previous);
+    expect(added[0]).toBe(previous[0]);
+    const removed = reuseRows(added, buildRows({ local: [other], remote: {} }));
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toBe(added[1]);
   });
 });
 

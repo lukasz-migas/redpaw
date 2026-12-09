@@ -13,10 +13,10 @@ import {
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
-import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, isUnseen, localKey, pinId } from "../shared/board.ts";
+import { buildAttention, buildRows, isUnseen, localKey, pinId, type RepoRow, reuseRows } from "../shared/board.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
@@ -240,8 +240,25 @@ function Board({
     return () => clearTimeout(timer);
   }, [local]);
 
-  const rows = useMemo(() => (snapshot ? buildRows(snapshot) : []), [snapshot]);
-  const hidden = useMemo(() => new Set(config?.hidden ?? []), [config]);
+  // rebuilt only when the clones or the GitHub data change, not on the updates that only move a
+  // timestamp; rows whose data is unchanged stay the same objects as on the screen, so the table
+  // skips them. The ref is set after commit, so a render React throws away cannot become the baseline.
+  const localRepos = snapshot?.local;
+  const remoteRepos = snapshot?.remote;
+  const committedRows = useRef<RepoRow[]>([]);
+  const rows = useMemo(
+    () =>
+      localRepos && remoteRepos
+        ? reuseRows(committedRows.current, buildRows({ local: localRepos, remote: remoteRepos }))
+        : [],
+    [localRepos, remoteRepos],
+  );
+  useEffect(() => {
+    committedRows.current = rows;
+  }, [rows]);
+  const boardSlugs = useMemo(() => new Set(Object.keys(remoteRepos ?? {})), [remoteRepos]);
+  const hiddenKeys = config?.hidden;
+  const hidden = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
   const attention = useMemo(
     () => buildAttention(shown, snapshot?.viewer ?? null, snapshot?.inbox),
@@ -390,7 +407,6 @@ function Board({
   };
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   const onGitHub = rows.filter((row) => row.remote && !row.remote.error);
-  const boardSlugs = new Set(Object.keys(snapshot.remote));
   // the same repos the server's bulk actions cover: every clone with a remote that is not hidden
   const bulkCount = snapshot.local.filter((repo) => repo.origin && !hidden.has(localKey(repo))).length;
 
@@ -646,7 +662,7 @@ function Board({
                       </label>
                     )}
                   </div>
-                  <RepoTable rows={tableRows} hidden={hidden} now={now} />
+                  <RepoTable rows={tableRows} hidden={hidden} />
                 </section>
               )}
               {tab === "pins" && (
