@@ -396,6 +396,7 @@ describe("write routes", () => {
     config: { hidden: [] },
     run: async (slice: string) => void refreshed.push(slice),
     refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
   } as unknown as Board;
   const ci: CiProvider = {
     ...noCi,
@@ -1177,6 +1178,7 @@ describe("release train fetch", () => {
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
       refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
@@ -1203,7 +1205,7 @@ describe("release train fetch", () => {
       { total: 1 },
       { result: { path: clone, name: "core", ok: true, message: "Fetched" } },
     ]);
-    expect(refreshed).toEqual([`clone ${clone}`, "remote"]); // only the clone that was fetched, and GitHub
+    expect(refreshed).toEqual([`clone ${clone}`]); // only the clone that was fetched; it has no GitHub repo
     expect((await train()).map((release) => release.tag)).toEqual(["v1.0.0"]);
 
     // a clone that cannot be fetched is an outcome too, not a refused request
@@ -1346,6 +1348,7 @@ describe("bulk actions", () => {
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
       refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const response = await app.request(
@@ -1400,6 +1403,7 @@ describe("bulk actions", () => {
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
       refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
     } as unknown as Board;
     const server = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const post = (items: unknown) =>
@@ -1516,6 +1520,7 @@ describe("local actions", () => {
       config: { hidden: [] },
       run: async (slice: string) => void refreshed.push(slice),
       refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
     const post = async (url: string, body: unknown) => {

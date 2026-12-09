@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Board, pinInterval } from "../src/server/board.ts";
+import { Board, pinInterval, sameValue } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
 import type { InboxItem, LocalRepo, Pin, RunSummary, Snapshot } from "../src/shared/types.ts";
@@ -176,6 +176,95 @@ describe("Board polling", () => {
     await vi.advanceTimersByTimeAsync(10_000); // 30 seconds after the last poll, not after the action
     expect(git.scan).toHaveBeenCalledTimes(2);
     stop();
+  });
+
+  it("reads the repos of queued GitHub refreshes in one query, after the one in progress", async () => {
+    const config = normaliseConfig({ remoteOnly: ["Org/App", "Org/Lib", "Org/Tool"] });
+    const board = new Board(config, new Cache(":memory:"), ci);
+    const first = deferred<{ viewer: string; repos: Record<string, unknown> }>();
+    github.fetchRepos.mockReturnValueOnce(first.promise);
+    const running = board.refreshRemote(["Org/App"]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // three writes while that read runs, one of them to the same repo with other casing
+    const queued = [
+      board.refreshRemote(["Org/Lib"]),
+      board.refreshRemote(["org/app", "Org/Tool"]),
+      board.refreshRemote(["Org/Lib"]),
+    ];
+    first.resolve({ viewer: "me", repos: {} });
+    await Promise.all([running, ...queued]);
+
+    expect(github.fetchRepos.mock.calls.map(([slugs, , fingerprint]) => [slugs, fingerprint])).toEqual([
+      [["Org/App"], false],
+      [["Org/Lib", "org/app", "Org/Tool"], false],
+    ]);
+    expect(github.fetchInbox).not.toHaveBeenCalled();
+    await board.refreshRemote([]);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2);
+  });
+
+  it("merges only repos still on the board, clears the GitHub error, and reads the inbox after a write", async () => {
+    const board = new Board(normaliseConfig({ remoteOnly: ["Org/App", "Org/Lib"] }), new Cache(":memory:"), ci);
+    board.snapshot.githubError = "GitHub responded 502";
+    const read = deferred<{ viewer: string; repos: Record<string, unknown> }>();
+    github.fetchRepos.mockReturnValueOnce(read.promise);
+    const done = board.refreshRemote(["Org/App", "Org/Lib", "Org/Gone"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(github.fetchRepos.mock.calls[0]?.[0]).toEqual(["Org/App", "Org/Lib"]); // never on the board
+
+    // Org/Lib is taken off the board while it is read
+    board.config = normaliseConfig({ remoteOnly: ["Org/App"] });
+    read.resolve({ viewer: "me", repos: { "org/app": { slug: "Org/App" }, "org/lib": { slug: "Org/Lib" } } });
+    await done;
+    expect(Object.keys(board.snapshot.remote)).toEqual(["org/app"]);
+    expect(board.snapshot.githubError).toBeNull();
+    expect(github.fetchInbox).not.toHaveBeenCalled(); // a release run's read leaves the inbox alone
+
+    const item = { slug: "Org/App", number: 1, url: "u1", updatedAt: "2026-12-05T00:00:00Z" } as InboxItem;
+    github.fetchRepos.mockResolvedValueOnce({ viewer: "me", repos: { "org/app": { slug: "Org/App" } } });
+    github.fetchInbox.mockResolvedValueOnce({ items: [item], leftOut: 0 });
+    await board.refreshRemote(["Org/App"], { inbox: true });
+    expect(github.fetchInbox.mock.calls[0]?.[1]).toEqual(["Org/App"]);
+    expect(board.snapshot.inbox).toEqual([item]);
+  });
+
+  it("knows when repos were last read, by the poll or one by one", async () => {
+    vi.setSystemTime(Date.UTC(2026, 11, 9, 12));
+    const board = new Board(normaliseConfig({ remoteOnly: ["Org/App", "Org/Lib"] }), new Cache(":memory:"), ci);
+    board.snapshot.remoteAt = new Date(Date.UTC(2026, 11, 9, 11)).toISOString();
+    github.fetchRepos.mockResolvedValueOnce({
+      viewer: "me",
+      repos: { "org/app": { slug: "Org/App" }, "org/lib": { slug: "Org/Lib", stale: "GitHub responded 502" } },
+    });
+    await board.refreshRemote(["Org/App", "Org/Lib"]);
+    expect(board.remoteReadOf(["org/app"])).toBe(Date.UTC(2026, 11, 9, 12));
+    // a read that failed does not count, so the oldest read is the poll's
+    expect(board.remoteReadOf(["Org/App", "Org/Lib"])).toBe(Date.UTC(2026, 11, 9, 11));
+  });
+});
+
+describe("sameValue", () => {
+  it("compares as JSON would, item by item, without serialising items it already holds", () => {
+    const repo = { slug: "o/a", pulls: [] };
+    const held = { "o/a": repo, "o/b": { slug: "o/b" } };
+    expect(sameValue({ "o/a": repo, "o/b": { slug: "o/b" } }, held)).toBe(true);
+    expect(sameValue({ "o/a": repo, "o/b": { slug: "o/B" } }, held)).toBe(false);
+    expect(sameValue({ "o/b": { slug: "o/b" }, "o/a": repo }, held)).toBe(false); // order counts, as in JSON
+    expect(sameValue({ "o/a": repo }, held)).toBe(false);
+    expect(sameValue([repo, { x: 1 }], [repo, { x: 1 }])).toBe(true);
+    expect(sameValue([repo], [repo, repo])).toBe(false);
+    expect(sameValue("me", "me")).toBe(true);
+    expect(sameValue(null, {})).toBe(false);
+    expect(sameValue([], {})).toBe(false);
+    // as in JSON: a key holding undefined is left out, and undefined in a list is null
+    expect(sameValue({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+    expect(sameValue([undefined], [null])).toBe(true);
+
+    const toJSON = vi.spyOn(JSON, "stringify");
+    sameValue({ ...held }, held);
+    expect(toJSON).not.toHaveBeenCalled();
+    toJSON.mockRestore();
   });
 });
 

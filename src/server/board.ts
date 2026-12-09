@@ -57,6 +57,33 @@ function logFailure(what: string): (error: unknown) => void {
   return (error) => console.error(`Refreshing ${what} failed: ${message(error)}`);
 }
 
+/**
+ * Whether a new slice value equals the one held, as their JSON would. A list or a record is
+ * compared item by item, and an item that is the very object held is equal without being
+ * serialised: GitHub reads keep the objects of unchanged repos (snapshot objects are never changed
+ * in place), so a poll that changed one repo of 200 serialises that one, not the whole board.
+ * As in JSON, a record key holding `undefined` is left out and `undefined` in a list is null.
+ */
+export function sameValue(next: unknown, held: unknown): boolean {
+  if (next === held) return true;
+  const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  if (Array.isArray(next) && Array.isArray(held)) {
+    return next.length === held.length && next.every((item, index) => same(item ?? null, held[index] ?? null));
+  }
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (isRecord(next) && isRecord(held)) {
+    const keys = Object.keys(next).filter((key) => next[key] !== undefined);
+    const heldKeys = Object.keys(held).filter((key) => held[key] !== undefined);
+    // in the same order, as JSON would compare them
+    return (
+      keys.length === heldKeys.length &&
+      keys.every((key, index) => key === heldKeys[index] && same(next[key], held[key]))
+    );
+  }
+  return same(next, held);
+}
+
 export class Board {
   snapshot: Snapshot;
   config: Config;
@@ -83,6 +110,10 @@ export class Board {
   private readonly pinReadAt = new Map<string, number>();
   /** The next pins run reads every pin, not only those due: someone asked for it. */
   private pinsForced = false;
+  /** A refreshRemote run that is queued but not started; later calls add their repos to it. */
+  private waitingRemote: { slugs: Map<string, string>; inbox: boolean; done: Promise<void> } | null = null;
+  /** When refreshRemote last read each repo (lower-cased slug) without a failure. */
+  private readonly remoteReadAt = new Map<string, number>();
 
   constructor(config: Config, cache: Cache, ci: CiProvider) {
     this.config = config;
@@ -214,17 +245,61 @@ export class Board {
    * Read only some repos from GitHub, as a release run waiting for their CI does (ADR 0021), and
    * merge them into the board. One small query instead of the whole poll, without the fingerprint
    * query first, since a change is expected; like refreshLocal, it leaves the polling schedule and
-   * "updated ... ago" alone.
+   * "updated ... ago" alone. Calls made while one is still waiting in the queue join it, so a burst
+   * of writes (labelling ten issues) reads GitHub once. Repos no longer on the board are left out.
+   * With `inbox` (after a write of the viewer's, which may settle an inbox item) the inbox is read
+   * again too. A read that gets through clears the GitHub error of the last poll.
    */
-  refreshRemote(slugs: string[]): Promise<void> {
-    return this.enqueue(
+  refreshRemote(slugs: string[], { inbox = false }: { inbox?: boolean } = {}): Promise<void> {
+    if (slugs.length === 0) return Promise.resolve();
+    const waiting = this.waitingRemote;
+    if (waiting) {
+      for (const slug of slugs) waiting.slugs.set(slug.toLowerCase(), slug);
+      waiting.inbox ||= inbox;
+      return waiting.done;
+    }
+    const pending = { slugs: new Map(slugs.map((slug) => [slug.toLowerCase(), slug])), inbox };
+    const done = this.enqueue(
       "remote",
       async () => {
-        const { repos } = await fetchRepos(slugs, this.snapshot.remote, false);
-        return { remote: { ...this.snapshot.remote, ...repos } };
+        // started: a later call queues a run of its own, since this one may have read its repo already
+        this.waitingRemote = null;
+        const onBoard = this.boardSlugs();
+        const wanted = [...pending.slugs].filter(([key]) => onBoard.has(key)).map(([, slug]) => slug);
+        const items = pending.inbox ? this.inbox([...onBoard.values()]) : null;
+        let patch: Partial<Snapshot> = {};
+        if (wanted.length > 0) {
+          const { repos } = await fetchRepos(wanted, this.snapshot.remote, false);
+          const now = Date.now();
+          // the settings may have dropped a repo while it was read
+          const still = this.boardSlugs();
+          const kept = Object.entries(repos).filter(([key]) => still.has(key));
+          for (const [key, repo] of kept) if (!repo.error && !repo.stale) this.remoteReadAt.set(key, now);
+          patch = { remote: { ...this.snapshot.remote, ...Object.fromEntries(kept) }, githubError: null };
+        }
+        return items ? this.withSeen({ ...patch, ...(await items) }) : patch;
       },
       false,
     );
+    this.waitingRemote = { ...pending, done };
+    return done;
+  }
+
+  /**
+   * When every one of the given repos was last read from GitHub, by a poll or by refreshRemote: the
+   * oldest of their reads, as epoch milliseconds (0 when one was never read).
+   */
+  remoteReadOf(slugs: string[]): number {
+    const polled = Date.parse(this.snapshot.remoteAt ?? "") || 0;
+    return Math.min(...slugs.map((slug) => Math.max(polled, this.remoteReadAt.get(slug.toLowerCase()) ?? 0)));
+  }
+
+  /** The repos the board reads from GitHub, by lower-cased slug: clones with a GitHub origin and the remote-only ones. */
+  private boardSlugs(): Map<string, string> {
+    const slugs = new Map<string, string>();
+    for (const repo of this.snapshot.local) if (repo.slug) slugs.set(repo.slug.toLowerCase(), repo.slug);
+    for (const slug of this.config.remoteOnly) slugs.set(slug.toLowerCase(), slug);
+    return slugs;
   }
 
   private enqueue(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
@@ -239,7 +314,7 @@ export class Board {
     try {
       const patch = await produce();
       const changed = (Object.keys(patch) as (keyof Snapshot)[]).some(
-        (key) => !key.endsWith("At") && JSON.stringify(patch[key]) !== JSON.stringify(this.snapshot[key]),
+        (key) => !key.endsWith("At") && !sameValue(patch[key], this.snapshot[key]),
       );
       Object.assign(this.snapshot, patch);
       if (slice !== "local") {
@@ -266,9 +341,7 @@ export class Board {
   }
 
   private async remote(): Promise<Partial<Snapshot>> {
-    const slugs = new Map<string, string>();
-    for (const repo of this.snapshot.local) if (repo.slug) slugs.set(repo.slug.toLowerCase(), repo.slug);
-    for (const slug of this.config.remoteOnly) slugs.set(slug.toLowerCase(), slug);
+    const slugs = this.boardSlugs();
     const inbox = this.inbox([...slugs.values()]);
     try {
       // repos of a query that fails keep their last good data, marked stale

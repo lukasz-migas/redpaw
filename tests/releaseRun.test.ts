@@ -204,6 +204,8 @@ function stubBoard(snapshot: Partial<Snapshot> = { local: [], remote: {} }) {
       board.snapshot.local = [...board.snapshot.local];
     },
     refreshRemote: async (slugs: string[]) => void remoteReads.push(slugs),
+    // only the poll's time here; the board also counts its reads of single repos
+    remoteReadOf: () => Date.parse(board.snapshot.remoteAt ?? "") || 0,
   };
   return { board: board as unknown as RunnerOptions["board"], published, remoteReads };
 }

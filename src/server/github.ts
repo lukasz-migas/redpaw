@@ -403,6 +403,7 @@ const REPO_FIELDS = `
     totalCount
     nodes {
       number title url isDraft updatedAt headRefName baseRefName reviewDecision mergeable
+      headRef { target { ... on Commit { oid statusCheckRollup { state } } } }
       author { login }
       reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -437,6 +438,26 @@ const FINGERPRINT_FIELDS = `
     totalCount
     nodes { updatedAt }
   }`;
+
+/**
+ * The fingerprint of a repo node of either query: the part of it FINGERPRINT_FIELDS asks for, in the
+ * same form from both, so a full read also gives the fingerprint its data was read at.
+ */
+function fingerprintOf(node: Json): string {
+  const { nameWithOwner, url, isPrivate, isArchived, defaultBranchRef, pullRequests, issues } = node;
+  const pulls = (pullRequests?.nodes ?? []).map((pull: Json) => [pull.updatedAt, pull.mergeable, pull.headRef ?? null]);
+  return JSON.stringify([
+    nameWithOwner,
+    url,
+    isPrivate,
+    isArchived,
+    defaultBranchRef ?? null,
+    pullRequests?.totalCount,
+    pulls,
+    issues?.totalCount,
+    issues?.nodes?.[0]?.updatedAt ?? null,
+  ]);
+}
 
 /**
  * The fingerprint of each repo when it was last read in full, and when (`performance.now()`, which
@@ -619,8 +640,6 @@ export async function fetchRepos(
   const valid = slugs.filter(isSlug);
   let viewer = "";
   const found = new Map<string, RemoteRepo>();
-  /** Fingerprints of the repos to read in full, taken before reading them. */
-  const fingerprints = new Map<string, string>();
   const changed = fingerprint ? [] : [...valid];
   /** Repos whose data is known to be current: unchanged since their last full read, or read in full now. */
   let upToDate = 0;
@@ -638,14 +657,18 @@ export async function fetchRepos(
             found.set(key, failedRepo(slug, repoError(payload, index)));
             return;
           }
-          const print = JSON.stringify(node);
           const kept = previous[key];
           const headless = (node.pullRequests?.nodes ?? []).some((pull: Json) => !pull.headRef?.target);
-          if (!headless && lastFullRead.get(key)?.fingerprint === print && kept && !kept.error && !kept.stale) {
+          if (
+            !headless &&
+            lastFullRead.get(key)?.fingerprint === fingerprintOf(node) &&
+            kept &&
+            !kept.error &&
+            !kept.stale
+          ) {
             found.set(key, kept);
             upToDate += 1;
           } else {
-            fingerprints.set(key, print);
             changed.push(slug);
           }
         });
@@ -665,8 +688,9 @@ export async function fetchRepos(
         batch.forEach((slug, index) => {
           const key = slug.toLowerCase();
           const node = payload.data[`r${index}`];
-          const print = fingerprints.get(key);
-          if (node && print) lastFullRead.set(key, { fingerprint: print, at: now });
+          // the fingerprint of the data just read, also when no fingerprint query ran (a caller
+          // expecting a change), so the next poll can skip the repo if nothing changed since
+          if (node) lastFullRead.set(key, { fingerprint: fingerprintOf(node), at: now });
           else lastFullRead.delete(key);
           found.set(key, node ? mapRepository(node) : failedRepo(slug, repoError(payload, index)));
         });

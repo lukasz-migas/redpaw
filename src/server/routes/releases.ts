@@ -60,9 +60,11 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
           void send({ result });
         }),
       );
-      // GitHub too, so its default-branch commit and checks match what was just fetched; every
-      // outcome is sent, so a failed refresh only delays what the board shows. Each is caught on
-      // its own, so a quick failure of one never ends the stream while the other still runs.
+      const slugs = clones.flatMap((row) => row.remote?.slug ?? row.local?.slug ?? []);
+      // GitHub too, for the repos fetched, so their default-branch commit and checks match what was
+      // just fetched; every outcome is sent, so a failed refresh only delays what the board shows.
+      // Each is caught on its own, so a quick failure of one never ends the stream while the other
+      // still runs.
       await Promise.all([
         board
           .refreshLocal(
@@ -70,7 +72,7 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
             "clone",
           )
           .catch(() => undefined),
-        board.run("remote").catch(() => undefined),
+        slugs.length > 0 ? board.refreshRemote(slugs).catch(() => undefined) : undefined,
       ]);
     });
   });

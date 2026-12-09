@@ -93,7 +93,7 @@ export function pullRoutes(
         return pull;
       });
       void board.refreshLocal([source.path], "clone").catch(() => undefined);
-      void board.run("remote").catch(() => undefined);
+      void board.refreshRemote([created.slug], { inbox: true }).catch(() => undefined);
       return created;
     });
   });
@@ -203,7 +203,7 @@ export function pullRoutes(
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
-        else if (name !== "checkout") void board.run("remote").catch(() => undefined);
+        else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       });
     });
   }
@@ -293,7 +293,13 @@ export function pullRoutes(
             claimed.delete(keyOf(target));
           }
         }
-        void board.run("remote").catch(() => undefined);
+        if (mine.length > 0)
+          void board
+            .refreshRemote(
+              mine.map((target) => target.slug),
+              { inbox: true },
+            )
+            .catch(() => undefined);
       } finally {
         // also when the stream broke off before every one was reached
         for (const target of mine) claimed.delete(keyOf(target));

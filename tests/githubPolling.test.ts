@@ -513,6 +513,13 @@ describe("fetchRepos fingerprints", () => {
     expect(sent()).toEqual([["RepoOverview", ["a"]]]);
   });
 
+  it("keeps a repo read without the fingerprint query from being read in full again unchanged", async () => {
+    const first = await fetchRepos(["o/a"], {}, false);
+    calls = [];
+    await fetchRepos(["o/a"], first.repos);
+    expect(sent()).toEqual([["RepoFingerprint", ["a"]]]);
+  });
+
   it("fails as a whole when the full reads fail and no repo is known to be current", async () => {
     const answer = handler;
     handler = (url, init) => (String(init.body).includes("RepoOverview") ? { status: 502 } : answer(url, init));
