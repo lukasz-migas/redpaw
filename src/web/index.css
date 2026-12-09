@@ -160,7 +160,8 @@
  * The second selector of each tints the Light and Dark preview cards in the settings too.
  */
 
-:root[data-palette="redpaw"],
+/* Redpaw tints light only; in dark it keeps the neutral colours of .dark above */
+:root:not(.dark)[data-palette="redpaw"],
 [data-theme="light"][data-palette="redpaw"] {
   --background: #fff7eb;
   --foreground: #29251f;
@@ -180,27 +181,6 @@
   --border: #cabbab;
   --input: #93816f;
   --ring: #185e4c;
-}
-
-:root.dark[data-palette="redpaw"],
-[data-theme="dark"][data-palette="redpaw"] {
-  --background: #211e19;
-  --foreground: #fff2df;
-  --card: #2c2720;
-  --card-foreground: var(--foreground);
-  --popover: var(--card);
-  --popover-foreground: var(--foreground);
-  --primary: #f09a72;
-  --primary-foreground: #331b13;
-  --secondary: #382f25;
-  --secondary-foreground: var(--foreground);
-  --muted: var(--secondary);
-  --muted-foreground: #d5c1a8;
-  --accent: #173b33;
-  --accent-foreground: #d7e4db;
-  --border: #665748;
-  --input: #8d7a67;
-  --ring: #92d3b8;
 }
 
 :root[data-palette="slate"],
@@ -483,6 +463,25 @@
   --info: #56b6c2;
   --merged: #c678dd;
   --brand: #d19a66;
+}
+
+/* the warm dark that was once the dark side of the Redpaw palette */
+[data-theme="redpaw-dark"] {
+  --background: #211e19;
+  --foreground: #fff2df;
+  --card: #2c2720;
+  --muted: #382f25;
+  --accent: #173b33;
+  --border: #665748;
+  --muted-foreground: #d5c1a8;
+  --primary: #f09a72;
+  --primary-foreground: #331b13;
+  --ok: oklch(0.74 0.13 160);
+  --bad: oklch(0.7 0.16 24);
+  --warn: oklch(0.8 0.13 80);
+  --info: oklch(0.74 0.11 240);
+  --merged: oklch(0.72 0.14 295);
+  --brand: oklch(0.7 0.16 42);
 }
 
 [data-theme="solarized-light"] {

@@ -15,7 +15,7 @@
       try {
         // the themes of THEMES in src/web/theme.ts, light ones first; tests/theme.test.ts checks they match
         const light = ["light", "solarized-light"];
-        const dark = ["dark", "ayu", "catppuccin", "dracula", "gruvbox", "monokai", "nord", "one-dark", "synthwave", "tokyo-night"];
+        const dark = ["dark", "ayu", "catppuccin", "dracula", "gruvbox", "monokai", "nord", "one-dark", "redpaw-dark", "synthwave", "tokyo-night"];
         const stored = localStorage.getItem("redpaw-theme");
         // an unknown value is the system theme, as readTheme in src/web/theme.ts takes it
         const theme = light.includes(stored) || dark.includes(stored) ? stored : null;

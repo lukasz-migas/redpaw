@@ -27,6 +27,7 @@ export const THEMES = {
   monokai: "Monokai",
   nord: "Nord",
   "one-dark": "One Dark",
+  "redpaw-dark": "Redpaw Dark",
   "solarized-light": "Solarized Light",
   synthwave: "Synthwave '84",
   "tokyo-night": "Tokyo Night",
