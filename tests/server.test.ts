@@ -19,7 +19,7 @@ import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/server/config.ts";
-import { mapRepository } from "../src/server/github.ts";
+import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import {
@@ -73,6 +73,23 @@ describe("normaliseConfig", () => {
       healthStaleMonths: 6,
       healthPythonFloor: "",
       healthNodeFloor: "",
+      worktreeFarBehind: 25,
+      worktreeStaleDays: 30,
+    });
+  });
+
+  it("keeps the worktree thresholds whole and in range", () => {
+    expect(normaliseConfig({ worktreeFarBehind: 100, worktreeStaleDays: 7 })).toMatchObject({
+      worktreeFarBehind: 100,
+      worktreeStaleDays: 7,
+    });
+    expect(normaliseConfig({ worktreeFarBehind: 0, worktreeStaleDays: 9999 })).toMatchObject({
+      worktreeFarBehind: 1,
+      worktreeStaleDays: 365,
+    });
+    expect(normaliseConfig({ worktreeFarBehind: 2.5, worktreeStaleDays: "30" })).toMatchObject({
+      worktreeFarBehind: 25,
+      worktreeStaleDays: 30,
     });
   });
 
@@ -241,6 +258,7 @@ describe("mapRepository", () => {
             updatedAt: "d",
             headRefName: "fix",
             reviewDecision: "APPROVED",
+            mergeable: "CONFLICTING",
             author: { login: "me" },
             reviewRequests: {
               nodes: [{ requestedReviewer: { login: "rev" } }, { requestedReviewer: {} }, { requestedReviewer: null }],
@@ -277,6 +295,7 @@ describe("mapRepository", () => {
       checks: null,
       reviewRequested: ["rev"],
       reviewDecision: "APPROVED",
+      mergeable: "CONFLICTING",
     });
     expect(repo.issues[0]).toMatchObject({
       number: 2,
@@ -284,6 +303,14 @@ describe("mapRepository", () => {
       assignees: ["me"],
       labels: [{ name: "bug", color: "d73a4a" }],
     });
+  });
+
+  it("reads an undocumented mergeable state as unknown, never as mergeable", () => {
+    expect(mergeableOf("MERGEABLE")).toBe("MERGEABLE");
+    expect(mergeableOf("CONFLICTING")).toBe("CONFLICTING");
+    expect(mergeableOf("UNKNOWN")).toBe("UNKNOWN");
+    expect(mergeableOf(undefined)).toBe("UNKNOWN");
+    expect(mergeableOf("something new")).toBe("UNKNOWN");
   });
 
   it("tolerates an empty repository", () => {

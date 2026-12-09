@@ -1229,4 +1229,41 @@ describe("searchPulls", () => {
     expect(page.items.map((pull) => pull.number)).toEqual([7]);
     expect(page.total).toBe(1);
   });
+
+  it("asks GitHub in one query whether each open pull request merges cleanly", async () => {
+    const asked: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/graphql")) {
+        asked.push(JSON.parse(String(init?.body)).variables.ids);
+        const nodes = [
+          { id: "PR_5", mergeable: "CONFLICTING" },
+          { id: "PR_4", mergeable: "MERGEABLE" },
+        ];
+        return new Response(JSON.stringify({ data: { nodes } }));
+      }
+      const items = [
+        item(5, { merged_at: null }, { node_id: "PR_5" }),
+        item(4, { merged_at: null }, { node_id: "PR_4" }),
+        item(3, { merged_at: "2026-11-30T00:00:00Z" }, { state: "closed", node_id: "PR_3" }),
+      ];
+      return new Response(JSON.stringify({ total_count: 3, items }));
+    });
+    const page = await searchPulls(filters, 1);
+    expect(asked).toEqual([["PR_5", "PR_4"]]);
+    expect(page.items.map((pull) => [pull.number, pull.mergeable])).toEqual([
+      [5, "CONFLICTING"],
+      [4, "MERGEABLE"],
+      [3, undefined],
+    ]);
+  });
+
+  it("still hands out the page when GitHub cannot say whether they merge", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/graphql")
+        ? new Response("", { status: 502 })
+        : new Response(JSON.stringify({ total_count: 1, items: [item(5, { merged_at: null }, { node_id: "PR_5" })] })),
+    );
+    const page = await searchPulls(filters, 1);
+    expect(page.items.map((pull) => [pull.number, pull.mergeable])).toEqual([[5, undefined]]);
+  });
 });

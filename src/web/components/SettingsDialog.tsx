@@ -225,6 +225,22 @@ const FORGOTTEN_DAYS: Record<string, string> = {
   "90": "3 months",
 };
 
+const FAR_BEHIND: Record<string, string> = {
+  "10": "10 commits",
+  "25": "25 commits",
+  "50": "50 commits",
+  "100": "100 commits",
+  "250": "250 commits",
+};
+
+const STALE_DAYS: Record<string, string> = {
+  "7": "a week",
+  "14": "2 weeks",
+  "30": "a month",
+  "60": "2 months",
+  "90": "3 months",
+};
+
 const FORGOTTEN_LABEL: Record<ForgottenKind, string> = {
   unpushed: "Unpushed branches",
   stashes: "Stashes",
@@ -395,6 +411,34 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
             value={config.terminal}
             choices={TERMINALS}
             onChange={(terminal) => onSave({ ...config, terminal })}
+          />
+        </div>
+      </Group>
+      <Group
+        title="Worktrees"
+        help="Marks on the worktrees of a repo page: a branch far behind the default branch, and a linked worktree nobody has committed to in a while."
+      >
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <Choice<string>
+            label="Warn when behind the default branch by"
+            value={String(config.worktreeFarBehind)}
+            // a number set in the config file by hand is offered too
+            choices={{
+              ...FAR_BEHIND,
+              [String(config.worktreeFarBehind)]: `${config.worktreeFarBehind} commits`,
+              ...FAR_BEHIND,
+            }}
+            onChange={(commits) => onSave({ ...config, worktreeFarBehind: Number(commits) })}
+          />
+          <Choice<string>
+            label="Mark a worktree stale after no commit for"
+            value={String(config.worktreeStaleDays)}
+            choices={{
+              ...STALE_DAYS,
+              [String(config.worktreeStaleDays)]: `${config.worktreeStaleDays} days`,
+              ...STALE_DAYS,
+            }}
+            onChange={(days) => onSave({ ...config, worktreeStaleDays: Number(days) })}
           />
         </div>
       </Group>

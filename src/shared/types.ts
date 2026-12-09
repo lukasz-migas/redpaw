@@ -239,6 +239,9 @@ export interface LocalRepo {
 export type CheckState = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED" | null;
 export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
 
+/** Whether a pull request merges without conflicts; UNKNOWN while GitHub is still working it out. */
+export type Mergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+
 export interface PullSummary {
   number: number;
   title: string;
@@ -253,6 +256,7 @@ export interface PullSummary {
   checks: CheckState;
   /** Logins of users whose review is requested (team requests are not expanded). */
   reviewRequested: string[];
+  mergeable: Mergeable;
 }
 
 export interface IssueSummary {
@@ -298,6 +302,8 @@ export interface FoundIssue extends IssueSummary {
 export interface FoundPull extends Omit<FoundIssue, "state"> {
   state: "open" | "closed" | "merged";
   isDraft: boolean;
+  /** Of an open pull request, once read; missing for a closed one or when GitHub could not be asked. */
+  mergeable?: Mergeable;
 }
 
 /** Results per page of the issue and pull request browsers. */
@@ -449,6 +455,11 @@ export interface Workflow {
 }
 
 /** User settings, stored as JSON in the config folder. */
+/** Default of `Config.worktreeFarBehind`. */
+export const DEFAULT_FAR_BEHIND = 25;
+/** Default of `Config.worktreeStaleDays`. */
+export const DEFAULT_STALE_DAYS = 30;
+
 export interface Config {
   /** Folders whose direct children are scanned for git repos. */
   roots: string[];
@@ -495,6 +506,10 @@ export interface Config {
   healthPythonFloor: string;
   /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
   healthNodeFloor: string;
+  /** Commits behind the default branch from which a worktree is marked as falling far behind. */
+  worktreeFarBehind: number;
+  /** Days without a commit after which a linked worktree is marked stale. */
+  worktreeStaleDays: number;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -1059,6 +1074,22 @@ export interface RepoRefs {
   local: string[];
   /** Remote branches as "origin/name". */
   remote: string[];
+}
+
+/** A worktree's HEAD counted and compared with the repo's default branch, for the worktrees tab. */
+export interface BranchStats {
+  /** Commits reachable from HEAD. */
+  commits: number;
+  /** Subject and committer date of HEAD. */
+  last: { subject: string; date: string } | null;
+  /** The default branch as compared with: "origin/main", or "main" when origin has no copy; null when none was found. */
+  base: string | null;
+  /** The default branch's own name, such as "main"; null when none was found. */
+  baseBranch: string | null;
+  /** Commits on HEAD that are not on `base`. */
+  ahead: number;
+  /** Commits on `base` that are not on HEAD. */
+  behind: number;
 }
 
 /** Commits of one repo that matched a search across every repo. */

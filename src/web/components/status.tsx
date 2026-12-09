@@ -11,13 +11,23 @@ import {
   FileDiff,
   FilePlus,
   GitBranch,
+  GitMerge,
   LoaderCircle,
   TriangleAlert,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { localTotals } from "../../shared/board.ts";
-import type { CheckState, HealthStatus, LocalRepo, RunSummary, WorktreeState } from "../../shared/types.ts";
+import type {
+  CheckState,
+  HealthStatus,
+  LocalRepo,
+  Mergeable,
+  PruneCandidate,
+  RunSummary,
+  WorktreeState,
+} from "../../shared/types.ts";
 import { navigate, repoHref, runHref } from "../route.ts";
 
 export type Tone = "ok" | "bad" | "busy" | "off";
@@ -74,6 +84,52 @@ export function HealthIcon({ status, label, className }: { status: HealthStatus;
   const { icon: Icon, className: tone } = HEALTH_ICON[status];
   return <Icon aria-label={label} className={cn("size-4 shrink-0", tone, className)} />;
 }
+
+/**
+ * How a finished branch landed in the default branch: through a merged pull request, or merged
+ * into it directly. The title says why it may still be in use, when it may.
+ */
+export function MergedBadge({ candidate }: { candidate: Pick<PruneCandidate, "base" | "pull" | "doubt"> }) {
+  return (
+    <Badge
+      variant="outline"
+      className="shrink-0 text-merged"
+      title={candidate.doubt ?? `Its work is in ${candidate.base}, so it can be pruned`}
+    >
+      <GitMerge />
+      {candidate.pull ? `merged in #${candidate.pull}` : `merged into ${candidate.base}`}
+    </Badge>
+  );
+}
+
+/**
+ * Whether an open pull request merges cleanly: "conflicts" when it does not, "ready" when it does.
+ * A draft is never called ready, and nothing shows while GitHub is still working it out.
+ */
+export function MergeBadge({ mergeable, isDraft }: { mergeable: Mergeable | undefined; isDraft: boolean }) {
+  if (mergeable === "CONFLICTING") {
+    return (
+      <Badge variant="outline" className="shrink-0 text-bad" title="Conflicts with its base branch">
+        <TriangleAlert />
+        conflicts
+      </Badge>
+    );
+  }
+  if (mergeable !== "MERGEABLE" || isDraft) return null;
+  return (
+    <Badge variant="outline" className="shrink-0 text-ok" title="Merges into its base branch without conflicts">
+      <CircleCheck />
+      ready
+    </Badge>
+  );
+}
+
+/** The review decision of a pull request in words. */
+export const REVIEW_LABEL = {
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes requested",
+  REVIEW_REQUIRED: "review required",
+} as const;
 
 /** Marks GitHub data that the last refresh could not update, with the reason in its label. */
 export function StaleMark({ reason }: { reason: string }) {

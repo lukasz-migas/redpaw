@@ -18,6 +18,7 @@ import type {
   Activity,
   AiStatus,
   AttemptComparison,
+  BranchStats,
   BulkEvent,
   BulkResult,
   CacheStats,
@@ -59,6 +60,7 @@ import type {
   SummaryKind,
   TestReport,
   Workflow,
+  WorktreeState,
 } from "../shared/types.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
 
@@ -145,10 +147,11 @@ export function useFileDiff(path: string, file: string | null, stamp = "") {
  * The newest `limit` commits of a worktree's branch, or of `ref`, that match the search `q`; read
  * again when `stamp` (its HEAD) changes.
  */
-export function useCommits(path: string | null, limit: number, stamp = "", q = "", ref = "") {
+export function useCommits(path: string | null, limit: number, stamp = "", q = "", ref = "", branchOnly = false) {
   const query = new URLSearchParams({ path: path ?? "", limit: String(limit), q, ref });
+  if (branchOnly) query.set("branchOnly", "1");
   return useQuery({
-    queryKey: ["commits", path, limit, stamp, q, ref],
+    queryKey: ["commits", path, limit, stamp, q, ref, branchOnly],
     queryFn: () => json<CommitLog>(`/api/git/commits?${query}`),
     enabled: path !== null,
     placeholderData: (previous) => previous,
@@ -163,6 +166,34 @@ export function useRefs(path: string | null, stamp = "") {
     enabled: path !== null,
     staleTime: 60_000,
   });
+}
+
+/** The query of a worktree's commit count, newest commit and comparison with the default branch. */
+function branchStatsQuery(worktree: WorktreeState | null) {
+  // read again when HEAD or its upstream counts move; a fetch of origin invalidates it as well
+  const path = worktree && !worktree.error && worktree.head ? worktree.path : null;
+  return {
+    queryKey: ["branch-stats", path, worktree ? `${worktree.head}:${worktree.ahead}:${worktree.behind}` : ""],
+    queryFn: () => json<BranchStats>(`/api/git/branch-stats?path=${encodeURIComponent(path ?? "")}`),
+    enabled: path !== null,
+    staleTime: 30_000,
+  };
+}
+
+/** Commit count, newest commit and comparison with the default branch of one worktree. */
+export function useBranchStats(worktree: WorktreeState | null) {
+  return useQuery(branchStatsQuery(worktree));
+}
+
+/** The same for every worktree of a repo, by path; a worktree not read yet is missing. */
+export function useBranchStatsOf(worktrees: WorktreeState[]): Map<string, BranchStats> {
+  const results = useQueries({ queries: worktrees.map(branchStatsQuery) });
+  return new Map(
+    worktrees.flatMap((worktree, index) => {
+      const data = results[index]?.data;
+      return data ? [[worktree.path, data] as const] : [];
+    }),
+  );
 }
 
 /** Commits that match a search in every repo on the board; nothing while `q` is empty. */
@@ -295,6 +326,20 @@ export function usePruneList(paths: string[] | null) {
     queryFn: () => json<PruneList>(`/api/git/prune${query}`),
     staleTime: 0,
     gcTime: 0,
+  });
+}
+
+/**
+ * The finished branches of the clones that own the given worktrees, as the prune dialog lists
+ * them, to mark the worktrees whose work has landed. Kept a minute, as it asks GitHub.
+ */
+export function useFinished(paths: string[], enabled: boolean) {
+  const query = new URLSearchParams(paths.map((path) => ["path", path]));
+  return useQuery({
+    queryKey: ["finished", paths],
+    queryFn: () => json<PruneList>(`/api/git/prune?${query}`),
+    enabled: enabled && paths.length > 0,
+    staleTime: 60_000,
   });
 }
 

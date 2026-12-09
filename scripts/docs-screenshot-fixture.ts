@@ -61,6 +61,7 @@ const pullSummary: PullSummary = {
   reviewDecision: "REVIEW_REQUIRED",
   checks: "FAILURE",
   reviewRequested: [viewer],
+  mergeable: "MERGEABLE",
 };
 const issue = {
   number: 39,

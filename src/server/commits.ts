@@ -5,7 +5,7 @@
 
 import { ALL_BRANCHES, type CommitQuery, isEmptyQuery } from "../shared/commitSearch.ts";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
-import type { CommitDetail, CommitFile, CommitLog, CommitSummary, RepoRefs } from "../shared/types.ts";
+import type { BranchStats, CommitDetail, CommitFile, CommitLog, CommitSummary, RepoRefs } from "../shared/types.ts";
 import { git, gitBytes } from "./git.ts";
 
 /** Separators git puts between fields and between records; they never occur in names or refs. */
@@ -130,6 +130,59 @@ export async function listRefs(cwd: string): Promise<RepoRefs> {
   return { current: current.trim() || null, local, remote };
 }
 
+/**
+ * The default branch to compare worktrees with: `known` (from GitHub), else what origin/HEAD names,
+ * else main or master. Origin's copy is preferred over the local branch, which may be out of date.
+ */
+export async function defaultBase(cwd: string, known: string | null): Promise<{ ref: string; name: string } | null> {
+  const fromOrigin = (await git(cwd, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).catch(() => ""))
+    .trim()
+    .replace(/^origin\//, "");
+  const names = [...new Set([known, fromOrigin, "main", "master"].filter((name): name is string => Boolean(name)))];
+  for (const name of names) {
+    for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`]) {
+      const found = await git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).then(
+        () => true,
+        () => false,
+      );
+      if (found) return { ref, name };
+    }
+  }
+  return null;
+}
+
+/**
+ * How many commits the worktree's HEAD has, its newest commit, and how far it is ahead of and
+ * behind the default branch (`known`, as GitHub names it, when the board has it). A repo without
+ * commits has none.
+ */
+export async function branchStats(cwd: string, known: string | null): Promise<BranchStats> {
+  const none: BranchStats = { commits: 0, last: null, base: null, baseBranch: null, ahead: 0, behind: 0 };
+  if (!(await hasHead(cwd))) return none;
+  const [count, newest, base] = await Promise.all([
+    git(cwd, ["rev-list", "--count", "HEAD"]),
+    git(cwd, ["log", "-1", `--format=%s${FIELD}%cI`, "HEAD"]),
+    defaultBase(cwd, known),
+  ]);
+  const commits = Number(count.trim()) || 0;
+  const [subject = "", date = ""] = newest.trim().split(FIELD);
+  const last = date ? { subject, date } : null;
+  if (!base) return { ...none, commits, last };
+  // the left side counts the base's own commits, the right side HEAD's
+  const [behind = 0, ahead = 0] = (await git(cwd, ["rev-list", "--left-right", "--count", `${base.ref}...HEAD`]))
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  return {
+    commits,
+    last,
+    base: base.ref.replace(/^refs\/(remotes|heads)\//, ""),
+    baseBranch: base.name,
+    ahead,
+    behind,
+  };
+}
+
 /** The `git log` flags for a search. Each value is one argument, so nothing in it is read as a flag. */
 export function searchArgs(query: CommitQuery): { flags: string[]; paths: string[] } {
   const flags: string[] = [];
@@ -144,7 +197,8 @@ export function searchArgs(query: CommitQuery): { flags: string[]; paths: string
 
 /**
  * The newest `limit` commits of the worktree's HEAD, or of `ref` (a branch the repo has, or
- * ALL_BRANCHES), that match `query`. With `hasRemote`, commits on no remote are marked unpushed.
+ * ALL_BRANCHES), that match `query`, leaving out those on `exclude` (a full ref the server chose,
+ * such as the default branch). With `hasRemote`, commits on no remote are marked unpushed.
  * A query that is a sha gives that one commit, and is searched for in the messages when no commit
  * has it. A repo without commits has an empty history.
  */
@@ -152,7 +206,7 @@ export async function listCommits(
   cwd: string,
   limit: number,
   hasRemote: boolean,
-  { query, ref }: { query?: CommitQuery; ref?: string } = {},
+  { query, ref, exclude }: { query?: CommitQuery; ref?: string; exclude?: string } = {},
 ): Promise<CommitLog> {
   if (!(await hasHead(cwd))) return { commits: [], more: false };
   let revision = ["HEAD"];
@@ -163,6 +217,8 @@ export async function listCommits(
     if (!refs.local.includes(ref) && !refs.remote.includes(ref)) throw new Error(`No such branch: ${ref}`);
     revision = ["--end-of-options", ref];
   }
+  // a "^ref" is a revision too, so it can follow "--end-of-options"
+  if (exclude) revision = [...revision, `^${exclude}`];
   let max = limit + 1;
   let flags: string[] = [];
   let paths: string[] = [];

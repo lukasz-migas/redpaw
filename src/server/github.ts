@@ -15,6 +15,7 @@ import type {
   IssueSearchPage,
   IssueSummary,
   Mention,
+  Mergeable,
   NewIssue,
   PullFilters,
   PullSearchPage,
@@ -401,7 +402,7 @@ const REPO_FIELDS = `
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
     nodes {
-      number title url isDraft updatedAt headRefName baseRefName reviewDecision
+      number title url isDraft updatedAt headRefName baseRefName reviewDecision mergeable
       author { login }
       reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -430,7 +431,7 @@ const FINGERPRINT_FIELDS = `
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
-    nodes { updatedAt headRef { target { ... on Commit { oid statusCheckRollup { state } } } } }
+    nodes { updatedAt mergeable headRef { target { ... on Commit { oid statusCheckRollup { state } } } } }
   }
   issues(states: OPEN, first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
@@ -506,6 +507,11 @@ export function checkState(value: unknown): CheckState {
   return typeof value === "string" && CHECK_STATES.has(value) ? (value as CheckState) : "PENDING";
 }
 
+/** A mergeable state read from GitHub; anything it does not document is UNKNOWN, never MERGEABLE. */
+export function mergeableOf(value: unknown): Mergeable {
+  return value === "MERGEABLE" || value === "CONFLICTING" ? value : "UNKNOWN";
+}
+
 /** Convert one GraphQL repository node into a RemoteRepo. */
 export function mapRepository(node: Json): RemoteRepo {
   const pulls: PullSummary[] = (node.pullRequests?.nodes ?? []).map(
@@ -523,6 +529,7 @@ export function mapRepository(node: Json): RemoteRepo {
       reviewRequested: (pull.reviewRequests?.nodes ?? [])
         .map((request: Json) => request.requestedReviewer?.login)
         .filter((login: unknown): login is string => typeof login === "string"),
+      mergeable: mergeableOf(pull.mergeable),
     }),
   );
   const issues: IssueSummary[] = (node.issues?.nodes ?? []).map(
@@ -995,9 +1002,39 @@ export function searchIssues(filters: IssueFilters, page: number): Promise<Issue
   return search(issueSearchQuery(filters), filters, page, foundIssue);
 }
 
-/** One page of the pull requests matching `filters`, as `searchIssues` reads issues. */
-export function searchPulls(filters: PullFilters, page: number): Promise<PullSearchPage> {
-  return search(pullSearchQuery(filters), filters, page, foundPull);
+/**
+ * One page of the pull requests matching `filters`, as `searchIssues` reads issues, with whether
+ * each open one merges without conflicts. Search does not say, so GitHub is asked once more for the
+ * page; when that fails the page comes without it.
+ */
+export async function searchPulls(filters: PullFilters, page: number): Promise<PullSearchPage> {
+  const ids = new Map<string, string>();
+  const result = await search(pullSearchQuery(filters), filters, page, (item) => {
+    const pull = foundPull(item);
+    if (pull?.state === "open" && typeof item.node_id === "string") ids.set(pull.url, item.node_id);
+    return pull;
+  });
+  const states = await mergeableStates([...ids.values()]).catch(() => new Map<string, Mergeable>());
+  return {
+    ...result,
+    items: result.items.map((pull) => {
+      const state = states.get(ids.get(pull.url) ?? "");
+      return state ? { ...pull, mergeable: state } : pull;
+    }),
+  };
+}
+
+/** Whether each pull request, by GraphQL node id, merges without conflicts; one query for them all. */
+async function mergeableStates(ids: string[]): Promise<Map<string, Mergeable>> {
+  if (ids.length === 0) return new Map();
+  const payload = await graphql(
+    "query PullMergeable($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequest { id mergeable } } }",
+    { ids },
+  );
+  const nodes = (payload.data?.nodes ?? []) as (Json | null)[];
+  return new Map(
+    nodes.flatMap((node) => (node && typeof node.id === "string" ? [[node.id, mergeableOf(node.mergeable)]] : [])),
+  );
 }
 
 /** A page of the search `query`, keeping what `read` turns into an item of the repos of `filters`. */

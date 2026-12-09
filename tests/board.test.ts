@@ -44,6 +44,7 @@ const pull = (over: Partial<PullSummary> = {}): PullSummary => ({
   reviewDecision: null,
   checks: null,
   reviewRequested: [],
+  mergeable: "UNKNOWN",
   ...over,
 });
 const remote = (over: Partial<RemoteRepo> = {}): RemoteRepo => ({
