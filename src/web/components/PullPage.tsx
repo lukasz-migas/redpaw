@@ -47,13 +47,14 @@ import type {
   PullReviewer,
 } from "../../shared/types.ts";
 import { ago, post, usePull, usePullConflicts } from "../api.ts";
+import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
-import { ErrorText } from "./form.tsx";
+import { ErrorText, RestoredDraft } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
@@ -491,7 +492,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const pullKey = pullKeyOf(pull);
   // whether GitHub can merge it is asked again when the merge is confirmed
   const checking = useIsFetching({ queryKey: pullKey }) > 0;
-  const [text, setText] = useState("");
+  const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -522,6 +523,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
 
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
+      <RestoredDraft restored={restored} onDiscard={() => setText("")} />
       <MarkdownEditor
         ref={box}
         label="Comment"

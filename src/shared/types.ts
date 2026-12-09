@@ -98,6 +98,7 @@ export const SHORTCUT_ACTIONS = {
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",
   filter: "Filter the list of the tab shown",
+  pickGroup: "Choose the repository group the board shows",
   goAttention: "Go to Needs attention",
   goLocal: "Go to Uncommitted or unpushed",
   goReviews: "Go to Reviews",
@@ -143,7 +144,7 @@ export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
   if (action.startsWith("issue")) return "issue";
   if (action.startsWith("pull")) return "pull";
-  if (action.startsWith("go") || action === "filter") return "board";
+  if (action.startsWith("go") || action === "filter" || action === "pickGroup") return "board";
   return "any";
 }
 
@@ -174,6 +175,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   previousRow: ["k"],
   openRowOnGitHub: ["o"],
   filter: ["f"],
+  pickGroup: ["g"],
   goAttention: [],
   goLocal: [],
   goReviews: [],
@@ -367,6 +369,19 @@ export interface AttentionFilter {
   unseen: boolean;
 }
 
+/**
+ * A set of repos the user names, such as "imaging stack" or "work" (#112). A repo can be in
+ * several. Picking a group narrows every board tab to its repos.
+ */
+export interface RepoGroup {
+  name: string;
+  /**
+   * Board row keys (the lower-cased slug, or the path of a clone without GitHub), and "owner/*"
+   * for every repo of an owner, including repos added later.
+   */
+  repos: string[];
+}
+
 /** An issue or pull request that a "#" typed in a text box can refer to. */
 export interface Mention {
   number: number;
@@ -505,6 +520,8 @@ export interface Config {
   forgottenKinds: ForgottenKind[];
   /** Saved filters of the attention tab, for triage. */
   attentionFilters: AttentionFilter[];
+  /** Named sets of repos that the board can be narrowed to, in the order the picker lists them. */
+  groups: RepoGroup[];
   /** Repo health checks that run (ADR 0023). */
   healthChecks: HealthCheckId[];
   /** Months after the last tag at which a repo's release counts as stale. */

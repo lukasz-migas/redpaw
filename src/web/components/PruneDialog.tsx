@@ -20,6 +20,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import type { BulkEvent, BulkResult, PruneCandidate, PruneRequest } from "../../shared/types.ts";
 import { ago, postLines, useNow, usePruneList } from "../api.ts";
+import { forgetWorktreeDrafts } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
 import { MergedBadge } from "./status.tsx";
@@ -121,6 +122,10 @@ export function PruneDialog({
         await postLines<BulkEvent>("/api/git/prune", { items }, (event) => {
           if ("total" in event) setTotal(event.total);
           else {
+            // a result names the clone and branch; the drafts belong to the worktree it was in
+            const { path: clone, name: branch, ok } = event.result;
+            const gone = candidates.find((entry) => entry.clone === clone && entry.branch === branch)?.worktree;
+            if (ok && gone) forgetWorktreeDrafts(gone);
             results.push(event.result);
             setProgress([...results]);
           }

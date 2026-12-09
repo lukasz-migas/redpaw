@@ -8,7 +8,7 @@ import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
-import { canOpenPull, hasLocalWork } from "../../shared/board.ts";
+import { canOpenPull, clonePaths, hasLocalWork } from "../../shared/board.ts";
 import {
   type BranchStats,
   DEFAULT_FAR_BEHIND,
@@ -29,11 +29,6 @@ const SORT_OPTIONS: { value: WorktreeSort; label: string }[] = [
   { value: "changes", label: "Changes first" },
   { value: "recent", label: "Recent" },
 ];
-
-/** One worktree of each clone, which names that clone; a repo row can hold several clones. */
-export function clonePaths(local: LocalRepo): string[] {
-  return [...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()];
-}
 
 /** A worktree with nothing to commit, push or pull, as the row's "clean" says. */
 export function isClean(worktree: WorktreeState): boolean {

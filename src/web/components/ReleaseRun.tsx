@@ -392,7 +392,19 @@ export function planList(
 }
 
 /** Plan a release run: choose repos of the train and their tags, then start it with one confirmation. */
-export function PlanDialog({ open, train, onClose }: { open: boolean; train: ReleaseRepo[]; onClose: () => void }) {
+export function PlanDialog({
+  open,
+  train,
+  choices = train,
+  onClose,
+}: {
+  open: boolean;
+  /** Every repo of the train, so a needed repo left out of the run is still warned about. */
+  train: ReleaseRepo[];
+  /** The repos that can be put in the run: those of the repo group shown, or the whole train. */
+  choices?: ReleaseRepo[];
+  onClose: () => void;
+}) {
   const action = useRunAction();
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [tags, setTags] = useState<Record<string, string>>({});
@@ -400,8 +412,8 @@ export function PlanDialog({ open, train, onClose }: { open: boolean; train: Rel
   const [sort, setSort] = useState<PlanSort>("order");
   const [hideQuiet, setHideQuiet] = useState(true);
   const tagOf = (release: ReleaseRepo) => (tags[release.key] ?? release.nextTag).trim();
-  const picked = train.filter((release) => chosen.has(release.key));
-  const shown = planList(train, { needle, sort, hideQuiet });
+  const picked = choices.filter((release) => chosen.has(release.key));
+  const shown = planList(choices, { needle, sort, hideQuiet });
   const shownKeys = new Set(shown.map((release) => release.key));
   const chosenHidden = picked.filter((release) => !shownKeys.has(release.key)).length;
   const warnings = planWarnings(train, chosen);

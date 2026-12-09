@@ -9,21 +9,23 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { RepoRow } from "../../shared/board.ts";
+import { clonePaths, type RepoRow } from "../../shared/board.ts";
+import { findGroup, inGroup } from "../../shared/groups.ts";
 import { healthSummary } from "../../shared/health.ts";
-import type { Pin as PinEntry, ShortcutAction } from "../../shared/types.ts";
+import type { Pin as PinEntry, RepoGroup, ShortcutAction } from "../../shared/types.ts";
 import { ago, post, useConfig, useHealth } from "../api.ts";
-import { issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
+import { currentGroup, issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
+import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { RepoHealthPanel } from "./RepoHealth.tsx";
-import { clonePaths, RepoWorktrees } from "./RepoWorktrees.tsx";
+import { RepoWorktrees } from "./RepoWorktrees.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL } from "./status.tsx";
@@ -92,6 +94,9 @@ export function RepoPage({
   onNewIssue,
   pinnedIds,
   onPinRun,
+  groups = [],
+  onSaveGroups,
+  onEditGroups,
 }: {
   /** The row key the address names. */
   repoKey: string;
@@ -109,12 +114,20 @@ export function RepoPage({
   pinnedIds: Set<string>;
   /** Pin the workflow and branch of a run straight away. */
   onPinRun: (pin: PinEntry) => void;
+  /** The user's repo groups, to put this repo in or take it out of. */
+  groups?: RepoGroup[];
+  onSaveGroups?: (groups: RepoGroup[]) => void;
+  /** Open the settings of the groups. */
+  onEditGroups?: () => void;
 }) {
   const tab = params.tab as RepoTab | undefined;
   // each tab is an entry of its own in the history, so back returns to the previous tab; each keeps
   // its own search, filters and sort, which come back with it
   const setTab = (name: RepoTab) => navigate(leaveTabHref(repoKey, params, name));
   const shortcuts = useConfig()?.shortcuts;
+  // the board links below keep the group the board shows, when this repo is in it
+  const boardGroup = findGroup(groups, currentGroup());
+  const linkGroup = boardGroup && inGroup(boardGroup, repoKey) ? boardGroup.name : undefined;
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means
   useShortcut("repoWorktrees", () => setTab("worktrees"));
@@ -207,6 +220,9 @@ export function RepoPage({
             <Button variant="outline" size="sm" onClick={onPin}>
               <Pin /> Pin workflow
             </Button>
+          )}
+          {onSaveGroups && onEditGroups && (
+            <RepoGroupsButton repoKey={row.key} groups={groups} onSave={onSaveGroups} onEdit={onEditGroups} />
           )}
           <Button variant="ghost" size="sm" onClick={onToggleHidden}>
             {hidden ? <Eye /> : <EyeOff />} {hidden ? "Show on board" : "Hide from board"}
@@ -306,7 +322,10 @@ export function RepoPage({
             title={`Open pull requests ${remote.pullCount}`}
             aside={
               <div className="flex items-center gap-3">
-                <a className="text-xs text-muted-foreground hover:underline" href={searchHref("pulls", remote.slug)}>
+                <a
+                  className="text-xs text-muted-foreground hover:underline"
+                  href={searchHref("pulls", remote.slug, linkGroup)}
+                >
                   search all pull requests
                 </a>
                 <AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />
@@ -349,7 +368,10 @@ export function RepoPage({
             title={`Open issues ${remote.issueCount}`}
             aside={
               <div className="flex items-center gap-3">
-                <a className="text-xs text-muted-foreground hover:underline" href={searchHref("issues", remote.slug)}>
+                <a
+                  className="text-xs text-muted-foreground hover:underline"
+                  href={searchHref("issues", remote.slug, linkGroup)}
+                >
                   search all issues
                 </a>
                 <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>

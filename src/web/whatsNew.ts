@@ -31,6 +31,15 @@ export interface WhatsNewRelease {
 /** Newest first. */
 export const WHATS_NEW: WhatsNewRelease[] = [
   {
+    id: "2026-12-09",
+    items: [
+      {
+        title: "Unsent text is kept",
+        text: "Commit messages, pull request comments, the New pull request and New issue dialogs, the message for committing in several repos, and edited release notes now stay as you left them when you switch tabs, follow a link or reload, AI-written text included, as issue comments already did. They are kept in this browser until sent. A form that brings back an earlier draft says how old it is, with Discard to start over. A commit message is dropped once its worktree has nothing left to commit, a pull request draft once the branch has a pull request, and any draft left untouched for 30 days.",
+      },
+    ],
+  },
+  {
     id: "2026-12-08.2",
     items: [
       {

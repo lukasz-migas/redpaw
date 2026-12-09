@@ -1,14 +1,15 @@
 /**
- * One row per repo, sortable by any column. Sorted by name it is grouped by owner; sorted by
- * anything else it is one list. Collapses to two lines per repo at phone width.
+ * One row per repo, sortable by any column. Sorted by name it is split by owner, or by the user's
+ * repo groups; sorted by anything else it is one list. Collapses to two lines per repo at phone width.
  */
 
 import { ArrowDown, ArrowUp, CircleDot, EyeOff, GitPullRequest, Lock } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals, type RepoRow } from "../../shared/board.ts";
+import { inGroup } from "../../shared/groups.ts";
 import { HEALTH_LABEL, healthRank, healthSummary } from "../../shared/health.ts";
-import type { CheckState, RepoHealth } from "../../shared/types.ts";
+import type { CheckState, RepoGroup, RepoHealth } from "../../shared/types.ts";
 import { ago, useHealth, useNow } from "../api.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { ChecksLink, HealthIcon, LocalSummary, StaleMark } from "./status.tsx";
@@ -87,6 +88,29 @@ export function sortRows(rows: RepoRow[], sort: Sort, health?: Map<string, RepoH
     const order = typeof left === "string" ? left.localeCompare(right as string) : left - (right as number);
     return (sort.descending ? -order : order) || byName(a, b);
   });
+}
+
+/** The heading of the section of repos in no group. */
+export const NO_GROUP = "Not in a group";
+
+/**
+ * Sorted rows split into titled sections: by owner, or by group when `groups` has any, a repo in
+ * several groups in each of them, then the repos in none. Empty groups are left out.
+ */
+export function sectionsOf(
+  sorted: RepoRow[],
+  groups: readonly RepoGroup[],
+): { id: string; title: string; rows: RepoRow[] }[] {
+  if (groups.length === 0) {
+    return [...Map.groupBy(sorted, (row) => row.owner)].map(([owner, rows]) => ({ id: owner, title: owner, rows }));
+  }
+  const sections = groups.map((group) => ({
+    id: `group:${group.name}`,
+    title: group.name,
+    rows: sorted.filter((row) => inGroup(group, row.key)),
+  }));
+  const rest = sorted.filter((row) => !groups.some((group) => inGroup(group, row.key)));
+  return [...sections, { id: "none", title: NO_GROUP, rows: rest }].filter((section) => section.rows.length > 0);
 }
 
 // name | local state | CI + counts | health | last commit
@@ -247,18 +271,29 @@ function SortButton({
  * The repo table. Memoised, as are its rows: the board re-renders as time passes and on every update
  * from the server, while the table needs to only when its rows or the hidden set change.
  */
-export const RepoTable = memo(function RepoTable({ rows, hidden }: { rows: RepoRow[]; hidden: ReadonlySet<string> }) {
+export const RepoTable = memo(function RepoTable({
+  rows,
+  hidden,
+  groups = [],
+}: {
+  rows: RepoRow[];
+  hidden: ReadonlySet<string>;
+  /** The user's repo groups, for sections by group when the address asks for them (`by=group`). */
+  groups?: readonly RepoGroup[];
+}) {
   // in the address, as the tab's filter is, so back and reload keep it
-  const { key, descending } = sortOfQuery(useHashQuery());
+  const query = useHashQuery();
+  const { key, descending } = sortOfQuery(query);
+  const byGroup = query.get("by") === "group" && groups.length > 0;
   // by its parts, as the sort is read afresh from the address on each render
   const sort = useMemo(() => ({ key, descending }), [key, descending]);
   const setSort = (next: Sort) => setHashQuery(queryOfSort(next));
   const { health, error } = useHealth();
   const grouped = sort.key === "name";
-  const groups = useMemo(() => {
+  const sections = useMemo(() => {
     const sorted = sortRows(rows, sort, health);
-    return sort.key === "name" ? [...Map.groupBy(sorted, (row) => row.owner)] : [["", sorted] as const];
-  }, [rows, sort, health]);
+    return sort.key === "name" ? sectionsOf(sorted, byGroup ? groups : []) : [{ id: "", title: "", rows: sorted }];
+  }, [rows, sort, health, byGroup, groups]);
   const heading = { sort, onSort: setSort };
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
@@ -290,20 +325,20 @@ export const RepoTable = memo(function RepoTable({ rows, hidden }: { rows: RepoR
           Commit
         </SortButton>
       </div>
-      {groups.map(([owner, group]) => (
-        <section key={owner}>
+      {sections.map((section) => (
+        <section key={section.id}>
           {grouped && (
             <h3 className="border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
-              {owner} <span className="text-muted-foreground/60">{group.length}</span>
+              {section.title} <span className="text-muted-foreground/60">{section.rows.length}</span>
             </h3>
           )}
           <ul className="divide-y border-b last:border-b-0">
-            {group.map((row) => (
+            {section.rows.map((row) => (
               <Row
                 key={row.key}
                 row={row}
                 hidden={hidden.has(row.key)}
-                withOwner={!grouped}
+                withOwner={!grouped || byGroup}
                 health={health?.get(row.key)}
               />
             ))}

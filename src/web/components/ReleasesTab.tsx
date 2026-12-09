@@ -21,12 +21,20 @@ import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
+import { groupRows } from "../../shared/groups.ts";
 import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
-import { AI_PROVIDERS, type ReleaseMode, type ReleaseRepo, type ReleaseState } from "../../shared/types.ts";
+import {
+  AI_PROVIDERS,
+  type ReleaseMode,
+  type ReleaseRepo,
+  type ReleaseState,
+  type RepoGroup,
+} from "../../shared/types.ts";
 import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
+import { isText, useDraft } from "../drafts.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { Counted, FilterBox } from "./FilterBox.tsx";
-import { ErrorText } from "./form.tsx";
+import { ErrorText, RestoredDraft } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { ReleaseLoading } from "./PageLoading.tsx";
@@ -87,9 +95,9 @@ export function ReleaseCard({
   const [open, setOpen] = useState(defaultOpen);
   const [tag, setTag] = useState(release.nextTag);
   const more = release.commitCount - release.commits.length;
-  const [notes, setNotes] = useState(
-    () => changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : ""),
-  );
+  // the changelog until edited or rewritten by AI; kept for the commit being released
+  const [edited, setNotes, restored] = useDraft(`release:${release.key}:${release.sha ?? ""}:notes`, isText);
+  const notes = edited ?? changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : "");
   // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
   const fetchTags = useFetchReleases();
   const fetchClone = fetchTags.mutate;
@@ -280,6 +288,7 @@ export function ReleaseCard({
                 </p>
               )}
               <ErrorText error={rewrite.error ?? fetchTags.error} />
+              <RestoredDraft restored={restored} onDiscard={() => setNotes(null)} />
               <MarkdownRepo value={release.slug}>
                 <MarkdownEditor
                   label="Release notes"
@@ -320,7 +329,16 @@ export function ReleaseCard({
 }
 
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
-export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
+export function ReleasesTab({
+  now,
+  rows,
+  group = null,
+}: {
+  now: number;
+  rows: RepoRow[];
+  /** The repo group the train is narrowed to; the order and blocking still count every repo. */
+  group?: RepoGroup | null;
+}) {
   const releases = useReleases();
   const fetchAll = useFetchReleases(true);
   const run = useReleaseRun();
@@ -340,8 +358,16 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
       </p>
     );
   }
-  const shown = filterReleases(releases.data, state, needle);
-  const count = (name: ReleaseState) => releases.data.filter((release) => release.state === name).length;
+  const train = groupRows(releases.data, group);
+  if (train.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+        No clone of the group {group?.name} has a pyproject.toml or package.json with a package name.
+      </p>
+    );
+  }
+  const shown = filterReleases(train, state, needle);
+  const count = (name: ReleaseState) => train.filter((release) => release.state === name).length;
   return (
     <section aria-label="Release train" className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -350,7 +376,7 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
           label="Release state"
           value={state}
           options={[
-            { value: "all", label: <Counted count={releases.data.length}>all</Counted> },
+            { value: "all", label: <Counted count={train.length}>all</Counted> },
             ...STATES.filter((name) => count(name) > 0).map((name) => ({
               value: name,
               label: (
@@ -393,7 +419,7 @@ export function ReleasesTab({ now, rows }: { now: number; rows: RepoRow[] }) {
         the release on GitHub.
       </p>
       {run && <RunPanel run={run} rows={rows} now={now} />}
-      <PlanDialog open={planning} train={releases.data} onClose={() => setPlanning(false)} />
+      <PlanDialog open={planning} train={releases.data} choices={train} onClose={() => setPlanning(false)} />
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
           No library matches the filter.

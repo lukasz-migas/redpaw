@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pinId } from "../shared/board.ts";
+import { isOwnerEntry, MAX_GROUP_NAME } from "../shared/groups.ts";
 import {
   AI_EFFORTS,
   AI_PROVIDERS,
@@ -37,6 +38,7 @@ import {
   INBOX_REASONS,
   type InboxReason,
   MAX_INSTRUCTIONS,
+  type RepoGroup,
   SHORTCUT_ACTIONS,
   type ShortcutAction,
   type Shortcuts,
@@ -152,6 +154,7 @@ export function normaliseConfig(input: unknown): Config {
       ? FORGOTTEN_KINDS.filter((kind) => (raw.forgottenKinds as unknown[]).includes(kind))
       : [...FORGOTTEN_KINDS],
     attentionFilters: attentionFilters(raw.attentionFilters),
+    groups: groups(raw.groups),
     healthChecks: Array.isArray(raw.healthChecks)
       ? HEALTH_CHECKS.filter((check) => (raw.healthChecks as unknown[]).includes(check))
       : [...HEALTH_CHECKS],
@@ -199,6 +202,25 @@ function attentionFilters(value: unknown): AttentionFilter[] {
         unseen: item.unseen === true,
       },
     ];
+  });
+}
+
+/**
+ * Repo groups with a name and valid entries: lower-cased slugs and "owner/*", or absolute paths of
+ * clones without GitHub. A name repeated in any case keeps the first group.
+ */
+function groups(value: unknown): RepoGroup[] {
+  const names = new Set<string>();
+  return (Array.isArray(value) ? value : []).flatMap((item) => {
+    if (!isRecord(item) || typeof item.name !== "string") return [];
+    const name = item.name.trim().slice(0, MAX_GROUP_NAME);
+    if (!name || names.has(name.toLowerCase())) return [];
+    names.add(name.toLowerCase());
+    const repos = strings(item.repos).flatMap((entry) => {
+      if (isOwnerEntry(entry) || isSlug(entry)) return [entry.toLowerCase()];
+      return path.isAbsolute(entry) ? [path.resolve(entry)] : [];
+    });
+    return [{ name, repos: [...new Set(repos)] }];
   });
 }
 

@@ -42,7 +42,15 @@ import {
   type WorktreeState,
 } from "../src/shared/types.ts";
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
-import { configChanges, pullRefetchMs, readClock, subscribeClock } from "../src/web/api.ts";
+import {
+  configChanges,
+  pullRefetchMs,
+  readClock,
+  readSnapshot,
+  subscribeClock,
+  takeStreamPatch,
+  takeStreamSnapshot,
+} from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
 import {
@@ -133,6 +141,42 @@ import {
   toastWhile,
   tracked,
 } from "../src/web/toast.ts";
+
+describe("readSnapshot", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A fetch of the snapshot that answers `snapshot` when the test says so. */
+  function slowSnapshot(snapshot: object) {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    vi.stubGlobal("fetch", async () => {
+      await answered;
+      return new Response(JSON.stringify(snapshot));
+    });
+    return answer;
+  }
+
+  it("keeps what the event stream brought while the read was on its way", async () => {
+    const client = new QueryClient();
+    const answer = slowSnapshot({ viewer: "old", local: [], remote: {} });
+    const reading = readSnapshot({ client });
+    takeStreamSnapshot(client, { viewer: "old", local: [], remote: {} } as unknown as Snapshot);
+    takeStreamPatch(client, { viewer: "new" });
+    answer();
+    expect((await reading).viewer).toBe("new");
+  });
+
+  it("takes the read when the stream brought nothing meanwhile", async () => {
+    const client = new QueryClient();
+    takeStreamSnapshot(client, { viewer: "stream", local: [], remote: {} } as unknown as Snapshot);
+    const answer = slowSnapshot({ viewer: "read", local: [], remote: {} });
+    const reading = readSnapshot({ client });
+    answer();
+    expect((await reading).viewer).toBe("read");
+  });
+});
 
 describe("configChanges", () => {
   it("names only the settings that differ, so saving leaves the rest to the server", () => {
@@ -1036,6 +1080,21 @@ describe("PullPage", () => {
     expect(html).not.toContain("Add the thing");
   });
 
+  it("brings back a comment that was being written on this pull request", () => {
+    const savedAt = Date.now() - 2 * 86_400_000;
+    const stored = new Map([
+      ["redpaw:draft:pull:org/app#5:comment", JSON.stringify({ draft: "Looks close", savedAt })],
+    ]);
+    vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null });
+    try {
+      const html = render(pull);
+      expect(html).toContain(">Looks close</textarea>");
+      expect(html).toMatch(/Restored a draft from 2d ago\.<button[^>]*>Discard</);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders checks, conversation, actions and the diff with its threads", () => {
     const html = render(pull);
     expect(html).toContain('href="#/repo/org/app?tab=pulls"');
@@ -1675,6 +1734,36 @@ describe("file list picking", () => {
     expect(html).toMatch(/role="option" aria-selected="false"[^>]*>(?:(?!role="option").)*b\.ts/);
     expect(html).toContain("2 of 2 files to commit");
   });
+
+  it("brings back a commit message that was being written in that worktree", () => {
+    const worktree = { path: "/r/app", head: "abc1234", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const stored = new Map([
+      ["redpaw:draft:commit:/r/app:title", JSON.stringify("Fix the parser")],
+      ["redpaw:draft:commit:/r/app:body", JSON.stringify("It choked on tabs.")],
+      ["redpaw:draft:commit:/r/other:title", JSON.stringify("Another worktree")],
+    ]);
+    vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null });
+    try {
+      const client = new QueryClient();
+      client.setQueryData(["changes", "/r/app", "abc1234:1:0:0"], [
+        { path: "a.ts", kind: "modified", staged: false },
+      ] satisfies FileChange[]);
+      const html = renderToString(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        ),
+      );
+      expect(html).toContain(`aria-label="Commit title" value="Fix the parser"`);
+      expect(html).toContain(">It choked on tabs.</textarea>");
+      expect(html).not.toContain("Another worktree");
+      // stored before drafts kept a time, so it says no age
+      expect(html.replaceAll("<!-- -->", "")).toMatch(/Restored a draft\.<button[^>]*>Discard</);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("shortcut combos", () => {
@@ -2028,6 +2117,43 @@ describe("release run on the page", () => {
     expect(html).toContain("Part of the release run");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*title="Part of the release run"/);
     expect(html).not.toContain("Draft release on GitHub");
+  });
+
+  it("brings back release notes that were edited or written by AI, for the same commit only", () => {
+    const release = {
+      key: "org/app",
+      slug: "org/app",
+      name: "app",
+      packages: [],
+      needs: [],
+      neededBy: [],
+      defaultBranch: "main",
+      sha: "abc1234",
+      tag: "v0.9.0",
+      commits: [{ sha: "abc1234", subject: "feat: x" }],
+      commitCount: 1,
+      state: "ready",
+      cycle: [],
+      nextTag: "v1.0.0",
+      mode: "manual",
+      tagFilters: [],
+    } as unknown as ReleaseRepo;
+    const stored = new Map([["redpaw:draft:release:org/app:abc1234:notes", JSON.stringify("Rewritten notes")]]);
+    vi.stubGlobal("localStorage", { getItem: (key: string) => stored.get(key) ?? null });
+    try {
+      const notes = (sha: string) =>
+        render(createElement(ReleaseCard, { release: { ...release, sha }, now, defaultOpen: true })).includes(
+          ">Rewritten notes</textarea>",
+        );
+      expect(notes("abc1234")).toBe(true);
+      expect(notes("def5678")).toBe(false);
+      // the changelog of a commit with no draft is not a restored draft
+      expect(
+        render(createElement(ReleaseCard, { release: { ...release, sha: "def5678" }, now, defaultOpen: true })),
+      ).not.toContain("Restored a draft");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

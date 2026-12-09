@@ -74,9 +74,12 @@ export function parseTab(hash: string): Tab {
 /** The tabs of the board that search GitHub and can be narrowed to one repo in their address. */
 export type SearchTab = "issues" | "pulls";
 
-/** Link to the Issues or Pull requests tab of the board, showing only those of the repo `slug`. */
-export function searchHref(tab: SearchTab, slug: string): string {
-  return `#/${tab}?${new URLSearchParams({ repo: slug })}`;
+/**
+ * Link to the Issues or Pull requests tab of the board, showing only those of the repo `slug`,
+ * narrowed to the repo group `group` when one is given.
+ */
+export function searchHref(tab: SearchTab, slug: string, group?: string): string {
+  return withQuery(`#/${tab}?${new URLSearchParams({ repo: slug })}`, { group });
 }
 
 let lastBoard = tabHref("attention");
@@ -98,9 +101,48 @@ export function boardHref(): string {
   return lastBoard;
 }
 
-/** Link to a tab of the board with the search and filters it had last, so moving between tabs keeps them. */
+/** The repo group an address of the board narrows it to, by name (#112). */
+export function groupOf(hash: string): string | undefined {
+  return hashQuery(hash).get("group") || undefined;
+}
+
+/** The address the group comes from: the board's own when it is shown, else the one it had last. */
+function groupSource(hash: string): string {
+  return parseRoute(hash) ? lastBoard : hash;
+}
+
+/** The repo group the board shows: the one in its address, or in the address it had last while a page is shown. */
+export function currentGroup(): string | undefined {
+  return typeof window === "undefined" ? undefined : groupOf(groupSource(window.location.hash));
+}
+
+/**
+ * After the group `from` is renamed to `to`, or deleted when `to` is missing, point the board at the
+ * new name (or at every repo): its address when it is shown, and the addresses remembered for it
+ * while a page is open, so the board does not come back on a group that no longer exists.
+ */
+export function followGroup(from: string, to: string | undefined): void {
+  const follow = (hash: string) => (groupOf(hash) === from ? withQuery(hash, { group: to }) : hash);
+  lastBoard = follow(lastBoard);
+  for (const [tab, hash] of lastOfTab) lastOfTab.set(tab, follow(hash));
+  const hash = window.location.hash;
+  if (!parseRoute(hash) && groupOf(hash) === from) navigate(follow(hash), true);
+}
+
+/**
+ * Link to a tab of the board with the search and filters it had last, so moving between tabs keeps
+ * them, in the repo group shown now.
+ */
 export function lastTabHref(tab: Tab): string {
-  return lastOfTab.get(tab) ?? tabHref(tab);
+  return withQuery(lastOfTab.get(tab) ?? tabHref(tab), { group: currentGroup() });
+}
+
+/**
+ * Link to the board narrowed to the group `name`, or to every repo when there is none: the tab
+ * shown, or the one shown last while a page is open, with its search and filters.
+ */
+export function groupHref(name: string | undefined): string {
+  return withQuery(groupSource(window.location.hash) || "#/", { group: name });
 }
 
 /**
@@ -262,6 +304,11 @@ export function canGoBack(): boolean {
 /** The current route, re-rendering when the hash changes. */
 export function useRoute(): Route | null {
   return parseRoute(useSyncExternalStore(subscribe, currentHash));
+}
+
+/** The repo group the board shows (see `currentGroup`), re-rendering when the hash changes. */
+export function useGroup(): string | undefined {
+  return groupOf(groupSource(useSyncExternalStore(subscribe, currentHash, () => "")));
 }
 
 /** The current board tab, re-rendering when the hash changes. */

@@ -22,6 +22,7 @@ import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/s
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
+import { eventSender } from "../src/server/routes/board.ts";
 import {
   type Config,
   DEFAULT_SHORTCUTS,
@@ -69,6 +70,7 @@ describe("normaliseConfig", () => {
       forgottenDays: 14,
       forgottenKinds: ["unpushed", "stashes", "stale", "merged"],
       attentionFilters: [],
+      groups: [],
       healthChecks: [...HEALTH_CHECKS],
       healthStaleMonths: 6,
       healthPythonFloor: "",
@@ -106,6 +108,24 @@ describe("normaliseConfig", () => {
     expect(attentionFilters).toEqual([
       { name: "Work", repos: ["o/a"], reasons: ["assigned", "mentioned"], unseen: true },
       { name: "Libs", repos: [], reasons: [], unseen: false },
+    ]);
+  });
+
+  it("keeps repo groups with a name and valid entries, each name once in any case", () => {
+    const { groups } = normaliseConfig({
+      groups: [
+        { name: " Imaging stack ", repos: ["Org/App", "org/app", "acme/*", "../x", "relative/dir/x", "/abs/clone", 3] },
+        { name: "imaging STACK", repos: ["o/b"] },
+        { name: "  ", repos: ["o/c"] },
+        "junk",
+        { name: "Tools", repos: "o/d" },
+        { name: "x".repeat(80), repos: [] },
+      ],
+    });
+    expect(groups).toEqual([
+      { name: "Imaging stack", repos: ["org/app", "acme/*", "/abs/clone"] },
+      { name: "Tools", repos: [] },
+      { name: "x".repeat(40), repos: [] },
     ]);
   });
 
@@ -626,6 +646,22 @@ describe("test view and summary routes", () => {
       LOCAL,
     );
 
+  it("refuses a standup for a repo group that does not exist", async () => {
+    const before = asked.length;
+    const response = await app.request(
+      "/api/activity/standup",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify({ from: "2026-03-01", to: "2026-03-02", group: "Gone" }),
+      },
+      LOCAL,
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "There is no repository group named Gone" });
+    expect(asked.length).toBe(before);
+  });
+
   it("serves a run and the report of a job", async () => {
     expect(await (await get("/api/run?slug=org/app&runId=3")).json()).toEqual(failedRun);
     const report = await (await get("/api/job?slug=org/app&jobId=7")).json();
@@ -1127,6 +1163,15 @@ describe("GET /api/events", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("merges the updates for a browser that is not reading, instead of queueing each", async () => {
+    const response = await open();
+    for (let index = 0; index < 50; index++) for (const listener of listeners) listener({ viewer: `v${index}` });
+    const text = await read(response, '"viewer":"v49"');
+    // however much the stream buffers before the reader comes, the rest go out as one merged patch
+    expect(text.match(/event: patch/g)?.length).toBeLessThanOrEqual(2);
+    expect(text).toMatch(/event: patch\ndata: \{"viewer":"v49"\}\n\n$/);
+  });
+
   it("tells the board when the page of a stream is hidden or shown, by the id the snapshot carries", async () => {
     const reader = (await open()).body!.getReader();
     let text = "";
@@ -1165,6 +1210,62 @@ describe("GET /api/events", () => {
     expect(text).toContain("event: snapshot");
     expect(text).toContain("event: config\ndata: {}"); // the settings as they were when the page connected
     expect(text).toMatch(/event: config\ndata: \{[^\n]*"editor":"zed"/);
+  });
+});
+
+describe("eventSender", () => {
+  /** A writer whose writes finish only when the test says so. */
+  function slowWriter() {
+    const written: { event: string; data: unknown }[] = [];
+    const waiting: (() => void)[] = [];
+    const write = (event: { event: string; data: string }) => {
+      written.push({ event: event.event, data: JSON.parse(event.data) });
+      return new Promise<void>((resolve) => waiting.push(resolve));
+    };
+    const finish = async () => {
+      waiting.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { written, write, finish };
+  }
+
+  it("holds what comes during a write, patches merged, and sends it once the write is through", async () => {
+    const writer = slowWriter();
+    const send = eventSender(writer.write);
+    send.snapshot({ viewer: "me" } as Snapshot, "id");
+    send.patch({ viewer: "a", githubError: "down" });
+    send.config({ editor: "zed" } as unknown as Config);
+    send.patch({ viewer: "b" });
+    send.action(4);
+    send.action(5);
+    send.config({ editor: "code" } as unknown as Config);
+    expect(writer.written).toHaveLength(1); // nothing queues behind the write in progress
+
+    await writer.finish();
+    await writer.finish();
+    await writer.finish();
+    await writer.finish();
+    expect(writer.written).toEqual([
+      { event: "snapshot", data: { viewer: "me" } },
+      { event: "patch", data: { viewer: "b", githubError: "down" } },
+      { event: "config", data: { editor: "code" } },
+      { event: "action", data: { id: 5 } },
+    ]);
+    send.patch({ viewer: "c" }); // nothing in progress: straight out
+    expect(writer.written.at(-1)).toEqual({ event: "patch", data: { viewer: "c" } });
+  });
+
+  it("sends held kinds in the order they first came, so patches cannot hold back the settings", async () => {
+    const writer = slowWriter();
+    const send = eventSender(writer.write);
+    send.snapshot({ viewer: "me" } as Snapshot, "id");
+    send.patch({ viewer: "a" });
+    send.config({ editor: "zed" } as unknown as Config);
+    await writer.finish(); // the patch goes out; the settings wait behind it
+    send.patch({ viewer: "b" }); // comes during that write, after the settings
+    await writer.finish();
+    await writer.finish();
+    expect(writer.written.map(({ event }) => event)).toEqual(["snapshot", "patch", "config", "patch"]);
   });
 });
 
@@ -1347,6 +1448,46 @@ describe("bulk actions", () => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-bulk-")));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("covers only the repos of the group asked for, and refuses a group that does not exist", async () => {
+    const repo = (name: string) => ({
+      path: path.join(root, name),
+      name,
+      origin: "upstream",
+      slug: null,
+      worktrees: [],
+    });
+    const board = {
+      snapshot: { local: [repo("app"), repo("lib"), repo("tool")], remote: {} },
+      config: {
+        hidden: [path.join(root, "tool")],
+        groups: [{ name: "Stack", repos: [path.join(root, "lib"), path.join(root, "tool")] }],
+      },
+      refreshLocal: async () => undefined,
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const bulk = (body: object) =>
+      app.request(
+        "/api/git/bulk",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        LOCAL,
+      );
+    const response = await bulk({ action: "fetch", group: "Stack" });
+    const events = (await response.text())
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    // lib only: tool is in the group but hidden, app is not in it
+    expect(events[0]).toEqual({ total: 1 });
+    expect(events.slice(1).map((event: { result: { name: string } }) => event.result.name)).toEqual(["lib"]);
+    const gone = await bulk({ action: "fetch", group: "Gone" });
+    expect(gone.status).toBe(400);
+    expect(await gone.json()).toEqual({ error: "There is no repository group named Gone" });
+  });
 
   it("streams how many outcomes to expect, then each one, as JSON lines", async () => {
     const git = (cwd: string, ...args: string[]) =>

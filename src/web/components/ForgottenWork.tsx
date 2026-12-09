@@ -4,7 +4,8 @@
  */
 
 import { Archive, GitBranch, GitMerge, Hourglass } from "lucide-react";
-import type { ForgottenRepo } from "../../shared/types.ts";
+import { inGroup } from "../../shared/groups.ts";
+import type { ForgottenRepo, RepoGroup } from "../../shared/types.ts";
 import { ago, useConfig, useForgotten } from "../api.ts";
 import { repoHref } from "../route.ts";
 import { ErrorText } from "./form.tsx";
@@ -40,13 +41,16 @@ export function forgottenLines(repo: ForgottenRepo, now: number): { kind: string
 
 const ICON = { unpushed: GitBranch, stashes: Archive, stale: Hourglass, merged: GitMerge } as const;
 
-/** Forgotten work on the attention tab: unpushed branches, stashes, old changes and merged branches. */
-export function ForgottenWork({ now }: { now: number }) {
+/**
+ * Forgotten work on the attention tab: unpushed branches, stashes, old changes and merged branches,
+ * of the repos of `group` when one is picked.
+ */
+export function ForgottenWork({ now, group = null }: { now: number; group?: RepoGroup | null }) {
   const kinds = useConfig()?.forgottenKinds ?? [];
   const forgotten = useForgotten(kinds.length > 0);
   if (kinds.length === 0) return null;
   if (forgotten.error) return <ErrorText error={forgotten.error} />;
-  const repos = forgotten.data ?? [];
+  const repos = (forgotten.data ?? []).filter((repo) => !group || inGroup(group, keyOf(repo)));
   if (repos.length === 0) return null;
   return (
     <section className="overflow-hidden rounded-lg border bg-card">
