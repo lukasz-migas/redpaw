@@ -31,7 +31,7 @@ import {
 import { type ActivityItem, type ActivityKind, AI_PROVIDERS } from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
-import { issueHref, pullHref, repoHref } from "../route.ts";
+import { issueHref, pullHref, repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { ActivitySummaryPanel } from "./ActivitySummary.tsx";
 import { ErrorText } from "./form.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -78,17 +78,30 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
+/**
+ * The days the address of the activity tab asks for: `from` and `to` when both are dates in order,
+ * otherwise the `period` preset, today when there is none.
+ */
+export function activityRange(query: URLSearchParams, today: Date): { from: string; to: string } {
+  const from = query.get("from");
+  const to = query.get("to");
+  const date = /^\d{4}-\d{2}-\d{2}$/;
+  if (from && to && date.test(from) && date.test(to) && from <= to) return { from, to };
+  return presetRange(ACTIVITY_PRESETS.find((name) => name === query.get("period")) ?? "today", today);
+}
+
 /** The "My activity" tab: your commits, pull requests, reviews and issues by day, with a copy and an AI standup. */
 export function ActivityTab() {
   const config = useConfig();
   const slugs = useContext(BoardSlugs);
-  const [range, setRange] = useState(() => presetRange("today", new Date()));
+  // in the address, so back and reload keep the period; a preset is kept by name, so it moves with the days
+  const range = activityRange(useHashQuery(), new Date());
   const activity = useActivity(range.from, range.to);
   const standup = useMutation({
     mutationFn: () => post<{ summary: string; provider: string }>("/api/activity/standup", range),
   });
-  const choose = (next: { from: string; to: string }) => {
-    setRange(next);
+  const choose = (next: { period?: ActivityPreset; from?: string; to?: string }) => {
+    setHashQuery({ period: next.period === "today" ? undefined : next.period, from: next.from, to: next.to });
     standup.reset();
   };
   const preset = ACTIVITY_PRESETS.find((name) => {
@@ -109,7 +122,7 @@ export function ActivityTab() {
             value: name,
             label: ACTIVITY_PRESET_LABEL[name],
           }))}
-          onChange={(name) => choose(presetRange(name, new Date()))}
+          onChange={(period) => choose({ period })}
         />
         <Input
           type="date"

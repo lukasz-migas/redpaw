@@ -5,7 +5,6 @@
  */
 
 import { Search } from "lucide-react";
-import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
@@ -93,9 +92,13 @@ export function RepoWorktrees({
   /** Open the prune dialog. */
   onPrune: () => void;
 }) {
-  const [filter, setFilter] = useState("");
-  const [sort, setSort] = useState<WorktreeSort>("board");
-  const [hideClean, setHideClean] = useState(false);
+  // in the address, so back, reload and the new pull request dialog keep them
+  const filter = params.filter ?? "";
+  const sort = SORT_OPTIONS.find((option) => option.value === params.sort)?.value ?? "board";
+  const hideClean = params.hideClean === "1";
+  const setParams = (change: RepoParams) => navigate(repoHref(repoKey, { ...params, ...change }), true);
+  const setFilter = (value: string) => setParams({ filter: value });
+  const setSort = (value: WorktreeSort) => setParams({ sort: value === "board" ? undefined : value });
   const config = useConfig();
   const stats = useBranchStatsOf(local.worktrees);
   const finished = useFinished(clonePaths(local), Boolean(local.origin)).data;
@@ -141,7 +144,7 @@ export function RepoWorktrees({
             variant={hideClean ? "secondary" : "ghost"}
             aria-pressed={hideClean}
             title="Hide worktrees with nothing to commit, push or pull"
-            onClick={() => setHideClean((old) => !old)}
+            onClick={() => setParams({ hideClean: hideClean ? undefined : "1" })}
           >
             Hide clean{cleanCount > 0 && ` (${cleanCount})`}
           </Button>

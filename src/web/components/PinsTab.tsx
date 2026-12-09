@@ -1,13 +1,12 @@
 /** Pinned workflows as a list: the latest run of each with its live jobs, recent runs and actions. */
 
 import { ExternalLink, Plus, X } from "lucide-react";
-import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { PinState } from "../../shared/types.ts";
 import { ago } from "../api.ts";
-import { repoHref, runHref } from "../route.ts";
+import { repoHref, runHref, setHashQuery, useHashQuery } from "../route.ts";
 import { Counted, FilterBox } from "./FilterBox.tsx";
 import { RunButtons } from "./RunButtons.tsx";
 import { RunMark, runLabel, runTone, type Tone, ToneIcon } from "./status.tsx";
@@ -137,8 +136,12 @@ export function PinsTab({
   onAdd: () => void;
   onRemove: (id: string) => void;
 }) {
-  const [tone, setTone] = useState<Tone | "all">("all");
-  const [needle, setNeedle] = useState("");
+  // in the address, so back and reload keep them
+  const query = useHashQuery();
+  const tone = TONES.find((name) => name === query.get("state")) ?? "all";
+  const needle = query.get("q") ?? "";
+  const setNeedle = (q: string) => setHashQuery({ q });
+  const setTone = (state: Tone | "all") => setHashQuery({ state: state === "all" ? undefined : state });
   const shown = filterPins(pins, tone, needle);
   const count = (name: Tone) => pins.filter((state) => pinTone(state) === name).length;
   return (

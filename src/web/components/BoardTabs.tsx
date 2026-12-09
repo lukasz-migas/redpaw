@@ -45,15 +45,14 @@ import {
 import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
 import {
   issueHref,
-  navigate,
   pullHref,
   repoHref,
   type SearchTab,
-  searchHref,
+  setHashQuery,
   TABS,
   type Tab,
   tabHref,
-  useSearchRepo,
+  useHashQuery,
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
@@ -244,6 +243,21 @@ const REASON_ICON: Record<InboxReason, LucideIcon> = {
 /** The key of Everything among the saved filters, whose names are never empty. */
 const EVERYTHING_NAME = "";
 
+/** The scope the address of the attention tab asks for; unknown reasons are left out. */
+export function scopeOfQuery(query: URLSearchParams): AttentionScope {
+  const list = (name: string) => query.get(name)?.split(",").filter(Boolean) ?? [];
+  return {
+    repos: list("repos"),
+    reasons: list("reasons").filter((reason): reason is InboxReason => Object.hasOwn(INBOX_REASONS, reason)),
+    unseen: query.get("unseen") === "1",
+  };
+}
+
+/** The names of the attention tab's address that hold `scope`. */
+export function queryOfScope(scope: AttentionScope): Record<string, string | undefined> {
+  return { repos: scope.repos.join(","), reasons: scope.reasons.join(","), unseen: scope.unseen ? "1" : undefined };
+}
+
 /** True when two scopes show the same, whatever the order or case of their repos and reasons. */
 function sameScope(a: AttentionScope, b: AttentionScope): boolean {
   const key = (scope: AttentionScope) =>
@@ -275,7 +289,9 @@ export function AttentionTab({
   const config = useConfig();
   const saveConfig = useSaveConfig();
   const markSeen = useMarkSeen();
-  const [scope, setScope] = useState<AttentionScope>(EVERYTHING);
+  // in the address, so back and reload keep it
+  const scope = scopeOfQuery(useHashQuery());
+  const setScope = (next: AttentionScope) => setHashQuery(queryOfScope(next));
   const shown = scopeAttention(attention, scope, seen);
   const saved = config?.attentionFilters ?? [];
   const saveFilters = (attentionFilters: AttentionFilter[]) => {
@@ -675,6 +691,21 @@ function useSettled(value: string | null, ms: number): string | null {
   return settled;
 }
 
+/** The search fields the address of a browser asks for; a state it does not have is the first one. */
+export function searchFieldsOfQuery<State extends string>(
+  query: URLSearchParams,
+  states: readonly [State, ...State[]],
+): SearchFields<State> {
+  const state = query.get("state");
+  return {
+    state: states.find((name) => name === state) ?? states[0],
+    text: query.get("q") ?? "",
+    label: query.get("label") ?? "",
+    assignee: query.get("assignee") ?? "",
+    author: query.get("author") ?? "",
+  };
+}
+
 /** The slug of the repo `repo` names (in any case) among `rows`, or null when it is not on the board. */
 function chosenRepo(repo: string | null, rows: RepoRow[]): string | null {
   const wanted = repo?.toLowerCase();
@@ -761,9 +792,11 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   signedIn: boolean;
   list: (items: Item[]) => ReactNode;
 }) {
-  const [first] = useState<SearchFields<State>>({ state: states[0], text: "", label: "", assignee: "", author: "" });
-  const [fields, setFields] = useState(first);
-  const repo = chosenRepo(useSearchRepo(tab), rows);
+  // every field is in the address, so back, reload and the "Board" link return to the same search
+  const query = useHashQuery();
+  const fields = searchFieldsOfQuery(query, states);
+  const [first] = useState(fields);
+  const repo = chosenRepo(query.get("repo"), rows);
   const problem = searchFieldsProblem(fields);
   // a half-typed filter is not searched for; the last search stays up meanwhile
   const settled = useSettled(problem ? null : JSON.stringify(fields), 300);
@@ -789,8 +822,15 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   if (!signedIn) return <Empty>Sign in to GitHub to see {many}</Empty>;
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
-  const set = (change: Partial<SearchFields<State>>) => setFields((current) => ({ ...current, ...change }));
-  const chooseRepo = (slug: string) => navigate(slug ? searchHref(tab, slug) : tabHref(tab), true);
+  const set = (change: Partial<SearchFields<State>>) =>
+    setHashQuery({
+      ...(change.state !== undefined && { state: change.state === states[0] ? undefined : change.state }),
+      ...(change.text !== undefined && { q: change.text }),
+      ...(change.label !== undefined && { label: change.label }),
+      ...(change.assignee !== undefined && { assignee: change.assignee }),
+      ...(change.author !== undefined && { author: change.author }),
+    });
+  const chooseRepo = (slug: string) => setHashQuery({ repo: slug });
   const toggleMe = (field: "assignee" | "author") => set({ [field]: fields[field] === "@me" ? "" : "@me" });
 
   const pages = search.data?.pages ?? [];

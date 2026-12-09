@@ -42,7 +42,7 @@ import {
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import { configChanges, readClock, subscribeClock } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
-import { ActivityTab } from "../src/web/components/ActivityTab.tsx";
+import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
 import {
   allItems,
   appCommands,
@@ -78,7 +78,7 @@ import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
-import { sortRows } from "../src/web/components/RepoTable.tsx";
+import { queryOfSort, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { StateBadge } from "../src/web/components/releaseState.tsx";
@@ -94,6 +94,7 @@ import {
 } from "../src/web/components/WorktreeChanges.tsx";
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
+  hashQuery,
   issueHref,
   parseRoute,
   parseTab,
@@ -103,9 +104,9 @@ import {
   runHref,
   runIdOf,
   searchHref,
-  searchRepo,
   TABS,
   tabHref,
+  withQuery,
 } from "../src/web/route.ts";
 import { stepRow } from "../src/web/rowNav.ts";
 import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
@@ -334,11 +335,25 @@ describe("routes", () => {
       const href = searchHref(tab, "Org/my.app");
       expect(parseTab(href)).toBe(tab);
       expect(parseRoute(href)).toBe(null);
-      expect(searchRepo(tab, href)).toBe("Org/my.app");
-      expect(searchRepo(tab, `#/${tab}`)).toBe(null);
-      expect(searchRepo(tab, "#/repos?repo=Org/app")).toBe(null);
+      expect(hashQuery(href).get("repo")).toBe("Org/my.app");
+      expect(hashQuery(`#/${tab}`).get("repo")).toBe(null);
     }
-    expect(searchRepo("issues", searchHref("pulls", "Org/app"))).toBe(null);
+  });
+
+  it("sets and clears names of an address's query, keeping the others", () => {
+    expect(withQuery("", { q: "bug" })).toBe("#/?q=bug");
+    expect(withQuery("#/issues", { q: "a b", state: "closed" })).toBe("#/issues?q=a+b&state=closed");
+    const href = withQuery(searchHref("issues", "Org/app"), { label: "bug" });
+    expect(parseTab(href)).toBe("issues");
+    expect(hashQuery(href).get("repo")).toBe("Org/app");
+    expect(hashQuery(href).get("label")).toBe("bug");
+    expect(withQuery(href, { repo: "", label: undefined })).toBe("#/issues");
+    expect(withQuery("#/?unseen=1", { unseen: undefined })).toBe("#/");
+  });
+
+  it("keeps the worktrees tab's filters in a repo address", () => {
+    const params: RepoParams = { tab: "worktrees", filter: "feat/x", sort: "recent", hideClean: "1" };
+    expect(parseRoute(repoHref("org/app", params))).toEqual({ page: "repo", key: "org/app", ...params });
   });
 
   it("round-trips a run link, and finds the run in a GitHub address", () => {
@@ -776,6 +791,18 @@ describe("Repository tab loading", () => {
 });
 
 describe("ActivityTab", () => {
+  it("reads its days from the address: a preset by name, or a range of dates", () => {
+    const today = new Date(2026, 11, 9); // a Wednesday
+    const range = (query: string) => activityRange(new URLSearchParams(query), today);
+    expect(range("")).toEqual({ from: "2026-12-09", to: "2026-12-09" });
+    expect(range("period=week")).toEqual({ from: "2026-12-07", to: "2026-12-09" });
+    expect(range("from=2026-11-01&to=2026-11-30")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+    // out of order, malformed or unknown: today
+    expect(range("from=2026-11-30&to=2026-11-01")).toEqual(range(""));
+    expect(range("from=nope&to=2026-11-01")).toEqual(range(""));
+    expect(range("period=forever")).toEqual(range(""));
+  });
+
   it("keeps the date controls available and announces that results are loading", () => {
     const html = renderToString(
       createElement(QueryClientProvider, { client: new QueryClient() }, createElement(ActivityTab)),
@@ -1168,6 +1195,22 @@ describe("repo table sorting", () => {
     expect(names(sortRows(rows, { key: "name", descending: false }))).toEqual(["alpha", "beta", "gamma", "zed"]);
     expect(names(sortRows(rows, { key: "pulls", descending: true }))).toEqual(["gamma", "beta", "zed", "alpha"]);
     expect(names(sortRows(rows, { key: "pulls", descending: false }))).toEqual(["beta", "zed", "gamma", "alpha"]);
+  });
+
+  it("keeps the sort in the address, leaving out the default and each column's first direction", () => {
+    const query = (sort: Sort) =>
+      new URLSearchParams(Object.entries(queryOfSort(sort)).filter(([, v]) => v) as string[][]);
+    for (const sort of [
+      { key: "name", descending: false },
+      { key: "name", descending: true },
+      { key: "ci", descending: true },
+      { key: "ci", descending: false },
+    ] as Sort[]) {
+      expect(sortOfQuery(query(sort))).toEqual(sort);
+    }
+    expect(queryOfSort({ key: "name", descending: false })).toEqual({ sort: undefined, dir: undefined });
+    expect(queryOfSort({ key: "pulls", descending: true })).toEqual({ sort: "pulls", dir: undefined });
+    expect(sortOfQuery(new URLSearchParams("sort=bogus&dir=up"))).toEqual({ key: "name", descending: false });
   });
 
   it("puts failing checks first and the newest commit first when descending", () => {

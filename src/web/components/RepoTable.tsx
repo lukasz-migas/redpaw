@@ -4,13 +4,13 @@
  */
 
 import { ArrowDown, ArrowUp, CircleDot, EyeOff, GitPullRequest, Lock } from "lucide-react";
-import { memo, type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { localTotals, type RepoRow } from "../../shared/board.ts";
 import { HEALTH_LABEL, healthRank, healthSummary } from "../../shared/health.ts";
 import type { CheckState, RepoHealth } from "../../shared/types.ts";
 import { ago, useHealth, useNow } from "../api.ts";
-import { repoHref } from "../route.ts";
+import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { ChecksLink, HealthIcon, LocalSummary, StaleMark } from "./status.tsx";
 
 export type SortKey = "name" | "local" | "ci" | "pulls" | "issues" | "health" | "commit";
@@ -18,6 +18,31 @@ export interface Sort {
   key: SortKey;
   /** Largest, worst or newest first. */
   descending: boolean;
+}
+
+const SORT_KEYS: readonly SortKey[] = ["name", "local", "ci", "pulls", "issues", "health", "commit"];
+
+/** The direction a column sorts in when first picked: names A to Z, everything else largest first. */
+function firstDescending(key: SortKey): boolean {
+  return key !== "name";
+}
+
+/**
+ * The sort the address of the Repositories tab asks for: the column in `sort` (name when missing or
+ * unknown), in its first direction unless `dir` says otherwise.
+ */
+export function sortOfQuery(query: URLSearchParams): Sort {
+  const key = SORT_KEYS.find((name) => name === query.get("sort")) ?? "name";
+  const dir = query.get("dir");
+  return { key, descending: dir === "desc" ? true : dir === "asc" ? false : firstDescending(key) };
+}
+
+/** The names of the Repositories tab's address that hold `sort`; the default sort leaves them out. */
+export function queryOfSort(sort: Sort): Record<string, string | undefined> {
+  return {
+    sort: sort.key === "name" ? undefined : sort.key,
+    dir: sort.descending === firstDescending(sort.key) ? undefined : sort.descending ? "desc" : "asc",
+  };
 }
 
 /** Failing first when sorted descending; repos without checks count as least interesting. */
@@ -209,8 +234,7 @@ function SortButton({
       title={`Sort by ${label}`}
       aria-label={`Sort by ${label}`}
       aria-pressed={active}
-      // names read best A to Z, everything else biggest or newest first
-      onClick={() => onSort({ key: column, descending: active ? !sort.descending : column !== "name" })}
+      onClick={() => onSort({ key: column, descending: active ? !sort.descending : firstDescending(column) })}
       className={cn("inline-flex items-center gap-0.5 hover:text-foreground", active && "text-foreground", className)}
     >
       {children}
@@ -224,7 +248,9 @@ function SortButton({
  * from the server, while the table needs to only when its rows or the hidden set change.
  */
 export const RepoTable = memo(function RepoTable({ rows, hidden }: { rows: RepoRow[]; hidden: ReadonlySet<string> }) {
-  const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
+  // in the address, as the tab's filter is, so back and reload keep it
+  const sort = sortOfQuery(useHashQuery());
+  const setSort = (next: Sort) => setHashQuery(queryOfSort(next));
   const { health, error } = useHealth();
   const grouped = sort.key === "name";
   const groups = useMemo(() => {

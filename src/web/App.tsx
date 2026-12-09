@@ -63,7 +63,17 @@ import { RepoTable } from "./components/RepoTable.tsx";
 import { SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
-import { pairCode, parseRoute, rememberTab, type Tab, tabHref, useRoute, useTab } from "./route.ts";
+import {
+  pairCode,
+  parseRoute,
+  rememberTab,
+  setHashQuery,
+  type Tab,
+  tabHref,
+  useHashQuery,
+  useRoute,
+  useTab,
+} from "./route.ts";
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
@@ -224,8 +234,11 @@ function Board({
     const unseen = unseenReleases(WHATS_NEW, whatsNewSeen());
     return unseen.length > 0 ? unseen : null;
   });
-  const [filter, setFilter] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
+  // the Repositories tab keeps its filter and "show hidden" in its address, so back and reload keep them
+  const query = useHashQuery();
+  const onRepos = !route && tab === "repos";
+  const filter = onRepos ? (query.get("q") ?? "") : "";
+  const showHidden = onRepos && query.get("hidden") === "1";
   const settingsLoaded = useOpenedOnce(settingsOpen);
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
@@ -650,13 +663,13 @@ function Board({
               {tab === "repos" && (
                 <section aria-label="Repositories" className="space-y-2">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <FilterBox value={filter} onChange={setFilter} label="Filter repositories" />
+                    <FilterBox value={filter} onChange={(q) => setHashQuery({ q })} label="Filter repositories" />
                     {hidden.size > 0 && (
                       <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <input
                           type="checkbox"
                           checked={showHidden}
-                          onChange={(event) => setShowHidden(event.target.checked)}
+                          onChange={(event) => setHashQuery({ hidden: event.target.checked ? "1" : undefined })}
                         />
                         Show {hidden.size} hidden
                       </label>
