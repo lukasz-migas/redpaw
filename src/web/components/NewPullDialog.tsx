@@ -4,7 +4,7 @@
  * it will contain, and create it. The branch is pushed first when it needs to be.
  */
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { GitPullRequestArrow, Sparkles, TriangleAlert } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
 import { navigate, pullHref } from "../route.ts";
+import { searchesChanged, updateSearches, viewerLogin } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
 import { ErrorText, Field, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
@@ -108,6 +109,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   const [openFile, setOpenFile] = useState<string | null>(null);
 
   const options = useIssueOptions(data?.target ?? null);
+  const client = useQueryClient();
   const config = useConfig();
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const shownTitle = title ?? (data ? defaultPullTitle(data) : "");
@@ -134,7 +136,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             path,
             target: data?.target,
             base: data?.base,
-            title: shownTitle,
+            title: shownTitle.trim(),
             body: shownBody,
             draft,
             reviewers: [...reviewers],
@@ -149,6 +151,29 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
         { history: true },
       ),
     onSuccess: (created) => {
+      // listed at once, as GitHub search finds a new pull request only a while later; when a step
+      // after creating it failed (a label or reviewer refused), only GitHub knows what it has
+      if (created.existing || created.warnings.length > 0) searchesChanged(client);
+      else {
+        const known = options.data?.labels ?? [];
+        updateSearches(
+          client,
+          "pulls",
+          {
+            slug: created.slug,
+            number: created.number,
+            url: created.url,
+            title: shownTitle,
+            state: "open",
+            isDraft: draft,
+            updatedAt: new Date().toISOString(),
+            author: viewerLogin(client),
+            assignees: [...assignees],
+            labels: known.filter((label) => labels.has(label.name)),
+          },
+          true,
+        );
+      }
       if (created.warnings.length === 0) navigate(pullHref(created.slug, created.number));
     },
   });

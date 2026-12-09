@@ -21,6 +21,7 @@ import { type RepoRow, worktreeDir } from "../../shared/board.ts";
 import { EDITORS, type IssueDetail, type StartedWork, type WorktreeState } from "../../shared/types.ts";
 import { issueKey, post, useConfig } from "../api.ts";
 import { navigate, repoHref } from "../route.ts";
+import { searchesChanged } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
 import { Field, SELECT } from "./form.tsx";
 
@@ -87,7 +88,11 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
         `Started work on issue #${issue.number} in ${branch.trim()}`,
         { history: true },
       ),
-    onSuccess: () => client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) }),
+    onSuccess: () => {
+      // linking the branch is a write to the issue on GitHub
+      if (link) searchesChanged(client);
+      return client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) });
+    },
   });
   const done = start.data;
 
