@@ -101,7 +101,9 @@ export function ActivityTab() {
     mutationFn: () => post<{ summary: string; provider: string }>("/api/activity/standup", range),
   });
   const choose = (next: { period?: ActivityPreset; from?: string; to?: string }) => {
-    setHashQuery({ period: next.period === "today" ? undefined : next.period, from: next.from, to: next.to });
+    // a start typed after the end (or the other way round) swaps them, rather than being dropped
+    const [from, to] = next.from && next.to && next.from > next.to ? [next.to, next.from] : [next.from, next.to];
+    setHashQuery({ period: next.period === "today" ? undefined : next.period, from, to });
     standup.reset();
   };
   const preset = ACTIVITY_PRESETS.find((name) => {

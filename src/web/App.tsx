@@ -64,12 +64,13 @@ import { SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
 import {
+  hashQuery,
+  lastTabHref,
   pairCode,
   parseRoute,
   rememberTab,
   setHashQuery,
   type Tab,
-  tabHref,
   useHashQuery,
   useRoute,
   useTab,
@@ -235,10 +236,11 @@ function Board({
     return unseen.length > 0 ? unseen : null;
   });
   // the Repositories tab keeps its filter and "show hidden" in its address, so back and reload keep them
+  // elsewhere, the address the tab had last; "show hidden" also lets the palette list hidden repos
   const query = useHashQuery();
-  const onRepos = !route && tab === "repos";
-  const filter = onRepos ? (query.get("q") ?? "") : "";
-  const showHidden = onRepos && query.get("hidden") === "1";
+  const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
+  const filter = reposQuery.get("q") ?? "";
+  const showHidden = reposQuery.get("hidden") === "1";
   const settingsLoaded = useOpenedOnce(settingsOpen);
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
@@ -360,7 +362,7 @@ function Board({
       } else if (action === "nextRow") moveRow(1);
       else if (action === "previousRow") moveRow(-1);
       else if (action === "openRowOnGitHub") openRowOnGitHub();
-      else if (tab) window.location.hash = tabHref(tab);
+      else if (tab) window.location.hash = lastTabHref(tab);
     },
     [routeKey, refresh, rows, openApps, queryClient],
   );

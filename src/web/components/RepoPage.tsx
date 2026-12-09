@@ -28,7 +28,28 @@ import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL } from "./status.tsx";
 
-type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
+export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
+
+/** The names of a repo address that belong to each tab: its search, filters and sort. */
+const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
+  worktrees: ["filter", "sort", "hideClean"],
+  commits: ["q", "commit", "worktree", "ref", "branchOnly"],
+};
+
+/** What each tab of each repo page had in its address last, by repo key and tab. */
+const lastOfTab = new Map<string, RepoParams>();
+
+/**
+ * The address of the tab `to` of a repo page, leaving the tab that `params` shows. Each tab keeps
+ * its own settings: the tab left is remembered with its own, and `to` comes back with what it had last.
+ */
+export function leaveTabHref(repoKey: string, params: RepoParams, to: RepoTab): string {
+  // no tab in the address is the first one, worktrees, for a repo with a clone (the only one with settings)
+  const from = (params.tab ?? "worktrees") as RepoTab;
+  const own = Object.fromEntries((TAB_PARAMS[from] ?? []).map((name) => [name, params[name]]));
+  lastOfTab.set(`${repoKey}\n${from}`, own);
+  return repoHref(repoKey, { ...lastOfTab.get(`${repoKey}\n${to}`), tab: to });
+}
 
 /** The shortcut that shows each tab. */
 const TAB_SHORTCUT = {
@@ -90,8 +111,9 @@ export function RepoPage({
   onPinRun: (pin: PinEntry) => void;
 }) {
   const tab = params.tab as RepoTab | undefined;
-  // each tab is an entry of its own in the history, so back returns to the previous tab
-  const setTab = (name: RepoTab) => navigate(repoHref(repoKey, { tab: name }));
+  // each tab is an entry of its own in the history, so back returns to the previous tab; each keeps
+  // its own search, filters and sort, which come back with it
+  const setTab = (name: RepoTab) => navigate(leaveTabHref(repoKey, params, name));
   const shortcuts = useConfig()?.shortcuts;
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means

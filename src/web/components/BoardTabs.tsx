@@ -45,13 +45,13 @@ import {
 import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
 import {
   issueHref,
+  lastTabHref,
   pullHref,
   repoHref,
   type SearchTab,
   setHashQuery,
   TABS,
   type Tab,
-  tabHref,
   useHashQuery,
 } from "../route.ts";
 import { FilterBox } from "./FilterBox.tsx";
@@ -150,7 +150,7 @@ export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, 
         {TABS.map((name) => (
           <li key={name}>
             <a
-              href={tabHref(name)}
+              href={lastTabHref(name)}
               aria-current={name === tab ? "page" : undefined}
               className={cn(
                 "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
@@ -795,7 +795,10 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   // every field is in the address, so back, reload and the "Board" link return to the same search
   const query = useHashQuery();
   const fields = searchFieldsOfQuery(query, states);
-  const [first] = useState(fields);
+  // what is searched while the fields have a problem: the address's own fields only when they have none
+  const [first] = useState(() =>
+    searchFieldsProblem(fields) ? searchFieldsOfQuery(new URLSearchParams(), states) : fields,
+  );
   const repo = chosenRepo(query.get("repo"), rows);
   const problem = searchFieldsProblem(fields);
   // a half-typed filter is not searched for; the last search stays up meanwhile

@@ -80,19 +80,27 @@ export function searchHref(tab: SearchTab, slug: string): string {
 }
 
 let lastBoard = tabHref("attention");
+/** The address each tab of the board had last, with its search and filters. */
+const lastOfTab = new Map<Tab, string>();
 
 /**
- * Remember the tab the board shows, for the "Board" links of other pages, together with what its
- * address adds, such as the repo of the Issues tab.
+ * Remember the tab the board shows, for the "Board" links of other pages and the tab bar, together
+ * with what its address adds, such as the filters of the Issues tab.
  */
 export function rememberTab(tab: Tab): void {
   const hash = window.location.hash;
   lastBoard = hash && parseTab(hash) === tab ? hash : tabHref(tab);
+  lastOfTab.set(tab, lastBoard);
 }
 
 /** Link back to the board, on the tab it showed last. */
 export function boardHref(): string {
   return lastBoard;
+}
+
+/** Link to a tab of the board with the search and filters it had last, so moving between tabs keeps them. */
+export function lastTabHref(tab: Tab): string {
+  return lastOfTab.get(tab) ?? tabHref(tab);
 }
 
 /**

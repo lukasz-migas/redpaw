@@ -78,6 +78,7 @@ import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
+import { leaveTabHref } from "../src/web/components/RepoPage.tsx";
 import { queryOfSort, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
@@ -94,12 +95,15 @@ import {
 } from "../src/web/components/WorktreeChanges.tsx";
 import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
+  boardHref,
   hashQuery,
   issueHref,
+  lastTabHref,
   parseRoute,
   parseTab,
   pullHref,
   type RepoParams,
+  rememberTab,
   repoHref,
   runHref,
   runIdOf,
@@ -349,6 +353,41 @@ describe("routes", () => {
     expect(hashQuery(href).get("label")).toBe("bug");
     expect(withQuery(href, { repo: "", label: undefined })).toBe("#/issues");
     expect(withQuery("#/?unseen=1", { unseen: undefined })).toBe("#/");
+  });
+
+  it("links each board tab to the address it had last", () => {
+    vi.stubGlobal("window", { location: { hash: "#/issues?q=crash&state=closed" } });
+    try {
+      rememberTab("issues");
+      expect(lastTabHref("issues")).toBe("#/issues?q=crash&state=closed");
+      expect(boardHref()).toBe("#/issues?q=crash&state=closed");
+      expect(lastTabHref("releases")).toBe(tabHref("releases"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("gives each tab of a repo page its own settings, back when the tab is shown again", () => {
+    const worktrees: RepoParams = { tab: "worktrees", filter: "feat", sort: "recent", newPull: "/r/app" };
+    const toCommits = leaveTabHref("org/kept", worktrees, "commits");
+    expect(parseRoute(toCommits)).toEqual({ page: "repo", key: "org/kept", tab: "commits" });
+    const commits: RepoParams = { tab: "commits", q: "fix", branchOnly: "1" };
+    expect(parseRoute(leaveTabHref("org/kept", commits, "worktrees"))).toEqual({
+      page: "repo",
+      key: "org/kept",
+      tab: "worktrees",
+      filter: "feat",
+      sort: "recent",
+    });
+    expect(parseRoute(leaveTabHref("org/kept", { tab: "worktrees" }, "commits"))).toEqual({
+      page: "repo",
+      key: "org/kept",
+      tab: "commits",
+      q: "fix",
+      branchOnly: "1",
+    });
+    // another repo starts afresh
+    expect(leaveTabHref("org/other", {}, "commits")).toBe(repoHref("org/other", { tab: "commits" }));
   });
 
   it("keeps the worktrees tab's filters in a repo address", () => {

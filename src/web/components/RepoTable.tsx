@@ -249,7 +249,9 @@ function SortButton({
  */
 export const RepoTable = memo(function RepoTable({ rows, hidden }: { rows: RepoRow[]; hidden: ReadonlySet<string> }) {
   // in the address, as the tab's filter is, so back and reload keep it
-  const sort = sortOfQuery(useHashQuery());
+  const { key, descending } = sortOfQuery(useHashQuery());
+  // by its parts, as the sort is read afresh from the address on each render
+  const sort = useMemo(() => ({ key, descending }), [key, descending]);
   const setSort = (next: Sort) => setHashQuery(queryOfSort(next));
   const { health, error } = useHealth();
   const grouped = sort.key === "name";
