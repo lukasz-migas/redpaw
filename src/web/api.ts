@@ -4,6 +4,7 @@ import {
   type InfiniteData,
   keepPreviousData,
   type QueryClient,
+  type QueryFunctionContext,
   type UseInfiniteQueryResult,
   type UseQueryResult,
   useInfiniteQuery,
@@ -14,6 +15,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage } from "../shared/actions.ts";
+import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
   AiStatus,
@@ -361,7 +363,7 @@ export function useReleases() {
   // read again whenever the board's local or GitHub state changes: a fetch brings new tags, and CI decides the state
   const { data: version } = useQuery({
     queryKey: ["snapshot"],
-    queryFn: () => json<Snapshot>("/api/snapshot"),
+    queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
     select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
   });
@@ -380,7 +382,7 @@ export function useReleases() {
 export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
   const { data: version } = useQuery({
     queryKey: ["snapshot"],
-    queryFn: () => json<Snapshot>("/api/snapshot"),
+    queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
     select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
   });
@@ -414,7 +416,7 @@ function healthByKey(repos: RepoHealth[]): Map<string, RepoHealth> {
 export function useReleaseRun(): ReleaseRun | null {
   const { data } = useQuery({
     queryKey: ["snapshot"],
-    queryFn: () => json<Snapshot>("/api/snapshot"),
+    queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
     select: (snapshot) => snapshot.releaseRun ?? null,
   });
@@ -789,6 +791,35 @@ export function useClearCache() {
   });
 }
 
+/** Counts the snapshots and patches the event stream brought, so a read over HTTP can tell it was overtaken. */
+let streamRevision = 0;
+
+/**
+ * The snapshot over HTTP, until the event stream's comes. A read the stream overtook may be older
+ * than what the page holds, and since a patch carries only the repos that changed, a repo it set
+ * back would stay wrong until that repo changes again, so the page keeps what it holds instead.
+ * A read built after a patch the stream has not delivered yet is fine: patches set whole values,
+ * so applying it again changes nothing.
+ */
+export async function readSnapshot({ client }: Pick<QueryFunctionContext, "client">): Promise<Snapshot> {
+  const started = streamRevision;
+  const read = await json<Snapshot>("/api/snapshot");
+  const held = client.getQueryData<Snapshot>(["snapshot"]);
+  return streamRevision !== started && held ? held : read;
+}
+
+/** Put the snapshot the event stream sent in the cache. */
+export function takeStreamSnapshot(client: QueryClient, snapshot: Snapshot): void {
+  streamRevision++;
+  client.setQueryData(["snapshot"], snapshot);
+}
+
+/** Apply a patch the event stream sent to the snapshot in the cache. */
+export function takeStreamPatch(client: QueryClient, patch: SnapshotPatch): void {
+  streamRevision++;
+  client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? applyPatch(old, patch) : old));
+}
+
 /** Wait before opening a new event stream after the server answered with an error. */
 const RECONNECT_MS = 5_000;
 /** How long the action history waits after a new entry before it reads its pages again. */
@@ -800,7 +831,7 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
   const [connected, setConnected] = useState(false);
   const { data } = useQuery({
     queryKey: ["snapshot"],
-    queryFn: () => json<Snapshot>("/api/snapshot"),
+    queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
@@ -825,14 +856,13 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
         if (events.readyState === EventSource.CLOSED) retry = setTimeout(connect, RECONNECT_MS);
       };
       events.addEventListener("snapshot", (event) => {
-        client.setQueryData(["snapshot"], JSON.parse(event.data));
+        takeStreamSnapshot(client, JSON.parse(event.data));
         // the snapshot carries the id of the stream; a stream starts out as shown
         streamId = event.lastEventId || null;
         if (document.hidden) reportVisibility();
       });
       events.addEventListener("patch", (event) => {
-        const patch = JSON.parse(event.data) as Partial<Snapshot>;
-        client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? { ...old, ...patch } : old));
+        takeStreamPatch(client, JSON.parse(event.data));
       });
       // the settings as saved from any page, so this one never works from an old copy
       events.addEventListener("config", (event) => {

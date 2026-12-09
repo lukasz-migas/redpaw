@@ -34,7 +34,14 @@ to tabs as patches. While every open tab is hidden, GitHub is polled less often:
   latest refusals with the limit that refused and GitHub's message. A refusal is also logged.
 - With no tab open nothing is refreshed, so there can be no background alerts. Browser
   notifications work only while a tab is open; push to a closed phone is parked (see the plan).
-- The last GitHub snapshot is persisted so the board is populated immediately on start.
+- A patch carries only the parts that changed, and the clones and GitHub repos go per repo, so one
+  pull request changing sends that repo, not the whole overview (about 180 KB at 100 repos). Each
+  event stream writes one event at a time: what comes while a write still waits for the browser is
+  held (patches merged into one) and sent after it, so a slow or stalled connection never builds a
+  queue.
+- The last GitHub snapshot is persisted so the board is populated immediately on start. It is
+  written again only after a refresh that read GitHub or changed something, not after a pins check
+  that read no pin.
 - Pinned workflows back off while idle: every 20 seconds while a run is queued or in progress or
   the last change was under 10 minutes ago, every minute up to an hour, then every 3 minutes. A
   pins refresh someone asks for (after a rerun or a settings change) reads every pin at once.
