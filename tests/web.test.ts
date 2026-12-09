@@ -1081,6 +1081,7 @@ describe("IssuePage", () => {
       },
     ],
     timelineGap: { after: 1, count: 4 },
+    commentCount: 12,
     linkedPulls: [
       { kind: "pull", slug: "Elsewhere/Lib", number: 2, title: "Upstream", url: "https://x/2", state: "OPEN" },
     ],
@@ -1178,6 +1179,49 @@ describe("IssuePage", () => {
     expect(worktreeBlocker({ ...clean, changed: 1 })).toBe("has uncommitted changes");
     expect(worktreeBlocker({ ...clean, conflicted: 1 })).toBe("has uncommitted changes");
     expect(worktreeBlocker({ ...clean, error: "boom" })).toBe("cannot be read");
+  });
+
+  it("chooses how to close with a toggle right before the close button", () => {
+    const html = render({
+      ...issue,
+      timeline: [{ kind: "comment", actor: "ann", createdAt: "2026-01-02T00:00:00Z", body: "Mine.", url: "c2" }],
+    });
+    expect(html).not.toContain("<select");
+    expect(html).toContain('aria-label="Close as"');
+    expect(html).toMatch(/aria-pressed="true"[^>]*>.*?Completed/);
+    const toggle = html.indexOf("Not planned");
+    expect(toggle).toBeGreaterThan(0);
+    expect(html.indexOf("Close issue")).toBeGreaterThan(toggle);
+    // the issue's author is marked in the conversation
+    expect(html).toMatch(/ann<\/span> <span[^>]*>author<\/span>/);
+  });
+
+  it("counts every comment, and marks only the author's", () => {
+    const html = render(issue);
+    // 12 from GitHub, though one comment is in the timeline read
+    expect(html).toMatch(/Conversation<span[^>]*>12<\/span>/);
+    // bob commented but did not open the issue
+    expect(html).not.toMatch(/bob<\/span> <span[^>]*>author<\/span>/);
+    expect(render({ ...issue, commentCount: 0 })).not.toMatch(/Conversation<span/);
+  });
+
+  it("colours a completed close apart from the others, in the header and the timeline", () => {
+    const closed = (reason: string | null) =>
+      render({
+        ...issue,
+        state: "CLOSED",
+        stateReason: reason,
+        timeline: [{ kind: "closed", actor: "ann", createdAt: "2026-01-03T00:00:00Z", reason, closer: null }],
+        timelineGap: null,
+      });
+    // the header badge and the timeline icon, both in the completed colour
+    expect(closed("COMPLETED").match(/text-merged/g)?.length).toBe(2);
+    expect(closed(null).match(/text-merged/g)?.length).toBe(2);
+    for (const reason of ["NOT_PLANNED", "DUPLICATE"]) {
+      const html = closed(reason);
+      expect([reason, html.includes("text-merged")]).toEqual([reason, false]);
+      expect(html).toContain(`closed as ${reason === "DUPLICATE" ? "duplicate" : "not planned"}`);
+    }
   });
 
   it("hides what the viewer may not do", () => {

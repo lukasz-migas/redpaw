@@ -317,6 +317,7 @@ describe("mapIssue", () => {
       closedByPullRequestsReferences: { nodes: [link("PullRequest", 9)] },
       // the second branch was deleted after it was linked
       linkedBranches: { nodes: [{ ref: { name: "3-crash" } }, { ref: null }] },
+      comments: { totalCount: 41 },
       tail: { nodes: [] },
       head: {
         totalCount: 7,
@@ -361,6 +362,8 @@ describe("mapIssue", () => {
     expect(issue).toMatchObject({ number: 3, body: "", state: "CLOSED", author: null, labels: [{ name: "bug" }] });
     expect(issue.assignees).toEqual(["ann"]);
     expect(issue.timelineGap).toBeNull();
+    // the total from GitHub, not the comments that happen to be in the timeline read
+    expect(issue.commentCount).toBe(41);
     expect(issue.timeline.map((event) => event.kind)).toEqual([
       "comment",
       "labeled",
