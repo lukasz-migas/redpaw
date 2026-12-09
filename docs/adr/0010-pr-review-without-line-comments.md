@@ -41,3 +41,10 @@ and github.com already does it well.
 - Merging sends the head commit the page was showing, so GitHub refuses the merge if the branch
   moved in the meantime.
 - Issues on the board link to GitHub. Superseded by ADR 0014: issues now open on their own page in the app.
+- Each file's "Viewed" checkbox is GitHub's own mark (`markFileAsViewed`), not one kept in the
+  browser, so it is shared with github.com and GitHub takes it back when the file changes. It is
+  not recorded in the action history. Viewed, lock and generated files, and files with more than
+  400 changed lines, start closed.
+- "Hide whitespace" changes the patch GitHub sent rather than diffing again: in each run of
+  removed and added lines, the pairs at its start and end that differ only in whitespace are shown
+  as unchanged. It catches re-indentation and trailing spaces, not every case `git diff -w` would.

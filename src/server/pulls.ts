@@ -2,12 +2,31 @@
 
 import { createHash } from "node:crypto";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
-import type { MergeMethod, PullCheck, PullComment, PullDetail, PullFile } from "../shared/types.ts";
+import type {
+  IssueLink,
+  MergeMethod,
+  PullCheck,
+  PullComment,
+  PullDetail,
+  PullFile,
+  PullReviewer,
+} from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
 import { checkState, GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
 
 /** Files fetched per pull request: three pages of 100. */
 const MAX_FILE_PAGES = 3;
+
+/** Repo permissions that may set labels, assignees and requested reviewers. */
+const TRIAGE: ReadonlySet<unknown> = new Set(["TRIAGE", "WRITE", "MAINTAIN", "ADMIN"]);
+
+/** The viewed states GitHub documents; anything else is read as UNVIEWED. */
+const VIEWED: ReadonlySet<unknown> = new Set(["VIEWED", "UNVIEWED", "DISMISSED"]);
+
+/** The review verdicts the reviewers list shows; a pending review is the viewer's unsent draft. */
+const VERDICTS: ReadonlySet<unknown> = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
+
+const LINK_FIELDS = "number title url state repository { nameWithOwner }";
 
 /** The mergeable states GitHub documents; anything else is read as UNKNOWN, never as MERGEABLE. */
 const MERGEABLE: ReadonlySet<unknown> = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
@@ -16,11 +35,23 @@ const PULL_QUERY = `
 query PullPage($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
+    autoMergeAllowed viewerPermission
     pullRequest(number: $number) {
       number title url body state isDraft mergeable reviewDecision
       createdAt updatedAt additions deletions changedFiles
-      headRefName baseRefName headRefOid viewerDidAuthor
+      headRefName baseRefName headRefOid viewerDidAuthor viewerCanUpdate
+      viewerCanClose viewerCanReopen viewerCanDeleteHeadRef
+      headRef { id }
       author { login }
+      autoMergeRequest { mergeMethod enabledBy { login } }
+      labels(first: 100) { nodes { name color } }
+      assignees(first: 100) { nodes { login } }
+      reviewRequests(first: 50) {
+        nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
+      }
+      latestReviews(first: 50) { nodes { author { login } state } }
+      closingIssuesReferences(first: 20) { nodes { ${LINK_FIELDS} } }
+      files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
       comments(first: 50) { nodes { author { login } body createdAt url } }
       reviews(first: 50) { nodes { author { login } state body submittedAt url } }
       reviewThreads(first: 100) {
@@ -45,6 +76,16 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
           }
         }
       }
+    }
+  }
+}`;
+
+/** Further pages of a pull request's files, for the viewer's viewed marks. */
+const PULL_FILES_QUERY = `
+query PullFiles($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $after) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
     }
   }
 }`;
@@ -91,11 +132,53 @@ export function mergeMethodsOf(repository: Json): MergeMethod[] {
   return allowed.sort((a, b) => Number(b === preferred) - Number(a === preferred));
 }
 
-/** Convert the GraphQL answer for one pull request, plus its REST file list, into a PullDetail. */
-export function mapPull(slug: string, repository: Json, files: Json[]): PullDetail {
+/**
+ * Who is asked to review and who has, one entry each, the author left out. A review asked for
+ * again counts as requested.
+ */
+export function reviewersOf(pull: Json): PullReviewer[] {
+  const reviewers = new Map<string, PullReviewer>();
+  for (const review of pull.latestReviews?.nodes ?? []) {
+    const name = review.author?.login;
+    if (typeof name === "string" && VERDICTS.has(review.state)) {
+      reviewers.set(`false ${name}`, { name, team: false, state: review.state });
+    }
+  }
+  for (const request of pull.reviewRequests?.nodes ?? []) {
+    const who = request.requestedReviewer;
+    const name = who?.__typename === "Team" ? who.name : who?.login;
+    const team = who?.__typename === "Team";
+    if (typeof name === "string") reviewers.set(`${team} ${name}`, { name, team, state: "REQUESTED" });
+  }
+  const author = pull.author?.login;
+  return [...reviewers.values()].filter((reviewer) => reviewer.team || reviewer.name !== author);
+}
+
+function mapLink(node: Json): IssueLink {
+  return {
+    kind: "issue",
+    slug: node.repository?.nameWithOwner ?? "",
+    number: node.number,
+    title: node.title,
+    url: node.url,
+    state: node.state,
+  };
+}
+
+/**
+ * Convert the GraphQL answer for one pull request, plus its REST file list, into a PullDetail.
+ * `viewed` holds the viewed state of each file by path, as GraphQL gives it.
+ */
+export function mapPull(
+  slug: string,
+  repository: Json,
+  files: Json[],
+  viewed: ReadonlyMap<string, unknown> = new Map(),
+): PullDetail {
   const pull = repository.pullRequest;
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
   const allowed = mergeMethodsOf(repository);
+  const autoMethod = String(pull.autoMergeRequest?.mergeMethod ?? "").toLowerCase();
 
   return {
     slug,
@@ -107,6 +190,13 @@ export function mapPull(slug: string, repository: Json, files: Json[]): PullDeta
     isDraft: pull.isDraft,
     author: pull.author?.login ?? null,
     viewerIsAuthor: Boolean(pull.viewerDidAuthor),
+    can: {
+      edit: pull.viewerCanUpdate === true,
+      close: pull.viewerCanClose === true,
+      reopen: pull.viewerCanReopen === true,
+      deleteBranch: pull.state !== "OPEN" && Boolean(pull.headRef?.id) && pull.viewerCanDeleteHeadRef === true,
+      triage: TRIAGE.has(repository.viewerPermission),
+    },
     headRef: pull.headRefName,
     baseRef: pull.baseRefName,
     headSha: pull.headRefOid,
@@ -142,9 +232,21 @@ export function mapPull(slug: string, repository: Json, files: Json[]): PullDeta
         deletions: file.deletions,
         patch: file.patch ?? null,
         url: `${pull.url}/files#diff-${anchor}`,
+        viewed: VIEWED.has(viewed.get(file.filename)) ? (viewed.get(file.filename) as PullFile["viewed"]) : "UNVIEWED",
       };
     }),
     mergeMethods: allowed,
+    autoMergeAllowed: repository.autoMergeAllowed === true,
+    autoMerge: pull.autoMergeRequest
+      ? {
+          method: (["merge", "squash", "rebase"] as const).find((method) => method === autoMethod) ?? "merge",
+          by: pull.autoMergeRequest.enabledBy?.login ?? null,
+        }
+      : null,
+    labels: (pull.labels?.nodes ?? []).map((label: Json) => ({ name: label.name, color: label.color })),
+    assignees: (pull.assignees?.nodes ?? []).map((user: Json) => user.login),
+    reviewers: reviewersOf(pull),
+    closingIssues: (pull.closingIssuesReferences?.nodes ?? []).map(mapLink),
   };
 }
 
@@ -166,7 +268,146 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
   if (!repository?.pullRequest) {
     throw new Error(payload.errors?.[0]?.message ?? "Pull request not found");
   }
-  return mapPull(slug, repository, files);
+  // the viewed marks of files past the first page, as many pages as the REST list read
+  const viewed = new Map<string, unknown>();
+  let page = repository.pullRequest.files;
+  for (let read = 1; page; read += 1) {
+    for (const node of page.nodes ?? []) viewed.set(node.path, node.viewerViewedState);
+    if (!page.pageInfo?.hasNextPage || read >= MAX_FILE_PAGES) break;
+    const more = await graphql(PULL_FILES_QUERY, { owner, name, number, after: page.pageInfo.endCursor });
+    page = more.data?.repository?.pullRequest?.files;
+  }
+  return mapPull(slug, repository, files, viewed);
+}
+
+/** What the writes below need to know about a pull request, read fresh from GitHub. */
+async function pullNode(slug: string, number: number): Promise<Json> {
+  const [owner, name] = slug.split("/");
+  const payload = await graphql(
+    `query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        defaultBranchRef { name }
+        pullRequest(number: $number) {
+          id state isDraft headRefName viewerCanDeleteHeadRef headRef { id }
+        }
+      }
+    }`,
+    { owner, name, number },
+  );
+  const repository = payload.data?.repository;
+  if (!repository?.pullRequest)
+    throw new Error(payload.errors?.[0]?.message ?? `No pull request #${number} in ${slug}`);
+  return { ...repository.pullRequest, defaultBranch: repository.defaultBranchRef?.name ?? null };
+}
+
+/** Run a GraphQL mutation and fail with GitHub's reason when it was refused. */
+async function mutate(query: string, variables: Record<string, unknown>, field: string, refused: string) {
+  const payload = await graphql(query, variables);
+  // a refused mutation can still answer with data, holding null
+  if (payload.errors?.length || !payload.data?.[field]) throw new Error(payload.errors?.[0]?.message ?? refused);
+}
+
+/** Mark a pull request ready for review (`draft` false), or turn it back into a draft. */
+export async function setPullDraft(slug: string, number: number, draft: boolean): Promise<void> {
+  const pull = await pullNode(slug, number);
+  if (pull.state !== "OPEN") throw new Error("Only an open pull request can change between draft and ready");
+  if (pull.isDraft === draft) return;
+  const field = draft ? "convertPullRequestToDraft" : "markPullRequestReadyForReview";
+  await mutate(
+    `mutation($id: ID!) { ${field}(input: { pullRequestId: $id }) { pullRequest { id } } }`,
+    { id: pull.id },
+    field,
+    "GitHub did not change the draft state",
+  );
+}
+
+/** Close a pull request without merging it, or reopen a closed one. */
+export async function setPullState(slug: string, number: number, state: "closed" | "open"): Promise<void> {
+  await restSend("PATCH", `/repos/${slug}/pulls/${number}`, { state });
+}
+
+/**
+ * Delete the branch of a merged or closed pull request on GitHub. `branch` is the branch the page
+ * showed; the default branch, and a branch of a pull request still open, are never deleted.
+ */
+export async function deletePullBranch(slug: string, number: number, branch: string): Promise<void> {
+  const pull = await pullNode(slug, number);
+  if (pull.headRefName !== branch) throw new Error(`The pull request's branch is ${pull.headRefName}, not ${branch}`);
+  if (pull.state === "OPEN") throw new Error("The pull request is still open");
+  if (!pull.headRef?.id) throw new Error(`${branch} is already deleted`);
+  if (branch === pull.defaultBranch) throw new Error(`${branch} is the default branch`);
+  if (pull.viewerCanDeleteHeadRef !== true) throw new Error(`GitHub does not let you delete ${branch}`);
+  await mutate(
+    "mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }",
+    { id: pull.headRef.id },
+    "deleteRef",
+    "GitHub did not delete the branch",
+  );
+}
+
+export const AUTO_MERGE_MUTATION = `
+mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
+    pullRequest { number }
+  }
+}`;
+
+/**
+ * Turn on auto-merge: GitHub merges the pull request once its checks and reviews allow. `headSha`
+ * is the head the page showed; GitHub refuses if the branch has moved since.
+ */
+export async function enablePullAutoMerge(
+  slug: string,
+  number: number,
+  method: MergeMethod,
+  headSha: string,
+): Promise<void> {
+  const pull = await pullNode(slug, number);
+  try {
+    await mutate(
+      AUTO_MERGE_MUTATION,
+      { id: pull.id, method: method.toUpperCase(), head: headSha },
+      "enablePullRequestAutoMerge",
+      "GitHub did not turn on auto-merge",
+    );
+  } catch (error) {
+    // GitHub's own words for a pull request nothing holds back
+    if (/clean status/i.test(String(error))) throw new Error("It can be merged now; merge it instead");
+    throw error;
+  }
+}
+
+/** Turn auto-merge off again. */
+export async function disablePullAutoMerge(slug: string, number: number): Promise<void> {
+  const pull = await pullNode(slug, number);
+  await mutate(
+    "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { id } } }",
+    { id: pull.id },
+    "disablePullRequestAutoMerge",
+    "GitHub did not turn off auto-merge",
+  );
+}
+
+/** Ask people to review a pull request, and take back requests; only the changes are sent. */
+export async function changeReviewers(slug: string, number: number, add: string[], remove: string[]): Promise<void> {
+  const path = `/repos/${slug}/pulls/${number}/requested_reviewers`;
+  if (add.length > 0) await restSend("POST", path, { reviewers: add });
+  if (remove.length > 0) await restSend("DELETE", path, { reviewers: remove });
+}
+
+/**
+ * Mark a file of a pull request viewed, or not, for the viewer on GitHub, as its "Viewed" checkbox
+ * does there.
+ */
+export async function setFileViewed(slug: string, number: number, path: string, viewed: boolean): Promise<void> {
+  const pull = await pullNode(slug, number);
+  const field = viewed ? "markFileAsViewed" : "unmarkFileAsViewed";
+  await mutate(
+    `mutation($id: ID!, $path: String!) { ${field}(input: { pullRequestId: $id, path: $path }) { pullRequest { id } } }`,
+    { id: pull.id, path },
+    field,
+    "GitHub did not change the viewed mark",
+  );
 }
 
 /** Add a comment to the pull request's conversation. */

@@ -351,7 +351,8 @@ function Board({
         action === "writeCommitMessage" ||
         action === "filter" ||
         shortcutScope(action) === "repo" ||
-        shortcutScope(action) === "issue"
+        shortcutScope(action) === "issue" ||
+        shortcutScope(action) === "pull"
       )
         emitShortcut(action);
       else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
@@ -373,7 +374,8 @@ function Board({
 
   // keyboard shortcuts from the settings; by default "n" creates an issue, and "/" and Cmd+K search
   const shortcuts = config?.shortcuts;
-  const shortcutPage = route?.page === "repo" ? "repo" : route?.page === "issue" ? "issue" : "board";
+  const shortcutPage =
+    route?.page === "repo" || route?.page === "issue" || route?.page === "pull" ? route.page : "board";
   useEffect(() => {
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {

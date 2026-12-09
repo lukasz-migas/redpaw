@@ -14,7 +14,7 @@ import {
   type MergeMethod,
 } from "../shared/types.ts";
 import { checkState, graphql, type Json, oneSearchAtATime, restGet } from "./github.ts";
-import { mergeMethodsOf, mergePull, reviewPull } from "./pulls.ts";
+import { AUTO_MERGE_MUTATION, mergeMethodsOf, mergePull, reviewPull } from "./pulls.ts";
 
 /**
  * Owners named in one search. A search names owners (`user:`), not repos: a `repo:` term per repo
@@ -267,13 +267,6 @@ export async function mergeDepPull(target: DepTarget, wait: (ms: number) => Prom
   await mergePull(target.slug, target.number, now.method, target.headSha);
   return `${now.approved ? "Merged" : "Approved and merged"} #${target.number} (${now.method})`;
 }
-
-const AUTO_MERGE_MUTATION = `
-mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
-  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
-    pullRequest { number }
-  }
-}`;
 
 /**
  * Approve (unless the viewer already did) and turn on auto-merge for a bot pull request whose

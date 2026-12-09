@@ -125,20 +125,24 @@ export const SHORTCUT_ACTIONS = {
   issueLabels: "Edit the issue labels",
   issueAssignees: "Edit the issue assignees",
   issueComment: "Write a comment on the issue",
+  pullEdit: "Edit the pull request description",
+  pullComment: "Write a comment on the pull request",
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
 
 /**
  * Where a shortcut works: "any" everywhere, "repo" only on a repository page, "issue" only on an
- * issue page, and "board" everywhere but a repository page. A repo shortcut can share a key with a
- * board or an issue one, since only one of them is ever in use.
+ * issue page, "pull" only on a pull request page, and "board" everywhere but a repository page. A
+ * repo, issue or pull shortcut can share a key with one of the others, since only one of them is
+ * ever in use.
  */
-export type ShortcutScope = "any" | "board" | "repo" | "issue";
+export type ShortcutScope = "any" | "board" | "repo" | "issue" | "pull";
 
 /** Where the shortcut of `action` works. */
 export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
   if (action.startsWith("issue")) return "issue";
+  if (action.startsWith("pull")) return "pull";
   if (action.startsWith("go") || action === "filter") return "board";
   return "any";
 }
@@ -147,8 +151,9 @@ export function shortcutScope(action: ShortcutAction): ShortcutScope {
 export function shortcutsClash(a: ShortcutAction, b: ShortcutAction): boolean {
   const [scopeA, scopeB] = [shortcutScope(a), shortcutScope(b)];
   if (scopeA === "any" || scopeB === "any" || scopeA === scopeB) return true;
-  // board shortcuts work on an issue page too
-  return (scopeA === "board" && scopeB === "issue") || (scopeA === "issue" && scopeB === "board");
+  // board shortcuts work on an issue page and a pull request page too
+  const page = (scope: ShortcutScope) => scope === "issue" || scope === "pull";
+  return (scopeA === "board" && page(scopeB)) || (page(scopeA) && scopeB === "board");
 }
 /**
  * Keys bound to each action, as combos such as "mod+k" or "c" (see src/web/shortcuts.ts). An
@@ -196,6 +201,8 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   issueLabels: ["l"],
   issueAssignees: ["a"],
   issueComment: ["r"],
+  pullEdit: ["e"],
+  pullComment: ["r"],
 };
 
 /** State of one git worktree (the main clone is also a worktree). */
@@ -1340,6 +1347,19 @@ export interface PullFile {
   patch: string | null;
   /** Link to this file in the pull request on GitHub, where line comments are written. */
   url: string;
+  /**
+   * Whether the viewer marked the file viewed on GitHub. DISMISSED: it was, but it changed since,
+   * so GitHub took the mark back.
+   */
+  viewed: "VIEWED" | "UNVIEWED" | "DISMISSED";
+}
+
+/** Someone asked to review a pull request, or who has: a requested review is "REQUESTED". */
+export interface PullReviewer {
+  /** A login, or a team's name. */
+  name: string;
+  team: boolean;
+  state: "REQUESTED" | Exclude<PullReview["state"], "PENDING">;
 }
 
 export type MergeMethod = "merge" | "squash" | "rebase";
@@ -1363,6 +1383,17 @@ export interface PullDetail {
   isDraft: boolean;
   author: string | null;
   viewerIsAuthor: boolean;
+  /** What the viewer may do; anything GitHub did not plainly allow is false. */
+  can: {
+    /** Change the title and the description, and mark it a draft or ready for review. */
+    edit: boolean;
+    close: boolean;
+    reopen: boolean;
+    /** Delete its branch: it still exists, the pull request is merged or closed, and GitHub allows it. */
+    deleteBranch: boolean;
+    /** Set labels, assignees and requested reviewers. */
+    triage: boolean;
+  };
   headRef: string;
   baseRef: string;
   /** Full commit id of the head; merging is refused if it has moved since the page loaded. */
@@ -1383,6 +1414,14 @@ export interface PullDetail {
   files: PullFile[];
   /** Merge methods the repo allows, the default one first. */
   mergeMethods: MergeMethod[];
+  autoMergeAllowed: boolean;
+  /** Auto-merge as it is turned on, or null when it is off. */
+  autoMerge: { method: MergeMethod; by: string | null } | null;
+  labels: { name: string; color: string }[];
+  assignees: string[];
+  reviewers: PullReviewer[];
+  /** Issues that merging it closes. */
+  closingIssues: IssueLink[];
 }
 
 /** The files a pull request conflicts on with its base, as worked out on this machine. */

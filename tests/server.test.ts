@@ -484,6 +484,10 @@ describe("write routes", () => {
       ["/api/issue/comment", { slug: "other/repo", number: 1, body: "hi" }],
       ["/api/issue/close", { slug: "other/repo", number: 1, reason: "completed" }],
       ["/api/issue/edit", { slug: "org/app", number: -1, field: "title", value: "t", was: "" }],
+      ["/api/pull/edit", { slug: "other/repo", number: 1, field: "title", value: "t", was: "" }],
+      ["/api/pull/close", { slug: "other/repo", number: 1 }],
+      ["/api/pull/reviewers", { slug: "other/repo", number: 1, add: ["bob"], remove: [] }],
+      ["/api/pull/viewed", { slug: "other/repo", number: 1, path: "a.ts", viewed: true }],
     ] as const) {
       expect([url, (await post(url, body)).status]).toEqual([url, 400]);
     }
@@ -534,6 +538,20 @@ describe("write routes", () => {
       ["/api/issue/close", { slug: "org/app", number: 1, reason: "done" }, "reason must be completed or not_planned"],
       ["/api/issue/edit", { slug: "org/app", number: 1, field: "author", value: "x" }, "field must be title or body"],
       ["/api/issue/edit", { slug: "org/app", number: 1, field: "title", value: " " }, "The issue needs a title"],
+      ["/api/pull/edit", { slug: "org/app", number: 1, field: "state", value: "x" }, "field must be title or body"],
+      ["/api/pull/edit", { slug: "org/app", number: 1, field: "title", value: " " }, "The pull request needs a title"],
+      [
+        "/api/pull/auto-merge",
+        { slug: "org/app", number: 1, method: "fast", headSha: "f00" },
+        "method must be merge, squash or rebase",
+      ],
+      ["/api/pull/auto-merge", { slug: "org/app", number: 1, method: "squash" }, "headSha is missing"],
+      ["/api/pull/delete-branch", { slug: "org/app", number: 1 }, "branch is missing"],
+      [
+        "/api/pull/viewed",
+        { slug: "org/app", number: 1, path: "a.ts", viewed: "yes" },
+        "path must be a file and viewed true or false",
+      ],
     ] as const) {
       expect([url, await (await post(url, body)).json()]).toEqual([url, { error }]);
     }

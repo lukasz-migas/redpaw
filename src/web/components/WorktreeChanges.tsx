@@ -24,7 +24,7 @@ import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl }
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
-import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle } from "./Diff.tsx";
+import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
@@ -337,7 +337,7 @@ export function WorktreeChanges({
   };
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
+  const [diffStyle, setDiffStyle] = useDiffStyle();
   /** The line of the focused file a review finding points at. */
   const [line, setLine] = useState<number | undefined>(undefined);
 

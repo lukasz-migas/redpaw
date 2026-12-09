@@ -233,6 +233,7 @@ const pull: PullDetail = {
   body: "Keep each workspace draft when the user switches to another workspace.\n\n- Restore drafts by workspace ID.\n- Add coverage for switching between saved and empty drafts.\n\nCloses #39.",
   state: "OPEN",
   viewerIsAuthor: false,
+  can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
   headSha: sha,
   mergeable: "MERGEABLE",
   checkRuns: [
@@ -253,8 +254,17 @@ const pull: PullDetail = {
   ],
   reviews: [],
   threads: [],
-  files,
+  files: files.map((file, i) => ({ ...file, viewed: i === 2 ? "VIEWED" : "UNVIEWED" })),
   mergeMethods: ["squash", "merge"],
+  autoMergeAllowed: true,
+  autoMerge: null,
+  labels: [{ name: "enhancement", color: "a2eeef" }],
+  assignees: ["maya"],
+  reviewers: [
+    { name: "jon", team: false, state: "APPROVED" },
+    { name: "sam", team: false, state: "REQUESTED" },
+  ],
+  closingIssues: [],
 };
 const activityKinds: ActivityKind[] = [
   "commit",

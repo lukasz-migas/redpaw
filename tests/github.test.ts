@@ -30,7 +30,15 @@ import {
   mapTimeline,
   reopenIssue,
 } from "../src/server/issues.ts";
-import { commentOnPull, mapPull, mergeCheckedPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
+import {
+  commentOnPull,
+  mapPull,
+  mergeCheckedPull,
+  mergePull,
+  pullBlob,
+  reviewersOf,
+  reviewPull,
+} from "../src/server/pulls.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
@@ -561,6 +569,7 @@ describe("mapPull", () => {
       baseRefName: "main",
       headRefOid: "f00",
       viewerDidAuthor: false,
+      viewerCanUpdate: true,
       author: { login: "ann" },
       comments: { nodes: [comment("bob", "Nice")] },
       reviews: {
@@ -633,6 +642,7 @@ describe("mapPull", () => {
       number: 5,
       author: "ann",
       viewerIsAuthor: false,
+      can: { edit: true, close: false, reopen: false, deleteBranch: false, triage: false },
       headRef: "thing",
       baseRef: "main",
       headSha: "f00",
@@ -689,6 +699,91 @@ describe("mapPull", () => {
     });
     const missing = { ...repository, pullRequest: { ...repository.pullRequest, mergeable: undefined } };
     expect(mapPull("o/r", missing, []).mergeable).toBe("UNKNOWN");
+    // only a plain yes lets the viewer edit the title and description
+    const vague = { ...repository, pullRequest: { ...repository.pullRequest, viewerCanUpdate: "true" } };
+    expect(mapPull("o/r", vague, []).can.edit).toBe(false);
+  });
+
+  it("maps what the viewer may do, auto-merge, the side panel and each file's viewed state", () => {
+    const full = {
+      ...repository,
+      viewerPermission: "WRITE",
+      autoMergeAllowed: true,
+      pullRequest: {
+        ...repository.pullRequest,
+        state: "MERGED",
+        viewerCanClose: true,
+        viewerCanReopen: "yes",
+        viewerCanDeleteHeadRef: true,
+        headRef: { id: "REF_1" },
+        autoMergeRequest: { mergeMethod: "SQUASH", enabledBy: { login: "cy" } },
+        labels: { nodes: [{ name: "bug", color: "d73a4a" }] },
+        assignees: { nodes: [{ login: "ann" }] },
+        closingIssuesReferences: {
+          nodes: [{ number: 3, title: "Broken", url: "u3", state: "OPEN", repository: { nameWithOwner: "o/r" } }],
+        },
+      },
+    };
+    const pull = mapPull(
+      "o/r",
+      full,
+      files,
+      new Map([
+        ["src/a.ts", "VIEWED"],
+        ["logo.png", "MAYBE"],
+      ]),
+    );
+    expect(pull.can).toEqual({ edit: true, close: true, reopen: false, deleteBranch: true, triage: true });
+    expect(pull.autoMergeAllowed).toBe(true);
+    expect(pull.autoMerge).toEqual({ method: "squash", by: "cy" });
+    expect(pull.labels).toEqual([{ name: "bug", color: "d73a4a" }]);
+    expect(pull.assignees).toEqual(["ann"]);
+    expect(pull.closingIssues).toEqual([
+      { kind: "issue", slug: "o/r", number: 3, title: "Broken", url: "u3", state: "OPEN" },
+    ]);
+    expect(pull.files.map((file) => file.viewed)).toEqual(["VIEWED", "UNVIEWED"]);
+    // an open pull request's branch is not offered for deletion, and a read-only viewer cannot triage
+    const open = { ...full, viewerPermission: "READ", pullRequest: { ...full.pullRequest, state: "OPEN" } };
+    expect(mapPull("o/r", open, []).can).toMatchObject({ deleteBranch: false, triage: false });
+  });
+});
+
+describe("reviewersOf", () => {
+  it("lists each reviewer's latest verdict, with pending requests taking its place, and leaves out the author", () => {
+    const pull = {
+      author: { login: "ann" },
+      latestReviews: {
+        nodes: [
+          { author: { login: "bob" }, state: "APPROVED" },
+          { author: { login: "cy" }, state: "CHANGES_REQUESTED" },
+          { author: { login: "ann" }, state: "COMMENTED" },
+          { author: { login: "dee" }, state: "PENDING" },
+          { author: null, state: "APPROVED" },
+        ],
+      },
+      reviewRequests: {
+        nodes: [
+          { requestedReviewer: { __typename: "User", login: "cy" } },
+          { requestedReviewer: { __typename: "Team", name: "core" } },
+          { requestedReviewer: null },
+        ],
+      },
+    };
+    expect(reviewersOf(pull)).toEqual([
+      { name: "bob", team: false, state: "APPROVED" },
+      { name: "cy", team: false, state: "REQUESTED" },
+      { name: "core", team: true, state: "REQUESTED" },
+    ]);
+    expect(reviewersOf({})).toEqual([]);
+    // a team named as a user is another reviewer
+    const namesake = {
+      latestReviews: { nodes: [{ author: { login: "infra" }, state: "APPROVED" }] },
+      reviewRequests: { nodes: [{ requestedReviewer: { __typename: "Team", name: "infra" } }] },
+    };
+    expect(reviewersOf(namesake)).toEqual([
+      { name: "infra", team: false, state: "APPROVED" },
+      { name: "infra", team: true, state: "REQUESTED" },
+    ]);
   });
 });
 

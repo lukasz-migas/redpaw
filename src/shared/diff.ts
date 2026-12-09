@@ -66,3 +66,60 @@ export function parsePatch(patch: string): DiffLine[] {
   }
   return lines;
 }
+
+/**
+ * A patch with changes that only touch whitespace shown as unchanged lines, like `git diff -w`
+ * but without diffing again: in each run of removed and added lines, the pairs at its start and
+ * end that are equal once all whitespace is dropped become context lines, with the new text. The
+ * line counts of every hunk stay the same, so its header still holds.
+ */
+export function hideWhitespace(patch: string): string {
+  const out: string[] = [];
+  let removed: string[] = [];
+  let added: string[] = [];
+  const same = (a: string, b: string) => a.slice(1).replace(/\s+/g, "") === b.slice(1).replace(/\s+/g, "");
+  // a run followed by "\ No newline at end of file" is left as it is: the marker belongs to its last
+  // line only, and pairing that line would show the change of the final newline as no change
+  const flush = (marked = false) => {
+    if (marked) {
+      out.push(...removed, ...added);
+      removed = [];
+      added = [];
+      return;
+    }
+    let start = 0;
+    while (start < removed.length && start < added.length && same(removed[start] ?? "", added[start] ?? "")) {
+      start += 1;
+    }
+    let end = 0;
+    while (
+      end < removed.length - start &&
+      end < added.length - start &&
+      same(removed[removed.length - 1 - end] ?? "", added[added.length - 1 - end] ?? "")
+    ) {
+      end += 1;
+    }
+    const context = (line: string) => ` ${line.slice(1)}`;
+    out.push(
+      ...added.slice(0, start).map(context),
+      ...removed.slice(start, removed.length - end),
+      ...added.slice(start, added.length - end),
+      ...added.slice(added.length - end).map(context),
+    );
+    removed = [];
+    added = [];
+  };
+  let inHunk = false;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("@@")) inHunk = true;
+    // before the first hunk, "---" and "+++" name the files
+    if (inHunk && line.startsWith("-")) removed.push(line);
+    else if (inHunk && line.startsWith("+")) added.push(line);
+    else {
+      flush(inHunk && line.startsWith("\\"));
+      out.push(line);
+    }
+  }
+  flush();
+  return out.join("\n");
+}
