@@ -281,6 +281,8 @@ export function gitRoutes(
     const batch = newBatch("Commit in several repos");
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
+      /** Repos where a pull request was opened or found, read from GitHub again at the end. */
+      const pullSlugs: string[] = [];
       try {
         // one at a time: worktrees of one repo share its refs and locks
         for (const { item, slug, problem } of planned) {
@@ -316,6 +318,7 @@ export function gitRoutes(
             committing.delete(item.path);
             claimed.delete(item.path);
           }
+          if (outcome.pull) pullSlugs.push(outcome.pull.slug);
           await out.writeln(JSON.stringify(outcome));
         }
       } finally {
@@ -327,7 +330,7 @@ export function gitRoutes(
       ];
       const pushed = planned.some(({ item }) => item.push);
       if (paths.length > 0) await board.refreshLocal(paths, pushed ? "clone" : "worktree").catch(() => undefined);
-      if (planned.some(({ item }) => item.pull)) void board.run("remote").catch(() => undefined);
+      if (pullSlugs.length > 0) void board.refreshRemote(pullSlugs, { inbox: true }).catch(() => undefined);
     });
   });
 

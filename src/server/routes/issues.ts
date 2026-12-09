@@ -69,7 +69,7 @@ export function issueRoutes(
         known.link = { page: "issue", slug, number: issue.number };
         return issue;
       });
-      void board.run("remote").catch(() => undefined);
+      void board.refreshRemote([slug], { inbox: true }).catch(() => undefined);
       return created;
     });
   });
@@ -166,7 +166,7 @@ export function issueRoutes(
       } catch (error) {
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }
-      void board.run("remote").catch(() => undefined);
+      void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       return c.json({ ok: true });
     });
   }
@@ -236,7 +236,7 @@ export function issueRoutes(
           link: issueLink,
         };
         await record(c, linkFields, () => linkBranch(target.slug, target.number, branch, started.sha));
-        void board.run("remote").catch(() => undefined);
+        void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } catch (error) {
         warnings.push(`The branch was made, but GitHub did not link it to the issue: ${message(error)}`);
       }

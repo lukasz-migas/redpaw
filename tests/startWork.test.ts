@@ -43,6 +43,7 @@ describe("starting work on an issue", () => {
     config: normaliseConfig({}),
     run: async (slice: string) => void refreshed.push(slice),
     refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+    refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
   } as unknown as Board;
   const app = createApp(board, new Cache(":memory:"), {} as CiProvider, new Remote(4318, null));
   const start = (body: Record<string, unknown>) =>
@@ -113,6 +114,7 @@ describe("starting work on an issue", () => {
       { issueId: "I12", repositoryId: "R1", oid: run(dir, "rev-parse", "origin/main"), name: "12-crash" },
     ]);
     expect(refreshed).toContain(`layout ${dir}`); // a new worktree: the clone's worktree list is read again
+    expect(refreshed).toContain("remote Org/App"); // only the linked repo is read from GitHub again
   });
 
   it("keeps the branch and says so when GitHub refuses the link", async () => {

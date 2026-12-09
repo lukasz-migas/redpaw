@@ -69,7 +69,10 @@ export interface RunPick {
 
 /** What the runner works with; tests replace the parts that reach outside. */
 export interface RunnerOptions {
-  board: Pick<Board, "snapshot" | "config" | "setReleaseRun" | "run" | "refreshLocal" | "refreshRemote">;
+  board: Pick<
+    Board,
+    "snapshot" | "config" | "setReleaseRun" | "run" | "refreshLocal" | "refreshRemote" | "remoteReadOf"
+  >;
   ci: Pick<CiProvider, "tagRuns">;
   history: ActionHistory;
   /** Where the run is saved; null keeps it in memory only. */
@@ -640,12 +643,13 @@ export class ReleaseRunner {
 
   /**
    * Read GitHub's CI state of the repos waiting for it, in one small query, unless the board (its
-   * own poll, while a page is open) or the run read it within INTERVALS.remote.
+   * own poll while a page is open, or a read of these repos after a write or fetch) or the run read
+   * them within INTERVALS.remote.
    */
   private refreshCi(slugs: string[]): void {
     if (slugs.length === 0) return;
     const board = this.options.board;
-    const seen = Math.max(Date.parse(board.snapshot.remoteAt ?? "") || 0, this.lastRemote);
+    const seen = Math.max(board.remoteReadOf(slugs), this.lastRemote);
     if (Date.now() - seen < this.intervals.remote) return;
     this.lastRemote = Date.now();
     board.refreshRemote(slugs).catch(() => undefined);
