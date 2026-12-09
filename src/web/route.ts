@@ -223,6 +223,42 @@ export function useHashQuery(): URLSearchParams {
   return hashQuery(useSyncExternalStore(subscribe, currentHash, () => ""));
 }
 
+/** Key in `history.state` for how many in-app pages an entry is from the first one of the tab. */
+const DEPTH_KEY = "redpawDepth";
+
+function depthOf(state: unknown): number | null {
+  const value = state && typeof state === "object" ? (state as Record<string, unknown>)[DEPTH_KEY] : undefined;
+  return typeof value === "number" ? value : null;
+}
+
+function setDepth(depth: number): void {
+  const state = window.history.state;
+  window.history.replaceState({ ...(state && typeof state === "object" ? state : {}), [DEPTH_KEY]: depth }, "");
+}
+
+/**
+ * Number this app's history entries, so `back` can tell a previous page of the app from another
+ * site or a new tab. The page the app opens on is 0, unless a reload keeps its number; each page
+ * opened from there gets one more than the page it was opened from. Returns a function that stops.
+ */
+export function trackHistoryDepth(): () => void {
+  let current = depthOf(window.history.state) ?? 0;
+  setDepth(current);
+  const onChange = () => {
+    const known = depthOf(window.history.state);
+    // back and forward land on an entry that has its number; a new page has none yet
+    if (known !== null) current = known;
+    else setDepth(++current);
+  };
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
+/** Whether going back stays in the app: the page before this one is a page of it. */
+export function canGoBack(): boolean {
+  return (depthOf(window.history.state) ?? 0) > 0;
+}
+
 /** The current route, re-rendering when the hash changes. */
 export function useRoute(): Route | null {
   return parseRoute(useSyncExternalStore(subscribe, currentHash));

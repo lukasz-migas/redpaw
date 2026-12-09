@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import type { LocalRepo, WorktreeState } from "../shared/types.ts";
+import type { LocalRepo, RootStatus, WorktreeState } from "../shared/types.ts";
 import { commandText, noteCommand } from "./history.ts";
 
 const MAX_GIT_PROCESSES = 8;
@@ -306,13 +306,52 @@ function failedClone(candidate: string, error: unknown): CloneState {
   };
 }
 
-/** Direct children of a root folder that look like git repos; none when the folder cannot be read. */
-export async function scanRoot(root: string): Promise<string[]> {
-  const children = await readdir(root, { withFileTypes: true }).catch(() => []);
+/** Direct children of a root folder that look like git repos; throws when the folder cannot be read. */
+async function listClones(root: string): Promise<string[]> {
+  const children = await readdir(root, { withFileTypes: true });
   return children
     .filter((child) => child.isDirectory() && !child.name.startsWith("."))
     .map((child) => path.join(root, child.name))
     .filter((child) => existsSync(path.join(child, ".git")));
+}
+
+/** Direct children of a root folder that look like git repos; none when the folder cannot be read. */
+export function scanRoot(root: string): Promise<string[]> {
+  return listClones(root).catch(() => []);
+}
+
+/** Why a folder could not be read, in words, from the error code readdir gave. */
+const READ_PROBLEMS: Record<string, string> = {
+  ENOENT: "Folder not found.",
+  ENOTDIR: "Not a folder.",
+  EACCES: "No permission to read this folder.",
+  EPERM: "No permission to read this folder.",
+};
+
+/**
+ * How many git repos of a folder to scan reach the board, or why none do: it cannot be read, it
+ * holds no clones, every clone in it is in `excluded`, or it is a clone itself (its parent was meant).
+ */
+export async function rootStatus(root: string, excluded: string[] = []): Promise<RootStatus> {
+  let clones: string[];
+  try {
+    clones = await listClones(root);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "";
+    const problem = READ_PROBLEMS[code] ?? (error instanceof Error ? error.message : String(error));
+    return { path: root, repos: 0, problem };
+  }
+  const skip = new Set(excluded);
+  const repos = clones.filter((clone) => !skip.has(clone)).length;
+  if (repos > 0) return { path: root, repos, problem: null };
+  if (clones.length > 0) {
+    const problem = `Every repository in it (${clones.length}) is removed from the board. Bring them back under Removed from the board.`;
+    return { path: root, repos: 0, problem };
+  }
+  const problem = existsSync(path.join(root, ".git"))
+    ? "This folder is a repository itself. Add the folder that holds it, or add it under Individual repositories."
+    : "No git repositories directly inside.";
+  return { path: root, repos: 0, problem };
 }
 
 /** Every folder to inspect: the git repos directly under the roots plus the listed paths, sorted. */

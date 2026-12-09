@@ -16,7 +16,8 @@ export function PairPage({
   const pair = useMutation({
     mutationFn: (value: string) => post("/api/pair", { code: value }),
     onSuccess: () => {
-      window.history.replaceState(null, "", "#/"); // the code is used up; keep it out of the address
+      // the code is used up; keep it out of the address, and keep the state, which numbers the page
+      window.history.replaceState(window.history.state, "", "#/");
       void client.invalidateQueries({ queryKey: ["session"] });
     },
   });

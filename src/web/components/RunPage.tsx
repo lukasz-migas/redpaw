@@ -6,7 +6,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Ban, ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
+import { ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import type {
   LogLine,
   RunAction,
   RunDetail,
+  RunSummary,
   StepLog,
   StepSummary,
   TestChangeKind,
@@ -29,7 +30,7 @@ import type { Route } from "../route.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
-import { runAction } from "./RunButtons.tsx";
+import { CancelRunButton, runAction } from "./RunButtons.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { runLabel, runTone, ToneIcon } from "./status.tsx";
@@ -568,24 +569,38 @@ function AttemptChanges({ run }: { run: RunDetail }) {
 function RunActions({ run }: { run: RunDetail }) {
   const client = useQueryClient();
   const act = useMutation({
-    mutationFn: (action: RunAction) => runAction(run.slug, run.run, action),
+    mutationFn: ({ action, target }: { action: RunAction; target: RunSummary }) => runAction(run.slug, target, action),
     onSuccess: () => client.invalidateQueries({ queryKey: ["run", run.slug.toLowerCase(), run.run.id] }),
   });
   const failed = runTone(run.run) === "bad";
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {run.run.status !== "completed" ? (
-        <Button variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate("cancel")}>
-          <Ban /> Cancel
-        </Button>
-      ) : (
+      {/* mounted for runs of any state, so its dialog stays open when the run finishes */}
+      <CancelRunButton
+        slug={run.slug}
+        run={run.run}
+        size="sm"
+        disabled={act.isPending}
+        onConfirm={(target) => act.mutate({ action: "cancel", target })}
+      />
+      {run.run.status === "completed" && (
         <>
           {failed && (
-            <Button variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate("rerun-failed")}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={act.isPending}
+              onClick={() => act.mutate({ action: "rerun-failed", target: run.run })}
+            >
               <RotateCw /> Rerun failed jobs
             </Button>
           )}
-          <Button variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate("rerun")}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={act.isPending}
+            onClick={() => act.mutate({ action: "rerun", target: run.run })}
+          >
             <RotateCw /> Rerun all jobs
           </Button>
         </>
