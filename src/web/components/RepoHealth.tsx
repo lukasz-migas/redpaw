@@ -1,4 +1,4 @@
-/** The health checks of one repo (ADR 0022), each with its outcome and a link to GitHub. */
+/** The health checks of one repo (ADR 0023), each with its outcome and a link to GitHub. */
 
 import { ExternalLink } from "lucide-react";
 import { HEALTH_LABEL } from "../../shared/health.ts";

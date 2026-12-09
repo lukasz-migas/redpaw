@@ -12,7 +12,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage } from "../shared/actions.ts";
 import type {
   Activity,
@@ -371,7 +371,7 @@ export function useReleases() {
 }
 
 /**
- * The repo health checks (ADR 0022), by row key, and why they could not be read; read again when
+ * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
  * the board changes, and after the health settings are saved.
  */
 export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
@@ -548,6 +548,13 @@ export function usePull(slug: string, number: number) {
     queryKey: ["pull", slug.toLowerCase(), number],
     queryFn: () => json<PullDetail>(`/api/pull?slug=${encodeURIComponent(slug)}&number=${number}`),
     staleTime: 30_000,
+    // GitHub works out whether a pull request conflicts only once asked, and again whenever its
+    // base moves, so an open one is read soon while that is UNKNOWN and every minute otherwise
+    refetchInterval: (query: { state: { data?: PullDetail } }) => {
+      const pull = query.state.data;
+      if (pull?.state !== "OPEN") return false;
+      return pull.mergeable === "UNKNOWN" ? 4_000 : 60_000;
+    },
   });
 }
 
@@ -887,14 +894,62 @@ export function useWorkflows(slug: string | null) {
   });
 }
 
-/** Re-render on an interval so relative times stay current. */
+interface Clock {
+  now: number;
+  listeners: Set<() => void>;
+  timer?: ReturnType<typeof setInterval>;
+}
+
+/** One clock per interval, shared by every component showing relative times, so they tick in one render. */
+const clocks = new Map<number, Clock>();
+
+function clockOf(everyMs: number): Clock {
+  let clock = clocks.get(everyMs);
+  if (!clock) {
+    clock = { now: Date.now(), listeners: new Set() };
+    clocks.set(everyMs, clock);
+  }
+  return clock;
+}
+
+/**
+ * The time of the clock ticking every `everyMs`. A clock nobody listens to does not tick, so it
+ * catches up here once it falls a tick behind; the value stays the same between ticks, as React
+ * expects of a store.
+ */
+export function readClock(everyMs: number): number {
+  const clock = clockOf(everyMs);
+  if (!clock.timer && Date.now() - clock.now >= everyMs) clock.now = Date.now();
+  return clock.now;
+}
+
+/**
+ * Call `listener` on every tick of the clock ticking every `everyMs`. Its timer runs only while
+ * someone listens. Returns the function that stops listening.
+ */
+export function subscribeClock(everyMs: number, listener: () => void): () => void {
+  const clock = clockOf(everyMs);
+  clock.listeners.add(listener);
+  clock.timer ??= setInterval(() => {
+    clock.now = Date.now();
+    for (const notify of clock.listeners) notify();
+  }, everyMs);
+  return () => {
+    clock.listeners.delete(listener);
+    if (clock.listeners.size > 0) return;
+    clearInterval(clock.timer);
+    clock.timer = undefined;
+  };
+}
+
+/**
+ * Re-render on an interval so relative times stay current. Components using the same interval
+ * share one timer, so a small label can keep its own time instead of its whole list re-rendering.
+ */
 export function useNow(everyMs = 15_000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), everyMs);
-    return () => clearInterval(timer);
-  }, [everyMs]);
-  return now;
+  const subscribe = useCallback((listener: () => void) => subscribeClock(everyMs, listener), [everyMs]);
+  const read = () => readClock(everyMs);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /** "5s", "12m", "3h", "4d" since the given ISO time. */

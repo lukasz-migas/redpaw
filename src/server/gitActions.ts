@@ -144,9 +144,27 @@ export async function worktreeBlob(cwd: string, file: string, side: "before" | "
   return readFile(full);
 }
 
+/** In-progress operations during which git refuses a partial (`--only`) commit. */
+const WHOLE_INDEX_REFS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+
+/** Whether the worktree is concluding a merge, cherry-pick or revert, so a commit takes the whole index. */
+async function needsWholeIndex(cwd: string): Promise<boolean> {
+  const found = await Promise.all(
+    WHOLE_INDEX_REFS.map((ref) =>
+      git(cwd, ["rev-parse", "-q", "--verify", ref]).then(
+        () => true,
+        () => false,
+      ),
+    ),
+  );
+  return found.includes(true);
+}
+
 /**
  * Commit exactly the given files, whole. Each must be a path `listChanges` reports.
- * Changes staged for other files are left staged and are not part of the commit.
+ * Changes staged for other files are left staged and are not part of the commit, except while
+ * concluding a merge, cherry-pick or revert: git commits the whole index then, so whatever it
+ * already staged (the cleanly merged files) is part of the commit too.
  */
 export async function commit(cwd: string, files: string[], message: string): Promise<void> {
   if (!message.trim()) throw new Error("The commit message is empty");
@@ -164,6 +182,12 @@ export async function commit(cwd: string, files: string[], message: string): Pro
     paths.push(file);
     if (change.from) paths.push(change.from); // the removal half of a rename
     if (change.kind === "untracked") untracked.push(file);
+  }
+  if (await needsWholeIndex(cwd)) {
+    // "cannot do a partial commit during a merge": stage the chosen files, then commit the index
+    await write(cwd, ["add", "-A", "--", ...paths]);
+    await write(cwd, ["commit", "-m", message]);
+    return;
   }
   // only untracked files need adding; --only takes tracked files straight from the worktree
   if (untracked.length > 0) await write(cwd, ["add", "--", ...untracked]);

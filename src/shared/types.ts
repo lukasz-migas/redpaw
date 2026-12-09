@@ -498,7 +498,7 @@ export interface Config {
   forgottenKinds: ForgottenKind[];
   /** Saved filters of the attention tab, for triage. */
   attentionFilters: AttentionFilter[];
-  /** Repo health checks that run (ADR 0022). */
+  /** Repo health checks that run (ADR 0023). */
   healthChecks: HealthCheckId[];
   /** Months after the last tag at which a repo's release counts as stale. */
   healthStaleMonths: number;
@@ -715,7 +715,7 @@ export interface CommitReview {
 export const FORGOTTEN_KINDS = ["unpushed", "stashes", "stale", "merged"] as const;
 export type ForgottenKind = (typeof FORGOTTEN_KINDS)[number];
 
-/** The repo health checks (ADR 0022), in the order they are listed. */
+/** The repo health checks (ADR 0023), in the order they are listed. */
 export const HEALTH_CHECKS = [
   "license",
   "readme",

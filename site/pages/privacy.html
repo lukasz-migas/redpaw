@@ -1,0 +1,25 @@
+<div class="frame chapter">
+  <h1>Privacy</h1>
+  <dl class="chapter-content privacy-list">
+    <div>
+      <dt>Files on your computer</dt>
+      <dd>redpaw reads clones with your installed Git. It stores settings, cached GitHub responses, CI reports, and action history in <code>~/.config/redpaw/</code>. Set <code>REDPAW_HOME</code> to use a different folder.</dd>
+    </div>
+    <div>
+      <dt>GitHub and linked images</dt>
+      <dd>redpaw uses your GitHub CLI token to read GitHub data and make changes you request. The server keeps the token in memory. Your browser loads images in pull request descriptions and comments from their original hosts.</dd>
+    </div>
+    <div>
+      <dt>AI providers</dt>
+      <dd>AI features are off by default. When you use one, redpaw sends the material it needs, such as a diff or log excerpt, through the Claude, Codex, or GitHub Copilot CLI you chose. With Ollama, the material goes to your local model.</dd>
+    </div>
+    <div>
+      <dt>Paired devices</dt>
+      <dd>Remote access starts off. If you enable it, pair each device with a QR code. Local-network access is read-only over HTTP. Tailscale uses HTTPS and supports writes.</dd>
+    </div>
+    <div>
+      <dt>This website</dt>
+      <dd>The site keeps your theme choice in browser storage and runs without analytics scripts.</dd>
+    </div>
+  </dl>
+</div>
