@@ -30,7 +30,7 @@ import {
   mapTimeline,
   reopenIssue,
 } from "../src/server/issues.ts";
-import { commentOnPull, mapPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
+import { commentOnPull, mapPull, mergeCheckedPull, mergePull, pullBlob, reviewPull } from "../src/server/pulls.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
@@ -141,6 +141,30 @@ describe("GitHub writes", () => {
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "REQUEST_CHANGES", body: "Please rename" } },
       { method: "PUT", url: "/repos/o/r/pulls/5/merge", body: { merge_method: "squash", sha: "abc123" } },
     ]);
+  });
+
+  it("asks again whether a pull request conflicts before merging it from its page", async () => {
+    const reads = [{ head: { sha: "abc" }, mergeable: null }, { head: { sha: "abc" }, mergeable: true }, {}];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      calls.push({ method: init.method ?? "GET", url, body: undefined, authorization: undefined });
+      return new Response(JSON.stringify(init.method === "PUT" ? {} : reads.shift()), { status: 200 });
+    });
+    const noWait = async () => undefined;
+    await mergeCheckedPull("o/r", 6, "merge", "abc", noWait);
+    expect(calls.map((call) => `${call.method} ${call.url.replace("https://api.github.com", "")}`)).toEqual([
+      "GET /repos/o/r/pulls/6",
+      "GET /repos/o/r/pulls/6",
+      "PUT /repos/o/r/pulls/6/merge",
+    ]);
+  });
+
+  it("does not merge a pull request that conflicts or has moved since its page was read", async () => {
+    const noWait = async () => undefined;
+    answer = { status: 200, body: { head: { sha: "abc" }, mergeable: false } };
+    await expect(mergeCheckedPull("o/r", 7, "merge", "abc", noWait)).rejects.toThrow(/conflicts with the base/);
+    answer = { status: 200, body: { head: { sha: "def" }, mergeable: true } };
+    await expect(mergeCheckedPull("o/r", 8, "merge", "abc", noWait)).rejects.toThrow(/new commits/);
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 });
 

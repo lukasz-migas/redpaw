@@ -13,7 +13,7 @@ import { checkoutPull } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
 import { headline, newBatch } from "../history.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
-import { commentOnPull, fetchPull, mergePull, pullBlob, reviewPull } from "../pulls.ts";
+import { commentOnPull, fetchPull, mergeCheckedPull, pullBlob, reviewPull } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import { attempt, blob, message, newPullOf, type RouteContext, readBody, searchRequest, sideOf } from "./shared.ts";
 
@@ -172,7 +172,7 @@ export function pullRoutes(
       if (!method) throw new Error("method must be merge, squash or rebase");
       const headSha = body.headSha;
       if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
-      return { summary: `Merged #${number} (${method})`, run: () => mergePull(slug, number, method, headSha) };
+      return { summary: `Merged #${number} (${method})`, run: () => mergeCheckedPull(slug, number, method, headSha) };
     },
     checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());

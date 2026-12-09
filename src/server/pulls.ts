@@ -192,6 +192,35 @@ export async function mergePull(slug: string, number: number, method: MergeMetho
   await restSend("PUT", `/repos/${slug}/pulls/${number}/merge`, { merge_method: method, sha: headSha });
 }
 
+/** Times `mergeable` is read while GitHub is still working it out, and the wait between. */
+const MERGEABLE_READS = 3;
+const MERGEABLE_WAIT_MS = 2000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Merge a pull request from its page, after asking GitHub again whether it conflicts with its
+ * base: the page may have been read before the base moved, or before GitHub had worked it out.
+ * One GitHub still has no answer for after a few reads is left to the merge itself to refuse.
+ */
+export async function mergeCheckedPull(
+  slug: string,
+  number: number,
+  method: MergeMethod,
+  headSha: string,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<void> {
+  for (let read = 1; ; read += 1) {
+    // revalidated by ETag, so an answer GitHub has changed since is read, not one kept from before
+    const pull = await restGet(null, `/repos/${slug}/pulls/${number}`);
+    if (pull.head?.sha !== headSha) throw new Error("It has new commits since the page was read; look again");
+    if (pull.mergeable === false) throw new Error("This branch has conflicts with the base branch; resolve them first");
+    if (pull.mergeable === true || read === MERGEABLE_READS) break;
+    await wait(MERGEABLE_WAIT_MS);
+  }
+  await mergePull(slug, number, method, headSha);
+}
+
 /** Merge bases already asked for, by "slug base...head"; they never change for the same two commits. */
 const mergeBases = new Map<string, string>();
 const MAX_MERGE_BASES = 200;

@@ -503,6 +503,13 @@ export function usePull(slug: string, number: number) {
     queryKey: ["pull", slug.toLowerCase(), number],
     queryFn: () => json<PullDetail>(`/api/pull?slug=${encodeURIComponent(slug)}&number=${number}`),
     staleTime: 30_000,
+    // GitHub works out whether a pull request conflicts only once asked, and again whenever its
+    // base moves, so an open one is read soon while that is UNKNOWN and every minute otherwise
+    refetchInterval: (query: { state: { data?: PullDetail } }) => {
+      const pull = query.state.data;
+      if (pull?.state !== "OPEN") return false;
+      return pull.mergeable === "UNKNOWN" ? 4_000 : 60_000;
+    },
   });
 }
 
