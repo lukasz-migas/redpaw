@@ -275,6 +275,14 @@ function Welcome({ dark }: { dark: boolean }) {
           </li>
         ))}
       </ul>
+      <a
+        href="https://lukasz-migas.github.io/redpaw/guides/#first-repo"
+        target="_blank"
+        rel="noreferrer"
+        className="mt-3 inline-flex min-h-11 items-center text-sm underline underline-offset-4 hover:text-primary"
+      >
+        Add your first repo (guide)
+      </a>
     </div>
   );
 }

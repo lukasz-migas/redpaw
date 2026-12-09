@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { isDarkTheme, isNamedTheme, THEMES, type ThemeChoice } from "../src/web/theme.ts";
+import { isDarkTheme, isNamedTheme, PALETTE, THEMES, type ThemeChoice } from "../src/web/theme.ts";
 
 const named = (Object.keys(THEMES) as ThemeChoice[]).filter(isNamedTheme);
 
@@ -32,5 +33,31 @@ describe("themes", () => {
   it("has colours in the stylesheet for every named theme", () => {
     const css = readFileSync(new URL("../src/web/index.css", import.meta.url), "utf8");
     for (const theme of named) expect(css).toContain(`[data-theme="${theme}"] {`);
+  });
+
+  it("uses the default palette before paint and respects saved palettes and named themes", () => {
+    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    if (!script) throw new Error("Missing theme bootstrap script");
+    const initialPalette = html.match(/<html[^>]+data-palette="([^"]+)"/)?.[1];
+    expect(initialPalette).toBe(PALETTE.fallback);
+
+    for (const [saved, theme, expected] of [
+      [null, null, PALETTE.fallback],
+      ["unknown", null, PALETTE.fallback],
+      ["neutral", null, "neutral"],
+      ["forest", "dark", "forest"],
+      ["rust", "dracula", undefined],
+    ]) {
+      const dataset = { palette: initialPalette };
+      runInNewContext(script, {
+        localStorage: {
+          getItem: (key: string) => (key === PALETTE.key ? saved : key === "redpaw-theme" ? theme : null),
+        },
+        matchMedia: () => ({ matches: false }),
+        document: { documentElement: { dataset, classList: { toggle: () => {} } } },
+      });
+      expect(dataset.palette).toBe(expected);
+    }
   });
 });

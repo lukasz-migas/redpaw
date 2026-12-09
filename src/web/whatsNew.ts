@@ -13,6 +13,8 @@
 export interface WhatsNewItem {
   title: string;
   text: string;
+  /** Pull request numbers for the project website's changelog. */
+  pullRequests?: readonly number[];
   /** Screenshot or animated GIF for a light page, or for both when `imageDark` is missing. */
   image?: string;
   /** Screenshot or animated GIF for a dark page. */
@@ -31,44 +33,54 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     id: "2026-12-08",
     items: [
       {
-        title: "Release by pushing a tag",
-        text: "Most libraries release from CI when a version tag is pushed. The release train now reads each repo's workflows and, where CI makes the release, offers Push tag: a plain tag at the commit CI passed on, pushed after you confirm, so the release only appears once the workflow has tested and published it. Where no workflow releases on a tag, Draft release on GitHub is still the main button.",
+        title: "Push a release tag",
+        pullRequests: [82],
+        text: "The release train checks each repo for a workflow that publishes on a version tag. If it finds one, Push tag lets you confirm a lightweight tag at the commit redpaw assessed. The workflow then handles the release. For manual releases, choose Draft release on GitHub.",
       },
       {
-        title: "See everything redpaw ran",
+        title: "Action history",
+        pullRequests: [78],
         text: "Action history, the clock button in the header (or Open the action history in the palette), lists every commit, push, pull, fetch, merge, comment, rerun and prune redpaw made, from this computer or a paired device, with the time, repository and branch, and whether it worked. Open an entry for the git commands and GitHub requests it ran and the full error. Search, or narrow it to a time, kind, repository or failed only. Pull all and the like show as one line. Entries are kept for 180 days.",
       },
       {
-        title: "A summary of your activity",
+        title: "Activity totals by time and repo",
+        pullRequests: [77],
         text: "My activity now opens with cards for the range you pick: commits (and how many are pushed), lines added and deleted in your commits, pull requests opened, merged and reviewed, and issues opened and closed. Below them, a plot of the same counts per day (per hour for a single day) and one per repo; hover a bar to see what it holds.",
       },
       {
         title: "See what runs in the background",
+        pullRequests: [74, 79],
         text: "Push, pull, fetch, commit, switching branches, starting work on an issue, rerunning or cancelling a run, and the writes to pull requests and issues now show a small toast at the bottom right while they run and say how they ended; a failure stays until you close it. Fetch all, Pull all, Prune and Commit in several repos show a progress bar in the toast, so you can close their dialog with Run in background and keep working while they finish, and Fetch on the release train does too. Each toast takes the colour of how it ended: green done, amber when only some repositories failed, red failed. A line along the bottom of a toast that closes by itself shows the time it has left, and stands still while the pointer is on it. A failure offers View in history, which opens the action history on what failed.",
       },
       {
         title: "Needs attention is your inbox",
+        pullRequests: [66],
         text: "Needs attention now lists the open issues assigned to you, the pull requests waiting for your review and the open items that mention you, in every repository on the board, not only among the newest of each repository (the newest 100 of each kind). Each opens its page in the app and is marked seen; one that changed since you saw it has a dot and counts on the tab. Mark seen without opening, filter by reason, repository or Unseen only, and save a filter under a name for later triage.",
       },
       {
-        title: "See what a rerun changed",
+        title: "Compare test failures across reruns",
+        pullRequests: [67],
         text: "The run page of a rerun sets its failed tests against the attempt before: newly failing, still failing, passed on rerun, and not run or unknown, each linked to its job and step on GitHub. A test whose job was not run again, or whose log has no results, is never counted as passed.",
       },
       {
-        title: "Retry commit in several repos from the step that failed",
+        title: "Retry a batch from the failed step",
+        pullRequests: [65],
         text: "Commit in several repos now shows each repository's commit (with its sha), push and pull request apart. When a push or a pull request fails after the commit landed, Retry goes on from that step: it checks the commit is still there, skips a push origin already has, and takes an open pull request of the branch instead of opening a second. Repositories that succeeded are left alone, and the board refreshes them all once the batch ends.",
       },
       {
         title: "Prune finished worktrees",
+        pullRequests: [64],
         text: "Prune, in a repository's header or in the board header for every repository, lists the branches whose work landed in the default branch, merged directly or through a pull request (squash merges included), with the worktree each is in, its last commit and its changes. The checked ones are removed with their worktree folders, with a progress bar while it runs; the branch on GitHub stays. A worktree with uncommitted or untracked files is never removed.",
       },
       {
         title: "Browse and search every pull request",
+        pullRequests: [59],
         text: "A new Pull requests tab on the board (press p) searches the pull requests of all repositories on the board, open, merged, closed or all, newest first, with the same filters as the Issues tab: repository, label, assignee, author, Assigned to me and Created by me. #12 finds pull request 12 of the repositories searched. Each opens its page in the app. Search all pull requests on a repository's Pull requests tab opens it for that repository.",
       },
       {
-        title: "A cache that cleans up after itself",
-        text: "Opened CI reports, GitHub responses and AI summaries are no longer kept forever: each kind is dropped after its own number of days, or when it grows too large. Settings > General shows how much the cache holds and has a Clear cache button, which keeps your settings and paired devices.",
+        title: "Cache limits and cleanup",
+        pullRequests: [68],
+        text: "redpaw drops cached CI reports, GitHub responses and AI summaries when they reach their age or size limit. Settings > Maintenance shows how much the cache holds. Clear cache removes cached data and keeps your settings and paired devices.",
       },
     ],
   },
@@ -77,22 +89,27 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     items: [
       {
         title: "Start work from an issue",
+        pullRequests: [50],
         text: "Start work on an open issue's page makes a branch named after the issue from the freshly fetched default branch, in a new worktree next to the clone or in a worktree without uncommitted changes. It can link the branch to the issue on GitHub and open it in your editor. The issue page lists its linked branches, and a pull request from one starts with Closes #N.",
       },
       {
         title: "Browse and search every issue",
+        pullRequests: [51],
         text: "The Issues tab of the board now searches the issues of all repositories on the board, open or closed, newest first, not only those assigned to you. Filter by repository, label, assignee or author, or use Assigned to me and Created by me. The search box also takes GitHub search qualifiers (other than repo:, org:, user: and owner:), and #12 finds issue 12 of the repositories searched. Results come 50 at a time, with Load more for the next ones. Search all issues on a repository's Issues tab opens it for that repository. The number on the tab still counts the open issues assigned to you.",
       },
       {
         title: "Pick files from the keyboard",
+        pullRequests: [34],
         text: "In the changed files of a worktree, the arrow keys move between files and Space or Enter checks or unchecks them. Shift with the arrows or a click, Cmd/Ctrl with a click, or Cmd/Ctrl+A picks several files, which Space, Enter or any of their checkboxes then check or uncheck together.",
       },
       {
         title: "Link issues and pull requests with #",
+        pullRequests: [33],
         text: "Type # in a pull request description, a comment, an issue, release notes or a commit description to pick an issue or pull request of the repo. Keep typing to narrow the list by number or title; Enter or Tab puts in the reference.",
       },
       {
         title: "Switch and create branches",
+        pullRequests: [32],
         text: "Click a worktree's branch name on the repo page to switch to another branch or create a new one. Uncommitted changes come along, so work started on main can be committed to the branch it belongs on.",
       },
     ],
@@ -102,18 +119,22 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     items: [
       {
         title: "Commands in the search",
+        pullRequests: [14],
         text: 'Search (/ or Cmd+K) now runs commands too: type "pull redpaw", "push", "fetch", "failed run" or "open in" followed by a repo name, or the name of any shortcut action. The result shows at the bottom right.',
       },
       {
         title: "More from the keyboard",
+        pullRequests: [14],
         text: "The search remembers what you chose last. Cmd+Enter opens a result on GitHub and Shift+Enter copies its link. You can copy a repo's path or branch, check out a pull request, and give pull, push, fetch, open and the latest failed run of the repository shown their own keys in the settings.",
       },
       {
         title: "Lists from the keyboard",
+        pullRequests: [14],
         text: "Press j and k to move down and up the rows of a board tab or a repository tab, Enter to open the row and o to open it on GitHub. The keys can be changed in the settings.",
       },
       {
         title: "A welcome tour",
+        pullRequests: [10],
         text: 'A short tour of the board and what you can do from it. Open it again any time from the footer or by searching for "tour".',
       },
     ],

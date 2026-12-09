@@ -160,6 +160,48 @@
  * The second selector of each tints the Light and Dark preview cards in the settings too.
  */
 
+:root[data-palette="redpaw"],
+[data-theme="light"][data-palette="redpaw"] {
+  --background: #fff7eb;
+  --foreground: #29251f;
+  --card: #fffbf3;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #a33415;
+  --primary-foreground: #fff7eb;
+  --secondary: #f5e9d8;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: #584c40;
+  --accent: #d7e4db;
+  --accent-foreground: #173b33;
+  --border: #cabbab;
+  --input: #93816f;
+  --ring: #185e4c;
+}
+
+:root.dark[data-palette="redpaw"],
+[data-theme="dark"][data-palette="redpaw"] {
+  --background: #211e19;
+  --foreground: #fff2df;
+  --card: #2c2720;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #f09a72;
+  --primary-foreground: #331b13;
+  --secondary: #382f25;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: #d5c1a8;
+  --accent: #173b33;
+  --accent-foreground: #d7e4db;
+  --border: #665748;
+  --input: #8d7a67;
+  --ring: #92d3b8;
+}
+
 :root[data-palette="slate"],
 [data-theme="light"][data-palette="slate"] {
   --background: oklch(0.985 0.006 255);

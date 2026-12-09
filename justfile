@@ -27,6 +27,23 @@ build-sea: build-server
 build-app:
     npm run build:app
 
+# Build the project website into build/site/
+build-docs:
+    node site/build.ts
+
+# Build the website and check internal links, anchors, and screenshot pairs
+check-docs: build-docs
+    python3 site/check.py
+
+# Rebuild the app, capture light and dark screenshots, and rebuild the website
+docs-screenshots: build
+    node scripts/docs-screenshots.ts
+    just build-docs
+
+# Build and serve the project website on the first free loopback port from 8000 (requires Python 3)
+serve-docs port="8000": build-docs
+    python3 site/serve.py {{quote(port)}}
+
 # Serve the built app on http://127.0.0.1:4317
 start: build
     npm start

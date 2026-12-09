@@ -1,0 +1,54 @@
+<div class="frame chapter">
+  <h1>Guides</h1>
+  <div class="chapter-content">
+    <nav class="page-contents" aria-label="On this page">
+      <p>On this page</p>
+      <ul>
+        <li><a href="#first-repo">Add your first repo</a></li>
+        <li><a href="#issue-to-pr">Go from an issue to a pull request</a></li>
+        <li><a href="#failed-ci">Find out why CI failed</a></li>
+      </ul>
+    </nav>
+
+    <section class="guide-section" aria-labelledby="first-repo">
+      <h2 id="first-repo">Add your first repo</h2>
+      <p>Start with a GitHub repo you already have cloned. Use a clone on the computer running redpaw.</p>
+      <ol class="setup-list">
+        <li>Open <strong>Settings &gt; Repositories</strong>. Under <strong>Individual repositories</strong>, enter the path to the clone, such as <code>~/work/field-notes</code>, and click <strong>Add</strong>.</li>
+        <li>Return to the board. The repo row shows the checked-out branch and any uncommitted changes or unpushed commits. GitHub activity appears for a recognised GitHub remote when your <code>gh</code> account has access.</li>
+        <li>Open the repo row. Choose <strong>Worktrees</strong> to see the main clone and any linked worktrees, or <strong>Pull requests</strong> to open a PR if the repo has one.</li>
+      </ol>
+      {{media:board|Repository board with sample repos and GitHub activity}}
+      <h3>Choose how to add more repos</h3>
+      <dl class="setup-list">
+        <div><dt>Folders to scan</dt><dd>Enter a parent folder to add the clones directly inside it.</dd></div>
+        <div><dt>Individual repositories</dt><dd>Enter a specific clone path to get local branches, changes, and worktrees.</dd></div>
+        <div><dt>GitHub only</dt><dd>Enter <code>owner/name</code> or a GitHub repo URL to track its GitHub activity without a clone.</dd></div>
+      </dl>
+      <p><a href="../support/#missing-repo">What to check if a repo is missing</a></p>
+    </section>
+
+    <section class="guide-section" aria-labelledby="issue-to-pr">
+      <h2 id="issue-to-pr">Go from an issue to a pull request</h2>
+      <p>Use an open GitHub issue from a repo with a local clone. You'll need permission to push your branch and open a pull request.</p>
+      <ol class="setup-list">
+        <li>Open the issue and choose <strong>Start work</strong>. Keep or edit the suggested branch name. Choose a new worktree or an existing one without uncommitted changes. redpaw fetches first and starts the branch from the default branch on <code>origin</code>.</li>
+        <li>Leave <strong>Link it to the issue on GitHub</strong> checked if you want redpaw to create the branch on GitHub and link it to the issue. Choose whether to open it in your editor, then click <strong>Start work</strong>.</li>
+        <li>Make the change in your editor. Back in the repo's <strong>Worktrees</strong> tab, open the worktree, select the files to commit, and enter a commit title. Choose <strong>Commit and push</strong> to publish the changes now, or commit locally and push when you're ready.</li>
+        <li>Choose <strong>Create pull request</strong> on the worktree. Check the target repo, base branch, and description before submitting. If the branch needs a push, the dialog can do it when it creates the PR. For a linked issue in the target repo, check the prefilled closing reference, such as <code>Closes #12</code>.</li>
+      </ol>
+      {{media:worktrees|Choosing files to commit in a sample worktree}}
+    </section>
+
+    <section class="guide-section" aria-labelledby="failed-ci">
+      <h2 id="failed-ci">Find out why CI failed</h2>
+      <ol class="setup-list">
+        <li>Open the repo, choose <strong>Actions</strong>, and select the failed run. Check the branch or commit at the top so you're looking at the run you meant to debug.</li>
+        <li>Open the failed job. Select the failed step to narrow the log, then use <strong>Search the log</strong> for an error message or test name. If redpaw found test results or annotations, use them to identify where to look first.</li>
+        <li>If you want to retry the jobs that failed, choose <strong>Rerun failed jobs</strong>. On a rerun with comparable test results, look for <strong>Tests against attempt</strong> to see which failures are new, still failing, or recovered.</li>
+      </ol>
+      {{media:ci|Comparing failed tests across attempts in a sample Actions run}}
+      <p><a href="../support/#stale-ci">What to check if the run is out of date</a></p>
+    </section>
+  </div>
+</div>

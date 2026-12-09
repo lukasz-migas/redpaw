@@ -1,0 +1,104 @@
+<div class="frame chapter">
+  <h1>Install redpaw</h1>
+  <div class="chapter-content">
+    <nav class="page-contents" aria-label="On this page">
+      <p>On this page</p>
+      <ul>
+        <li><a href="#install-options">Choose how to run redpaw</a></li>
+        <li><a href="#requirements-title">Requirements</a></li>
+        <li><a href="#source">Run from source</a></li>
+        <li><a href="#standalone">Build the standalone server</a></li>
+        <li><a href="#tray-app">Build the tray app</a></li>
+        <li><a href="#update">Update redpaw</a></li>
+        <li><a href="#ai-providers">Optional AI providers</a></li>
+        <li><a href="#tailscale">Optional Tailscale access</a></li>
+      </ul>
+    </nav>
+    <h2 id="install-options">Choose how to run redpaw</h2>
+    <table class="install-options" aria-labelledby="install-options">
+      <thead>
+        <tr><th scope="col">Run method</th><th scope="col">To build</th><th scope="col">To run</th></tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row"><a href="#source">From source</a></th><td>Git and Node.js 24+</td><td>Node.js 24+, Git and GitHub CLI</td></tr>
+        <tr><th scope="row"><a href="#standalone">Standalone server</a></th><td>Git and Node.js 25.5+</td><td>Git and GitHub CLI</td></tr>
+        <tr><th scope="row"><a href="#tray-app">Tray app</a></th><td>Git, Node.js 25.5+, Rust and Tauri platform tools</td><td>Git and GitHub CLI</td></tr>
+      </tbody>
+    </table>
+    <aside class="requirements" aria-labelledby="requirements-title">
+      <h2 id="requirements-title">Install these tools separately</h2>
+      <p>Git, GitHub CLI, and Node.js come from their own projects. Use the official installers on the computer that will run redpaw.</p>
+      <dl>
+        <div>
+          <dt><a href="https://git-scm.com/install/">Git</a></dt>
+          <dd>Reads and updates local clones and worktrees. Check it with <code>git --version</code>.</dd>
+        </div>
+        <div>
+          <dt><a href="https://cli.github.com/">GitHub CLI</a></dt>
+          <dd>Gives redpaw access to GitHub. Run <code>gh auth login</code> and choose an account with access to redpaw’s source and the repos you want to track.</dd>
+        </div>
+        <div>
+          <dt><a href="https://nodejs.org/en/download">Node.js 24 or newer</a></dt>
+          <dd>Runs the source checkout and supplies <code>npm</code>. Building the standalone server or tray app needs Node.js 25.5 or newer.</dd>
+        </div>
+      </dl>
+    </aside>
+    <h2 id="source">Run from source</h2>
+    <pre><code>git clone https://github.com/lukasz-migas/redpaw.git
+cd redpaw
+npm ci
+npm run build
+npm start</code></pre>
+    <p>Open <code>http://127.0.0.1:4317</code> on that computer, then <a href="../guides/#first-repo">add your first repo</a>.</p>
+
+    <h2 id="standalone">Build the standalone server</h2>
+    <p>Clone the repo and run these commands from its root with Node.js 25.5 or newer. If you installed Node.js through Homebrew, point <code>REDPAW_NODE</code> at an official Node.js binary.</p>
+    <pre><code>npm ci
+npm run build
+npm run build:server
+npm run build:sea</code></pre>
+    <p>Run <code>build/sea/redpaw-server</code> (or <code>build/sea/redpaw-server.exe</code> on Windows). The executable includes Node.js and the web app. It uses the Git and GitHub CLI installed on the host.</p>
+
+    <h2 id="tray-app">Build the desktop tray app</h2>
+    <p>The tray build packages the standalone server, so the same Node.js and <code>REDPAW_NODE</code> requirements apply. Install Rust and Tauri's platform prerequisites, then run <code>npm ci</code> and <code>npm run build:app</code> from the repo root. Find the bundle in <code>src-tauri/target/release/bundle/</code>. Launch the app and choose <strong>Open redpaw</strong> in the tray.</p>
+    <a class="guide-link" href="https://v2.tauri.app/start/prerequisites/">Tauri prerequisites by platform</a>
+
+    <h2 id="update">Update redpaw</h2>
+    <ul class="setup-list">
+      <li><strong>From source:</strong> Stop redpaw, update your checkout, then rerun <code>npm ci</code>, <code>npm run build</code>, and <code>npm start</code>.</li>
+      <li><strong>Standalone server:</strong> Stop redpaw, update your checkout, rebuild the executable, then start the new copy. Replace any copy you moved outside <code>build/sea/</code>.</li>
+      <li><strong>Tray app:</strong> Choose <strong>Check for updates</strong> in the tray. If an update is found, the same menu item changes to <strong>Install [version] and restart</strong>. For a local build, quit the app, rebuild the bundle from an updated checkout, and replace the installed copy.</li>
+    </ul>
+    <p>Keep <code>~/.config/redpaw/</code> (or the folder set by <code>REDPAW_HOME</code>). It holds your settings, paired devices, and action history. Keep using the same browser profile and URL to carry over browser settings such as theme and text size. See the <a href="../changelog/">changelog</a> for recent changes.</p>
+
+    <h2 id="ai-providers">Optional AI providers</h2>
+    <p>Install and sign in to a coding agent’s CLI on the machine running redpaw, or run a local model with Ollama. In <strong>Settings &gt; AI</strong>, choose a provider for summaries or commit messages. AI is off by default and runs when you request it.</p>
+    <dl class="setup-list">
+      <div>
+        <dt><a href="https://code.claude.com/docs/en/quickstart">Claude Code</a></dt>
+        <dd>Install the Anthropic CLI, then launch <code>claude</code> to sign in.</dd>
+      </div>
+      <div>
+        <dt><a href="https://developers.openai.com/codex/cli">Codex</a></dt>
+        <dd>Install the Codex CLI from OpenAI, then launch <code>codex</code> and follow its sign-in prompt.</dd>
+      </div>
+      <div>
+        <dt><a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli">GitHub Copilot CLI</a></dt>
+        <dd>Install and sign in through <code>copilot</code> with a GitHub account that has Copilot access. The <code>gh</code> login above is for repository access.</dd>
+      </div>
+      <div>
+        <dt><a href="https://ollama.com/download">Ollama</a></dt>
+        <dd>Open the Ollama app or run <code>ollama serve</code>. Download a local model, for example with <code>ollama pull llama3.2</code>, then select that model in redpaw.</dd>
+      </div>
+    </dl>
+    <p>redpaw uses the selected provider to draft text from context such as a diff or log. See <a href="../privacy/">Privacy</a> for what each setup sends.</p>
+
+    <h2 id="tailscale">Optional remote access with Tailscale</h2>
+    <ol class="setup-list">
+      <li><a href="https://tailscale.com/download">Install Tailscale</a> on the computer running redpaw and on your phone. Sign in and connect both devices to the same Tailscale network.</li>
+      <li>On the host computer, open redpaw and click the phone icon. Choose <strong>Set up Tailscale Serve</strong>. If Tailscale asks you to enable HTTPS for your network, follow its prompt and try again.</li>
+      <li>Choose <strong>Show pairing code</strong> and scan the QR code with your phone. If the dialog lists several addresses, choose the Tailscale HTTPS address. The code works once and expires after ten minutes.</li>
+    </ol>
+    <p>Keep redpaw and Tailscale running on the host while you use the board remotely. You can revoke paired devices from the same dialog. For read-only access on your local network, use the separate <strong>Local network</strong> option.</p>
+  </div>
+</div>

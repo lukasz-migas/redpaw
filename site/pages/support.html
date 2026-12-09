@@ -1,0 +1,38 @@
+<div class="frame chapter">
+  <h1>Support</h1>
+  <div class="chapter-content">
+    <nav class="page-contents" aria-label="On this page">
+      <p>On this page</p>
+      <ul>
+        <li><a href="#board-wont-open">The board won't open</a></li>
+        <li><a href="#missing-repo">My private repo is missing</a></li>
+        <li><a href="#stale-ci">CI results are stale</a></li>
+        <li><a href="#phone-wont-pair">My phone won't pair</a></li>
+        <li><a href="#report-a-problem">Report a problem</a></li>
+      </ul>
+    </nav>
+
+    <h2 id="board-wont-open">The board won't open</h2>
+    <p>Open the address printed by the server, usually <code>http://127.0.0.1:4317</code>, from the computer that runs redpaw. The terminal should show <code>redpaw listening on</code> followed by the URL. In the tray app, choose <strong>Open config folder</strong> and look in <code>logs/server.log</code>.</p>
+    <p>If the log says <code>No build found</code>, follow the <a href="../install/#source">source build steps</a> and restart. If the address is in use, stop the other process or choose a free port in <code>config.json</code>. If you launch with <code>REDPAW_PORT</code>, change that value instead. Restart redpaw and open the new address.</p>
+
+    <h2 id="missing-repo">My private repo is missing</h2>
+    <p>On the host, run <code>gh auth status</code>. Check that the active account can see the repo with <code>gh repo view OWNER/REPO</code>. A successful response names the repo. If you switch accounts or sign in again, restart redpaw so it picks up the new token.</p>
+    <p>If GitHub can see the repo, check that the clone path or GitHub repo is listed in <strong>Settings &gt; Repositories</strong>. If you hid the row, use <strong>Show hidden</strong> there. See <a href="../guides/#first-repo">how to add a repo to the board</a>.</p>
+
+    <h2 id="stale-ci">CI results are stale</h2>
+    <p>Compare the branch and commit with the run on GitHub, then use <strong>Refresh now</strong> in the board header. When the refresh succeeds, the GitHub update time in the header advances.</p>
+    <p>If the update time stays old or redpaw reports a GitHub error, open <strong>Settings &gt; Maintenance</strong>. Check <strong>GitHub rate limits</strong> and recent refusals. If you've hit a limit, wait until the listed reset time before refreshing again. If the run is current and you need to inspect a failure, <a href="../guides/#failed-ci">open the failed job and check its log</a>.</p>
+
+    <h2 id="phone-wont-pair">My phone won't pair</h2>
+    <p>On the host, keep redpaw running and open the phone icon. For Tailscale, check that both devices are connected to the same Tailscale network and that the dialog shows an HTTPS address. For local-network access, connect the phone to the same local network as the host and turn on <strong>Local network</strong>.</p>
+    <p>Generate a fresh code with <strong>Show pairing code</strong>. Scanning it should open the board on the phone and add the device to the host's paired device list. If the page won't load, check the host dialog for connection errors and follow the <a href="../install/#tailscale">Tailscale setup steps</a> if you're using Tailscale.</p>
+
+    <h2 id="report-a-problem">Report a problem</h2>
+    <p>Search existing issues first. If you open a report, include your operating system, how you started redpaw, and the steps to reproduce the problem. Remove tokens and private repo details from any logs you share.</p>
+    <div class="links">
+      <a class="primary" href="https://github.com/lukasz-migas/redpaw/issues">Browse issues</a>
+      <a href="https://github.com/lukasz-migas/redpaw/issues/new">Open an issue</a>
+    </div>
+  </div>
+</div>

@@ -976,7 +976,7 @@ function ThemePreview({ theme, name }: { theme: Exclude<ThemeChoice, "system">; 
     <div
       data-theme={theme}
       // Light and Dark show the palette picked below, as the page does; named themes ignore it
-      data-palette={palette === PALETTE.fallback ? undefined : palette}
+      data-palette={isNamedTheme(theme) ? undefined : palette}
       className="flex h-24 flex-col bg-background text-foreground"
     >
       <div className="flex items-center gap-2 bg-card px-2 py-1">

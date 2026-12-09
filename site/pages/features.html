@@ -1,0 +1,133 @@
+<div class="frame page-heading">
+  <h1>Features</h1>
+  <p>Screenshots show redpaw with sample repositories and activity.</p>
+  <nav class="page-contents" aria-label="On this page">
+    <p>On this page</p>
+    <ul>
+      <li><a href="#board">Repository board and inbox</a></li>
+      <li><a href="#worktrees">Worktrees and Git</a></li>
+      <li><a href="#issues-and-pull-requests">Issues and pull requests</a></li>
+      <li><a href="#diffs">Commit history and diffs</a></li>
+      <li><a href="#ci">GitHub Actions and test failures</a></li>
+      <li><a href="#releases">Release train</a></li>
+      <li><a href="#activity">Activity and action history</a></li>
+      <li><a href="#ai">Optional AI assistance</a></li>
+      <li><a href="#shortcuts-and-phone-access">Keyboard shortcuts and phone access</a></li>
+    </ul>
+  </nav>
+</div>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="board">Repository board and inbox</h2>
+    <ul>
+      <li>Scan a folder of repos, add individual clones, or track GitHub repos without cloning them.</li>
+      <li>See branches, uncommitted changes, unpushed commits, and default-branch checks across the board. Open a repo for its worktrees, issues, pull requests, and Actions.</li>
+      <li>Use Needs attention to find assigned issues, review requests, and mentions. Save filters and use seen marks shared across paired devices. The board also surfaces stale worktrees, local branches with unpushed commits, and stashes.</li>
+    </ul>
+    <p><a class="guide-link" href="../guides/#first-repo">Add your first repo</a></p>
+  </div>
+  {{media:board|Repository board and Needs attention}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="worktrees">Worktrees and Git</h2>
+    <ul>
+      <li>Start work from an issue in a new or existing worktree. Switch or create branches, or open a worktree in your editor or terminal.</li>
+      <li>Pick whole files for a commit with the mouse or keyboard. Push, fetch, or fast-forward pull a worktree, and fetch or pull across multiple repos.</li>
+      <li>Commit across several repos with optional pushes and pull requests. Retry a failed repo from the step that failed.</li>
+      <li>Prune finished local branches and clean worktrees, including branches merged by squash.</li>
+    </ul>
+  </div>
+  <div class="feature-media">
+    {{media:worktrees|Worktrees, changed files, and commit controls}}
+    <figure class="media-slot video-slot">
+      <figcaption><strong>From issue to worktree</strong><span>Video placeholder</span><a class="guide-link" href="../guides/#issue-to-pr">Read the issue-to-PR guide</a></figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="issues-and-pull-requests">Issues and pull requests</h2>
+    <ul>
+      <li>Search issues and pull requests across the board. Filter by repo, state, author, assignee, or label.</li>
+      <li>Create issues from the board. Edit titles and descriptions, comment, update labels and assignees, or close and reopen issues.</li>
+      <li>Open pull requests from worktrees. Read the timeline and checks, comment, approve, request changes, merge, or check out the branch locally.</li>
+    </ul>
+  </div>
+  {{media:reviews|Pull request checks and review}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="diffs">Commit history and diffs</h2>
+    <ul>
+      <li>Browse a local or remote branch’s commits. Search recent history by message, and open commit diffs and linked pull requests.</li>
+      <li>Read syntax-highlighted unified or side-by-side diffs. Compare images and see rendered previews for Markdown, notebooks, and tabular files.</li>
+      <li>Jump to a changed line in a supported editor. Choose a diff theme and a colour-blind-friendly change palette.</li>
+    </ul>
+  </div>
+  {{media:diffs|Side-by-side pull request diff}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="ci">GitHub Actions and test failures</h2>
+    <ul>
+      <li>Pin workflows and watch jobs and steps update while a run is in progress. Rerun failed jobs, rerun the whole workflow, or cancel it.</li>
+      <li>Search job logs and inspect failed steps, annotations, and test results. redpaw reads common test runners’ logs and JUnit XML artifacts when available.</li>
+      <li>Compare failed tests across reruns and jump to the relevant job or step. The notification bell tracks pinned runs and requested reviews.</li>
+    </ul>
+    <p><a class="guide-link" href="../guides/#failed-ci">Find out why CI failed</a></p>
+  </div>
+  {{media:ci|Comparing failed GitHub Actions attempts}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="releases">Release train</h2>
+    <ul>
+      <li>See which repos are ready to release in dependency order. The board compares commits since the last tag with CI for the exact commit it assesses.</li>
+      <li>Push a version tag for a supported publishing workflow, or open a draft release on GitHub with notes from the commits since the last tag.</li>
+    </ul>
+  </div>
+  {{media:releases|Release readiness and dependency order}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="activity">Activity and action history</h2>
+    <ul>
+      <li>See your commits, pull requests, reviews, and issues over a date range. My activity shows a timeline and charts by time and repo.</li>
+      <li>Send longer batches to the background and track their progress from the board. If a batch fails, open Action history from its notification.</li>
+      <li>Search or filter Action history to see which Git commands and GitHub requests ran, including actions from paired devices.</li>
+    </ul>
+  </div>
+  {{media:activity|My activity charts and timeline}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="ai">Optional AI assistance</h2>
+    <ul>
+      <li>Ask for an explanation of a commit or CI failure, or a summary of a pull request.</li>
+      <li>Draft commit messages, pull request descriptions, release notes, or a standup from My activity.</li>
+      <li>Use Claude Code, Codex, GitHub Copilot CLI, or a local Ollama model. Set a provider and instructions in <strong>Settings &gt; AI</strong>.</li>
+    </ul>
+  </div>
+  {{media:ai|AI provider and model settings}}
+</section>
+
+<section class="frame feature-segment">
+  <div>
+    <h2 id="shortcuts-and-phone-access">Keyboard shortcuts and phone access</h2>
+    <ul>
+      <li>Use the command palette to find repos, issues, and commits or run common actions. Use shortcuts to move through lists and open the selected item.</li>
+      <li>Pair a phone with a QR code. Check the board on a local network or use Tailscale to read and make changes over HTTPS.</li>
+      <li>Choose a light or dark theme, change the text size and page width, and adjust diff colours in <strong>Settings &gt; Appearance</strong>.</li>
+    </ul>
+  </div>
+  {{media:access|Tailscale and paired-device settings}}
+</section>
