@@ -578,7 +578,7 @@ function Board({
                   key={`${routeKey}#${route.number}`}
                   slug={route.slug}
                   number={route.number}
-                  clonePath={rows.find((row) => row.key === routeKey)?.local?.path ?? null}
+                  local={rows.find((row) => row.key === routeKey)?.local ?? null}
                   now={now}
                 />
               ) : route.page === "issue" ? (
