@@ -30,6 +30,7 @@ import {
   type PullDetail,
   type PullFile,
   type PullPlan,
+  type PullThread,
   type ReleaseRepo,
   type ReleaseRun,
   type RemoteRepo,
@@ -85,8 +86,14 @@ import {
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
 import { CandidateRow } from "../src/web/components/PruneDialog.tsx";
-import { filesByFolder, matchesFileFilter, opensAtFirst } from "../src/web/components/PullFiles.tsx";
-import { conflictPrompt, PullPage } from "../src/web/components/PullPage.tsx";
+import {
+  commitsSinceReview,
+  FileDiff,
+  filesByFolder,
+  matchesFileFilter,
+  PullFiles,
+} from "../src/web/components/PullFiles.tsx";
+import { conflictPrompt, conversationOf, PullPage } from "../src/web/components/PullPage.tsx";
 import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
@@ -1001,6 +1008,19 @@ describe("PullPage", () => {
         comments: [{ author: "bob", body: "Stale remark", createdAt: "2026-01-01T00:00:00Z", url: "t2" }],
       },
     ],
+    commits: [
+      {
+        sha: "abc1234def",
+        subject: "Add the thing",
+        author: "ann",
+        date: "2026-01-02T00:00:00Z",
+        url: "https://github.com/Org/App/pull/5/commits/abc1234def",
+        checks: "SUCCESS",
+      },
+    ],
+    commitCount: 1,
+    reviewedSha: null,
+    forcePushes: [],
     files: [
       {
         path: "src/a.ts",
@@ -1130,12 +1150,9 @@ describe("PullPage", () => {
         "General remark",
         "approved",
         "Side by side",
-        "Rename this",
         "Stale remark",
         "Comments on earlier versions",
         "Comment on GitHub",
-        // logo.png has no text diff; it is drawn as a picture, loaded in the browser
-        "Reading picture",
         "Approve",
         "Request changes",
         "Check out locally",
@@ -1143,9 +1160,8 @@ describe("PullPage", () => {
         "Showing the first 2 of 3 files",
       ]),
     ).toEqual([]);
-    // the diff viewer draws its lines in the browser; here only its element and the thread
-    // handed to it for line 2 of the new file can be seen
-    expect(html).toMatch(/<diffs-container[^>]*>.*slot="annotation-additions-2".*Rename this.*<\/diffs-container>/s);
+    // every file starts closed, and a closed file's diff is not drawn
+    expect(html.includes("<diffs-container")).toBe(false);
     // the empty "COMMENTED" review is only a container for line comments
     expect(html.includes("reviewed")).toBe(false);
   });
@@ -1167,16 +1183,181 @@ describe("PullPage", () => {
     expect(locked).not.toMatch(/Description<\/h2><button/);
   });
 
-  it("filters the files and collapses or expands them all", () => {
+  it("filters the files and expands them all", () => {
     const html = render(pull);
     expect(html).toContain('aria-label="Filter files"');
-    // src/a.ts is small, so it starts open and the button collapses
-    expect(html).toContain("Collapse all");
-    const large = { ...pull, files: [{ ...(pull.files[0] as PullFile), additions: 500 }] };
-    const closed = render(large);
-    expect(closed).toContain("Expand all");
+    expect(html).toContain('aria-label="Expand all"');
     // one file needs no filter
-    expect(closed.includes("Filter files")).toBe(false);
+    const one = render({ ...pull, files: [pull.files[0] as PullFile] });
+    expect(one.includes("Filter files")).toBe(false);
+  });
+
+  it("draws an open file's diff with its review threads on their lines, and a picture as a picture", () => {
+    const draw = (file: PullFile, threads: PullThread[]) =>
+      renderToString(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(FileDiff, {
+            slug: "Org/App",
+            number: 5,
+            head: "f00",
+            base: undefined,
+            file,
+            threads,
+            diffStyle: "unified",
+            now: 0,
+            open: true,
+            canMarkViewed: true,
+            onToggle: () => {},
+            onViewed: () => {},
+          }),
+        ),
+      );
+    // the diff viewer draws its lines in the browser; here only its element and the thread
+    // handed to it for line 2 of the new file can be seen
+    expect(draw(pull.files[0] as PullFile, pull.threads.slice(0, 1))).toMatch(
+      /<diffs-container[^>]*>.*slot="annotation-additions-2".*Rename this.*<\/diffs-container>/s,
+    );
+    // logo.png has no text diff; it is drawn as a picture, loaded in the browser
+    expect(draw(pull.files[1] as PullFile, [])).toContain("Reading picture");
+  });
+
+  it("lists its commits, and links to the rest when there are more", () => {
+    const html = render(pull);
+    expect(missing(html, ["Commits", "Add the thing", "abc1234", "pull/5/commits/abc1234def"])).toEqual([]);
+    expect(html.includes("Showing the last")).toBe(false);
+    expect(render({ ...pull, commitCount: 120 })).toContain("Showing the last 1 of 120 commits");
+    expect(render({ ...pull, commits: [], commitCount: 0 })).toContain("No commits.");
+  });
+
+  it("puts commits and force pushes in the conversation, commits in a row by one author together", () => {
+    const commit = (sha: string, author: string, date: string) => ({
+      sha,
+      subject: `Commit ${sha}`,
+      author,
+      date,
+      url: "",
+      checks: null,
+    });
+    const timeline = conversationOf({
+      ...pull,
+      commits: [
+        commit("a1", "ann", "2026-01-01T01:00:00Z"),
+        commit("a2", "ann", "2026-01-01T02:00:00Z"),
+        commit("b1", "bob", "2026-01-01T03:00:00Z"),
+        commit("a3", "ann", "2026-01-03T00:00:00Z"),
+      ],
+      forcePushes: [{ at: "2026-01-02T18:00:00Z", by: "ann", before: null, after: "a3" }],
+    });
+    expect(
+      timeline.map((entry) =>
+        entry.kind === "commits" ? entry.commits.map((each) => each.sha).join("+") : `${entry.kind} ${entry.at}`,
+      ),
+    ).toEqual([
+      "a1+a2",
+      "b1",
+      // the comment and review, in time order
+      "comment 2026-01-02T00:00:00Z",
+      "comment 2026-01-02T02:00:00Z",
+      "force-push 2026-01-02T18:00:00Z",
+      "a3",
+    ]);
+  });
+
+  it("shows the pushes in the conversation and offers to copy the branch names", () => {
+    const html = render({
+      ...pull,
+      forcePushes: [{ at: "2026-01-02T18:00:00Z", by: "ann", before: null, after: "abc1234def" }],
+    });
+    expect(html).toContain("added 1 commit,");
+    expect(html).toMatch(/force-pushed the\s+branch from a commit GitHub no longer has to .*abc1234/s);
+    expect(html).toContain('aria-label="Copy branch name thing"');
+    expect(html).toContain('aria-label="Copy branch name main"');
+  });
+
+  it("counts unresolved review threads, for the files list and each file", () => {
+    const html = render(pull);
+    // one of the two threads on src/a.ts is resolved
+    expect(html).toContain("1 unresolved");
+    expect(html).toContain('title="1 unresolved comment thread"');
+    const settled = render({ ...pull, threads: pull.threads.map((thread) => ({ ...thread, isResolved: true })) });
+    expect(settled.includes("unresolved")).toBe(false);
+  });
+
+  it("toolbar buttons say what they do, also where their text is hidden", () => {
+    const html = render(pull);
+    for (const label of ["Wrap", "Hide whitespace", "Expand all"]) {
+      expect(html).toMatch(new RegExp(`<button[^>]*aria-label="${label}"`));
+    }
+  });
+
+  const commitOf = (sha: string, subject: string) => ({
+    sha,
+    subject,
+    author: "ann",
+    date: "2026-01-02T00:00:00Z",
+    url: `https://github.com/Org/App/pull/5/commits/${sha}`,
+    checks: null,
+  });
+  const reviewed = {
+    ...pull,
+    headSha: "c".repeat(40),
+    commits: [commitOf("a".repeat(40), "First"), commitOf("b".repeat(40), "Second"), commitOf("c".repeat(40), "Third")],
+    commitCount: 3,
+    reviewedSha: "a".repeat(40),
+  };
+
+  it("finds the commits since the viewer's last review, when that commit is still on the branch", () => {
+    expect(commitsSinceReview(reviewed)?.map((commit) => commit.subject)).toEqual(["Second", "Third"]);
+    expect(commitsSinceReview({ ...reviewed, reviewedSha: null })).toBeNull();
+    expect(commitsSinceReview({ ...reviewed, reviewedSha: reviewed.headSha })).toBeNull();
+    // rewritten by a force push
+    expect(commitsSinceReview({ ...reviewed, reviewedSha: "f".repeat(40) })).toBeNull();
+  });
+
+  it("offers the changes since the viewer's last review and marks the commits pushed since", () => {
+    const html = render(reviewed);
+    expect(html).toContain("Since your review");
+    expect(html).toContain("(2 commits)");
+    expect(html.match(/>new<\/span>/g)).toHaveLength(2);
+    expect(render(pull).includes("Since your review")).toBe(false);
+    // a review of a commit no longer on the branch: shown, but it cannot be used
+    const rewritten = render({ ...reviewed, reviewedSha: "f".repeat(40) });
+    expect(rewritten).toMatch(/<button[^>]*disabled=""[^>]*>.*?Since your review/s);
+    expect(rewritten).toContain("it was rewritten since");
+    // with more commits than were read, the reviewed one may only be older
+    expect(render({ ...reviewed, reviewedSha: "f".repeat(40), commitCount: 150 })).toContain("not among the 3 newest");
+  });
+
+  it("shows one commit's files, without the review comments of the whole diff", () => {
+    const sha = "b".repeat(40);
+    const client = new QueryClient();
+    client.setQueryData(["pull-changes", "org/app", 5, sha, null], {
+      base: "a".repeat(40),
+      head: sha,
+      files: [pull.files[0] as PullFile, { ...(pull.files[0] as PullFile), path: "src/only.ts" }],
+      truncated: true,
+    });
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(PullFiles, {
+          pull: reviewed,
+          now: 0,
+          scope: { kind: "commit", sha },
+          onScope: () => {},
+        }),
+      ),
+    ).replaceAll("<!-- -->", "");
+    expect(missing(html, ["Changes in commit", "bbbbbbb", "Second", "src/only.ts", "Show all changes"])).toEqual([]);
+    expect(html.includes("logo.png")).toBe(false);
+    expect(html.includes("Rename this")).toBe(false);
+    // only src/a.ts is in the pull request's own file list, so only it takes a viewed mark
+    expect(html.match(/type="checkbox"/g)).toHaveLength(1);
+    expect(html).toContain("there may be more");
+    expect(html).toContain(`href="https://github.com/Org/App/pull/5/commits/${sha}"`);
   });
 
   it("matches files by every word of the filter, in the path or the old path", () => {
@@ -1187,15 +1368,6 @@ describe("PullPage", () => {
     expect(matchesFileFilter(file, "web tsx")).toBe(true);
     expect(matchesFileFilter(file, "pulls.tsx")).toBe(true);
     expect(matchesFileFilter(file, "web server")).toBe(false);
-  });
-
-  it("starts viewed, generated and large files closed", () => {
-    const file = { path: "src/a.ts", additions: 10, deletions: 2, viewed: "UNVIEWED" as const };
-    expect(opensAtFirst(file)).toBe(true);
-    expect(opensAtFirst({ ...file, viewed: "DISMISSED" })).toBe(true);
-    expect(opensAtFirst({ ...file, viewed: "VIEWED" })).toBe(false);
-    expect(opensAtFirst({ ...file, path: "pnpm-lock.yaml" })).toBe(false);
-    expect(opensAtFirst({ ...file, additions: 500 })).toBe(false);
   });
 
   it("groups the files by folder, in the order they come", () => {

@@ -5,10 +5,13 @@ import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import type {
   IssueLink,
   MergeMethod,
+  PullChanges,
   PullCheck,
   PullComment,
+  PullCommit,
   PullDetail,
   PullFile,
+  PullForcePush,
   PullReviewer,
 } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
@@ -33,8 +36,18 @@ const LINK_FIELDS = "number title url state repository { nameWithOwner }";
 /** The mergeable states GitHub documents; anything else is read as UNKNOWN, never as MERGEABLE. */
 const MERGEABLE: ReadonlySet<unknown> = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
 
+/** Commits listed per pull request, the newest ones: one GraphQL page. */
+const MAX_COMMITS = 100;
+
+/** Submitted reviews read to find the viewer's last one, the newest ones. */
+const MAX_VIEWER_REVIEWS = 100;
+
+/** Files GitHub's REST API sends at most for one commit or one comparison, in its first answer. */
+const MAX_REST_DIFF_FILES = 300;
+
 const PULL_QUERY = `
 query PullPage($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
     autoMergeAllowed viewerPermission deleteBranchOnMerge
@@ -52,6 +65,14 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
       }
       latestReviews(first: 50) { nodes { author { login } state } }
+      submittedReviews: reviews(last: ${MAX_VIEWER_REVIEWS}, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+        nodes { author { login } commit { oid } }
+      }
+      forcePushes: timelineItems(last: 50, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes {
+          ... on HeadRefForcePushedEvent { createdAt actor { login } beforeCommit { oid } afterCommit { oid } }
+        }
+      }
       closingIssuesReferences(first: 20) { nodes { ${LINK_FIELDS} } }
       files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
       comments(first: 50) { nodes { author { login } body createdAt url } }
@@ -60,6 +81,16 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
         nodes {
           isResolved isOutdated path line diffSide
           comments(first: 20) { nodes { author { login } body createdAt url } }
+        }
+      }
+      commitList: commits(last: ${MAX_COMMITS}) {
+        totalCount
+        nodes {
+          commit {
+            oid messageHeadline committedDate
+            authors(first: 1) { nodes { name user { login } } }
+            statusCheckRollup { state }
+          }
         }
       }
       commits(last: 1) {
@@ -98,6 +129,19 @@ function mapComment(node: Json): PullComment {
     body: node.body ?? "",
     createdAt: node.createdAt ?? node.submittedAt ?? "",
     url: node.url,
+  };
+}
+
+/** A commit of the pull request, linked to its page within the pull request on GitHub. */
+function mapCommit(pullUrl: string, node: Json): PullCommit {
+  const author = node.commit?.authors?.nodes?.[0];
+  return {
+    sha: node.commit.oid,
+    subject: node.commit.messageHeadline ?? "",
+    author: author?.user?.login ?? author?.name ?? null,
+    date: node.commit.committedDate ?? "",
+    url: `${pullUrl}/commits/${node.commit.oid}`,
+    checks: checkState(node.commit.statusCheckRollup?.state),
   };
 }
 
@@ -168,14 +212,44 @@ function mapLink(node: Json): IssueLink {
 }
 
 /**
+ * A file of a REST diff (a pull request's, a commit's or a comparison's). `page` is the GitHub page
+ * that shows that diff, which anchors each file by the SHA-256 of its path.
+ */
+function mapFile(file: Json, page: string, viewed: unknown): PullFile {
+  const anchor = createHash("sha256").update(file.filename).digest("hex");
+  return {
+    path: file.filename,
+    ...(file.previous_filename ? { from: file.previous_filename } : {}),
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    patch: file.patch ?? null,
+    url: `${page}#diff-${anchor}`,
+    viewed: VIEWED.has(viewed) ? (viewed as PullFile["viewed"]) : "UNVIEWED",
+  };
+}
+
+/**
+ * The head commit at the last review `viewer` submitted, among the newest submitted reviews; a
+ * pending review is their unsent draft, so it is not one.
+ */
+export function reviewedShaOf(pull: Json, viewer: string | null): string | null {
+  if (!viewer) return null;
+  const mine = (pull.submittedReviews?.nodes ?? []).filter((review: Json) => review.author?.login === viewer);
+  return mine.at(-1)?.commit?.oid ?? null;
+}
+
+/**
  * Convert the GraphQL answer for one pull request, plus its REST file list, into a PullDetail.
- * `viewed` holds the viewed state of each file by path, as GraphQL gives it.
+ * `viewed` holds the viewed state of each file by path, as GraphQL gives it; `viewer` is the
+ * login of the signed-in user.
  */
 export function mapPull(
   slug: string,
   repository: Json,
   files: Json[],
   viewed: ReadonlyMap<string, unknown> = new Map(),
+  viewer: string | null = null,
 ): PullDetail {
   const pull = repository.pullRequest;
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
@@ -226,20 +300,19 @@ export function mapPull(
       isResolved: thread.isResolved,
       comments: (thread.comments?.nodes ?? []).map(mapComment),
     })),
-    files: files.map((file): PullFile => {
-      // github.com anchors each file of a diff by the SHA-256 of its path
-      const anchor = createHash("sha256").update(file.filename).digest("hex");
-      return {
-        path: file.filename,
-        ...(file.previous_filename ? { from: file.previous_filename } : {}),
-        status: file.status,
-        additions: file.additions,
-        deletions: file.deletions,
-        patch: file.patch ?? null,
-        url: `${pull.url}/files#diff-${anchor}`,
-        viewed: VIEWED.has(viewed.get(file.filename)) ? (viewed.get(file.filename) as PullFile["viewed"]) : "UNVIEWED",
-      };
-    }),
+    commits: (pull.commitList?.nodes ?? []).map((node: Json) => mapCommit(pull.url, node)),
+    commitCount: pull.commitList?.totalCount ?? 0,
+    forcePushes: (pull.forcePushes?.nodes ?? []).map(
+      (node: Json): PullForcePush => ({
+        at: node.createdAt ?? "",
+        by: node.actor?.login ?? null,
+        // GitHub may no longer have a commit that was pushed over
+        before: node.beforeCommit?.oid ?? null,
+        after: node.afterCommit?.oid ?? null,
+      }),
+    ),
+    files: files.map((file) => mapFile(file, `${pull.url}/files`, viewed.get(file.filename))),
+    reviewedSha: reviewedShaOf(pull, viewer),
     mergeMethods: allowed,
     autoMergeAllowed: repository.autoMergeAllowed === true,
     autoMerge: pull.autoMergeRequest
@@ -282,7 +355,37 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
     const more = await graphql(PULL_FILES_QUERY, { owner, name, number, after: page.pageInfo.endCursor });
     page = more.data?.repository?.pullRequest?.files;
   }
-  return mapPull(slug, repository, files, viewed);
+  return mapPull(slug, repository, files, viewed, payload.data.viewer?.login ?? null);
+}
+
+/**
+ * What changed in one commit (`base` null), or from commit `base` to commit `head`, file by file.
+ * A `base` that `head` does not build on (the branch was rewritten since) is refused, as its diff
+ * would mix in changes from elsewhere.
+ */
+export async function pullChanges(slug: string, head: string, base: string | null): Promise<PullChanges> {
+  if (base === null) {
+    // not cached by ETag: a commit never changes, and the browser keeps the answer
+    const commit = await restGet(null, `/repos/${slug}/commits/${head}`);
+    const files: Json[] = commit.files ?? [];
+    return {
+      base: commit.parents?.[0]?.sha ?? null,
+      head,
+      files: files.map((file) => mapFile(file, commit.html_url, undefined)),
+      truncated: files.length >= MAX_REST_DIFF_FILES,
+    };
+  }
+  const compare = await restGet(null, `/repos/${slug}/compare/${base}...${head}`);
+  if (compare.status !== "ahead" && compare.status !== "identical") {
+    throw new Error(`${head.slice(0, 7)} does not build on ${base.slice(0, 7)}; the branch was rewritten since`);
+  }
+  const files: Json[] = compare.files ?? [];
+  return {
+    base,
+    head,
+    files: files.map((file) => mapFile(file, compare.html_url, undefined)),
+    truncated: files.length >= MAX_REST_DIFF_FILES,
+  };
 }
 
 /** What the writes below need to know about a pull request, read fresh from GitHub. */
@@ -739,6 +842,8 @@ async function pullSides(
 /**
  * A picture or rich text file a pull request changed, before (at the merge base, under `from` when renamed) or after
  * (at its head), read through the contents API so private repos work. Pictures only, size capped.
+ * `range` names the two commits instead, for the diff of one commit or of the commits since a review;
+ * its `before` is null for a commit with no parent, where nothing exists before.
  */
 export async function pullBlob(
   slug: string,
@@ -747,16 +852,19 @@ export async function pullBlob(
   from: string | null,
   side: "before" | "after",
   head: string | null = null,
+  range: { before: string | null; after: string } | null = null,
 ): Promise<Buffer> {
   const name = side === "before" && from ? from : file;
   if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
   // "." and ".." would change the path of the request to GitHub
   if (name.split("/").some((part) => part === "." || part === "..")) throw new Error(`Not a file path: ${name}`);
-  const sides = await pullSides(slug, number, head);
+  const sides = range ?? (await pullSides(slug, number, head));
+  const ref = sides[side];
+  if (ref === null) throw new MissingFile(`${name} does not exist before this commit`);
   const encoded = name.split("/").map(encodeURIComponent).join("/");
   try {
     return await restDownload(
-      `/repos/${slug}/contents/${encoded}?ref=${sides[side]}`,
+      `/repos/${slug}/contents/${encoded}?ref=${ref}`,
       MAX_BLOB_BYTES,
       false,
       "application/vnd.github.raw+json",

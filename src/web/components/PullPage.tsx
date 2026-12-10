@@ -7,12 +7,16 @@ import { type QueryClient, useIsFetching, useMutation, useQueryClient } from "@t
 import {
   Bot,
   Check,
+  ChevronRight,
   CircleDashed,
   CircleDot,
   CircleSlash,
   CircleX,
   Code,
+  Copy,
   ExternalLink,
+  GitBranch,
+  GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -41,8 +45,10 @@ import { atPullHead } from "../../shared/board.ts";
 import type {
   LocalRepo,
   MergeMethod,
+  PullCommit,
   PullConflicts,
   PullDetail,
+  PullForcePush,
   PullReview,
   PullReviewer,
 } from "../../shared/types.ts";
@@ -67,7 +73,7 @@ import { ErrorText, RestoredDraft } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
-import { PullFiles } from "./PullFiles.tsx";
+import { commitsSinceReview, type DiffScope, PullFiles } from "./PullFiles.tsx";
 import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -298,29 +304,251 @@ function Checks({ pull }: { pull: PullDetail }) {
   );
 }
 
-function Conversation({ pull, now }: { pull: PullDetail; now: number }) {
-  const entries = [
-    ...pull.comments.map((comment) => ({ ...comment, verb: "commented" })),
+/** The element id of the files section, which picking a commit scrolls to. */
+const FILES_ID = "pull-files";
+
+/** Show only the changes of commit `sha` in the files section, and scroll to it. */
+function showCommit(onScope: (scope: DiffScope) => void, sha: string): void {
+  onScope({ kind: "commit", sha });
+  document.getElementById(FILES_ID)?.scrollIntoView({ block: "start" });
+}
+
+/**
+ * The pull request's commits, oldest first. Picking one shows only its changes in the files below;
+ * picking it again shows all of them. Commits since the viewer's last review are marked new.
+ */
+function Commits({
+  pull,
+  now,
+  scope,
+  onScope,
+}: {
+  pull: PullDetail;
+  now: number;
+  scope: DiffScope;
+  onScope: (scope: DiffScope) => void;
+}) {
+  if (pull.commits.length === 0) return <p className="text-sm text-muted-foreground">No commits.</p>;
+  const fresh = new Set(commitsSinceReview(pull)?.map((commit) => commit.sha));
+  const pick = (sha: string) => {
+    if (scope.kind === "commit" && scope.sha === sha) onScope({ kind: "all" });
+    else showCommit(onScope, sha);
+  };
+  return (
+    <div className="space-y-1">
+      <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border bg-card">
+        {pull.commits.map((commit) => {
+          const picked = scope.kind === "commit" && scope.sha === commit.sha;
+          return (
+            <li key={commit.sha} className={cn("flex items-center gap-2 px-3 py-1.5 text-sm", picked && "bg-muted")}>
+              <CheckIcon state={commit.checks} />
+              <button
+                type="button"
+                aria-pressed={picked}
+                title={picked ? "Show all changes again" : `Show only the changes of this commit: ${commit.subject}`}
+                onClick={() => pick(commit.sha)}
+                className="min-w-0 flex-1 cursor-pointer truncate text-left hover:underline"
+              >
+                {commit.subject}
+              </button>
+              {fresh.has(commit.sha) && (
+                <Badge variant="outline" title="Pushed since your last review">
+                  new
+                </Badge>
+              )}
+              <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                {commit.author ?? "unknown"}, {ago(commit.date, now)} ago
+              </span>
+              <a
+                href={commit.url}
+                target="_blank"
+                rel="noreferrer"
+                title="Open the commit on GitHub"
+                className="flex shrink-0 items-center gap-1 font-mono text-xs text-muted-foreground hover:text-foreground"
+              >
+                {commit.sha.slice(0, 7)} <ExternalLink className="size-3" />
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+      {pull.commitCount > pull.commits.length && (
+        <p className="text-xs text-muted-foreground">
+          Showing the last {pull.commits.length} of {pull.commitCount} commits.{" "}
+          <a href={`${pull.url}/commits`} target="_blank" rel="noreferrer" className="underline">
+            See all on GitHub
+          </a>
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One entry of the conversation: a comment or review, commits one author pushed in a row, or a
+ * force push of the branch.
+ */
+export type ConversationEntry =
+  | { kind: "comment"; at: string; author: string | null; verb: string; body: string; url: string }
+  | { kind: "commits"; at: string; author: string | null; commits: PullCommit[] }
+  | { kind: "force-push"; at: string; push: PullForcePush };
+
+/**
+ * The conversation in time order. Commits one author made in a row read as one entry, as on GitHub.
+ * GitHub keeps no time of push for a commit, so commits are placed by when they were committed: one
+ * committed before a review but pushed after it shows before that review.
+ */
+export function conversationOf(
+  pull: Pick<PullDetail, "comments" | "reviews" | "commits" | "forcePushes">,
+): ConversationEntry[] {
+  const singles: ConversationEntry[] = [
+    ...pull.comments.map((comment) => ({
+      kind: "comment" as const,
+      at: comment.createdAt,
+      author: comment.author,
+      verb: "commented",
+      body: comment.body,
+      url: comment.url,
+    })),
     ...pull.reviews
       // a review with no text and no verdict only carries line comments, which the diff shows
       .filter((review) => review.state !== "PENDING" && (review.body.trim() || review.state !== "COMMENTED"))
-      .map((review) => ({ ...review, verb: REVIEW_STATE[review.state] })),
-  ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      .map((review) => ({
+        kind: "comment" as const,
+        at: review.createdAt,
+        author: review.author,
+        verb: REVIEW_STATE[review.state],
+        body: review.body,
+        url: review.url,
+      })),
+    ...pull.commits.map((commit) => ({
+      kind: "commits" as const,
+      at: commit.date,
+      author: commit.author,
+      commits: [commit],
+    })),
+    ...pull.forcePushes.map((push) => ({ kind: "force-push" as const, at: push.at, push })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+  const entries: ConversationEntry[] = [];
+  for (const entry of singles) {
+    const last = entries.at(-1);
+    if (entry.kind === "commits" && last?.kind === "commits" && last.author === entry.author) {
+      entries[entries.length - 1] = { ...last, commits: [...last.commits, ...entry.commits] };
+    } else entries.push(entry);
+  }
+  return entries;
+}
+
+/** "abc1234", or "a commit GitHub no longer has" for one pushed over and gone. */
+function shortSha(sha: string | null): ReactElement {
+  return sha ? <span className="font-mono">{sha.slice(0, 7)}</span> : <>a commit GitHub no longer has</>;
+}
+
+function Conversation({
+  pull,
+  now,
+  onCommit,
+}: {
+  pull: PullDetail;
+  now: number;
+  /** Show only the changes of a commit in the files below. */
+  onCommit: (sha: string) => void;
+}) {
+  const entries = conversationOf(pull);
   if (entries.length === 0) return <p className="text-sm text-muted-foreground">No comments yet.</p>;
   return (
     <ul className="space-y-2">
-      {entries.map((entry) => (
-        <li key={entry.url} className="space-y-1 rounded-lg border bg-card px-3 py-2">
-          <p className="text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">{entry.author ?? "unknown"}</span> {entry.verb},{" "}
-            <a href={entry.url} target="_blank" rel="noreferrer" className="hover:underline">
-              {ago(entry.createdAt, now)} ago
-            </a>
-          </p>
-          {entry.body.trim() && <Markdown text={entry.body} />}
-        </li>
-      ))}
+      {entries.map((entry) => {
+        if (entry.kind === "commits") {
+          const count = entry.commits.length;
+          return (
+            <li key={`commits ${entry.commits[0]?.sha}`} className="space-y-0.5 px-3 text-xs text-muted-foreground">
+              <p className="flex items-center gap-1.5">
+                <GitCommitHorizontal className="size-3.5 shrink-0" />
+                <span>
+                  <span className="font-medium text-foreground">{entry.author ?? "unknown"}</span> added {count}{" "}
+                  {count === 1 ? "commit" : "commits"}, {ago(entry.at, now)} ago
+                </span>
+              </p>
+              <ul className="space-y-0.5 pl-5">
+                {entry.commits.map((commit) => (
+                  <li key={commit.sha} className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      title="Show only the changes of this commit"
+                      onClick={() => onCommit(commit.sha)}
+                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground hover:underline"
+                    >
+                      {commit.subject}
+                    </button>
+                    <span className="shrink-0 font-mono">{commit.sha.slice(0, 7)}</span>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        }
+        if (entry.kind === "force-push") {
+          return (
+            <li
+              key={`force-push ${entry.at} ${entry.push.after}`}
+              className="flex items-center gap-1.5 px-3 text-xs text-muted-foreground"
+            >
+              <GitBranch className="size-3.5 shrink-0" />
+              <span>
+                <span className="font-medium text-foreground">{entry.push.by ?? "unknown"}</span> force-pushed the
+                branch from {shortSha(entry.push.before)} to {shortSha(entry.push.after)}, {ago(entry.at, now)} ago
+              </span>
+            </li>
+          );
+        }
+        return (
+          <li key={entry.url} className="space-y-1 rounded-lg border bg-card px-3 py-2">
+            <p className="text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{entry.author ?? "unknown"}</span> {entry.verb},{" "}
+              <a href={entry.url} target="_blank" rel="noreferrer" className="hover:underline">
+                {ago(entry.at, now)} ago
+              </a>
+            </p>
+            {entry.body.trim() && <Markdown text={entry.body} />}
+          </li>
+        );
+      })}
     </ul>
+  );
+}
+
+/** A branch name with a button that copies it. */
+function BranchName({ name }: { name: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    // the clipboard is missing outside a secure context, such as a paired device over plain http
+    const done = navigator.clipboard?.writeText(name);
+    if (!done) {
+      showToast("error", "This browser does not allow copying here");
+      return;
+    }
+    done.then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      },
+      () => showToast("error", "This browser did not allow copying"),
+    );
+  };
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <span className="font-mono text-foreground">{name}</span>
+      <button
+        type="button"
+        title={`Copy ${name}`}
+        aria-label={`Copy branch name ${name}`}
+        onClick={copy}
+        className="inline-flex size-4 cursor-pointer items-center justify-center rounded-sm hover:text-foreground"
+      >
+        {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
+      </button>
+    </span>
   );
 }
 
@@ -870,6 +1098,7 @@ export function PullPage({
   now: number;
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
+  const [scope, setScope] = useState<DiffScope>({ kind: "all" });
   const route: Route = { page: "pull", slug, number };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -891,9 +1120,8 @@ export function PullPage({
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <StateBadge pull={pull} />
             <span>
-              {pull.slug}: {pull.author ?? "unknown"} wants to merge{" "}
-              <span className="font-mono text-foreground">{pull.headRef}</span> into{" "}
-              <span className="font-mono text-foreground">{pull.baseRef}</span>, updated {ago(pull.updatedAt, now)} ago
+              {pull.slug}: {pull.author ?? "unknown"} wants to merge <BranchName name={pull.headRef} /> into{" "}
+              <BranchName name={pull.baseRef} />, updated {ago(pull.updatedAt, now)} ago
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
             {pull.mergeable === "CONFLICTING" && <ConflictBadge pull={pull} local={local} />}
@@ -921,7 +1149,7 @@ export function PullPage({
             <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} />
 
             <Section title="Conversation">
-              <Conversation pull={pull} now={now} />
+              <Conversation pull={pull} now={now} onCommit={(sha) => showCommit(setScope, sha)} />
               {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
               {pull.state === "OPEN" ? (
                 <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
@@ -956,7 +1184,22 @@ export function PullPage({
           </aside>
         </div>
 
-        <PullFiles pull={pull} now={now} />
+        {/* starts folded: the conversation shows the commits in time order already */}
+        <details className="group">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-open:rotate-90" />
+            <h2 className="text-sm font-medium text-muted-foreground">
+              Commits <span className="text-muted-foreground/60">{pull.commitCount}</span>
+            </h2>
+          </summary>
+          <div className="mt-2">
+            <Commits pull={pull} now={now} scope={scope} onScope={setScope} />
+          </div>
+        </details>
+
+        <div id={FILES_ID} className="scroll-mt-16">
+          <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} />
+        </div>
       </article>
     </MarkdownRepo>
   );

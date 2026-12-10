@@ -34,8 +34,10 @@ const captures: Capture[] = [
     ready: "Side by side",
     prepare: `(() => {
       const button = [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === "Side by side");
-      if (!button) return false;
+      const expand = document.querySelector('button[aria-label="Expand all"]');
+      if (!button || !expand) return false;
       button.click();
+      expand.click();
       return true;
     })()`,
     prepared: `(() => {

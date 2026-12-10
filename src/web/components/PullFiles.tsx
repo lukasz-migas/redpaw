@@ -11,6 +11,8 @@ import {
   FilePen,
   FilePlus,
   FileSymlink,
+  GitCommitHorizontal,
+  GitCompareArrows,
   ImageIcon,
   MessageSquare,
   MessageSquarePlus,
@@ -25,29 +27,37 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import { generatedKind, imageType } from "../../shared/files.ts";
-import type { PullDetail, PullFile, PullThread } from "../../shared/types.ts";
-import { post, pullBlobUrl } from "../api.ts";
+import type { PullCommit, PullDetail, PullFile, PullThread } from "../../shared/types.ts";
+import { post, pullBlobUrl, usePullChanges } from "../api.ts";
 import { DIFF_WHITESPACE, DIFF_WRAP, PULL_FILE_TREE, setSetting, useSetting } from "../theme.ts";
 import { errorMessage, showToast } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread, useDiffStyle } from "./Diff.tsx";
 import { FilterBox } from "./FilterBox.tsx";
+import { ErrorText } from "./form.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
 
-/** Diffs longer than this start collapsed, so a huge file does not bury the rest. */
-const LARGE_FILE_LINES = 400;
-/** One shared empty list, so a file without threads gets the same array on every render. */
-const NO_THREADS: PullThread[] = [];
+/**
+ * Which changes the files list shows: all of the pull request, those since the viewer's last
+ * review, or those of one of its commits.
+ */
+export type DiffScope = { kind: "all" } | { kind: "since" } | { kind: "commit"; sha: string };
 
 /**
- * Whether a file's diff starts open: one marked viewed, a lock file or generated file, and a large
- * one start closed.
+ * The commits since the viewer's last review, or null when there is no such range: never reviewed,
+ * reviewed at the head, or the reviewed commit is not among the commits listed (the branch was
+ * rewritten since, or it is older than the newest commits read).
  */
-export function opensAtFirst(file: Pick<PullFile, "path" | "additions" | "deletions" | "viewed">): boolean {
-  return (
-    file.viewed !== "VIEWED" && generatedKind(file.path) === null && file.additions + file.deletions <= LARGE_FILE_LINES
-  );
+export function commitsSinceReview(pull: Pick<PullDetail, "reviewedSha" | "headSha" | "commits">): PullCommit[] | null {
+  if (!pull.reviewedSha || pull.reviewedSha === pull.headSha) return null;
+  const at = pull.commits.findIndex((commit) => commit.sha === pull.reviewedSha);
+  return at < 0 ? null : pull.commits.slice(at + 1);
 }
+
+/** One shared empty list, so a file without threads gets the same array on every render. */
+const NO_THREADS: PullThread[] = [];
+/** No threads for any file, for the file list beside the diff of a commit or of a review range. */
+const NO_THREADS_BY_FILE = new Map<string, PullThread[]>();
 
 /**
  * Whether a file matches the file filter: every word of it is in its path or its old path, ignoring
@@ -145,27 +155,40 @@ function FileTree({
   );
 }
 
+/**
+ * One changed file: a header with its stats, GitHub links and "Viewed" mark, over its diff and its
+ * review threads. The diff is drawn only while the file is open.
+ */
 // memo: opening one file, or typing in the filter, does not redraw every other diff
-const FileDiff = memo(function FileDiff({
+export const FileDiff = memo(function FileDiff({
   slug,
   number,
   head,
+  base,
   file,
   threads,
   diffStyle,
   now,
   open,
+  canMarkViewed,
   onToggle,
   onViewed,
 }: {
   slug: string;
   number: number;
   head: string;
+  /**
+   * The commit the before side is read at: undefined for the pull request's merge base, null for
+   * none (the diff of a root commit).
+   */
+  base: string | null | undefined;
   file: PullFile;
   threads: PullThread[];
   diffStyle: DiffStyle;
   now: number;
   open: boolean;
+  /** Whether the file is in the pull request's file list, the only files GitHub takes a viewed mark for. */
+  canMarkViewed: boolean;
   onToggle: (path: string, open: boolean) => void;
   onViewed: (path: string, viewed: boolean) => void;
 }) {
@@ -177,6 +200,7 @@ const FileDiff = memo(function FileDiff({
     return [inline, threads.filter((thread) => !inline.includes(thread))];
   }, [file.patch, threads]);
   const generated = generatedKind(file.path);
+  const unresolved = threads.filter((thread) => !thread.isResolved).length;
   return (
     <details
       id={fileAnchor(file.path)}
@@ -196,7 +220,7 @@ const FileDiff = memo(function FileDiff({
         </span>
         {file.status !== "modified" && <Badge variant="outline">{file.status}</Badge>}
         {generated && (
-          <Badge variant="outline" className="text-muted-foreground" title="Starts collapsed">
+          <Badge variant="outline" className="text-muted-foreground">
             {generated}
           </Badge>
         )}
@@ -206,6 +230,14 @@ const FileDiff = memo(function FileDiff({
           </Badge>
         )}
         {imageType(file.path) && <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="picture" />}
+        {unresolved > 0 && (
+          <span
+            className="flex shrink-0 items-center gap-0.5 text-xs text-warn"
+            title={`${unresolved} unresolved ${unresolved === 1 ? "comment thread" : "comment threads"}`}
+          >
+            <MessageSquare className="size-3.5" aria-hidden /> {unresolved}
+          </span>
+        )}
         <span className="ml-auto shrink-0 font-mono text-xs">
           <span className="text-ok">+{file.additions}</span> <span className="text-bad">-{file.deletions}</span>
         </span>
@@ -218,18 +250,20 @@ const FileDiff = memo(function FileDiff({
         >
           <MessageSquarePlus className="size-3.5" /> Comment on GitHub
         </a>
-        <label
-          className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          title="Your viewed mark on GitHub; it is taken back when the file changes"
-        >
-          <input
-            type="checkbox"
-            className="cursor-pointer accent-primary"
-            checked={file.viewed === "VIEWED"}
-            onChange={(event) => onViewed(file.path, event.currentTarget.checked)}
-          />
-          Viewed
-        </label>
+        {canMarkViewed && (
+          <label
+            className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            title="Your viewed mark on GitHub; it is taken back when the file changes"
+          >
+            <input
+              type="checkbox"
+              className="cursor-pointer accent-primary"
+              checked={file.viewed === "VIEWED"}
+              onChange={(event) => onViewed(file.path, event.currentTarget.checked)}
+            />
+            Viewed
+          </label>
+        )}
       </summary>
       <div className="border-t">
         {loose.length > 0 && (
@@ -245,9 +279,11 @@ const FileDiff = memo(function FileDiff({
           <RichDiff
             file={file.path}
             before={
-              file.status === "added" ? null : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before")
+              file.status === "added" || base === null
+                ? null
+                : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before", base)
             }
-            after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after")}
+            after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after", base)}
             text={() =>
               patch ? (
                 <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
@@ -266,17 +302,24 @@ const FileDiff = memo(function FileDiff({
   );
 });
 
-/** A small on-off button of the files toolbar, for a setting kept in this browser. */
+/**
+ * A small on-off button of the files toolbar. A `label` follows the icon, and is hidden on narrow
+ * screens, where only a screen reader says it.
+ */
 function ToggleButton({
   on,
   onClick,
   title,
+  label,
+  disabled,
   children,
   className,
 }: {
   on: boolean;
   onClick: () => void;
   title: string;
+  label?: string;
+  disabled?: boolean;
   children: ReactNode;
   className?: string;
 }) {
@@ -285,23 +328,38 @@ function ToggleButton({
       variant={on ? "secondary" : "outline"}
       size="xs"
       aria-pressed={on}
+      aria-label={label}
       title={title}
+      disabled={disabled}
       onClick={onClick}
       className={className}
     >
       {children}
+      {label && <span className="hidden sm:inline">{label}</span>}
     </Button>
   );
 }
 
-/** The "Files changed" section of a pull request page. */
-export function PullFiles({ pull, now }: { pull: PullDetail; now: number }) {
+/** The "Files changed" section of a pull request page, showing the changes `scope` picks. */
+export function PullFiles({
+  pull,
+  now,
+  scope,
+  onScope,
+}: {
+  pull: PullDetail;
+  now: number;
+  scope: DiffScope;
+  onScope: (scope: DiffScope) => void;
+}) {
   const [diffStyle, setDiffStyle] = useDiffStyle();
   const wrap = useSetting(DIFF_WRAP) === "wrap";
   const hideSpace = useSetting(DIFF_WHITESPACE) === "hide";
   const tree = useSetting(PULL_FILE_TREE) === "shown" && pull.files.length > 1;
   const [fileFilter, setFileFilter] = useState("");
-  // files opened or closed by hand, or all at once, by path; any other is as it starts (opensAtFirst)
+  // only files with unresolved review threads; review threads are shown only with all changes
+  const [onlyOpen, setOnlyOpen] = useState(false);
+  // files opened by hand, or all at once, by path; every other starts closed
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const onToggle = useCallback(
     (path: string, open: boolean) => setOpened((now) => (now[path] === open ? now : { ...now, [path]: open })),
@@ -309,24 +367,47 @@ export function PullFiles({ pull, now }: { pull: PullDetail; now: number }) {
   );
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull.threads, (thread) => thread.path), [pull.threads]);
+  const openPaths = useMemo(
+    () => new Set(pull.threads.filter((thread) => !thread.isResolved).map((thread) => thread.path)),
+    [pull.threads],
+  );
+  const openThreads = pull.threads.filter((thread) => !thread.isResolved).length;
 
   // marks sent to GitHub, shown over the pull request as read until a read of it agrees; kept out
   // of the query cache so a read started by another write is neither cancelled nor overwritten
   const [marks, setMarks] = useState<Record<string, PullFile["viewed"]>>({});
-  const [seen, setSeen] = useState({ files: pull.files, headSha: pull.headSha });
-  if (seen.files !== pull.files) {
-    setSeen({ files: pull.files, headSha: pull.headSha });
+  const [seen, setSeen] = useState(pull.files);
+  if (seen !== pull.files) {
+    setSeen(pull.files);
     const server = new Map(pull.files.map((file) => [file.path, file.viewed]));
-    setMarks((now) => Object.fromEntries(Object.entries(now).filter(([path, mark]) => server.get(path) !== mark)));
-    // after a push, a file whose mark GitHub took back opens again, even if it was closed by hand
-    if (seen.headSha !== pull.headSha) {
-      setOpened((now) => Object.fromEntries(Object.entries(now).filter(([path]) => server.get(path) !== "DISMISSED")));
-    }
+    // a mark stays until the read agrees, or no longer lists its file
+    setMarks((now) =>
+      Object.fromEntries(Object.entries(now).filter(([path, mark]) => server.has(path) && server.get(path) !== mark)),
+    );
   }
   const files = useMemo(
     () => pull.files.map((file) => (marks[file.path] ? { ...file, viewed: marks[file.path] ?? file.viewed } : file)),
     [pull.files, marks],
   );
+
+  // a commit no longer listed (after a force push), or a review range gone, shows all changes again
+  const since = commitsSinceReview(pull);
+  const commit = scope.kind === "commit" ? (pull.commits.find((each) => each.sha === scope.sha) ?? null) : null;
+  const range = commit
+    ? { head: commit.sha, base: null }
+    : scope.kind === "since" && since
+      ? { head: pull.headSha, base: pull.reviewedSha }
+      : null;
+  const changes = usePullChanges(pull.slug, pull.number, range?.head ?? null, range?.base ?? null);
+  // the viewed marks are the pull request's, by path, whichever changes are shown
+  const scoped = useMemo(() => {
+    if (!changes.data) return null;
+    const viewed = new Map(files.map((file) => [file.path, file.viewed]));
+    return changes.data.files.map((file) => ({ ...file, viewed: viewed.get(file.path) ?? file.viewed }));
+  }, [changes.data, files]);
+  const listed = range ? (scoped ?? []) : files;
+  // a commit can touch a file the pull request as a whole does not change, as when a later commit reverts it
+  const viewable = useMemo(() => new Set(pull.files.map((file) => file.path)), [pull.files]);
 
   const { mutate } = useMutation({
     mutationFn: ({ path, viewed }: { path: string; viewed: boolean }) =>
@@ -358,8 +439,11 @@ export function PullFiles({ pull, now }: { pull: PullDetail; now: number }) {
     });
   };
 
-  const shown = files.filter((file) => matchesFileFilter(file, fileFilter));
-  const isOpen = (file: PullFile) => opened[file.path] ?? opensAtFirst(file);
+  const onlyOpenNow = onlyOpen && !range && openThreads > 0;
+  const shown = listed.filter(
+    (file) => matchesFileFilter(file, fileFilter) && (!onlyOpenNow || openPaths.has(file.path)),
+  );
+  const isOpen = (file: PullFile) => opened[file.path] ?? false;
   // with any shown file open the button closes them all; otherwise it opens them all
   const anyOpen = shown.some(isOpen);
   const setAll = (open: boolean) =>
@@ -377,11 +461,32 @@ export function PullFiles({ pull, now }: { pull: PullDetail; now: number }) {
         </>
       }
       aside={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <ToggleButton
+            on={wrap}
+            label="Wrap"
+            title="Wrap long lines instead of scrolling sideways"
+            onClick={() => setSetting(DIFF_WRAP, wrap ? "scroll" : "wrap")}
+          >
+            <WrapText />
+          </ToggleButton>
+          <ToggleButton
+            on={hideSpace}
+            label="Hide whitespace"
+            title="Show lines whose only change is whitespace as unchanged"
+            onClick={() => setSetting(DIFF_WHITESPACE, hideSpace ? "show" : "hide")}
+          >
+            <Space />
+          </ToggleButton>
           {shown.length > 0 && (
-            <Button variant="outline" size="xs" onClick={() => setAll(!anyOpen)}>
+            <Button
+              variant="outline"
+              size="icon-xs"
+              title={anyOpen ? "Collapse all files" : "Expand all files"}
+              aria-label={anyOpen ? "Collapse all" : "Expand all"}
+              onClick={() => setAll(!anyOpen)}
+            >
               {anyOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
-              {anyOpen ? "Collapse all" : "Expand all"}
             </Button>
           )}
           <Segmented label="Diff layout" value={diffStyle} options={DIFF_STYLE_OPTIONS} onChange={setDiffStyle} />
@@ -400,35 +505,73 @@ export function PullFiles({ pull, now }: { pull: PullDetail; now: number }) {
               <PanelLeft /> Files
             </ToggleButton>
             <FilterBox value={fileFilter} onChange={setFileFilter} label="Filter files" />
-            {fileFilter.trim() && (
-              <span className="text-xs text-muted-foreground">
-                {shown.length} of {pull.files.length} files
+          </>
+        )}
+        {openThreads > 0 && !range && (
+          <ToggleButton
+            on={onlyOpenNow}
+            title={onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}
+            onClick={() => setOnlyOpen(!onlyOpenNow)}
+          >
+            <MessageSquare /> {openThreads} unresolved
+          </ToggleButton>
+        )}
+        {(fileFilter.trim() || onlyOpenNow) && (
+          <span className="text-xs text-muted-foreground">
+            {shown.length} of {listed.length} files
+          </span>
+        )}
+        {pull.reviewedSha && pull.reviewedSha !== pull.headSha && (
+          <ToggleButton
+            on={scope.kind === "since" && since !== null}
+            disabled={!since}
+            title={
+              since
+                ? "Show only what changed since your last review"
+                : pull.commitCount > pull.commits.length
+                  ? `Your last review was of a commit that is not among the ${pull.commits.length} newest, or that the branch no longer has`
+                  : "Your last review was of a commit no longer on this branch; it was rewritten since"
+            }
+            onClick={() => onScope(scope.kind === "since" ? { kind: "all" } : { kind: "since" })}
+          >
+            <GitCompareArrows /> Since your review
+            {since && (
+              <span className="text-muted-foreground">
+                ({since.length} {since.length === 1 ? "commit" : "commits"})
               </span>
             )}
-          </>
+          </ToggleButton>
         )}
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">
           {viewedCount} of {pull.files.length} viewed
         </span>
-        <ToggleButton
-          on={wrap}
-          title="Wrap long lines instead of scrolling sideways"
-          onClick={() => setSetting(DIFF_WRAP, wrap ? "scroll" : "wrap")}
-        >
-          <WrapText /> Wrap
-        </ToggleButton>
-        <ToggleButton
-          on={hideSpace}
-          title="Show lines whose only change is whitespace as unchanged"
-          onClick={() => setSetting(DIFF_WHITESPACE, hideSpace ? "show" : "hide")}
-        >
-          <Space /> Hide whitespace
-        </ToggleButton>
       </div>
+      {range && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+          <GitCommitHorizontal className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1">
+            {commit ? (
+              <>
+                Changes in commit <span className="font-mono">{commit.sha.slice(0, 7)}</span>: {commit.subject}
+              </>
+            ) : (
+              <>
+                Changes since your last review at <span className="font-mono">{pull.reviewedSha?.slice(0, 7)}</span>
+              </>
+            )}
+            <span className="text-muted-foreground">. Review comments show with all changes.</span>
+          </span>
+          <Button variant="outline" size="xs" onClick={() => onScope({ kind: "all" })}>
+            Show all changes
+          </Button>
+        </div>
+      )}
+      {range && changes.isLoading && <p className="text-sm text-muted-foreground">Loading the changes</p>}
+      {range && changes.error && <ErrorText error={changes.error} className="text-sm" />}
       <div className={cn("grid gap-3", tree && "lg:grid-cols-[min(var(--file-list-width),25%)_minmax(0,1fr)]")}>
         {tree && (
           <div className="hidden lg:block">
-            <FileTree files={shown} threadsByFile={threadsByFile} onJump={jump} />
+            <FileTree files={shown} threadsByFile={range ? NO_THREADS_BY_FILE : threadsByFile} onJump={jump} />
           </div>
         )}
         <div className="min-w-0 space-y-2">
@@ -437,20 +580,37 @@ export function PullFiles({ pull, now }: { pull: PullDetail; now: number }) {
               key={file.path}
               slug={pull.slug}
               number={pull.number}
-              head={pull.headSha}
+              head={range?.head ?? pull.headSha}
+              base={range ? (changes.data?.base ?? null) : undefined}
               file={file}
-              threads={threadsByFile.get(file.path) ?? NO_THREADS}
+              // review comments sit on lines of the whole diff, so they are left out of the others
+              threads={range ? NO_THREADS : (threadsByFile.get(file.path) ?? NO_THREADS)}
               diffStyle={diffStyle}
               now={now}
               open={isOpen(file)}
+              canMarkViewed={!range || viewable.has(file.path)}
               onToggle={onToggle}
               onViewed={onViewed}
             />
           ))}
-          {shown.length === 0 && pull.files.length > 0 && (
+          {shown.length === 0 && listed.length > 0 && (
             <p className="text-sm text-muted-foreground">No files match the filter.</p>
           )}
-          {pull.changedFiles > pull.files.length && (
+          {range && scoped?.length === 0 && <p className="text-sm text-muted-foreground">No files changed.</p>}
+          {range && changes.data?.truncated && (
+            <p className="text-sm text-muted-foreground">
+              GitHub sends at most {changes.data.files.length} files here, so there may be more.{" "}
+              <a
+                href={commit ? commit.url : `${pull.url}/files/${range.base}..${range.head}`}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                See all on GitHub
+              </a>
+            </p>
+          )}
+          {!range && pull.changedFiles > pull.files.length && (
             <p className="text-sm text-muted-foreground">
               Showing the first {pull.files.length} of {pull.changedFiles} files.{" "}
               <a href={`${pull.url}/files`} target="_blank" rel="noreferrer" className="underline">
