@@ -1478,6 +1478,8 @@ export interface PullChanges {
   base: string | null;
   head: string;
   files: PullFile[];
+  /** GitHub sent as many files as it sends at most, so there may be more. */
+  truncated: boolean;
 }
 
 /** Everything the pull request page shows. */

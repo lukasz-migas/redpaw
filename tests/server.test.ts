@@ -465,6 +465,12 @@ describe("write routes", () => {
       "/api/git/blob?path=/r/app&file=a.png&side=middle",
       "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",
       "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
+      // a base needs a full head, and is a full commit id or none
+      `/api/pull/blob?slug=org/app&number=1&file=a.png&side=after&base=${"a".repeat(40)}`,
+      `/api/pull/blob?slug=org/app&number=1&file=a.png&side=after&head=${"a".repeat(40)}&base=HEAD`,
+      `/api/pull/changes?slug=other/repo&number=1&head=${"a".repeat(40)}`,
+      "/api/pull/changes?slug=org/app&number=1&head=HEAD",
+      `/api/pull/changes?slug=org/app&number=1&head=${"a".repeat(40)}&base=main`,
       `/api/pull/conflicts?slug=other/repo&number=1&base=main&head=${"a".repeat(40)}`,
       "/api/pull/conflicts?slug=org/app&number=1&base=main&head=abc",
       `/api/pull/conflicts?slug=org/app&number=1&head=${"a".repeat(40)}`,

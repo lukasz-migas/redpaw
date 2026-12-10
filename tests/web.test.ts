@@ -1206,6 +1206,7 @@ describe("PullPage", () => {
             diffStyle: "unified",
             now: 0,
             open: true,
+            canMarkViewed: true,
             onToggle: () => {},
             onViewed: () => {},
           }),
@@ -1322,6 +1323,9 @@ describe("PullPage", () => {
     // a review of a commit no longer on the branch: shown, but it cannot be used
     const rewritten = render({ ...reviewed, reviewedSha: "f".repeat(40) });
     expect(rewritten).toMatch(/<button[^>]*disabled=""[^>]*>.*?Since your review/s);
+    expect(rewritten).toContain("it was rewritten since");
+    // with more commits than were read, the reviewed one may only be older
+    expect(render({ ...reviewed, reviewedSha: "f".repeat(40), commitCount: 150 })).toContain("not among the 3 newest");
   });
 
   it("shows one commit's files, without the review comments of the whole diff", () => {
@@ -1330,7 +1334,8 @@ describe("PullPage", () => {
     client.setQueryData(["pull-changes", "org/app", 5, sha, null], {
       base: "a".repeat(40),
       head: sha,
-      files: [{ ...(pull.files[0] as PullFile), path: "src/only.ts" }],
+      files: [pull.files[0] as PullFile, { ...(pull.files[0] as PullFile), path: "src/only.ts" }],
+      truncated: true,
     });
     const html = renderToString(
       createElement(
@@ -1347,6 +1352,10 @@ describe("PullPage", () => {
     expect(missing(html, ["Changes in commit", "bbbbbbb", "Second", "src/only.ts", "Show all changes"])).toEqual([]);
     expect(html.includes("logo.png")).toBe(false);
     expect(html.includes("Rename this")).toBe(false);
+    // only src/a.ts is in the pull request's own file list, so only it takes a viewed mark
+    expect(html.match(/type="checkbox"/g)).toHaveLength(1);
+    expect(html).toContain("there may be more");
+    expect(html).toContain(`href="https://github.com/Org/App/pull/5/commits/${sha}"`);
   });
 
   it("matches files by every word of the filter, in the path or the old path", () => {

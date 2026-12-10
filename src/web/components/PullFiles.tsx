@@ -56,6 +56,8 @@ export function commitsSinceReview(pull: Pick<PullDetail, "reviewedSha" | "headS
 
 /** One shared empty list, so a file without threads gets the same array on every render. */
 const NO_THREADS: PullThread[] = [];
+/** No threads for any file, for the file list beside the diff of a commit or of a review range. */
+const NO_THREADS_BY_FILE = new Map<string, PullThread[]>();
 
 /**
  * Whether a file matches the file filter: every word of it is in its path or its old path, ignoring
@@ -153,6 +155,10 @@ function FileTree({
   );
 }
 
+/**
+ * One changed file: a header with its stats, GitHub links and "Viewed" mark, over its diff and its
+ * review threads. The diff is drawn only while the file is open.
+ */
 // memo: opening one file, or typing in the filter, does not redraw every other diff
 export const FileDiff = memo(function FileDiff({
   slug,
@@ -164,6 +170,7 @@ export const FileDiff = memo(function FileDiff({
   diffStyle,
   now,
   open,
+  canMarkViewed,
   onToggle,
   onViewed,
 }: {
@@ -180,6 +187,8 @@ export const FileDiff = memo(function FileDiff({
   diffStyle: DiffStyle;
   now: number;
   open: boolean;
+  /** Whether the file is in the pull request's file list, the only files GitHub takes a viewed mark for. */
+  canMarkViewed: boolean;
   onToggle: (path: string, open: boolean) => void;
   onViewed: (path: string, viewed: boolean) => void;
 }) {
@@ -241,18 +250,20 @@ export const FileDiff = memo(function FileDiff({
         >
           <MessageSquarePlus className="size-3.5" /> Comment on GitHub
         </a>
-        <label
-          className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          title="Your viewed mark on GitHub; it is taken back when the file changes"
-        >
-          <input
-            type="checkbox"
-            className="cursor-pointer accent-primary"
-            checked={file.viewed === "VIEWED"}
-            onChange={(event) => onViewed(file.path, event.currentTarget.checked)}
-          />
-          Viewed
-        </label>
+        {canMarkViewed && (
+          <label
+            className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            title="Your viewed mark on GitHub; it is taken back when the file changes"
+          >
+            <input
+              type="checkbox"
+              className="cursor-pointer accent-primary"
+              checked={file.viewed === "VIEWED"}
+              onChange={(event) => onViewed(file.path, event.currentTarget.checked)}
+            />
+            Viewed
+          </label>
+        )}
       </summary>
       <div className="border-t">
         {loose.length > 0 && (
@@ -369,7 +380,10 @@ export function PullFiles({
   if (seen !== pull.files) {
     setSeen(pull.files);
     const server = new Map(pull.files.map((file) => [file.path, file.viewed]));
-    setMarks((now) => Object.fromEntries(Object.entries(now).filter(([path, mark]) => server.get(path) !== mark)));
+    // a mark stays until the read agrees, or no longer lists its file
+    setMarks((now) =>
+      Object.fromEntries(Object.entries(now).filter(([path, mark]) => server.has(path) && server.get(path) !== mark)),
+    );
   }
   const files = useMemo(
     () => pull.files.map((file) => (marks[file.path] ? { ...file, viewed: marks[file.path] ?? file.viewed } : file)),
@@ -392,6 +406,8 @@ export function PullFiles({
     return changes.data.files.map((file) => ({ ...file, viewed: viewed.get(file.path) ?? file.viewed }));
   }, [changes.data, files]);
   const listed = range ? (scoped ?? []) : files;
+  // a commit can touch a file the pull request as a whole does not change, as when a later commit reverts it
+  const viewable = useMemo(() => new Set(pull.files.map((file) => file.path)), [pull.files]);
 
   const { mutate } = useMutation({
     mutationFn: ({ path, viewed }: { path: string; viewed: boolean }) =>
@@ -512,7 +528,9 @@ export function PullFiles({
             title={
               since
                 ? "Show only what changed since your last review"
-                : "Your last review was of a commit no longer on this branch; it was rewritten since"
+                : pull.commitCount > pull.commits.length
+                  ? `Your last review was of a commit that is not among the ${pull.commits.length} newest, or that the branch no longer has`
+                  : "Your last review was of a commit no longer on this branch; it was rewritten since"
             }
             onClick={() => onScope(scope.kind === "since" ? { kind: "all" } : { kind: "since" })}
           >
@@ -553,7 +571,7 @@ export function PullFiles({
       <div className={cn("grid gap-3", tree && "lg:grid-cols-[min(var(--file-list-width),25%)_minmax(0,1fr)]")}>
         {tree && (
           <div className="hidden lg:block">
-            <FileTree files={shown} threadsByFile={threadsByFile} onJump={jump} />
+            <FileTree files={shown} threadsByFile={range ? NO_THREADS_BY_FILE : threadsByFile} onJump={jump} />
           </div>
         )}
         <div className="min-w-0 space-y-2">
@@ -570,6 +588,7 @@ export function PullFiles({
               diffStyle={diffStyle}
               now={now}
               open={isOpen(file)}
+              canMarkViewed={!range || viewable.has(file.path)}
               onToggle={onToggle}
               onViewed={onViewed}
             />
@@ -578,6 +597,19 @@ export function PullFiles({
             <p className="text-sm text-muted-foreground">No files match the filter.</p>
           )}
           {range && scoped?.length === 0 && <p className="text-sm text-muted-foreground">No files changed.</p>}
+          {range && changes.data?.truncated && (
+            <p className="text-sm text-muted-foreground">
+              GitHub sends at most {changes.data.files.length} files here, so there may be more.{" "}
+              <a
+                href={commit ? commit.url : `${pull.url}/files/${range.base}..${range.head}`}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                See all on GitHub
+              </a>
+            </p>
+          )}
           {!range && pull.changedFiles > pull.files.length && (
             <p className="text-sm text-muted-foreground">
               Showing the first {pull.files.length} of {pull.changedFiles} files.{" "}

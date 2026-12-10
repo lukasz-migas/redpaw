@@ -206,11 +206,12 @@ export function pullRoutes(
     const { file = "", from, head, base } = c.req.query();
     // kept by the browser only when the address names the head it was read at
     const known = head !== undefined && FULL_SHA.test(head) ? head : null;
-    // a base names the commit the before side is read at, in place of the merge base
-    if (base !== undefined && (!known || !FULL_SHA.test(base))) {
-      return c.json({ error: "base and head must be full commit ids" }, 400);
+    // a base names the commit the before side is read at, in place of the merge base; "none" is
+    // for a commit with no parent, whose after side is still read at that commit
+    if (base !== undefined && (!known || (base !== "none" && !FULL_SHA.test(base)))) {
+      return c.json({ error: "base must be a full commit id or none, and head a full commit id" }, 400);
     }
-    const range = base && known ? { before: base, after: known } : null;
+    const range = base !== undefined && known ? { before: base === "none" ? null : base, after: known } : null;
     return blob(c, side === "before" && from ? from : file, known !== null, () =>
       pullBlob(target.slug, target.number, file, from || null, side, known, range),
     );

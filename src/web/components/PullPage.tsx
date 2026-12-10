@@ -382,8 +382,9 @@ export type ConversationEntry =
   | { kind: "force-push"; at: string; push: PullForcePush };
 
 /**
- * The conversation in time order, so it shows which commits came before or after each review.
- * Commits one author made in a row read as one entry, as on GitHub.
+ * The conversation in time order. Commits one author made in a row read as one entry, as on GitHub.
+ * GitHub keeps no time of push for a commit, so commits are placed by when they were committed: one
+ * committed before a review but pushed after it shows before that review.
  */
 export function conversationOf(
   pull: Pick<PullDetail, "comments" | "reviews" | "commits" | "forcePushes">,

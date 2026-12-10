@@ -255,7 +255,7 @@ export function worktreeBlobUrl(
  * Address of a picture or rich text file a pull request changed, before or after. `head` is the
  * pull request's head commit, so a push gives a new address instead of an old cached file. With
  * `base`, the before side is read at that commit and the after side at `head`, in place of the
- * pull request's merge base and head.
+ * pull request's merge base and head; a null `base` is for a commit with no parent.
  */
 export function pullBlobUrl(
   slug: string,
@@ -264,7 +264,7 @@ export function pullBlobUrl(
   file: string,
   from: string | null,
   side: "before" | "after",
-  base: string | null = null,
+  base?: string | null,
 ): string {
   const query = new URLSearchParams({
     slug,
@@ -273,7 +273,7 @@ export function pullBlobUrl(
     file,
     side,
     ...(from ? { from } : {}),
-    ...(base ? { base } : {}),
+    ...(base !== undefined ? { base: base ?? "none" } : {}),
   });
   return `/api/pull/blob?${query}`;
 }

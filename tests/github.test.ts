@@ -569,6 +569,13 @@ describe("pullBlob", () => {
     const before = await pullBlob("org/blob-range", 5, "a.png", null, "before", range.after, range);
     expect(before.toString()).toBe(`bytes at ${range.before}`);
     expect(asked.every((path) => path.includes("/contents/"))).toBe(true);
+    // a commit with no parent: its after side is still read at that commit, and nothing is before
+    const root = { before: null, after: "d".repeat(40) };
+    const after = await pullBlob("org/blob-root", 5, "a.png", null, "after", root.after, root);
+    expect(after.toString()).toBe(`bytes at ${root.after}`);
+    await expect(pullBlob("org/blob-root", 5, "a.png", null, "before", root.after, root)).rejects.toThrow(
+      "does not exist before",
+    );
   });
 });
 
@@ -587,6 +594,7 @@ describe("pullChanges", () => {
     });
     const changes = await pullChanges("o/r-commit", "c".repeat(40), null);
     expect(changes.base).toBe("p".repeat(40));
+    expect(changes.truncated).toBe(false);
     expect(changes.files[0]).toMatchObject({ path: "src/a.ts", additions: 1, viewed: "UNVIEWED" });
     expect(changes.files[0]?.url).toMatch(/^https:\/\/github\.com\/o\/r\/commit\/ccc#diff-[0-9a-f]{64}$/);
   });
@@ -601,6 +609,12 @@ describe("pullChanges", () => {
     expect((await pullChanges("o/r-since", head, base)).files).toHaveLength(1);
     status = "diverged";
     await expect(pullChanges("o/r-rewritten", head, base)).rejects.toThrow("rewritten");
+  });
+
+  it("says when GitHub sent as many files as it sends at most", async () => {
+    const files = Array.from({ length: 300 }, (_, i) => ({ ...file, filename: `f${i}.ts` }));
+    vi.stubGlobal("fetch", async () => Response.json({ status: "ahead", html_url: "h", files }));
+    expect((await pullChanges("o/r-many", "b".repeat(40), "a".repeat(40))).truncated).toBe(true);
   });
 });
 
@@ -668,7 +682,13 @@ describe("mapPull", () => {
           },
         ],
       },
-      viewerLatestReview: { state: "COMMENTED", commit: { oid: "ab1" } },
+      submittedReviews: {
+        nodes: [
+          { author: { login: "me" }, commit: { oid: "ab0" } },
+          { author: { login: "me" }, commit: { oid: "ab1" } },
+          { author: { login: "bob" }, commit: { oid: "ab2" } },
+        ],
+      },
       forcePushes: {
         nodes: [
           {
@@ -765,12 +785,12 @@ describe("mapPull", () => {
       [12, "RIGHT", false],
       [null, "LEFT", true],
     ]);
-    expect(pull.reviewedSha).toBe("ab1");
+    // only the viewer's own reviews count, the newest of them
+    expect(mapPull("o/r", repository, files, new Map(), "me").reviewedSha).toBe("ab1");
+    expect(mapPull("o/r", repository, files, new Map(), "cy").reviewedSha).toBeNull();
+    expect(pull.reviewedSha).toBeNull();
     // a commit pushed over may be gone from GitHub
     expect(pull.forcePushes).toEqual([{ at: "2026-01-02T06:00:00Z", by: "ann", before: null, after: "bbb222" }]);
-    // a review still pending is not sent, so it counts as no review
-    const pending = { ...repository.pullRequest, viewerLatestReview: { state: "PENDING", commit: { oid: "ab1" } } };
-    expect(mapPull("o/r", { ...repository, pullRequest: pending }, []).reviewedSha).toBeNull();
     // a commit's author is the GitHub login, else the git name
     expect(pull.commitCount).toBe(2);
     expect(pull.commits).toEqual([
