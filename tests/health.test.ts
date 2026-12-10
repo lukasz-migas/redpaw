@@ -47,6 +47,8 @@ const input = (of: HealthFacts, over: Partial<CheckInput> = {}): CheckInput => (
   staleMonths: 6,
   now: NOW,
   deletesBranches: null,
+  archived: false,
+  canAdminister: null,
   link: (file) => `https://github.com/o/r/blob/main/${file}`,
   page: (name) => `https://github.com/o/r/${name}`,
   ...over,
@@ -293,6 +295,13 @@ describe("health checks", () => {
     });
     expect(check(input(facts(), { deletesBranches: false }))).toMatchObject({ status: "warn" });
     expect(check(input(facts()))).toMatchObject({ status: "n/a" });
+    // nothing anyone here can change: archived, or not an admin, whose settings link is a 404
+    expect(check(input(facts(), { deletesBranches: false, archived: true }))).toMatchObject({ status: "n/a" });
+    expect(check(input(facts(), { deletesBranches: false, canAdminister: false }))).toEqual({
+      status: "n/a",
+      message: "GitHub keeps merged branches; only an admin of the repo can change that",
+    });
+    expect(check(input(facts(), { deletesBranches: true, canAdminister: false })).url).toBeUndefined();
   });
 });
 

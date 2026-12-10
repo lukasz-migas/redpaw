@@ -501,12 +501,14 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   // set from the settings each time the merge dialog opens
   const [deleteBranch, setDeleteBranch] = useState(false);
   const deleteByDefault = useConfig()?.deleteBranchAfterMerge === true;
+  // a fork's branch is never deleted, and GitHub deletes it itself where the repo says so
+  const offerDelete = !pull.crossRepository && !pull.deleteBranchOnMerge;
   const box = useRef<HTMLTextAreaElement>(null);
   useShortcut("pullComment", () => box.current?.focus());
   const act = usePullAct(pull, clonePath);
   const run = (action: PullAction) =>
     act.mutate(
-      { action, body: text, method, ...(action === "merge" ? { deleteBranch } : {}) },
+      { action, body: text, method, ...(action === "merge" && offerDelete ? { deleteBranch } : {}) },
       {
         // the text went with these; it stays for any other action
         onSuccess: () => (action === "comment" || action === "approve" || action === "request-changes") && setText(""),
@@ -648,17 +650,24 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             </DialogDescription>
             {blocked && <p className="text-sm text-bad">{blocked}</p>}
           </DialogHeader>
-          <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={deleteBranch}
-              disabled={busy}
-              onChange={(event) => setDeleteBranch(event.target.checked)}
-            />
-            <span className="min-w-0 break-words">
-              Delete the branch <span className="font-mono">{pull.headRef}</span> on GitHub after merging
-            </span>
-          </label>
+          {offerDelete ? (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={deleteBranch}
+                disabled={busy}
+                onChange={(event) => setDeleteBranch(event.target.checked)}
+              />
+              <span className="min-w-0 break-words">
+                Delete the branch <span className="font-mono">{pull.headRef}</span> on GitHub after merging
+              </span>
+            </label>
+          ) : (
+            pull.deleteBranchOnMerge &&
+            !pull.crossRepository && (
+              <p className="text-sm text-muted-foreground">GitHub deletes the branch once it is merged.</p>
+            )
+          )}
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
               Cancel

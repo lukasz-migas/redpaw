@@ -214,18 +214,37 @@ describe("deleting the branch after a merge", () => {
     expect(keepBranchReason({ ...head, canDelete: false }, "abc")).toMatch(/does not let you/);
   });
 
-  /** Answer GraphQL queries with `pull` and `openOnto`, and keep the mutations sent. */
-  function stubGraphql(pull: Record<string, unknown>, openOnto: number, deletesOnMerge = false): string[] {
+  /** Variables of the last mutation sent. */
+  let deleted: Record<string, unknown> | null;
+  /**
+   * Answer GraphQL queries with `pull` and `openOnto`, and keep what was sent. `refused` is GitHub's
+   * error for the delete, as when the branch moved.
+   */
+  function stubGraphql(
+    pull: Record<string, unknown>,
+    openOnto: number,
+    { deletesOnMerge = false, refused = "" } = {},
+  ): string[] {
     const sent: string[] = [];
+    deleted = null;
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit = {}) => {
-      const { query } = JSON.parse(String(init.body)) as { query: string };
+      const { query, variables } = JSON.parse(String(init.body)) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
       sent.push(query.trim().split(/[\s(]/)[0] ?? "");
-      const data = query.includes("deleteRef")
-        ? { deleteRef: { clientMutationId: null } }
+      if (query.includes("updateRefs")) {
+        deleted = variables;
+        const body = refused ? { data: { updateRefs: null }, errors: [{ message: refused }] } : null;
+        if (body) return new Response(JSON.stringify(body), { status: 200 });
+      }
+      const data = query.includes("updateRefs")
+        ? { updateRefs: { clientMutationId: null } }
         : query.includes("baseRefName")
           ? { repository: { pullRequests: { totalCount: openOnto } } }
           : {
               repository: {
+                id: "REPO",
                 defaultBranchRef: { name: "main" },
                 deleteBranchOnMerge: deletesOnMerge,
                 pullRequest: pull,
@@ -249,6 +268,15 @@ describe("deleting the branch after a merge", () => {
     const sent = stubGraphql(merged, 0);
     expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("deleted the branch fix-it");
     expect(sent.at(-1)).toBe("mutation");
+    // only while it is still at the merged head
+    expect(deleted).toEqual({ repo: "REPO", ref: "refs/heads/fix-it", before: "abc", after: "0".repeat(40) });
+  });
+
+  it("keeps a branch GitHub refuses to delete, such as one pushed to since the merge", async () => {
+    stubGraphql(merged, 0, { refused: "Expected refs/heads/fix-it to be at abc" });
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe(
+      "kept the branch fix-it: Expected refs/heads/fix-it to be at abc",
+    );
   });
 
   it("keeps a branch another pull request targets, and says why", async () => {
@@ -258,7 +286,7 @@ describe("deleting the branch after a merge", () => {
   });
 
   it("leaves the branch to GitHub when the repo deletes merged branches itself", async () => {
-    const sent = stubGraphql(merged, 0, true);
+    const sent = stubGraphql(merged, 0, { deletesOnMerge: true });
     expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("GitHub deletes the branch fix-it");
     expect(sent).not.toContain("mutation");
   });
@@ -757,6 +785,8 @@ describe("mapPull", () => {
       can: { edit: true, close: false, reopen: false, deleteBranch: false, triage: false },
       headRef: "thing",
       baseRef: "main",
+      crossRepository: false,
+      deleteBranchOnMerge: false,
       headSha: "f00",
       mergeable: "MERGEABLE",
       checks: "FAILURE",

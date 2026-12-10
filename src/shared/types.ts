@@ -1477,6 +1477,10 @@ export interface PullDetail {
   };
   headRef: string;
   baseRef: string;
+  /** The head branch is in a fork, so a merge from redpaw never deletes it. */
+  crossRepository: boolean;
+  /** GitHub deletes the head branch itself once the pull request is merged. */
+  deleteBranchOnMerge: boolean;
   /** Full commit id of the head; merging is refused if it has moved since the page loaded. */
   headSha: string;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";

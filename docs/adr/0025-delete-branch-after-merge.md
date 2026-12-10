@@ -15,19 +15,24 @@ ruled out deleting branches on GitHub, and widens the merge writes of ADR 0010 a
 One setting, "Delete the branch after merging" (General, Pull requests), off by default. It sets
 where a checkbox starts in the merge dialog of a pull request and in the dialog of a batch merge
 of dependency updates; the checkbox decides for that merge. Auto-merge, on its own or in a batch,
-happens later on GitHub, so redpaw never deletes its branch; the repo setting below does.
+happens later on GitHub, so redpaw never deletes its branch; the repo setting below does. A pull
+request's own merge dialog leaves the checkbox out for a branch in a fork, and says GitHub deletes
+the branch in a repo whose setting is on.
 
 ## What is deleted
 
-After the merge, the pull request is read again, and its branch is deleted with `deleteRef`
-unless any of these holds, in which case it stays and the action's summary says why:
+After the merge, the pull request is read again, and its branch is deleted unless any of these
+holds, in which case it stays and the action's summary says why:
 
 - the pull request is not merged;
 - the branch is in a fork;
 - the branch is already gone, or is the default branch;
-- its tip is not the head that was merged, so nothing pushed since is lost;
+- its tip is not the head that was merged;
 - an open pull request targets it, which GitHub would close;
 - GitHub says the viewer cannot delete it (protection, permissions).
+
+The delete is `updateRefs` with the merged head as `beforeOid`, so GitHub refuses it when a push
+came in after the read, and nothing pushed since the merge is lost.
 
 A repo with GitHub's own "Automatically delete head branches" on is left to GitHub, so the two
 deletes never race. A failed read or delete never fails the merge, which has already happened.
@@ -36,7 +41,10 @@ deletes never race. A failed read or delete never fails the merge, which has alr
 
 `branch-cleanup` warns when GitHub keeps merged branches in a repo, with a link to its settings.
 It reads `deleteBranchOnMerge` from what the board already reads of each repo, so it costs no
-extra API call; a repo not read from GitHub is `n/a`.
+extra API call. It is `n/a` for a repo not read from GitHub, an archived one (read-only), and one
+whose settings the viewer may not change, since nothing can be done about it from here; the
+settings link is left out for those, where GitHub shows a 404. `viewerCanAdminister` is part of
+the poll's fingerprint, so a change in the viewer's rights is noticed at the next poll.
 
 Unlike the other checks (ADR 0023, report only), this one can be fixed from redpaw: when it warns
 and the board read `viewerCanAdminister` as true, the repo's Health tab shows "Turn on", which

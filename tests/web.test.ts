@@ -966,6 +966,8 @@ describe("PullPage", () => {
     can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
     headRef: "thing",
     baseRef: "main",
+    crossRepository: false,
+    deleteBranchOnMerge: false,
     headSha: "f00",
     mergeable: "MERGEABLE",
     reviewDecision: "REVIEW_REQUIRED",

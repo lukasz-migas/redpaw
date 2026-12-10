@@ -35,9 +35,9 @@ const PULL_QUERY = `
 query PullPage($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
-    autoMergeAllowed viewerPermission
+    autoMergeAllowed viewerPermission deleteBranchOnMerge
     pullRequest(number: $number) {
-      number title url body state isDraft mergeable reviewDecision
+      number title url body state isDraft mergeable reviewDecision isCrossRepository
       createdAt updatedAt additions deletions changedFiles
       headRefName baseRefName headRefOid viewerDidAuthor viewerCanUpdate
       viewerCanClose viewerCanReopen viewerCanDeleteHeadRef
@@ -199,6 +199,8 @@ export function mapPull(
     },
     headRef: pull.headRefName,
     baseRef: pull.baseRefName,
+    crossRepository: pull.isCrossRepository === true,
+    deleteBranchOnMerge: repository.deleteBranchOnMerge === true,
     headSha: pull.headRefOid,
     mergeable: MERGEABLE.has(pull.mergeable) ? pull.mergeable : "UNKNOWN",
     reviewDecision: pull.reviewDecision ?? null,
@@ -374,6 +376,9 @@ export function keepBranchReason(head: MergedHead, headSha: string): string | nu
   return null;
 }
 
+/** The commit id that, as a ref's new value, deletes the ref. */
+const NO_COMMIT = "0".repeat(40);
+
 /**
  * Delete the branch of a pull request redpaw just merged at `headSha`, unless keepBranchReason
  * says to keep it. Never throws: the merge is done either way, so it answers with what happened,
@@ -386,6 +391,7 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
     const payload = await graphql(
       `query($owner: String!, $name: String!, $number: Int!) {
         repository(owner: $owner, name: $name) {
+          id
           defaultBranchRef { name }
           deleteBranchOnMerge
           pullRequest(number: $number) {
@@ -429,10 +435,15 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
       headSha,
     );
     if (reason) return `kept the branch ${branch}: ${reason}`;
+    // only while the branch is still at the merged head: GitHub refuses it if a push came since
     await mutate(
-      "mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }",
-      { id: pull.headRef.id },
-      "deleteRef",
+      `mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) {
+        updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: $after }] }) {
+          clientMutationId
+        }
+      }`,
+      { repo: repository.id, ref: `refs/heads/${branch}`, before: headSha, after: NO_COMMIT },
+      "updateRefs",
       "GitHub did not delete the branch",
     );
     return `deleted the branch ${branch}`;

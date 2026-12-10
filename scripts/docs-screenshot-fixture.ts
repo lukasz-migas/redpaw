@@ -234,6 +234,8 @@ const pull: PullDetail = {
   state: "OPEN",
   viewerIsAuthor: false,
   can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
+  crossRepository: false,
+  deleteBranchOnMerge: false,
   headSha: sha,
   mergeable: "MERGEABLE",
   checkRuns: [
