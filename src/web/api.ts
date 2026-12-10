@@ -14,7 +14,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { ActionCategory, ActionDetail, ActionPage } from "../shared/actions.ts";
+import type { ActionCategory, ActionDetail, ActionPage, ActionType } from "../shared/actions.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -1104,6 +1104,10 @@ export function ago(iso: string | null | undefined, now: number): string {
 export interface HistoryFilters {
   q: string;
   category: ActionCategory | "";
+  /** A category to leave out, such as "ai", or "" for none. */
+  except: ActionCategory | "";
+  /** One type only, such as `ai.commit-message`, or "" for every type of the category. */
+  type: ActionType | "";
   repo: string;
   failed: boolean;
   /** Milliseconds since the epoch, or null for all of the history. */
@@ -1124,6 +1128,8 @@ export function useActionHistory(
       const query = new URLSearchParams();
       if (filters.q.trim()) query.set("q", filters.q.trim());
       if (filters.category) query.set("category", filters.category);
+      if (filters.except) query.set("except", filters.except);
+      if (filters.type) query.set("type", filters.type);
       if (filters.repo) query.set("repo", filters.repo);
       if (filters.failed) query.set("failed", "1");
       if (filters.since !== null) query.set("since", String(filters.since));

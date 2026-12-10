@@ -10,6 +10,7 @@ export const ACTION_CATEGORIES = {
   issue: "Issues",
   ci: "CI",
   remote: "Remote access",
+  ai: "AI",
 } as const;
 export type ActionCategory = keyof typeof ACTION_CATEGORIES;
 
@@ -58,8 +59,36 @@ export const ACTION_TYPES = [
   "remote.tailscale",
   "remote.pair",
   "remote.revoke",
+  "ai.pull-summary",
+  "ai.run-summary",
+  "ai.pull-draft",
+  "ai.commit-message",
+  "ai.commit-review",
+  "ai.commit-explain",
+  "ai.changelog",
+  "ai.standup",
 ] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
+
+/** An action type of the AI category. */
+export type AiActionType = Extract<ActionType, `ai.${string}`>;
+
+/** The AI features, which the history dialog can also filter by one at a time. */
+export const AI_ACTION_LABELS: Record<AiActionType, string> = {
+  "ai.pull-summary": "Pull request summaries",
+  "ai.run-summary": "CI failure summaries",
+  "ai.pull-draft": "Pull request titles and descriptions",
+  "ai.commit-message": "Commit messages",
+  "ai.commit-review": "Commit reviews",
+  "ai.commit-explain": "Commit explanations",
+  "ai.changelog": "Release notes",
+  "ai.standup": "Standups",
+};
+
+/** True for the name of an action type, as a request may send one. */
+export function isActionType(value: unknown): value is ActionType {
+  return typeof value === "string" && (ACTION_TYPES as readonly string[]).includes(value);
+}
 
 /** The category of an action type. */
 export function actionCategory(type: ActionType): ActionCategory {
@@ -78,13 +107,15 @@ export interface ActionLink {
   number: number;
 }
 
-/** One command an action ran: a git or gh command line, or a GitHub API write. */
+/** One command an action ran: a git, gh or AI CLI command line, a GitHub API write, or a call to Ollama. */
 export interface ActionCommand {
   text: string;
   ok: boolean;
   durationMs: number;
   /** Still running when the action ended, so how it went is not known; `ok` is then false. */
   running?: boolean;
+  /** The full instructions of an AI call, which `text` shows cut short; never the material. */
+  instructions?: string;
 }
 
 /** One recorded action, as the history list shows it. */

@@ -45,6 +45,7 @@ import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import {
   configChanges,
   pullRefetchMs,
+  RequestError,
   readClock,
   readSnapshot,
   subscribeClock,
@@ -70,6 +71,7 @@ import {
   searchItems,
   withRecentId,
 } from "../src/web/components/CommandPalette.tsx";
+import { ErrorText } from "../src/web/components/form.tsx";
 import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.tsx";
 import { IssuePage } from "../src/web/components/IssuePage.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
@@ -3181,5 +3183,19 @@ describe("overlays in the history", () => {
     closeOverlay("#/pull/org/app/3");
     win.settle();
     expect(win.index).toBe(2);
+  });
+});
+
+describe("ErrorText", () => {
+  const failed = (status: number) => new RequestError("Not logged in", status);
+  const rendered = (error: unknown, history?: boolean) => renderToString(createElement(ErrorText, { error, history }));
+
+  it("offers the action history for a failure it records, not for a request the server refused", () => {
+    expect(rendered(failed(502), true)).toContain("View in history");
+    expect(rendered(failed(400), true)).not.toContain("View in history"); // never ran, so nothing recorded
+    expect(rendered(failed(502))).not.toContain("View in history");
+    // no answer at all, so the server may never have heard of it
+    expect(rendered(new TypeError("Failed to fetch"), true)).not.toContain("View in history");
+    expect(rendered(null, true)).toBe("");
   });
 });

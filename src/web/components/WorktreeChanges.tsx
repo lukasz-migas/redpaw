@@ -275,7 +275,7 @@ function ReviewFindings({
   onOpen: (file: string, line?: number) => void;
 }) {
   if (review.isPending) return <p className="text-xs text-muted-foreground">Reviewing</p>;
-  if (review.error) return <ErrorText error={review.error} />;
+  if (review.error) return <ErrorText error={review.error} history />;
   if (!review.data) return null;
   const { findings, provider } = review.data;
   if (findings.length === 0)
@@ -597,7 +597,7 @@ export function WorktreeChanges({
             aria-label="Commit description"
           />
           <ReviewFindings review={review} onOpen={focus} />
-          <ErrorText error={draft.error} />
+          <ErrorText error={draft.error} history />
           <div className="flex items-center justify-end gap-2">
             {aiOn && config && (
               <Button
