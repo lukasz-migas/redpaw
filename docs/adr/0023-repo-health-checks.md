@@ -29,6 +29,7 @@ commit does not have counts as missing.
 | release-workflow | the repo publishes a package and no workflow releases or publishes on a pushed tag (the release mode of ADR 0020) | warn |
 | release-age | the repo publishes a package and its newest tag is missing or older than N months (default 6) | warn |
 | actions | a workflow uses `owner/repo@vN` with N below the highest major of that action anywhere on the board | warn |
+| branch-cleanup | GitHub keeps a pull request's branch after it is merged (ADR 0026); read from the board's GitHub data | warn |
 
 A check that does not apply is `n/a`: no Python project, no `package.json`, no package published,
 no action at a version tag, or no baseline to compare with. A repo publishes a package when its
@@ -52,7 +53,8 @@ Local-only clones are checked, without links.
 A Health column on the Repositories tab: the worst outcome and how many checks warn or fail, a
 tooltip listing them, sortable (fail, then warn, then pass, then none, more issues first). A
 Health tab on the repo page (shortcut `h`) lists every check with its message and a link to the
-file or page on GitHub. Report only: nothing is fixed from redpaw.
+file or page on GitHub. Report only: nothing is fixed from redpaw, apart from the
+`branch-cleanup` setting (ADR 0026).
 
 Settings, Repositories: a checkbox per check, the months after which a release is stale, and the
 pinned Python and Node floors. A floor can be written as a specifier (`>=3.10`, `^20`) or a bare

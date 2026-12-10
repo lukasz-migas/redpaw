@@ -164,6 +164,7 @@ export function normaliseConfig(input: unknown): Config {
         : 6,
     healthPythonFloor: floor(raw.healthPythonFloor),
     healthNodeFloor: floor(raw.healthNodeFloor),
+    deleteBranchAfterMerge: raw.deleteBranchAfterMerge === true,
     worktreeFarBehind: wholeIn(raw.worktreeFarBehind, 1, 10_000, DEFAULT_FAR_BEHIND),
     worktreeStaleDays: wholeIn(raw.worktreeStaleDays, 1, 365, DEFAULT_STALE_DAYS),
     mergeWhenGreen: raw.mergeWhenGreen === true,

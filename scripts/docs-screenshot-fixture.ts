@@ -236,7 +236,9 @@ const pull: PullDetail = {
   body: "Keep each workspace draft when the user switches to another workspace.\n\n- Restore drafts by workspace ID.\n- Add coverage for switching between saved and empty drafts.\n\nCloses #39.",
   state: "OPEN",
   viewerIsAuthor: false,
-  can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
+  can: { edit: true, close: true, reopen: false, deleteBranch: false, push: true, triage: true },
+  crossRepository: false,
+  deleteBranchOnMerge: false,
   headSha: sha,
   mergeable: "MERGEABLE",
   checkRuns: [

@@ -21,7 +21,8 @@ you ask for help.
 - Search issues and pull requests across the board. Create an issue with `c`, then manage its
   description, comments, labels, assignees and state from its page, alongside its timeline and
   linked pull requests. Open pull requests from worktrees, inspect checks and unified or
-  side-by-side diffs, review and merge, or check them out locally.
+  side-by-side diffs, review and merge, or check them out locally. A merge can delete the merged
+  branch on GitHub; a setting chooses whether the merge dialog starts with that checked.
 - Group open Renovate and Dependabot pull requests by dependency update. Merge the green ones
   in a confirmed batch or enable auto-merge for the ones still running checks.
 - Use the **Health** column or a repo's **Health** tab to check for a license, README, CI, and

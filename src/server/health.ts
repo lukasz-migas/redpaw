@@ -1,7 +1,8 @@
 /**
  * Repo health checks (ADR 0023): files every repo should have, version floors that agree across
  * the board, releases that are not stale, and actions on the board's newest major. Read with git
- * from each clone's `origin/<default>` as last fetched, like the release train; read only.
+ * from each clone's `origin/<default>` as last fetched, like the release train, and from what the
+ * board last read of the repo on GitHub; read only.
  */
 
 import { buildRows, type RepoRow } from "../shared/board.ts";
@@ -72,6 +73,12 @@ export interface CheckInput {
   tag: TagInfo | null;
   staleMonths: number;
   now: number;
+  /** Whether GitHub deletes a pull request's branch once it is merged; null when not known. */
+  deletesBranches: boolean | null;
+  /** The repo is archived on GitHub, so read-only. */
+  archived: boolean;
+  /** Whether the viewer may change the repo's settings on GitHub; null when not known. */
+  canAdminister: boolean | null;
   /** The address of a file of the commit on GitHub, or undefined when the repo is not there. */
   link: (file: string) => string | undefined;
   /** The address of a page of the repo on GitHub, such as "actions". */
@@ -251,6 +258,22 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
       };
     }
     return { status: "warn", message: behind.join(", "), url: page("tree/HEAD/.github/workflows") };
+  },
+
+  "branch-cleanup": ({ deletesBranches, archived, canAdminister, page }) => {
+    if (deletesBranches === null) return { status: "n/a", message: "Not read from GitHub" };
+    if (archived) return { status: "n/a", message: "Archived, so read-only" };
+    // the settings page is a 404 for anyone who may not change them
+    const settings = canAdminister === false ? undefined : page("settings");
+    if (deletesBranches)
+      return { status: "pass", message: "GitHub deletes a pull request's branch once it is merged", url: settings };
+    if (canAdminister === false)
+      return { status: "n/a", message: "GitHub keeps merged branches; only an admin of the repo can change that" };
+    return {
+      status: "warn",
+      message: 'GitHub keeps merged branches; turn on "Automatically delete head branches" in the repo\'s settings',
+      url: settings,
+    };
   },
 };
 
@@ -442,6 +465,9 @@ export async function repoHealth(snapshot: Snapshot, config: Config, now = Date.
       tag,
       staleMonths: config.healthStaleMonths,
       now,
+      deletesBranches: row.remote?.deleteBranchOnMerge ?? null,
+      archived: row.remote?.isArchived === true,
+      canAdminister: row.remote?.viewerCanAdminister ?? null,
       link: (file) => (base && linkRef ? `${base}/blob/${linkRef}/${file}` : undefined),
       page: (name) => (base ? `${base}/${name}` : undefined),
     };

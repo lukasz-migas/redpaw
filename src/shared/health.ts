@@ -16,6 +16,7 @@ export const HEALTH_LABEL: Record<HealthCheckId, string> = {
   "release-workflow": "Release workflow",
   "release-age": "Recent release",
   actions: "Action versions",
+  "branch-cleanup": "Deletes merged branches",
 };
 
 /** A repo's health at a glance: its worst outcome (null when no check applies) and what is not passing. */

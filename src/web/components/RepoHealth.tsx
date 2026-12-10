@@ -1,8 +1,21 @@
 /** The health checks of one repo (ADR 0023), each with its outcome and a link to GitHub. */
 
+import { useMutation } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { HEALTH_LABEL } from "../../shared/health.ts";
-import type { RepoHealth } from "../../shared/types.ts";
+import type { HealthResult, RemoteRepo, RepoHealth } from "../../shared/types.ts";
+import { post } from "../api.ts";
+import { tracked } from "../toast.ts";
 import { Section } from "./Section.tsx";
 import { HealthIcon } from "./status.tsx";
 
@@ -13,11 +26,14 @@ export function RepoHealthPanel({
   health,
   error,
   hidden,
+  remote,
 }: {
   health: RepoHealth | undefined;
   /** Why the checks of the board could not be read. */
   error: Error | null;
   hidden: boolean;
+  /** The repo on GitHub, for the one setting a check can turn on; null when it is not there. */
+  remote: RemoteRepo | null;
 }) {
   if (hidden) return <p className="text-sm text-muted-foreground">Hidden repositories are not checked.</p>;
   if (health?.error) return <p className="text-sm text-bad">The default branch could not be read: {health.error}</p>;
@@ -43,6 +59,7 @@ export function RepoHealthPanel({
                 <div className="text-sm">{HEALTH_LABEL[result.id]}</div>
                 <div className="text-xs break-words text-muted-foreground">{result.message}</div>
               </div>
+              <TurnOn result={result} remote={remote} />
               {result.url && (
                 <a
                   href={result.url}
@@ -65,5 +82,62 @@ export function RepoHealthPanel({
         </p>
       )}
     </Section>
+  );
+}
+
+/**
+ * Turns on GitHub's deleting of merged branches (ADR 0026) for a repo whose `branch-cleanup` check
+ * warns, when the viewer may change its settings, after a confirmation. The board reads the repo
+ * again afterwards, and the check follows.
+ */
+function TurnOn({ result, remote }: { result: HealthResult; remote: RemoteRepo | null }) {
+  const [confirming, setConfirming] = useState(false);
+  const turnOn = useMutation({
+    mutationFn: (slug: string) =>
+      tracked(
+        () => post("/api/repo/delete-merged-branches", { slug }),
+        `Turning on deleting merged branches in ${slug}`,
+        `GitHub now deletes merged branches in ${slug}`,
+        { history: true },
+      ),
+  });
+  if (result.id !== "branch-cleanup" || result.status !== "warn" || !remote?.viewerCanAdminister) return null;
+  const busy = turnOn.isPending;
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="xs"
+        disabled={busy || turnOn.isSuccess}
+        title="Turn on Automatically delete head branches in the repo's settings on GitHub"
+        onClick={() => setConfirming(true)}
+      >
+        {busy ? "Turning on" : "Turn on"}
+      </Button>
+      <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete merged branches in {remote.slug}?</DialogTitle>
+            <DialogDescription className="break-words">
+              Turns on "Automatically delete head branches" in the repo's settings on GitHub. From then on GitHub
+              deletes a pull request's branch once it is merged, for everyone who merges there, also from github.com and
+              by auto-merge. Branches in forks are kept, and a deleted branch can be restored from its pull request. It
+              can be turned off again in the repo's settings.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => turnOn.mutate(remote.slug, { onSettled: () => setConfirming(false) })}
+            >
+              {busy ? "Turning on" : "Turn on"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
