@@ -19,6 +19,8 @@ const MAX_FILE_PAGES = 3;
 
 /** Repo permissions that may set labels, assignees and requested reviewers. */
 const TRIAGE: ReadonlySet<unknown> = new Set(["TRIAGE", "WRITE", "MAINTAIN", "ADMIN"]);
+/** Permissions that may push to, and so delete, the repo's branches. */
+const PUSH: ReadonlySet<unknown> = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
 
 /** The viewed states GitHub documents; anything else is read as UNVIEWED. */
 const VIEWED: ReadonlySet<unknown> = new Set(["VIEWED", "UNVIEWED", "DISMISSED"]);
@@ -195,6 +197,7 @@ export function mapPull(
       close: pull.viewerCanClose === true,
       reopen: pull.viewerCanReopen === true,
       deleteBranch: pull.state !== "OPEN" && Boolean(pull.headRef?.id) && pull.viewerCanDeleteHeadRef === true,
+      push: PUSH.has(repository.viewerPermission),
       triage: TRIAGE.has(repository.viewerPermission),
     },
     headRef: pull.headRefName,
@@ -291,6 +294,7 @@ async function pullNode(slug: string, number: number): Promise<Json> {
         defaultBranchRef { name }
         pullRequest(number: $number) {
           id state isDraft headRefName viewerCanDeleteHeadRef headRef { id }
+          headRepository { nameWithOwner }
         }
       }
     }`,
@@ -328,9 +332,53 @@ export async function setPullState(slug: string, number: number, state: "closed"
   await restSend("PATCH", `/repos/${slug}/pulls/${number}`, { state });
 }
 
+/** Open pull requests GitHub would close if a branch went. */
+export interface BranchUse {
+  /** Into the branch, in the repo that holds it. */
+  onto: number;
+  /** From the branch, into the repo of the pull request. */
+  from: number;
+}
+
+/** Why open pull requests keep a branch, or null when none use it. */
+export function branchInUse({ onto, from }: BranchUse): string | null {
+  if (onto > 0) return `${onto} open pull request${onto === 1 ? " targets" : "s target"} it`;
+  if (from > 0) return `${from} other open pull request${from === 1 ? " comes" : "s come"} from it`;
+  return null;
+}
+
+/**
+ * The open pull requests that use `branch` of `headRepo` (the repo itself, or a fork): those into
+ * it, and those from it into `slug`. Throws when GitHub does not say.
+ */
+async function openPullsOn(slug: string, headRepo: string, branch: string): Promise<BranchUse> {
+  const [owner, name] = slug.split("/");
+  const [headOwner, headName] = headRepo.split("/");
+  const payload = await graphql(
+    `query($owner: String!, $name: String!, $headOwner: String!, $headName: String!, $branch: String!) {
+      head: repository(owner: $headOwner, name: $headName) {
+        pullRequests(states: OPEN, baseRefName: $branch, first: 1) { totalCount }
+      }
+      base: repository(owner: $owner, name: $name) {
+        pullRequests(states: OPEN, headRefName: $branch, first: 100) { nodes { headRepository { nameWithOwner } } }
+      }
+    }`,
+    { owner, name, headOwner, headName, branch },
+  );
+  const onto = payload.data?.head?.pullRequests?.totalCount;
+  const from = payload.data?.base?.pullRequests?.nodes;
+  if (typeof onto !== "number" || !Array.isArray(from))
+    throw new Error(payload.errors?.[0]?.message ?? "GitHub did not say which pull requests use the branch");
+  // a branch of the same name in another fork is another branch
+  const same = (pull: Json) =>
+    String(pull?.headRepository?.nameWithOwner ?? "").toLowerCase() === headRepo.toLowerCase();
+  return { onto, from: from.filter(same).length };
+}
+
 /**
  * Delete the branch of a merged or closed pull request on GitHub. `branch` is the branch the page
- * showed; the default branch, and a branch of a pull request still open, are never deleted.
+ * showed; the default branch, a branch of a pull request still open, and a branch other open pull
+ * requests use (GitHub would close them) are never deleted.
  */
 export async function deletePullBranch(slug: string, number: number, branch: string): Promise<void> {
   const pull = await pullNode(slug, number);
@@ -339,6 +387,8 @@ export async function deletePullBranch(slug: string, number: number, branch: str
   if (!pull.headRef?.id) throw new Error(`${branch} is already deleted`);
   if (branch === pull.defaultBranch) throw new Error(`${branch} is the default branch`);
   if (pull.viewerCanDeleteHeadRef !== true) throw new Error(`GitHub does not let you delete ${branch}`);
+  const inUse = branchInUse(await openPullsOn(slug, pull.headRepository?.nameWithOwner ?? slug, branch));
+  if (inUse) throw new Error(`${branch} is still in use: ${inUse}`);
   await mutate(
     "mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }",
     { id: pull.headRef.id },
@@ -357,8 +407,8 @@ export interface MergedHead {
   /** The branch's tip now; null when the branch is gone. */
   tip: string | null;
   canDelete: boolean;
-  /** Open pull requests into this branch, which GitHub would close if it went. */
-  openOnto: number;
+  /** Open pull requests that use the branch, which GitHub would close if it went. */
+  use: BranchUse;
 }
 
 /**
@@ -371,7 +421,8 @@ export function keepBranchReason(head: MergedHead, headSha: string): string | nu
   if (head.tip === null) return "it was already deleted";
   if (head.branch === head.defaultBranch) return "it is the default branch";
   if (head.tip !== headSha) return "it has commits that were not merged";
-  if (head.openOnto > 0) return `${head.openOnto} open pull request${head.openOnto === 1 ? " targets" : "s target"} it`;
+  const inUse = branchInUse(head.use);
+  if (inUse) return inUse;
   if (!head.canDelete) return "GitHub does not let you delete it";
   return null;
 }
@@ -407,21 +458,12 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
     if (!pull) throw new Error(payload.errors?.[0]?.message ?? `No pull request #${number} in ${slug}`);
     branch = pull.headRefName;
     // deleting it too would race GitHub's own delete
+    // GitHub's own delete has rules of its own (protection, other pull requests), so it may keep it
     if (repository.deleteBranchOnMerge === true && pull.merged === true && pull.isCrossRepository !== true)
-      return `GitHub deletes the branch ${branch}`;
-    const onto = pull.headRef
-      ? await graphql(
-          `query($owner: String!, $name: String!, $branch: String!) {
-            repository(owner: $owner, name: $name) {
-              pullRequests(states: OPEN, baseRefName: $branch, first: 1) { totalCount }
-            }
-          }`,
-          { owner, name, branch },
-        )
-      : null;
-    const openOnto = onto?.data?.repository?.pullRequests?.totalCount;
-    if (onto && typeof openOnto !== "number")
-      throw new Error(onto.errors?.[0]?.message ?? "GitHub did not say which pull requests target it");
+      return `left the branch ${branch} to GitHub's automatic delete`;
+    // only a branch of the repo itself is ever deleted, so only its own pull requests are asked
+    const use =
+      pull.headRef && pull.isCrossRepository !== true ? await openPullsOn(slug, slug, branch) : { onto: 0, from: 0 };
     const reason = keepBranchReason(
       {
         merged: pull.merged === true,
@@ -430,7 +472,7 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
         defaultBranch: repository.defaultBranchRef?.name ?? null,
         tip: pull.headRef?.target?.oid ?? null,
         canDelete: pull.viewerCanDeleteHeadRef === true,
-        openOnto: openOnto ?? 0,
+        use,
       },
       headSha,
     );

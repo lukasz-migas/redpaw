@@ -16,8 +16,8 @@ One setting, "Delete the branch after merging" (General, Pull requests), off by 
 where a checkbox starts in the merge dialog of a pull request and in the dialog of a batch merge
 of dependency updates; the checkbox decides for that merge. Auto-merge, on its own or in a batch,
 happens later on GitHub, so redpaw never deletes its branch; the repo setting below does. A pull
-request's own merge dialog leaves the checkbox out for a branch in a fork, and says GitHub deletes
-the branch in a repo whose setting is on.
+request's own merge dialog leaves the checkbox out for a branch in a fork and for a viewer who may
+not push to the repo, and says the repo's settings delete the branch where that setting is on.
 
 ## What is deleted
 
@@ -28,14 +28,16 @@ holds, in which case it stays and the action's summary says why:
 - the branch is in a fork;
 - the branch is already gone, or is the default branch;
 - its tip is not the head that was merged;
-- an open pull request targets it, which GitHub would close;
+- another open pull request targets it, or comes from it (the same branch of the same repo; a
+  branch of that name in a fork is another branch), which GitHub would close;
 - GitHub says the viewer cannot delete it (protection, permissions).
 
 The delete is `updateRefs` with the merged head as `beforeOid`, so GitHub refuses it when a push
 came in after the read, and nothing pushed since the merge is lost.
 
 A repo with GitHub's own "Automatically delete head branches" on is left to GitHub, so the two
-deletes never race. A failed read or delete never fails the merge, which has already happened.
+deletes never race; the summary says the branch was left to GitHub's automatic delete, since
+GitHub has rules of its own for which branches that removes. A failed read or delete never fails the merge, which has already happened.
 
 ## Health check
 
@@ -58,5 +60,7 @@ poll includes `deleteBranchOnMerge`, so a change made on github.com shows up too
 - The merge's entry in the action history ends with what happened to the branch, and the toast
   says the same.
 - A branch deleted by mistake can be restored from the pull request's page on GitHub.
+- The "Delete branch" button of a merged or closed pull request (ADR 0010) makes the same check for
+  other open pull requests before it deletes, and refuses with the reason.
 - Settings saved before this list the health checks they run, so `branch-cleanup` is off there
   until it is ticked in Settings, Repositories.

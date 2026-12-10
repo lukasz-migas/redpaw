@@ -33,6 +33,7 @@ import {
 import {
   commentOnPull,
   deleteMergedBranch,
+  deletePullBranch,
   keepBranchReason,
   type MergedHead,
   mapPull,
@@ -200,7 +201,7 @@ describe("deleting the branch after a merge", () => {
     defaultBranch: "main",
     tip: "abc",
     canDelete: true,
-    openOnto: 0,
+    use: { onto: 0, from: 0 },
   };
 
   it("keeps a branch that is not the merged work alone, or that GitHub would not let go", () => {
@@ -210,20 +211,23 @@ describe("deleting the branch after a merge", () => {
     expect(keepBranchReason({ ...head, tip: null }, "abc")).toMatch(/already deleted/);
     expect(keepBranchReason({ ...head, branch: "main" }, "abc")).toMatch(/default branch/);
     expect(keepBranchReason(head, "def")).toMatch(/not merged/);
-    expect(keepBranchReason({ ...head, openOnto: 2 }, "abc")).toBe("2 open pull requests target it");
+    expect(keepBranchReason({ ...head, use: { onto: 2, from: 0 } }, "abc")).toBe("2 open pull requests target it");
+    expect(keepBranchReason({ ...head, use: { onto: 0, from: 1 } }, "abc")).toBe(
+      "1 other open pull request comes from it",
+    );
     expect(keepBranchReason({ ...head, canDelete: false }, "abc")).toMatch(/does not let you/);
   });
 
   /** Variables of the last mutation sent. */
   let deleted: Record<string, unknown> | null;
   /**
-   * Answer GraphQL queries with `pull` and `openOnto`, and keep what was sent. `refused` is GitHub's
-   * error for the delete, as when the branch moved.
+   * Answer GraphQL queries with `pull`, and keep what was sent. `onto` counts the open pull
+   * requests into the branch, `from` names the head repo of each open one from a branch of that
+   * name. `refused` is GitHub's error for the delete, as when the branch moved.
    */
   function stubGraphql(
     pull: Record<string, unknown>,
-    openOnto: number,
-    { deletesOnMerge = false, refused = "" } = {},
+    { onto = 0, from = [] as string[], deletesOnMerge = false, refused = "" } = {},
   ): string[] {
     const sent: string[] = [];
     deleted = null;
@@ -233,39 +237,49 @@ describe("deleting the branch after a merge", () => {
         variables: Record<string, unknown>;
       };
       sent.push(query.trim().split(/[\s(]/)[0] ?? "");
-      if (query.includes("updateRefs")) {
+      if (/updateRefs|deleteRef/.test(query)) {
         deleted = variables;
         const body = refused ? { data: { updateRefs: null }, errors: [{ message: refused }] } : null;
         if (body) return new Response(JSON.stringify(body), { status: 200 });
       }
       const data = query.includes("updateRefs")
         ? { updateRefs: { clientMutationId: null } }
-        : query.includes("baseRefName")
-          ? { repository: { pullRequests: { totalCount: openOnto } } }
-          : {
-              repository: {
-                id: "REPO",
-                defaultBranchRef: { name: "main" },
-                deleteBranchOnMerge: deletesOnMerge,
-                pullRequest: pull,
-              },
-            };
+        : query.includes("deleteRef")
+          ? { deleteRef: { clientMutationId: null } }
+          : query.includes("baseRefName: $branch")
+            ? {
+                head: { pullRequests: { totalCount: onto } },
+                base: {
+                  pullRequests: { nodes: from.map((repo) => ({ headRepository: { nameWithOwner: repo } })) },
+                },
+              }
+            : {
+                repository: {
+                  id: "REPO",
+                  defaultBranchRef: { name: "main" },
+                  deleteBranchOnMerge: deletesOnMerge,
+                  pullRequest: pull,
+                },
+              };
       return new Response(JSON.stringify({ data }), { status: 200 });
     });
     return sent;
   }
   const merged = {
+    id: "PR",
+    state: "MERGED",
     merged: true,
     isCrossRepository: false,
     headRefName: "fix-it",
     viewerCanDeleteHeadRef: true,
     headRef: { id: "REF", target: { oid: "abc" } },
+    headRepository: { nameWithOwner: "o/r" },
   };
 
   afterEach(() => vi.unstubAllGlobals());
 
   it("deletes the merged branch on GitHub", async () => {
-    const sent = stubGraphql(merged, 0);
+    const sent = stubGraphql(merged);
     expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("deleted the branch fix-it");
     expect(sent.at(-1)).toBe("mutation");
     // only while it is still at the merged head
@@ -273,27 +287,46 @@ describe("deleting the branch after a merge", () => {
   });
 
   it("keeps a branch GitHub refuses to delete, such as one pushed to since the merge", async () => {
-    stubGraphql(merged, 0, { refused: "Expected refs/heads/fix-it to be at abc" });
+    stubGraphql(merged, { refused: "Expected refs/heads/fix-it to be at abc" });
     expect(await deleteMergedBranch("o/r", 5, "abc")).toBe(
       "kept the branch fix-it: Expected refs/heads/fix-it to be at abc",
     );
   });
 
-  it("keeps a branch another pull request targets, and says why", async () => {
-    const sent = stubGraphql(merged, 1);
+  it("keeps a branch other open pull requests use, and says why", async () => {
+    let sent = stubGraphql(merged, { onto: 1 });
     expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("kept the branch fix-it: 1 open pull request targets it");
     expect(sent).not.toContain("mutation");
+    sent = stubGraphql(merged, { from: ["O/R"] });
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe(
+      "kept the branch fix-it: 1 other open pull request comes from it",
+    );
+    expect(sent).not.toContain("mutation");
+    // a branch of the same name in a fork is another branch
+    stubGraphql(merged, { from: ["someone/r"] });
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("deleted the branch fix-it");
   });
 
   it("leaves the branch to GitHub when the repo deletes merged branches itself", async () => {
-    const sent = stubGraphql(merged, 0, { deletesOnMerge: true });
-    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("GitHub deletes the branch fix-it");
+    const sent = stubGraphql(merged, { deletesOnMerge: true });
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("left the branch fix-it to GitHub's automatic delete");
     expect(sent).not.toContain("mutation");
   });
 
   it("never throws, since the merge is done either way", async () => {
     vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
     expect(await deleteMergedBranch("o/r", 5, "abc")).toMatch(/^kept the branch/);
+  });
+
+  it("does not delete a branch from a pull request's page while other open pull requests use it", async () => {
+    let sent = stubGraphql(merged, { onto: 2 });
+    await expect(deletePullBranch("o/r", 5, "fix-it")).rejects.toThrow(
+      "fix-it is still in use: 2 open pull requests target it",
+    );
+    expect(sent).not.toContain("mutation");
+    sent = stubGraphql(merged);
+    await deletePullBranch("o/r", 5, "fix-it");
+    expect(deleted).toEqual({ id: "REF" });
   });
 });
 
@@ -782,7 +815,7 @@ describe("mapPull", () => {
       number: 5,
       author: "ann",
       viewerIsAuthor: false,
-      can: { edit: true, close: false, reopen: false, deleteBranch: false, triage: false },
+      can: { edit: true, close: false, reopen: false, deleteBranch: false, push: false, triage: false },
       headRef: "thing",
       baseRef: "main",
       crossRepository: false,
@@ -875,7 +908,7 @@ describe("mapPull", () => {
         ["logo.png", "MAYBE"],
       ]),
     );
-    expect(pull.can).toEqual({ edit: true, close: true, reopen: false, deleteBranch: true, triage: true });
+    expect(pull.can).toEqual({ edit: true, close: true, reopen: false, deleteBranch: true, push: true, triage: true });
     expect(pull.autoMergeAllowed).toBe(true);
     expect(pull.autoMerge).toEqual({ method: "squash", by: "cy" });
     expect(pull.labels).toEqual([{ name: "bug", color: "d73a4a" }]);
@@ -884,9 +917,9 @@ describe("mapPull", () => {
       { kind: "issue", slug: "o/r", number: 3, title: "Broken", url: "u3", state: "OPEN" },
     ]);
     expect(pull.files.map((file) => file.viewed)).toEqual(["VIEWED", "UNVIEWED"]);
-    // an open pull request's branch is not offered for deletion, and a read-only viewer cannot triage
+    // an open pull request's branch is not offered for deletion, and a read-only viewer cannot triage or push
     const open = { ...full, viewerPermission: "READ", pullRequest: { ...full.pullRequest, state: "OPEN" } };
-    expect(mapPull("o/r", open, []).can).toMatchObject({ deleteBranch: false, triage: false });
+    expect(mapPull("o/r", open, []).can).toMatchObject({ deleteBranch: false, push: false, triage: false });
   });
 });
 

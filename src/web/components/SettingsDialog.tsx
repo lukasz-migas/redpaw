@@ -476,7 +476,7 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
       </Group>
       <Group
         title="Pull requests"
-        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that an open pull request targets is kept. Auto-merge happens later on GitHub, so only the repo's own setting deletes its branch."
+        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that other open pull requests use is kept. Auto-merge happens later on GitHub, so only the repo's own setting deletes its branch."
       >
         <label className="flex items-center gap-2 text-sm">
           <input

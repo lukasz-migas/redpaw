@@ -501,8 +501,9 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   // set from the settings each time the merge dialog opens
   const [deleteBranch, setDeleteBranch] = useState(false);
   const deleteByDefault = useConfig()?.deleteBranchAfterMerge === true;
-  // a fork's branch is never deleted, and GitHub deletes it itself where the repo says so
-  const offerDelete = !pull.crossRepository && !pull.deleteBranchOnMerge;
+  // a fork's branch is never deleted, GitHub deletes it itself where the repo says so, and only
+  // someone who may push can delete it
+  const offerDelete = !pull.crossRepository && !pull.deleteBranchOnMerge && pull.can.push;
   const box = useRef<HTMLTextAreaElement>(null);
   useShortcut("pullComment", () => box.current?.focus());
   const act = usePullAct(pull, clonePath);
@@ -665,7 +666,9 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
           ) : (
             pull.deleteBranchOnMerge &&
             !pull.crossRepository && (
-              <p className="text-sm text-muted-foreground">GitHub deletes the branch once it is merged.</p>
+              <p className="text-sm text-muted-foreground">
+                The repo's settings on GitHub delete the branch once it is merged.
+              </p>
             )
           )}
           <DialogFooter>

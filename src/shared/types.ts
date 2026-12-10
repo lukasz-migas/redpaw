@@ -1472,6 +1472,8 @@ export interface PullDetail {
     reopen: boolean;
     /** Delete its branch: it still exists, the pull request is merged or closed, and GitHub allows it. */
     deleteBranch: boolean;
+    /** Push to the repo's branches, which deleting the branch after a merge needs. */
+    push: boolean;
     /** Set labels, assignees and requested reviewers. */
     triage: boolean;
   };

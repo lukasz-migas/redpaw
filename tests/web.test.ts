@@ -963,7 +963,7 @@ describe("PullPage", () => {
     isDraft: false,
     author: "ann",
     viewerIsAuthor: false,
-    can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
+    can: { edit: true, close: true, reopen: false, deleteBranch: false, push: true, triage: true },
     headRef: "thing",
     baseRef: "main",
     crossRepository: false,
