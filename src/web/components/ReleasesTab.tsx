@@ -287,7 +287,7 @@ export function ReleaseCard({
                   Part of the release run, which pushes its tag; follow it on the release train.
                 </p>
               )}
-              <ErrorText error={rewrite.error ?? fetchTags.error} />
+              <ErrorText error={rewrite.error ?? fetchTags.error} history={Boolean(rewrite.error)} />
               <RestoredDraft restored={restored} onDiscard={() => setNotes(null)} />
               <MarkdownRepo value={release.slug}>
                 <MarkdownEditor

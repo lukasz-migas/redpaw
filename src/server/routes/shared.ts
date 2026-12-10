@@ -16,7 +16,7 @@ import { MissingFile } from "../commits.ts";
 import type { Cache } from "../config.ts";
 import { isSlug } from "../config.ts";
 import { GreenMerger } from "../greenMerge.ts";
-import type { ActionFields, ActionHistory } from "../history.ts";
+import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
 
@@ -155,12 +155,15 @@ export const unknownRepo = (c: Context) => c.json({ error: "slug is not a reposi
 export const unknownNumbered = (c: Context) =>
   c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
 
-/** Answer with the action's result, or with its error under the given status. */
+/**
+ * Answer with the action's result, or with its error under the given status; a `Refusal` under
+ * 400, as the request never ran.
+ */
 export const attempt = async (c: Context, status: 500 | 502, action: () => Promise<unknown>) => {
   try {
     return c.json((await action()) ?? { ok: true });
   } catch (error) {
-    return c.json({ error: message(error) }, status);
+    return c.json({ error: message(error) }, error instanceof Refusal ? 400 : status);
   }
 };
 

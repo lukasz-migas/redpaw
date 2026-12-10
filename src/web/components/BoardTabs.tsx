@@ -1288,7 +1288,6 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
   const client = useQueryClient();
   const [done, setDone] = useState<Partial<Record<keyof typeof MY_PULL_ACTIONS, string>>>({});
   const open = (action: keyof typeof MY_PULL_ACTIONS) => done[action] !== pull.headSha;
-
   const act = useMutation({
     mutationFn: (action: keyof typeof MY_PULL_ACTIONS) =>
       tracked(
@@ -1299,7 +1298,6 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
       ),
     onSuccess: (_, action) => {
       setDone((was) => ({ ...was, [action]: pull.headSha }));
-
       void client.invalidateQueries({ queryKey: ["behind"] });
       void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), pull.number] });
       searchesChanged(client);
@@ -1322,14 +1320,12 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
       {pull.isDraft &&
         open("ready") &&
         button("ready", <GitPullRequest />, "Ready for review", "Mark it ready for review")}
-
       {!pull.isDraft &&
         behind !== null &&
         behind > 0 &&
         pull.mergeable !== "CONFLICTING" &&
         pull.headSha &&
         open("update-branch") &&
-
         button(
           "update-branch",
           <RefreshCw />,
@@ -1340,7 +1336,6 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
       {pull.reviewDecision === "CHANGES_REQUESTED" &&
         pull.reviewRequested.length === 0 &&
         open("re-request-review") &&
-
         button(
           "re-request-review",
           <UserRoundPlus />,
@@ -1426,7 +1421,6 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
       return isMine(polled) ? [{ slug: pull.slug, number: pull.number, headSha: polled.headSha }] : [];
     }),
   );
-
   return (
     <List>
       {pulls.map((pull) => {
@@ -1435,7 +1429,6 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
         const key = greenMergeKey(pull.slug, pull.number);
         const merging = greenMerges.get(key)?.state === "waiting";
         const nudges = polled && mine ? pullNudges(polled, behind[key] ?? null, now, merging) : [];
-
         const trail = polled && (mine || mergeWhenGreen) && (
           <span className="mr-3 flex shrink-0 items-center gap-1">
             {mine && <MyPullActions slug={pull.slug} pull={polled} behind={behind[key] ?? null} />}
@@ -1449,7 +1442,6 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
             <Lines
               title={pull.title}
               detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, ${polled && mine && polled.createdAt ? `opened ${ago(polled.createdAt, now)} ago, ` : ""}updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
-
             />
             {nudges.map((nudge) => (
               <Badge

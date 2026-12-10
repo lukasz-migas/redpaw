@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AiProvider, aiProvider, aiStatus } from "../src/server/ai.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
+import { ActionHistory } from "../src/server/history.ts";
 import {
   COMMIT_DIFF_BUDGET,
   commitMaterial,
@@ -209,6 +210,107 @@ describe("claude provider", () => {
       throw new Error("connection refused");
     });
     expect(await aiStatus()).toEqual({ claude: false, codex: false, copilot: false, ollama: false, ollamaModels: [] });
+  });
+});
+
+describe("action history", () => {
+  /** The commands an action noted while `work` ran, and how it went. */
+  const recorded = async (work: () => Promise<unknown>) => {
+    const history = new ActionHistory(":memory:");
+    await history.record({ type: "ai.commit-message", summary: "Commit message" }, work).catch(() => undefined);
+    const [entry] = history.list({}).entries;
+    return history.detail(entry?.id ?? 0);
+  };
+
+  it("notes the CLI command line and the size of stdin, never the material", async () => {
+    fakeClaude("cat > /dev/null; echo ok");
+    const claude = aiProvider(choiceOf({ provider: "claude", effort: "high" })) as AiProvider;
+    const detail = await recorded(() => claude.complete("Summarise this.", "secret diff"));
+    expect(detail?.commands).toHaveLength(1);
+    const [command] = detail?.commands ?? [];
+    expect(command?.ok).toBe(true);
+    expect(command?.text).toMatch(/^claude --print --tools "" .*--system-prompt "Summarise this\." /);
+    expect(command?.text).toMatch(/--model sonnet --effort high < stdin \(11 characters\)$/);
+    expect(command?.text).not.toContain("secret diff");
+    expect(command?.instructions).toBe("Summarise this.");
+  });
+
+  it("keeps the full instructions, which the command line shows cut short", async () => {
+    fakeCli("copilot", "cat > /dev/null; echo ok");
+    const long = `Write a summary. ${"Be brief. ".repeat(40)}`;
+    const copilot = aiProvider(choiceOf({ provider: "copilot" })) as AiProvider;
+    const detail = await recorded(() => copilot.complete(long, "secret diff"));
+    const [command] = detail?.commands ?? [];
+    // copilot gets them on stdin with the material; only the instructions are kept
+    expect(command?.instructions).toBe(long);
+    expect(JSON.stringify(detail)).not.toContain("secret diff");
+  });
+
+  it("shows what a failed CLI said, and keeps only its first line in the history", async () => {
+    fakeClaude(
+      'cat > /dev/null; printf "Error: model x is not available\\nAvailable models:\\n  sonnet\\n" >&2; exit 1',
+    );
+    const claude = aiProvider(choiceOf({ provider: "claude" })) as AiProvider;
+    await expect(claude.complete("i", "m")).rejects.toThrow(
+      "Error: model x is not available\nAvailable models:\n  sonnet",
+    );
+    const detail = await recorded(() => claude.complete("i", "m"));
+    expect(detail).toMatchObject({
+      status: "failed",
+      error: "Error: model x is not available",
+      commands: [{ ok: false }],
+    });
+  });
+
+  it("falls back to what a failed CLI wrote to stdout", async () => {
+    fakeClaude('cat > /dev/null; echo "Invalid API key. Please run /login"; exit 1');
+    const claude = aiProvider(choiceOf({ provider: "claude" })) as AiProvider;
+    const detail = await recorded(() => claude.complete("i", "m"));
+    expect(detail?.error).toBe("Invalid API key. Please run /login");
+  });
+
+  it("takes a failed codex only at its ERROR lines, as its stderr holds the prompt and material", async () => {
+    const session =
+      'echo "user"; echo "Summarise this."; echo "<stdin>secret diff</stdin>"; echo "tokens used"; echo "1,234"';
+    fakeCli(
+      "codex",
+      `if [ "$1" = features ]; then echo "shell_tool stable true"; exit 0; fi; cat > /dev/null; { ${session}; echo "ERROR: unexpected status 401 Unauthorized"; } >&2; exit 1`,
+    );
+    const codex = aiProvider(choiceOf({ provider: "codex" })) as AiProvider;
+    await expect(codex.complete("Summarise this.", "secret diff")).rejects.toThrow(
+      /^ERROR: unexpected status 401 Unauthorized$/,
+    );
+    const detail = await recorded(() => codex.complete("Summarise this.", "secret diff"));
+    expect(detail?.error).toBe("ERROR: unexpected status 401 Unauthorized");
+    expect(JSON.stringify(detail)).not.toContain("secret diff");
+
+    // no ERROR line, as when it ends with an empty answer: only that it gave none
+    fakeCli("codex", `if [ "$1" = features ]; then exit 0; fi; cat > /dev/null; { ${session}; } >&2; exit 0`);
+    const empty = await recorded(() => codex.complete("Summarise this.", "secret diff"));
+    expect(empty?.error).toBe("codex gave no answer");
+  });
+
+  it("notes codex asking for its features before it runs", async () => {
+    fakeCli("codex", 'if [ "$1" = features ]; then echo "shell_tool stable true"; else cat > /dev/null; echo ok; fi');
+    const codex = aiProvider(choiceOf({ provider: "codex" })) as AiProvider;
+    const detail = await recorded(() => codex.complete("i", "m"));
+    expect(detail?.commands.map((command) => command.text.split(" ").slice(0, 2).join(" "))).toEqual([
+      "codex features",
+      "codex exec",
+    ]);
+  });
+
+  it("notes a call to Ollama with its model, never the body", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ response: "ok" }));
+    const ollama = aiProvider(choiceOf({ provider: "ollama", ollamaModel: "gpt-oss", effort: "high" })) as AiProvider;
+    const detail = await recorded(() => ollama.complete("abc", "secret"));
+    expect(detail?.commands).toMatchObject([
+      {
+        text: "POST http://127.0.0.1:11434/api/generate model=gpt-oss think=high (9 characters)",
+        ok: true,
+        instructions: "abc",
+      },
+    ]);
   });
 });
 
@@ -432,11 +534,13 @@ describe("summarise", () => {
     };
     const key = summaryKey("pull", "Org/App", "f00");
     expect(key).toBe("summary:pull:org/app:f00");
+    const joined: string[] = [];
     const [first, second] = await Promise.all([
-      summarise(cache, key, provider, "i", "m"),
-      summarise(cache, key, provider, "i", "m"),
+      summarise(cache, key, provider, "i", "m", () => joined.push("first")),
+      summarise(cache, key, provider, "i", "m", () => joined.push("second")),
     ]);
     expect(calls).toBe(1);
+    expect(joined).toEqual(["second"]); // only the one that ran no call of its own
     expect(second).toBe(first);
     expect(first).toMatchObject({ text: "i / m", provider: "Test model" });
     expect(cache.get(key)).toEqual(first);

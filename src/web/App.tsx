@@ -109,7 +109,7 @@ import {
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
-import { showToast } from "./toast.ts";
+import { onOpenFailedHistory, showToast } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
@@ -295,6 +295,12 @@ function Board({
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
   const historyLoaded = useOpenedOnce(historyOpen);
+  /** Open the action history on its failed actions, from a toast or an error shown in a page. */
+  const showFailedHistory = useCallback(() => {
+    setHistoryFailed((count) => count + 1);
+    setHistoryOpen(true);
+  }, []);
+  useEffect(() => onOpenFailedHistory(showFailedHistory), [showFailedHistory]);
   // fetched once the board is up, so the first open rarely waits on the network
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -985,12 +991,7 @@ function Board({
           <RemoteDialog open={remoteOpen} now={now} onClose={() => setRemoteOpen(false)} />
         </Suspense>
       )}
-      <Toaster
-        onHistory={() => {
-          setHistoryFailed((count) => count + 1);
-          setHistoryOpen(true);
-        }}
-      />
+      <Toaster onHistory={showFailedHistory} />
       <AlertToasts toasts={alertToasts} onDismiss={dismissAlertToast} />
     </div>
   );

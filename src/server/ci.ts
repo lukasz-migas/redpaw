@@ -80,6 +80,7 @@ function mapRun(run: Json): RunSummary {
 function mapJob(job: Json): JobSummary {
   return {
     id: job.id,
+    runId: job.run_id,
     name: job.name,
     status: job.status,
     conclusion: job.conclusion ?? null,

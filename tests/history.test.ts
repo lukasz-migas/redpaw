@@ -3,12 +3,13 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
-import { Cache } from "../src/server/config.ts";
+import { Cache, normaliseConfig } from "../src/server/config.ts";
 import { git } from "../src/server/git.ts";
-import { ActionHistory, commandText, noteCommand, openHistory } from "../src/server/history.ts";
+import { ActionHistory, commandText, noteCommand, openHistory, Refusal } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
 import type { ActionDetail, ActionPage } from "../src/shared/actions.ts";
 
@@ -72,6 +73,9 @@ describe("ActionHistory store", () => {
     expect(summaries(history.list({ q: "fast-forward" }))).toEqual(["Pulled main"]);
     expect(summaries(history.list({ q: "100%" }))).toEqual([]);
     expect(summaries(history.list({ category: "pull" }))).toEqual(["Merged #42 (squash)"]);
+    expect(summaries(history.list({ type: "pull.merge" }))).toEqual(["Merged #42 (squash)"]);
+    expect(summaries(history.list({ type: "git.pull" }))).toEqual(["Pulled main"]);
+    expect(summaries(history.list({ except: "git" }))).toEqual(["Merged #42 (squash)"]);
     expect(summaries(history.list({ repo: "o/other" }))).toEqual(["Merged #42 (squash)"]);
     expect(summaries(history.list({ failed: true }))).toEqual(["Pulled main"]);
     expect(summaries(history.list({ since: now - DAY }))).toEqual(["Pulled main", "Merged #42 (squash)"]);
@@ -197,6 +201,16 @@ describe("ActionHistory.record", () => {
     expect(detail?.commands[0]?.ok).toBe(false);
   });
 
+  it("records nothing for a refusal, and throws it on", async () => {
+    const history = new ActionHistory(":memory:");
+    await expect(
+      history.record({ type: "ai.standup", summary: "Standup" }, async () => {
+        throw new Refusal("There is no activity to write about");
+      }),
+    ).rejects.toThrow("There is no activity to write about");
+    expect(history.list({}).entries).toEqual([]);
+  });
+
   it("keeps the commands of actions running at the same time apart", async () => {
     const history = new ActionHistory(":memory:");
     await Promise.all(
@@ -274,7 +288,7 @@ describe("routes record actions", () => {
     return clone;
   };
 
-  const appWith = (clones: string[]) => {
+  const appWith = (clones: string[], { config = { hidden: [] }, ai }: { config?: object; ai?: AiProvider } = {}) => {
     const board = {
       snapshot: {
         local: clones.map((clone) => ({
@@ -286,13 +300,13 @@ describe("routes record actions", () => {
         })),
         remote: { "o/r": { slug: "o/r" } },
       },
-      config: { hidden: [] },
+      config,
       run: async () => undefined,
       refreshLocal: async () => undefined,
     } as unknown as Board;
     const history = new ActionHistory(":memory:");
     const remote = new Remote(0, null);
-    const app = createApp(board, new Cache(":memory:"), noCi, remote, undefined, history);
+    const app = createApp(board, new Cache(":memory:"), noCi, remote, ai && (() => ai), history);
     const send = (url: string, body: unknown) =>
       app.request(
         url,
@@ -415,9 +429,45 @@ describe("routes record actions", () => {
     expect(history.list({}).entries).toHaveLength(1);
   });
 
+  it("records an AI commit message with the git commands that read the diffs, filterable by its type", async () => {
+    const clone = makeClone("app");
+    const ai: AiProvider = { label: "Test model", complete: async () => "Add a greeting\n\nSays hello." };
+    const { send, read } = appWith([clone], { config: normaliseConfig({ commitAi: { provider: "claude" } }), ai });
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    expect((await send("/api/git/commit-message", { path: clone, files: ["a.txt"] })).status).toBe(200);
+    await send("/api/git/fetch", { path: clone });
+
+    const page = await read<ActionPage>("/api/actions?type=ai.commit-message");
+    expect(page.entries).toMatchObject([
+      {
+        type: "ai.commit-message",
+        status: "ok",
+        summary: "Commit message by Test model: Add a greeting",
+        repo: "app",
+        branch: "main",
+      },
+    ]);
+    expect((await read<ActionPage>("/api/actions?category=ai")).entries).toHaveLength(1);
+    expect((await read<ActionPage>("/api/actions?except=ai")).entries.map((item) => item.type)).toEqual(["git.fetch"]);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.some((command) => command.text.includes(" diff "))).toBe(true);
+  });
+
+  it("does not record an AI request refused before anything was sent", async () => {
+    const clone = makeClone("app");
+    const ai: AiProvider = { label: "Test model", complete: async () => "never asked" };
+    const { send, history } = appWith([clone], { config: normaliseConfig({ commitAi: { provider: "claude" } }), ai });
+    const response = await send("/api/git/commit-message", { path: clone, files: ["nothing.txt"] });
+    // a refusal answers 400, which the page takes as "never ran": no link to the history
+    expect([response.status, await response.json()]).toEqual([400, { error: "No files selected" }]);
+    expect(history.list({}).entries).toEqual([]);
+  });
+
   it("refuses filters it does not know", async () => {
     const { read } = appWith([]);
     await expect(read("/api/actions?category=nope")).rejects.toThrow();
+    await expect(read("/api/actions?type=git.nope")).rejects.toThrow();
+    await expect(read("/api/actions?except=nope")).rejects.toThrow();
     await expect(read("/api/actions?before=x")).rejects.toThrow();
   });
 });

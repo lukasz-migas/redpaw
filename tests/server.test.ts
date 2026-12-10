@@ -350,6 +350,7 @@ describe("mapRepository", () => {
 
 const failedJob: JobSummary = {
   id: 7,
+  runId: 3,
   name: "tests",
   status: "completed",
   conclusion: "failure",
@@ -652,8 +653,14 @@ describe("test view and summary routes", () => {
       return "The parser **broke**.";
     },
   };
-  const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), (choice) =>
-    choice.provider === "none" ? null : provider,
+  const history = new ActionHistory(":memory:");
+  const app = createApp(
+    board,
+    new Cache(":memory:"),
+    noCi,
+    noRemote(),
+    (choice) => (choice.provider === "none" ? null : provider),
+    history,
   );
   const get = (url: string) => app.request(url, { headers: { host: "localhost" } }, LOCAL);
   const post = (body: unknown) =>
@@ -740,10 +747,22 @@ describe("test view and summary routes", () => {
   it("explains one failed step of a job and keeps it for that job and step", async () => {
     expect((await post({ kind: "step", slug: "org/app", id: 7 })).status).toBe(400);
     expect((await post({ kind: "step", slug: "org/app", id: 7, step: "1" })).status).toBe(400);
-    expect((await post({ kind: "step", slug: "org/app", id: 7, step: 9 })).status).toBe(502);
+    const recorded = () => history.list({ type: "ai.run-summary" }).entries;
+    const earlier = recorded().length; // the run summary of the test above
+    const step9 = await post({ kind: "step", slug: "org/app", id: 7, step: 9 });
+    expect([step9.status, await step9.json()]).toEqual([400, { error: "This job has no such step" }]);
+    // refused before anything was sent, so the history has no AI entry for it
+    expect(recorded()).toHaveLength(earlier);
     const before = asked.length;
-    const response = await post({ kind: "step", slug: "org/app", id: 7, step: 1 });
+    // a run named by the request is ignored: the link is to the run GitHub says the job is in
+    const response = await post({ kind: "step", slug: "org/app", id: 7, step: 1, runId: 9 });
     expect(response.status).toBe(200);
+    expect(recorded()).toHaveLength(earlier + 1);
+    expect(recorded()[0]).toMatchObject({
+      summary: "Summary of step 1 of job 7 by Test model",
+      target: "job 7",
+      link: { page: "run", slug: "Org/App", number: 3 },
+    });
     const { summary } = (await response.json()) as { summary: Summary };
     expect(asked).toHaveLength(before + 1);
     expect(asked.at(-1)?.material).toContain("Job: tests\nStep: Run tests (failure)");
