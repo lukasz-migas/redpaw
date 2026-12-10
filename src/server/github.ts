@@ -412,7 +412,7 @@ export async function attachmentLocation(url: string): Promise<string | null> {
 }
 
 const REPO_FIELDS = `
-  nameWithOwner url isPrivate isArchived deleteBranchOnMerge
+  nameWithOwner url isPrivate isArchived deleteBranchOnMerge viewerCanAdminister
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
@@ -597,6 +597,7 @@ export function mapRepository(node: Json): RemoteRepo {
     issues,
     issueCount: node.issues?.totalCount ?? issues.length,
     ...(typeof node.deleteBranchOnMerge === "boolean" ? { deleteBranchOnMerge: node.deleteBranchOnMerge } : {}),
+    ...(typeof node.viewerCanAdminister === "boolean" ? { viewerCanAdminister: node.viewerCanAdminister } : {}),
   };
 }
 

@@ -41,6 +41,7 @@ import {
   pullBlob,
   reviewersOf,
   reviewPull,
+  turnOnBranchDeletion,
 } from "../src/server/pulls.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
@@ -152,6 +153,18 @@ describe("GitHub writes", () => {
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "REQUEST_CHANGES", body: "Please rename" } },
       { method: "PUT", url: "/repos/o/r/pulls/5/merge", body: { merge_method: "squash", sha: "abc123" } },
     ]);
+  });
+
+  it("turns on GitHub's deleting of merged branches, and fails when GitHub did not", async () => {
+    answer = { status: 200, body: { delete_branch_on_merge: true } };
+    await turnOnBranchDeletion("o/r");
+    expect(calls[0]).toMatchObject({
+      method: "PATCH",
+      url: "https://api.github.com/repos/o/r",
+      body: { delete_branch_on_merge: true },
+    });
+    answer = { status: 200, body: { delete_branch_on_merge: false } };
+    await expect(turnOnBranchDeletion("o/r")).rejects.toThrow(/did not turn it on/);
   });
 
   it("asks again whether a pull request conflicts before merging it from its page", async () => {

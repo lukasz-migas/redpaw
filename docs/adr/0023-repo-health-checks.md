@@ -53,7 +53,8 @@ Local-only clones are checked, without links.
 A Health column on the Repositories tab: the worst outcome and how many checks warn or fail, a
 tooltip listing them, sortable (fail, then warn, then pass, then none, more issues first). A
 Health tab on the repo page (shortcut `h`) lists every check with its message and a link to the
-file or page on GitHub. Report only: nothing is fixed from redpaw.
+file or page on GitHub. Report only: nothing is fixed from redpaw, apart from the
+`branch-cleanup` setting (ADR 0025).
 
 Settings, Repositories: a checkbox per check, the months after which a release is stale, and the
 pinned Python and Node floors. A floor can be written as a specifier (`>=3.10`, `^20`) or a bare

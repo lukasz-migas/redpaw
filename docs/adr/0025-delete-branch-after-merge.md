@@ -36,8 +36,14 @@ deletes never race. A failed read or delete never fails the merge, which has alr
 
 `branch-cleanup` warns when GitHub keeps merged branches in a repo, with a link to its settings.
 It reads `deleteBranchOnMerge` from what the board already reads of each repo, so it costs no
-extra API call; a repo not read from GitHub is `n/a`. Report only, as ADR 0023: turning the
-setting on needs admin rights and changes the repo for everyone, so it stays on github.com.
+extra API call; a repo not read from GitHub is `n/a`.
+
+Unlike the other checks (ADR 0023, report only), this one can be fixed from redpaw: when it warns
+and the board read `viewerCanAdminister` as true, the repo's Health tab shows "Turn on", which
+sends `PATCH /repos/{slug}` with `delete_branch_on_merge: true` once a dialog confirms it. It
+changes the repo for everyone who merges there, so the dialog says so; it is recorded in the
+action history under pull requests, and the board reads the repo again so the check follows. The fingerprint of the board's
+poll includes `deleteBranchOnMerge`, so a change made on github.com shows up too.
 
 ## Consequences
 

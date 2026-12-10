@@ -39,6 +39,7 @@ export const ACTION_TYPES = [
   "pull.ready",
   "pull.convert-to-draft",
   "pull.delete-branch",
+  "pull.auto-delete-branches",
   "pull.disable-auto-merge",
   "pull.reviewers",
   "pull.labels",

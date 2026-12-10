@@ -450,6 +450,8 @@ export interface RemoteRepo {
   issueCount: number;
   /** Whether GitHub deletes a pull request's branch once it is merged; unknown until read. */
   deleteBranchOnMerge?: boolean;
+  /** Whether the viewer may change the repo's settings on GitHub. */
+  viewerCanAdminister?: boolean;
   error?: string;
   /** Set when the last refresh of this repo failed: the data is from an earlier one, and this says why. */
   stale?: string;

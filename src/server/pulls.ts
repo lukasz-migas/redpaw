@@ -442,6 +442,15 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
   }
 }
 
+/**
+ * Turn on GitHub's "Automatically delete head branches" for a repo (ADR 0025), so GitHub deletes a
+ * pull request's branch once it is merged, however it was merged. Needs admin rights.
+ */
+export async function turnOnBranchDeletion(slug: string): Promise<void> {
+  const repo = await restSend("PATCH", `/repos/${slug}`, { delete_branch_on_merge: true });
+  if (repo?.delete_branch_on_merge !== true) throw new Error("GitHub did not turn it on");
+}
+
 export const AUTO_MERGE_MUTATION = `
 mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
   enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
