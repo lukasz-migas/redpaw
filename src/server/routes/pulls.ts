@@ -24,6 +24,7 @@ import {
   fetchPull,
   mergeCheckedPull,
   pullBlob,
+  pullChanges,
   reviewPull,
   setFileViewed,
   setPullDraft,
@@ -43,6 +44,9 @@ import {
 } from "./shared.ts";
 
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
+
+/** A full commit id, the only form a commit is named by in a request. */
+const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /** "+a, -b" for the labels or people a request adds and removes. */
 const changes = (add: string[], remove: string[]): string =>
@@ -199,12 +203,31 @@ export function pullRoutes(
     if (!target) return unknownPull(c);
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
-    const { file = "", from, head } = c.req.query();
+    const { file = "", from, head, base } = c.req.query();
     // kept by the browser only when the address names the head it was read at
-    const known = head !== undefined && /^[0-9a-f]{40}$/.test(head) ? head : null;
+    const known = head !== undefined && FULL_SHA.test(head) ? head : null;
+    // a base names the commit the before side is read at, in place of the merge base
+    if (base !== undefined && (!known || !FULL_SHA.test(base))) {
+      return c.json({ error: "base and head must be full commit ids" }, 400);
+    }
+    const range = base && known ? { before: base, after: known } : null;
     return blob(c, side === "before" && from ? from : file, known !== null, () =>
-      pullBlob(target.slug, target.number, file, from || null, side, known),
+      pullBlob(target.slug, target.number, file, from || null, side, known, range),
     );
+  });
+
+  /**
+   * The files one commit of a pull request changed (no `base`), or that changed from commit `base`
+   * to commit `head`, as the files list of the pull request page shows them.
+   */
+  app.get("/api/pull/changes", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownPull(c);
+    const { head = "", base } = c.req.query();
+    if (!FULL_SHA.test(head) || (base !== undefined && !FULL_SHA.test(base))) {
+      return c.json({ error: "head, and base when given, must be full commit ids" }, 400);
+    }
+    return attempt(c, 502, () => pullChanges(target.slug, head, base ?? null));
   });
 
   type PullBody = Record<string, unknown>;

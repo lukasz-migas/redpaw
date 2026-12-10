@@ -5,10 +5,13 @@ import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import type {
   IssueLink,
   MergeMethod,
+  PullChanges,
   PullCheck,
   PullComment,
+  PullCommit,
   PullDetail,
   PullFile,
+  PullForcePush,
   PullReviewer,
 } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
@@ -31,6 +34,9 @@ const LINK_FIELDS = "number title url state repository { nameWithOwner }";
 /** The mergeable states GitHub documents; anything else is read as UNKNOWN, never as MERGEABLE. */
 const MERGEABLE: ReadonlySet<unknown> = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
 
+/** Commits listed per pull request, the newest ones: one GraphQL page. */
+const MAX_COMMITS = 100;
+
 const PULL_QUERY = `
 query PullPage($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -50,6 +56,12 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
         nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
       }
       latestReviews(first: 50) { nodes { author { login } state } }
+      viewerLatestReview { state commit { oid } }
+      forcePushes: timelineItems(last: 50, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+        nodes {
+          ... on HeadRefForcePushedEvent { createdAt actor { login } beforeCommit { oid } afterCommit { oid } }
+        }
+      }
       closingIssuesReferences(first: 20) { nodes { ${LINK_FIELDS} } }
       files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
       comments(first: 50) { nodes { author { login } body createdAt url } }
@@ -58,6 +70,16 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
         nodes {
           isResolved isOutdated path line diffSide
           comments(first: 20) { nodes { author { login } body createdAt url } }
+        }
+      }
+      commitList: commits(last: ${MAX_COMMITS}) {
+        totalCount
+        nodes {
+          commit {
+            oid messageHeadline committedDate
+            authors(first: 1) { nodes { name user { login } } }
+            statusCheckRollup { state }
+          }
         }
       }
       commits(last: 1) {
@@ -96,6 +118,19 @@ function mapComment(node: Json): PullComment {
     body: node.body ?? "",
     createdAt: node.createdAt ?? node.submittedAt ?? "",
     url: node.url,
+  };
+}
+
+/** A commit of the pull request, linked to its page within the pull request on GitHub. */
+function mapCommit(pullUrl: string, node: Json): PullCommit {
+  const author = node.commit?.authors?.nodes?.[0];
+  return {
+    sha: node.commit.oid,
+    subject: node.commit.messageHeadline ?? "",
+    author: author?.user?.login ?? author?.name ?? null,
+    date: node.commit.committedDate ?? "",
+    url: `${pullUrl}/commits/${node.commit.oid}`,
+    checks: checkState(node.commit.statusCheckRollup?.state),
   };
 }
 
@@ -166,6 +201,24 @@ function mapLink(node: Json): IssueLink {
 }
 
 /**
+ * A file of a REST diff (a pull request's, a commit's or a comparison's). `page` is the GitHub page
+ * that shows that diff, which anchors each file by the SHA-256 of its path.
+ */
+function mapFile(file: Json, page: string, viewed: unknown): PullFile {
+  const anchor = createHash("sha256").update(file.filename).digest("hex");
+  return {
+    path: file.filename,
+    ...(file.previous_filename ? { from: file.previous_filename } : {}),
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    patch: file.patch ?? null,
+    url: `${page}#diff-${anchor}`,
+    viewed: VIEWED.has(viewed) ? (viewed as PullFile["viewed"]) : "UNVIEWED",
+  };
+}
+
+/**
  * Convert the GraphQL answer for one pull request, plus its REST file list, into a PullDetail.
  * `viewed` holds the viewed state of each file by path, as GraphQL gives it.
  */
@@ -221,20 +274,23 @@ export function mapPull(
       isResolved: thread.isResolved,
       comments: (thread.comments?.nodes ?? []).map(mapComment),
     })),
-    files: files.map((file): PullFile => {
-      // github.com anchors each file of a diff by the SHA-256 of its path
-      const anchor = createHash("sha256").update(file.filename).digest("hex");
-      return {
-        path: file.filename,
-        ...(file.previous_filename ? { from: file.previous_filename } : {}),
-        status: file.status,
-        additions: file.additions,
-        deletions: file.deletions,
-        patch: file.patch ?? null,
-        url: `${pull.url}/files#diff-${anchor}`,
-        viewed: VIEWED.has(viewed.get(file.filename)) ? (viewed.get(file.filename) as PullFile["viewed"]) : "UNVIEWED",
-      };
-    }),
+    commits: (pull.commitList?.nodes ?? []).map((node: Json) => mapCommit(pull.url, node)),
+    commitCount: pull.commitList?.totalCount ?? 0,
+    forcePushes: (pull.forcePushes?.nodes ?? []).map(
+      (node: Json): PullForcePush => ({
+        at: node.createdAt ?? "",
+        by: node.actor?.login ?? null,
+        // GitHub may no longer have a commit that was pushed over
+        before: node.beforeCommit?.oid ?? null,
+        after: node.afterCommit?.oid ?? null,
+      }),
+    ),
+    files: files.map((file) => mapFile(file, `${pull.url}/files`, viewed.get(file.filename))),
+    // a pending review is the viewer's unsent draft, so it has not seen anything yet
+    reviewedSha:
+      pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING"
+        ? (pull.viewerLatestReview.commit?.oid ?? null)
+        : null,
     mergeMethods: allowed,
     autoMergeAllowed: repository.autoMergeAllowed === true,
     autoMerge: pull.autoMergeRequest
@@ -278,6 +334,32 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
     page = more.data?.repository?.pullRequest?.files;
   }
   return mapPull(slug, repository, files, viewed);
+}
+
+/**
+ * What changed in one commit (`base` null), or from commit `base` to commit `head`, file by file.
+ * A `base` that `head` does not build on (the branch was rewritten since) is refused, as its diff
+ * would mix in changes from elsewhere.
+ */
+export async function pullChanges(slug: string, head: string, base: string | null): Promise<PullChanges> {
+  if (base === null) {
+    // not cached by ETag: a commit never changes, and the browser keeps the answer
+    const commit = await restGet(null, `/repos/${slug}/commits/${head}`);
+    return {
+      base: commit.parents?.[0]?.sha ?? null,
+      head,
+      files: (commit.files ?? []).map((file: Json) => mapFile(file, commit.html_url, undefined)),
+    };
+  }
+  const compare = await restGet(null, `/repos/${slug}/compare/${base}...${head}`);
+  if (compare.status !== "ahead" && compare.status !== "identical") {
+    throw new Error(`${head.slice(0, 7)} does not build on ${base.slice(0, 7)}; the branch was rewritten since`);
+  }
+  return {
+    base,
+    head,
+    files: (compare.files ?? []).map((file: Json) => mapFile(file, compare.html_url, undefined)),
+  };
 }
 
 /** What the writes below need to know about a pull request, read fresh from GitHub. */
@@ -502,6 +584,7 @@ async function pullSides(
 /**
  * A picture or rich text file a pull request changed, before (at the merge base, under `from` when renamed) or after
  * (at its head), read through the contents API so private repos work. Pictures only, size capped.
+ * `range` names the two commits instead, for the diff of one commit or of the commits since a review.
  */
 export async function pullBlob(
   slug: string,
@@ -510,12 +593,13 @@ export async function pullBlob(
   from: string | null,
   side: "before" | "after",
   head: string | null = null,
+  range: { before: string; after: string } | null = null,
 ): Promise<Buffer> {
   const name = side === "before" && from ? from : file;
   if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
   // "." and ".." would change the path of the request to GitHub
   if (name.split("/").some((part) => part === "." || part === "..")) throw new Error(`Not a file path: ${name}`);
-  const sides = await pullSides(slug, number, head);
+  const sides = range ?? (await pullSides(slug, number, head));
   const encoded = name.split("/").map(encodeURIComponent).join("/");
   try {
     return await restDownload(

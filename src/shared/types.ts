@@ -1448,6 +1448,38 @@ export interface PullCheck {
   url: string | null;
 }
 
+/** A commit of a pull request, as its Commits list shows it. */
+export interface PullCommit {
+  sha: string;
+  /** First line of the message. */
+  subject: string;
+  /** GitHub login of the first author, else their git name. */
+  author: string | null;
+  /** Committed date, ISO 8601. */
+  date: string;
+  /** The commit's page within the pull request on GitHub. */
+  url: string;
+  checks: CheckState;
+}
+
+/** A force push to a pull request's branch, which replaced its commits. */
+export interface PullForcePush {
+  /** When, ISO 8601. */
+  at: string;
+  by: string | null;
+  /** The head before and after; null for a commit GitHub no longer has. */
+  before: string | null;
+  after: string | null;
+}
+
+/** The files changed in one commit of a pull request, or between two of its commits. */
+export interface PullChanges {
+  /** The commit the diff starts from: the first parent of a single commit; null for a root commit. */
+  base: string | null;
+  head: string;
+  files: PullFile[];
+}
+
 /** Everything the pull request page shows. */
 export interface PullDetail {
   slug: string;
@@ -1486,6 +1518,13 @@ export interface PullDetail {
   comments: PullComment[];
   reviews: PullReview[];
   threads: PullThread[];
+  /** The newest commits, oldest first; capped, commitCount is the true total. */
+  commits: PullCommit[];
+  commitCount: number;
+  /** The head commit at the viewer's last submitted review, or null when they have not reviewed it. */
+  reviewedSha: string | null;
+  /** The latest times its branch was force-pushed, oldest first. */
+  forcePushes: PullForcePush[];
   /** Capped; changedFiles is the true total. */
   files: PullFile[];
   /** Merge methods the repo allows, the default one first. */

@@ -42,6 +42,7 @@ import type {
   JobReport,
   Mention,
   PruneList,
+  PullChanges,
   PullConflicts,
   PullDetail,
   PullFilters,
@@ -252,7 +253,9 @@ export function worktreeBlobUrl(
 
 /**
  * Address of a picture or rich text file a pull request changed, before or after. `head` is the
- * pull request's head commit, so a push gives a new address instead of an old cached file.
+ * pull request's head commit, so a push gives a new address instead of an old cached file. With
+ * `base`, the before side is read at that commit and the after side at `head`, in place of the
+ * pull request's merge base and head.
  */
 export function pullBlobUrl(
   slug: string,
@@ -261,8 +264,17 @@ export function pullBlobUrl(
   file: string,
   from: string | null,
   side: "before" | "after",
+  base: string | null = null,
 ): string {
-  const query = new URLSearchParams({ slug, number: String(number), head, file, side, ...(from ? { from } : {}) });
+  const query = new URLSearchParams({
+    slug,
+    number: String(number),
+    head,
+    file,
+    side,
+    ...(from ? { from } : {}),
+    ...(base ? { base } : {}),
+  });
   return `/api/pull/blob?${query}`;
 }
 
@@ -615,6 +627,21 @@ export function usePull(slug: string, number: number) {
     refetchInterval: (query: { state: { data?: PullDetail } }) => pullRefetchMs(query.state.data),
     // the merge decision is made from this, so coming back to the tab shows what changed meanwhile
     refetchOnWindowFocus: true,
+  });
+}
+
+/**
+ * The files one commit of a pull request changed (`base` null), or that changed from commit `base`
+ * to commit `head`; null `head` asks for nothing. Kept for good, as commits never change.
+ */
+export function usePullChanges(slug: string, number: number, head: string | null, base: string | null) {
+  const params = new URLSearchParams({ slug, number: String(number), head: head ?? "", ...(base ? { base } : {}) });
+  return useQuery({
+    queryKey: ["pull-changes", slug.toLowerCase(), number, head, base],
+    queryFn: () => json<PullChanges>(`/api/pull/changes?${params}`),
+    enabled: head !== null,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
   });
 }
 

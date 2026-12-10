@@ -36,6 +36,7 @@ import {
   mergeCheckedPull,
   mergePull,
   pullBlob,
+  pullChanges,
   reviewersOf,
   reviewPull,
 } from "../src/server/pulls.ts";
@@ -556,6 +557,51 @@ describe("pullBlob", () => {
     await expect(pullBlob("org/repo", 5, "a.png", "docs/./../b.png", "before")).rejects.toThrow("Not a file path");
     expect(fetched).not.toHaveBeenCalled();
   });
+
+  it("reads both sides at the commits of a range, without asking for the merge base", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      asked.push(pathname);
+      return new Response(`bytes at ${searchParams.get("ref")}`);
+    });
+    const range = { before: "a".repeat(40), after: "c".repeat(40) };
+    const before = await pullBlob("org/blob-range", 5, "a.png", null, "before", range.after, range);
+    expect(before.toString()).toBe(`bytes at ${range.before}`);
+    expect(asked.every((path) => path.includes("/contents/"))).toBe(true);
+  });
+});
+
+describe("pullChanges", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const file = { filename: "src/a.ts", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" };
+
+  it("lists the files of one commit, from its first parent", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      expect(new URL(url).pathname).toBe(`/repos/o/r-commit/commits/${"c".repeat(40)}`);
+      return Response.json({
+        html_url: "https://github.com/o/r/commit/ccc",
+        parents: [{ sha: "p".repeat(40) }, { sha: "q".repeat(40) }],
+        files: [file],
+      });
+    });
+    const changes = await pullChanges("o/r-commit", "c".repeat(40), null);
+    expect(changes.base).toBe("p".repeat(40));
+    expect(changes.files[0]).toMatchObject({ path: "src/a.ts", additions: 1, viewed: "UNVIEWED" });
+    expect(changes.files[0]?.url).toMatch(/^https:\/\/github\.com\/o\/r\/commit\/ccc#diff-[0-9a-f]{64}$/);
+  });
+
+  it("lists what changed since a commit, and refuses one the branch no longer builds on", async () => {
+    let status = "ahead";
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ status, html_url: "https://github.com/o/r/compare/a...b", files: [file] }),
+    );
+    const base = "a".repeat(40);
+    const head = "b".repeat(40);
+    expect((await pullChanges("o/r-since", head, base)).files).toHaveLength(1);
+    status = "diverged";
+    await expect(pullChanges("o/r-rewritten", head, base)).rejects.toThrow("rewritten");
+  });
 });
 
 describe("mapPull", () => {
@@ -622,6 +668,40 @@ describe("mapPull", () => {
           },
         ],
       },
+      viewerLatestReview: { state: "COMMENTED", commit: { oid: "ab1" } },
+      forcePushes: {
+        nodes: [
+          {
+            createdAt: "2026-01-02T06:00:00Z",
+            actor: { login: "ann" },
+            beforeCommit: null,
+            afterCommit: { oid: "bbb222" },
+          },
+        ],
+      },
+      commitList: {
+        totalCount: 2,
+        nodes: [
+          {
+            commit: {
+              oid: "aaa111",
+              messageHeadline: "First",
+              committedDate: "2026-01-01T00:00:00Z",
+              authors: { nodes: [{ name: "Ann A", user: { login: "ann" } }] },
+              statusCheckRollup: null,
+            },
+          },
+          {
+            commit: {
+              oid: "bbb222",
+              messageHeadline: "Second",
+              committedDate: "2026-01-02T00:00:00Z",
+              authors: { nodes: [{ name: "Bot", user: null }] },
+              statusCheckRollup: { state: "SUCCESS" },
+            },
+          },
+        ],
+      },
       commits: {
         nodes: [
           {
@@ -685,6 +765,32 @@ describe("mapPull", () => {
       [12, "RIGHT", false],
       [null, "LEFT", true],
     ]);
+    expect(pull.reviewedSha).toBe("ab1");
+    // a commit pushed over may be gone from GitHub
+    expect(pull.forcePushes).toEqual([{ at: "2026-01-02T06:00:00Z", by: "ann", before: null, after: "bbb222" }]);
+    // a review still pending is not sent, so it counts as no review
+    const pending = { ...repository.pullRequest, viewerLatestReview: { state: "PENDING", commit: { oid: "ab1" } } };
+    expect(mapPull("o/r", { ...repository, pullRequest: pending }, []).reviewedSha).toBeNull();
+    // a commit's author is the GitHub login, else the git name
+    expect(pull.commitCount).toBe(2);
+    expect(pull.commits).toEqual([
+      {
+        sha: "aaa111",
+        subject: "First",
+        author: "ann",
+        date: "2026-01-01T00:00:00Z",
+        url: "https://github.com/o/r/pull/5/commits/aaa111",
+        checks: null,
+      },
+      {
+        sha: "bbb222",
+        subject: "Second",
+        author: "Bot",
+        date: "2026-01-02T00:00:00Z",
+        url: "https://github.com/o/r/pull/5/commits/bbb222",
+        checks: "SUCCESS",
+      },
+    ]);
     expect(pull.files[0]).toMatchObject({ path: "src/a.ts", patch: "@@ -1 +1,2 @@\n-a\n+b\n+c" });
     expect(pull.files[1]).toMatchObject({ path: "logo.png", from: "old.png", patch: null });
     expect(pull.files[0]?.url).toMatch(/^https:\/\/github\.com\/o\/r\/pull\/5\/files#diff-[0-9a-f]{64}$/);
@@ -697,6 +803,8 @@ describe("mapPull", () => {
       pullRequest: { ...repository.pullRequest, commits: { nodes: [{ commit: { statusCheckRollup: null } }] } },
     };
     expect(mapPull("o/r", bare, [])).toMatchObject({ checks: null, checkRuns: [], files: [] });
+    const noCommits = { ...repository, pullRequest: { ...repository.pullRequest, commitList: undefined } };
+    expect(mapPull("o/r", noCommits, [])).toMatchObject({ commits: [], commitCount: 0 });
   });
 
   it("offers no merge method and no mergeable state GitHub did not plainly give", () => {
