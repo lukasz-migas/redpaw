@@ -43,12 +43,11 @@ const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
 const lastOfTab = new Map<string, RepoParams>();
 
 /**
- * The address of the tab `to` of a repo page, leaving the tab that `params` shows. Each tab keeps
- * its own settings: the tab left is remembered with its own, and `to` comes back with what it had last.
+ * The address of the tab `to` of a repo page, leaving the tab `from` that `params` shows. Each tab
+ * keeps its own settings: the tab left is remembered with its own, and `to` comes back with what
+ * it had last. `from` is the tab shown, which is the repo's first one when the address names none.
  */
-export function leaveTabHref(repoKey: string, params: RepoParams, to: RepoTab): string {
-  // no tab in the address is the first one, worktrees, for a repo with a clone (the only one with settings)
-  const from = (params.tab ?? "worktrees") as RepoTab;
+export function leaveTabHref(repoKey: string, params: RepoParams, to: RepoTab, from: RepoTab): string {
   const own = Object.fromEntries((TAB_PARAMS[from] ?? []).map((name) => [name, params[name]]));
   lastOfTab.set(`${repoKey}\n${from}`, own);
   return repoHref(repoKey, { ...lastOfTab.get(`${repoKey}\n${to}`), tab: to });
@@ -116,9 +115,21 @@ export function RepoPage({
   onEditGroups?: () => void;
 }) {
   const tab = params.tab as RepoTab | undefined;
+  const local = row?.local ?? null;
+  const remote = row?.remote ?? null;
+  const onGitHub = remote && !remote.error ? remote : null;
+  const tabs: RepoTab[] = [
+    ...(local ? (["worktrees", "commits"] as const) : []),
+    ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
+    ...(local ? (["release", "health"] as const) : []),
+  ];
+  // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
+  const shown = tab && tabs.includes(tab) ? tab : tabs[0];
   // each tab is an entry of its own in the history, so back returns to the previous tab; each keeps
   // its own search, filters and sort, which come back with it
-  const setTab = (name: RepoTab) => navigate(leaveTabHref(repoKey, params, name));
+  const setTab = (name: RepoTab) => {
+    if (shown) navigate(leaveTabHref(repoKey, params, name, shown));
+  };
   const shortcuts = useConfig()?.shortcuts;
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means
@@ -152,15 +163,6 @@ export function RepoPage({
       </div>
     );
   }
-  const { local, remote } = row;
-  const onGitHub = remote && !remote.error ? remote : null;
-  const tabs: RepoTab[] = [
-    ...(local ? (["worktrees", "commits"] as const) : []),
-    ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
-    ...(local ? (["release", "health"] as const) : []),
-  ];
-  // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
-  const shown = tab && tabs.includes(tab) ? tab : tabs[0];
   // the address names the worktree by path; only one of this repo opens the dialog
   const newPullPath = local?.worktrees.find((worktree) => worktree.path === params.newPull)?.path ?? null;
   const counts: Partial<Record<RepoTab, number>> = {
@@ -310,7 +312,22 @@ export function RepoPage({
 
       {shown === "pulls" && remote && (
         <div role="tabpanel">
-          <PullsTab rows={[row]} now={now} signedIn={signedIn} repo={remote.slug} />
+          <PullsTab
+            rows={[row]}
+            now={now}
+            signedIn={signedIn}
+            repo={remote.slug}
+            aside={
+              <a
+                className="text-xs text-muted-foreground hover:underline"
+                href={`${remote.url}/pulls`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                on GitHub
+              </a>
+            }
+          />
         </div>
       )}
 

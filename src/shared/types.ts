@@ -1252,7 +1252,6 @@ export interface PruneRequest {
 
 export type RunAction = "rerun" | "rerun-failed" | "cancel";
 
-/** Labels and people that can be put on a new issue. */
 /** The writes the issue browsers can make to many issues at once (ADR 0024). */
 export const BULK_ISSUE_ACTIONS = ["comment", "close", "reopen", "labels", "assignees"] as const;
 
@@ -1268,6 +1267,7 @@ export interface BulkIssueResult {
   error: string | null;
 }
 
+/** Labels and people that can be put on a new issue. */
 export interface IssueOptions {
   labels: { name: string; color: string }[];
   assignees: string[];

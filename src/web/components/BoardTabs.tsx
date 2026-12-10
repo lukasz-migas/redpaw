@@ -37,6 +37,7 @@ import {
   ISSUE_STATES,
   LOGIN_FILTER,
   PULL_STATES,
+  type PullSummary,
   SCOPE_QUALIFIER,
   SEARCH_SORTS,
   type SearchFilters,
@@ -64,7 +65,7 @@ import { IssueBulkBar } from "./IssueBulkBar.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
-import { CheckIcon, ChecksLink, MergeBadge, WorkChips } from "./status.tsx";
+import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 
 const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
@@ -724,14 +725,17 @@ export function searchFieldsOfQuery<State extends string>(
 ): SearchFields<State> {
   const state = query.get("state");
   const sort = query.get("sort");
+  const label = query.get("label") ?? "";
+  const assignee = query.get("assignee") ?? "";
   return {
     state: states.find((name) => name === state) ?? states[0],
     text: query.get("q") ?? "",
-    label: query.get("label") ?? "",
-    assignee: query.get("assignee") ?? "",
+    label,
+    assignee,
     author: query.get("author") ?? "",
-    noLabel: query.get("nolabel") === "1",
-    noAssignee: query.get("noassignee") === "1",
+    // a label or assignee named in the address wins over "no label" or "no assignee", which would match nothing with it
+    noLabel: query.get("nolabel") === "1" && !label.trim(),
+    noAssignee: query.get("noassignee") === "1" && !assignee.trim(),
     sort: SEARCH_SORTS.find((name) => name === sort) ?? SEARCH_SORTS[0],
   };
 }
@@ -801,6 +805,15 @@ export function IssuesTab({
       aside={aside}
       list={(issues, ticks) => <IssueList issues={issues} now={now} ticks={ticks} />}
       bulk={(selected, clear, done) => <IssueBulkBar selected={selected} onClear={clear} onDone={done} />}
+      fallback={
+        repo
+          ? rows.flatMap((row) =>
+              (row.remote?.issues ?? []).map(
+                (issue): FoundIssue => ({ ...issue, slug: row.remote?.slug ?? "", state: "open" }),
+              ),
+            )
+          : undefined
+      }
     />
   );
 }
@@ -827,6 +840,7 @@ export function PullsTab({
   /** Controls at the end of the first row. */
   aside?: ReactNode;
 }) {
+  const board = useMemo(() => boardPulls(rows), [rows]);
   return (
     <SearchBrowser
       tab="pulls"
@@ -837,9 +851,33 @@ export function PullsTab({
       signedIn={signedIn}
       fixedRepo={repo}
       aside={aside}
-      list={(pulls) => <PullList pulls={pulls} now={now} />}
+      list={(pulls) => <PullList pulls={pulls} now={now} board={board} />}
+      fallback={
+        repo
+          ? rows.flatMap((row) =>
+              (row.remote?.pulls ?? []).map(
+                (pull): FoundPull => ({
+                  ...pull,
+                  slug: row.remote?.slug ?? "",
+                  state: "open",
+                  assignees: [],
+                  labels: [],
+                }),
+              ),
+            )
+          : undefined
+      }
     />
   );
+}
+
+/** The open pull requests the board polls, by lower-cased `slug#number`, for what search does not tell. */
+function boardPulls(rows: RepoRow[]): Map<string, PullSummary> {
+  const pulls = new Map<string, PullSummary>();
+  for (const row of rows) {
+    for (const pull of row.remote?.pulls ?? []) pulls.set(`${row.remote?.slug.toLowerCase()}#${pull.number}`, pull);
+  }
+  return pulls;
 }
 
 /** What a browser's search hook hands back (see `useIssueSearch`). */
@@ -861,6 +899,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   aside,
   list,
   bulk,
+  fallback,
 }: {
   tab: SearchTab;
   noun: [string, string];
@@ -871,7 +910,9 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   fixedRepo?: string;
   aside?: ReactNode;
   list: (items: Item[], ticks: Ticks | undefined) => ReactNode;
-  bulk?: (selected: Item[], clear: () => void, done: (failed: Set<string>) => void) => ReactNode;
+  bulk?: (selected: Item[], clear: () => void, done: (keep: Set<string>) => void) => ReactNode;
+  /** What to list when GitHub search cannot be asked (signed out): the open items the board last read. */
+  fallback?: Item[];
 }) {
   const rows = useMemo(
     () => (fixedRepo ? allRows.filter((row) => row.remote?.slug.toLowerCase() === fixedRepo.toLowerCase()) : allRows),
@@ -921,7 +962,17 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
     return { labels: [...labels].sort(), people: [...people].sort() };
   }, [rows]);
 
-  if (!signedIn) return <Empty>Sign in to GitHub to see {many}</Empty>;
+  if (!signedIn) {
+    if (!fallback) return <Empty>Sign in to GitHub to see {many}</Empty>;
+    return (
+      <section aria-label={TAB_LABEL[tab]} className="space-y-2">
+        <p className="text-xs text-muted-foreground">
+          The open {many} the board last read. Sign in to GitHub to search, filter and change them.
+        </p>
+        {fallback.length === 0 ? <Empty>No open {many}</Empty> : list(fallback, undefined)}
+      </section>
+    );
+  }
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
   const set = (change: Partial<SearchFields<State>>) =>
@@ -1076,7 +1127,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
       {bulk?.(
         selected,
         () => setTicked(new Set(), null),
-        (failed) => setTicked(failed, null),
+        (keep) => setTicked(keep, null),
       )}
       {search.isPending ? (
         <ListLoading label={`Searching ${many}`} />
@@ -1249,21 +1300,29 @@ function PullStateIcon({ pull }: { pull: FoundPull }) {
   return <GitPullRequest className="size-4 shrink-0 text-green-600" aria-label="Open" />;
 }
 
-function PullList({ pulls, now }: { pulls: FoundPull[]; now: number }) {
+/**
+ * Pull requests of a browser. An open one the board polls (in `board`) also shows its checks and
+ * review decision, which GitHub search does not give.
+ */
+function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; board: Map<string, PullSummary> }) {
   return (
     <List>
-      {pulls.map((pull) => (
-        <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
-          <PullStateIcon pull={pull} />
-          <Lines
-            title={pull.title}
-            detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago`}
-          />
-          {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
-          {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
-          <Labels labels={pull.labels} />
-        </Item>
-      ))}
+      {pulls.map((pull) => {
+        const polled = pull.state === "open" ? board.get(`${pull.slug.toLowerCase()}#${pull.number}`) : undefined;
+        return (
+          <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
+            <PullStateIcon pull={pull} />
+            {polled && <CheckIcon state={polled.checks} />}
+            <Lines
+              title={pull.title}
+              detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
+            />
+            {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
+            {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
+            <Labels labels={pull.labels} />
+          </Item>
+        );
+      })}
     </List>
   );
 }

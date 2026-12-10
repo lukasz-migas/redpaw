@@ -108,6 +108,11 @@ describe("filters in the address", () => {
     });
     const triage = searchFieldsOfQuery(new URLSearchParams("nolabel=1&noassignee=1"), ISSUE_STATES);
     expect([triage.noLabel, triage.noAssignee]).toEqual([true, true]);
+    const both = searchFieldsOfQuery(
+      new URLSearchParams("nolabel=1&label=bug&noassignee=1&assignee=ann"),
+      ISSUE_STATES,
+    );
+    expect([both.noLabel, both.noAssignee, both.label, both.assignee]).toEqual([false, false, "bug", "ann"]);
     expect(searchFieldsOfQuery(new URLSearchParams("sort=created-asc"), ISSUE_STATES).sort).toBe("created-asc");
     expect(searchFieldsOfQuery(new URLSearchParams("state=merged"), PULL_STATES).state).toBe("merged");
   });

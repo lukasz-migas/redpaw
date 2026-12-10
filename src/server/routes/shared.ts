@@ -195,8 +195,9 @@ export function searchRequest<State extends string>(
   const label = c.req.query("label") ?? "";
   const sort = SEARCH_SORTS.find((name) => name === (c.req.query("sort") ?? "updated"));
   if (!sort) return c.json({ error: `sort must be ${SEARCH_SORTS.join(", ")}` }, 400);
-  const noLabel = c.req.query("nolabel") === "1";
-  const noAssignee = c.req.query("noassignee") === "1";
+  // a label or assignee wins over "no label" or "no assignee", which would match nothing with it
+  const noLabel = c.req.query("nolabel") === "1" && !label.trim();
+  const noAssignee = c.req.query("noassignee") === "1" && !assignee;
   const filters = { repos: slugs as string[], state, text, label, assignee, author, noLabel, noAssignee, sort };
   return { filters, page };
 }

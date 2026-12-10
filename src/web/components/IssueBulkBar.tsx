@@ -9,7 +9,7 @@ import { CircleCheck, CircleSlash, MessageSquare, RotateCcw, Tag, UserPlus, X } 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
-import type { BulkIssueResult, CloseReason, FoundIssue } from "../../shared/types.ts";
+import { BULK_ISSUE_LIMIT, type BulkIssueResult, type CloseReason, type FoundIssue } from "../../shared/types.ts";
 import { post, useConfig, useSharedIssueOptions } from "../api.ts";
 import { type BulkChange, bulkPatch, updateSearches } from "../searchCache.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
@@ -47,8 +47,11 @@ export function IssueBulkBar({
   /** The ticked issues; the bar shows only while there is one. */
   selected: FoundIssue[];
   onClear: () => void;
-  /** After a write, with the URLs of the issues it could not change, which stay ticked. */
-  onDone: (failed: Set<string>) => void;
+  /**
+   * After a write, with the URLs of the issues that stay ticked: those it could not change, and
+   * those it left alone (the closed ones when closing, the open ones when reopening).
+   */
+  onDone: (keep: Set<string>) => void;
 }) {
   const client = useQueryClient();
   const shortcuts = useConfig()?.shortcuts;
@@ -60,14 +63,26 @@ export function IssueBulkBar({
   const slugs = [...new Set(selected.map((issue) => issue.slug))];
   const shared = useSharedIssueOptions(editing === "labels" || editing === "assignees" ? slugs : []);
 
+  // the panel of a selection that was cleared does not come back with the next one
+  if (selected.length === 0 && editing !== null) {
+    setEditing(null);
+    setChosen(new Set());
+  }
+
   const write = useMutation({
-    mutationFn: ({ change, issues }: { change: BulkChange; issues: FoundIssue[] }) =>
+    mutationFn: ({ change, issues }: { change: BulkChange; issues: FoundIssue[]; all: FoundIssue[] }) =>
       tracked(
         async () => {
-          const results = await post<BulkIssueResult[]>("/api/issues/bulk", {
-            ...change,
-            issues: issues.map(({ slug, number }) => ({ slug, number })),
-          });
+          // the server takes so many at a time; more go in further requests, one after another
+          const results: BulkIssueResult[] = [];
+          for (let start = 0; start < issues.length; start += BULK_ISSUE_LIMIT) {
+            const part = issues.slice(start, start + BULK_ISSUE_LIMIT);
+            const answer = await post<BulkIssueResult[]>("/api/issues/bulk", {
+              ...change,
+              issues: part.map(({ slug, number }) => ({ slug, number })),
+            });
+            results.push(...answer);
+          }
           const first = results.find((result) => result.error !== null);
           if (first && results.every((result) => result.error !== null)) {
             throw new Error(`No issue was changed: ${first.error}`);
@@ -78,27 +93,28 @@ export function IssueBulkBar({
         (results) => bulkOutcome(change.action, results),
         { history: true },
       ),
-    onSuccess: (results, { change, issues }) => {
+    onSuccess: (results, { change, issues, all }) => {
       const known = shared.options?.labels ?? [];
-      const failed = new Set<string>();
+      const written = new Set(issues.map((issue) => issue.url));
+      const keep = new Set(all.filter((issue) => !written.has(issue.url)).map((issue) => issue.url));
       for (const result of results) {
         const issue = issues.find((one) => one.number === result.number && one.slug === result.slug);
         if (!issue) continue;
-        if (result.error) failed.add(issue.url);
+        if (result.error) keep.add(issue.url);
         else updateSearches(client, "issues", bulkPatch(issue, change, known));
       }
       // an issue page held in the cache shows the change on return to it
       void client.invalidateQueries({ queryKey: ["issue"] });
       setEditing(null);
       setText("");
-      onDone(failed);
+      onDone(keep);
     },
   });
 
   const open = selected.filter((issue) => issue.state === "open");
   const closed = selected.filter((issue) => issue.state === "closed");
   const busy = write.isPending;
-  const run = (change: BulkChange, issues = selected) => write.mutate({ change, issues });
+  const run = (change: BulkChange, issues = selected) => write.mutate({ change, issues, all: selected });
   const startEditing = (panel: Panel, toggle = true) => {
     setEditing(editing === panel && toggle ? null : panel);
     setMode("add");
@@ -142,6 +158,8 @@ export function IssueBulkBar({
       : (mode === "add" ? (shared.options?.assignees ?? []) : [...new Set(selected.flatMap((i) => i.assignees))]).map(
           (name) => ({ name, color: null }),
         );
+  // only what is offered now is sent: a choice made for other issues may not be among them
+  const picked = choices.filter((choice) => chosen.has(choice.name)).map((choice) => choice.name);
   const hasText = text.trim() !== "";
 
   return (
@@ -303,9 +321,9 @@ export function IssueBulkBar({
           <div className="flex gap-2">
             <Button
               size="xs"
-              disabled={busy || chosen.size === 0}
+              disabled={busy || picked.length === 0}
               onClick={() => {
-                const names = [...chosen];
+                const names = picked;
                 run({ action: editing, add: mode === "add" ? names : [], remove: mode === "remove" ? names : [] });
               }}
             >
