@@ -448,17 +448,17 @@ describe("routes", () => {
 
   it("gives each tab of a repo page its own settings, back when the tab is shown again", () => {
     const worktrees: RepoParams = { tab: "worktrees", filter: "feat", sort: "recent", newPull: "/r/app" };
-    const toCommits = leaveTabHref("org/kept", worktrees, "commits");
+    const toCommits = leaveTabHref("org/kept", worktrees, "commits", "worktrees");
     expect(parseRoute(toCommits)).toEqual({ page: "repo", key: "org/kept", tab: "commits" });
     const commits: RepoParams = { tab: "commits", q: "fix", branchOnly: "1" };
-    expect(parseRoute(leaveTabHref("org/kept", commits, "worktrees"))).toEqual({
+    expect(parseRoute(leaveTabHref("org/kept", commits, "worktrees", "commits"))).toEqual({
       page: "repo",
       key: "org/kept",
       tab: "worktrees",
       filter: "feat",
       sort: "recent",
     });
-    expect(parseRoute(leaveTabHref("org/kept", { tab: "worktrees" }, "commits"))).toEqual({
+    expect(parseRoute(leaveTabHref("org/kept", { tab: "worktrees" }, "commits", "worktrees"))).toEqual({
       page: "repo",
       key: "org/kept",
       tab: "commits",
@@ -466,7 +466,24 @@ describe("routes", () => {
       branchOnly: "1",
     });
     // another repo starts afresh
-    expect(leaveTabHref("org/other", {}, "commits")).toBe(repoHref("org/other", { tab: "commits" }));
+    expect(leaveTabHref("org/other", {}, "commits", "worktrees")).toBe(repoHref("org/other", { tab: "commits" }));
+  });
+
+  it("keeps the filters of a repo's first tab when the address names no tab", () => {
+    // a repo without a clone opens on its pull requests, with no tab in the address
+    const pulls: RepoParams = { state: "closed", sort: "created" };
+    expect(parseRoute(leaveTabHref("org/remote", pulls, "issues", "pulls"))).toEqual({
+      page: "repo",
+      key: "org/remote",
+      tab: "issues",
+    });
+    expect(parseRoute(leaveTabHref("org/remote", { tab: "issues" }, "pulls", "issues"))).toEqual({
+      page: "repo",
+      key: "org/remote",
+      tab: "pulls",
+      state: "closed",
+      sort: "created",
+    });
   });
 
   it("keeps the worktrees tab's filters in a repo address", () => {
@@ -1789,7 +1806,9 @@ describe("shortcut combos", () => {
   it("finds the action a combo is bound to", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "mod+k")).toBe("search");
     expect(actionFor(DEFAULT_SHORTCUTS, "n")).toBe("newIssue");
-    expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "z")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBe("tickRow");
+    expect(actionFor(DEFAULT_SHORTCUTS, "shift+c", "repo")).toBe("tickedClose");
     expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+e")).toBe("explainFailure");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+c")).toBe("writeCommitMessage");

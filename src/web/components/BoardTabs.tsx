@@ -37,9 +37,12 @@ import {
   ISSUE_STATES,
   LOGIN_FILTER,
   PULL_STATES,
+  type PullSummary,
   SCOPE_QUALIFIER,
+  SEARCH_SORTS,
   type SearchFilters,
   type SearchPage,
+  type SearchSort,
   type ShortcutAction,
 } from "../../shared/types.ts";
 import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
@@ -54,12 +57,15 @@ import {
   type Tab,
   useHashQuery,
 } from "../route.ts";
+import { currentRowUrl } from "../rowNav.ts";
+import { useShortcut } from "../shortcuts.ts";
 import { FilterBox } from "./FilterBox.tsx";
-import { ErrorText } from "./form.tsx";
+import { ErrorText, SELECT } from "./form.tsx";
+import { IssueBulkBar } from "./IssueBulkBar.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
-import { CheckIcon, ChecksLink, MergeBadge, WorkChips } from "./status.tsx";
+import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 
 const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
@@ -202,14 +208,26 @@ function Empty({ children }: { children: ReactNode }) {
  * A list entry that leads to GitHub in a new tab, or to a page of this app in the same one.
  * `github` is its page there, for the "open on GitHub" shortcut.
  */
-function Item({ href, github, children }: { href: string; github: string | undefined; children: ReactNode }) {
+function Item({
+  href,
+  github,
+  lead,
+  children,
+}: {
+  href: string;
+  github: string | undefined;
+  /** A control before the link, such as the tick box of a browser that can change many items at once. */
+  lead?: ReactNode;
+  children: ReactNode;
+}) {
   const external = !href.startsWith("#");
   return (
-    <li>
+    <li className="flex items-center">
+      {lead}
       <a
         href={href}
         data-row={github ?? ""}
-        className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50"
+        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50"
         {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
       >
         {children}
@@ -664,6 +682,15 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
   all: "All",
 };
 
+const SORT_LABEL: Record<SearchSort, string> = {
+  updated: "Recently updated",
+  "updated-asc": "Least recently updated",
+  created: "Newest",
+  "created-asc": "Oldest",
+  comments: "Most commented",
+  reactions: "Most reactions",
+};
+
 /** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
@@ -697,12 +724,19 @@ export function searchFieldsOfQuery<State extends string>(
   states: readonly [State, ...State[]],
 ): SearchFields<State> {
   const state = query.get("state");
+  const sort = query.get("sort");
+  const label = query.get("label") ?? "";
+  const assignee = query.get("assignee") ?? "";
   return {
     state: states.find((name) => name === state) ?? states[0],
     text: query.get("q") ?? "",
-    label: query.get("label") ?? "",
-    assignee: query.get("assignee") ?? "",
+    label,
+    assignee,
     author: query.get("author") ?? "",
+    // a label or assignee named in the address wins over "no label" or "no assignee", which would match nothing with it
+    noLabel: query.get("nolabel") === "1" && !label.trim(),
+    noAssignee: query.get("noassignee") === "1" && !assignee.trim(),
+    sort: SEARCH_SORTS.find((name) => name === sort) ?? SEARCH_SORTS[0],
   };
 }
 
@@ -739,10 +773,26 @@ export function searchFieldsProblem(fields: SearchFields<string>): string | null
 
 /**
  * Issues of the repos on the board, open or closed, from GitHub search: text, repo, label,
- * assignee and author filters, read a page at a time. Each opens its page in the app. The repo
- * lives in the address, so back, reload and links from a repo page pick it.
+ * assignee and author filters and an order, read a page at a time. Each opens its page in the
+ * app; ticked ones can be closed, reopened, labelled or assigned together (ADR 0024). The repo
+ * lives in the address, so back, reload and links from a repo page pick it; a repo page passes
+ * its own as `repo`, and the filter is not shown.
  */
-export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
+export function IssuesTab({
+  rows,
+  now,
+  signedIn,
+  repo,
+  aside,
+}: {
+  rows: RepoRow[];
+  now: number;
+  signedIn: boolean;
+  /** The slug of the one repo to show, on a repo page. */
+  repo?: string;
+  /** Controls at the end of the first row, such as "New issue". */
+  aside?: ReactNode;
+}) {
   return (
     <SearchBrowser
       tab="issues"
@@ -751,13 +801,46 @@ export function IssuesTab({ rows, now, signedIn }: { rows: RepoRow[]; now: numbe
       useSearch={useIssueSearch}
       rows={rows}
       signedIn={signedIn}
-      list={(issues) => <IssueList issues={issues} now={now} />}
+      fixedRepo={repo}
+      aside={aside}
+      list={(issues, ticks) => <IssueList issues={issues} now={now} ticks={ticks} />}
+      bulk={(selected, clear, done) => <IssueBulkBar selected={selected} onClear={clear} onDone={done} />}
+      fallback={
+        repo
+          ? rows.flatMap((row) =>
+              (row.remote?.issues ?? []).map(
+                (issue): FoundIssue => ({ ...issue, slug: row.remote?.slug ?? "", state: "open" }),
+              ),
+            )
+          : undefined
+      }
     />
   );
 }
 
+/** The ticked items of a browser by URL, and a way to tick one, or with shift the run from the last one ticked. */
+interface Ticks {
+  has: (url: string) => boolean;
+  toggle: (url: string, run: boolean) => void;
+}
+
 /** Pull requests of the repos on the board, open, merged or closed, searched as the Issues tab searches issues. */
-export function PullsTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number; signedIn: boolean }) {
+export function PullsTab({
+  rows,
+  now,
+  signedIn,
+  repo,
+  aside,
+}: {
+  rows: RepoRow[];
+  now: number;
+  signedIn: boolean;
+  /** The slug of the one repo to show, on a repo page. */
+  repo?: string;
+  /** Controls at the end of the first row. */
+  aside?: ReactNode;
+}) {
+  const board = useMemo(() => boardPulls(rows), [rows]);
   return (
     <SearchBrowser
       tab="pulls"
@@ -766,23 +849,57 @@ export function PullsTab({ rows, now, signedIn }: { rows: RepoRow[]; now: number
       useSearch={usePullSearch}
       rows={rows}
       signedIn={signedIn}
-      list={(pulls) => <PullList pulls={pulls} now={now} />}
+      fixedRepo={repo}
+      aside={aside}
+      list={(pulls) => <PullList pulls={pulls} now={now} board={board} />}
+      fallback={
+        repo
+          ? rows.flatMap((row) =>
+              (row.remote?.pulls ?? []).map(
+                (pull): FoundPull => ({
+                  ...pull,
+                  slug: row.remote?.slug ?? "",
+                  state: "open",
+                  assignees: [],
+                  labels: [],
+                }),
+              ),
+            )
+          : undefined
+      }
     />
   );
+}
+
+/** The open pull requests the board polls, by lower-cased `slug#number`, for what search does not tell. */
+function boardPulls(rows: RepoRow[]): Map<string, PullSummary> {
+  const pulls = new Map<string, PullSummary>();
+  for (const row of rows) {
+    for (const pull of row.remote?.pulls ?? []) pulls.set(`${row.remote?.slug.toLowerCase()}#${pull.number}`, pull);
+  }
+  return pulls;
 }
 
 /** What a browser's search hook hands back (see `useIssueSearch`). */
 type SearchResult<Item> = UseInfiniteQueryResult<InfiniteData<SearchPage<Item>>>;
 
-/** The issue or pull request browser of the board; `useSearch` must be the same hook on every render. */
+/**
+ * The issue or pull request browser of the board, or of one repo when `fixedRepo` names it;
+ * `useSearch` must be the same hook on every render. With `bulk`, items can be ticked and `bulk`
+ * draws what can be done to them.
+ */
 function SearchBrowser<State extends string, Item extends { url: string }>({
   tab,
   noun: [one, many],
   states,
   useSearch,
-  rows,
+  rows: allRows,
   signedIn,
+  fixedRepo,
+  aside,
   list,
+  bulk,
+  fallback,
 }: {
   tab: SearchTab;
   noun: [string, string];
@@ -790,8 +907,17 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   useSearch: (filters: SearchFilters<State>, enabled: boolean) => SearchResult<Item>;
   rows: RepoRow[];
   signedIn: boolean;
-  list: (items: Item[]) => ReactNode;
+  fixedRepo?: string;
+  aside?: ReactNode;
+  list: (items: Item[], ticks: Ticks | undefined) => ReactNode;
+  bulk?: (selected: Item[], clear: () => void, done: (keep: Set<string>) => void) => ReactNode;
+  /** What to list when GitHub search cannot be asked (signed out): the open items the board last read. */
+  fallback?: Item[];
 }) {
+  const rows = useMemo(
+    () => (fixedRepo ? allRows.filter((row) => row.remote?.slug.toLowerCase() === fixedRepo.toLowerCase()) : allRows),
+    [allRows, fixedRepo],
+  );
   // every field is in the address, so back, reload and the "Board" link return to the same search
   const query = useHashQuery();
   const fields = searchFieldsOfQuery(query, states);
@@ -799,7 +925,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   const [first] = useState(() =>
     searchFieldsProblem(fields) ? searchFieldsOfQuery(new URLSearchParams(), states) : fields,
   );
-  const repo = chosenRepo(query.get("repo"), rows);
+  const repo = chosenRepo(fixedRepo ?? query.get("repo"), rows);
   const problem = searchFieldsProblem(fields);
   // a half-typed filter is not searched for; the last search stays up meanwhile
   const settled = useSettled(problem ? null : JSON.stringify(fields), 300);
@@ -808,6 +934,20 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
     [settled, first, repo, rows],
   );
   const search = useSearch(filters, signedIn);
+  // what is ticked belongs to one search; another one starts with nothing ticked
+  const filtersKey = JSON.stringify(filters);
+  const [tick, setTick] = useState<{ key: string; urls: Set<string>; last: string | null }>({
+    key: filtersKey,
+    urls: new Set(),
+    last: null,
+  });
+  const ticked = tick.key === filtersKey ? tick.urls : new Set<string>();
+  // set each render once the list is known, for the shortcut that ticks the row moved to
+  const ticksNow = useRef<Ticks | undefined>(undefined);
+  useShortcut("tickRow", () => {
+    const url = currentRowUrl();
+    if (ticksNow.current && url) ticksNow.current.toggle(url, false);
+  });
   // suggestions from the open issues and pull requests the board polls
   const suggest = useMemo(() => {
     const labels = new Set<string>();
@@ -822,7 +962,17 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
     return { labels: [...labels].sort(), people: [...people].sort() };
   }, [rows]);
 
-  if (!signedIn) return <Empty>Sign in to GitHub to see {many}</Empty>;
+  if (!signedIn) {
+    if (!fallback) return <Empty>Sign in to GitHub to see {many}</Empty>;
+    return (
+      <section aria-label={TAB_LABEL[tab]} className="space-y-2">
+        <p className="text-xs text-muted-foreground">
+          The open {many} the board last read. Sign in to GitHub to search, filter and change them.
+        </p>
+        {fallback.length === 0 ? <Empty>No open {many}</Empty> : list(fallback, undefined)}
+      </section>
+    );
+  }
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
   const set = (change: Partial<SearchFields<State>>) =>
@@ -831,7 +981,16 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
       ...(change.text !== undefined && { q: change.text }),
       ...(change.label !== undefined && { label: change.label }),
       ...(change.assignee !== undefined && { assignee: change.assignee }),
+      // "no label" and a label filter rule each other out, as do "no assignee" and an assignee
+      ...(change.label && { nolabel: undefined }),
+      ...(change.assignee && { noassignee: undefined }),
+      ...(change.noLabel !== undefined && { nolabel: change.noLabel ? "1" : undefined, label: undefined }),
+      ...(change.noAssignee !== undefined && {
+        noassignee: change.noAssignee ? "1" : undefined,
+        assignee: undefined,
+      }),
       ...(change.author !== undefined && { author: change.author }),
+      ...(change.sort !== undefined && { sort: change.sort === SEARCH_SORTS[0] ? undefined : change.sort }),
     });
   const chooseRepo = (slug: string) => setHashQuery({ repo: slug });
   const toggleMe = (field: "assignee" | "author") => set({ [field]: fields[field] === "@me" ? "" : "@me" });
@@ -842,6 +1001,21 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   const items = pages.flatMap((page) => page.items).filter((item) => !seen.has(item.url) && seen.add(item.url));
   const last = pages.at(-1);
   const total = pages[0]?.total ?? 0;
+  const selected = items.filter((item) => ticked.has(item.url));
+  const setTicked = (urls: Set<string>, last: string | null) => setTick({ key: filtersKey, urls, last });
+  const ticks: Ticks | undefined = bulk && {
+    has: (url) => ticked.has(url),
+    toggle: (url, run) => {
+      const on = !ticked.has(url);
+      const next = new Set(ticked);
+      const from = tick.key === filtersKey && tick.last ? items.findIndex((item) => item.url === tick.last) : -1;
+      const to = items.findIndex((item) => item.url === url);
+      const span = run && from >= 0 ? items.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ url }];
+      for (const item of span) on ? next.add(item.url) : next.delete(item.url);
+      setTicked(next, url);
+    },
+  };
+  ticksNow.current = ticks;
   return (
     <section aria-label={TAB_LABEL[tab]} className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -860,6 +1034,18 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
           }))}
           onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
         />
+        <select
+          className={cn(SELECT, "w-auto")}
+          aria-label="Sort"
+          value={fields.sort}
+          onChange={(event) => set({ sort: event.target.value as SearchSort })}
+        >
+          {SEARCH_SORTS.map((sort) => (
+            <option key={sort} value={sort}>
+              {SORT_LABEL[sort]}
+            </option>
+          ))}
+        </select>
         <fieldset className="flex gap-1">
           <legend className="sr-only">Mine</legend>
           <Button
@@ -881,13 +1067,37 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
             Created by me
           </Button>
         </fieldset>
+        <fieldset className="flex gap-1">
+          <legend className="sr-only">Needs triage</legend>
+          <Button
+            type="button"
+            size="xs"
+            variant={fields.noLabel ? "secondary" : "ghost"}
+            aria-pressed={fields.noLabel}
+            onClick={() => set({ noLabel: !fields.noLabel } as Partial<SearchFields<State>>)}
+          >
+            No label
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant={fields.noAssignee ? "secondary" : "ghost"}
+            aria-pressed={fields.noAssignee}
+            onClick={() => set({ noAssignee: !fields.noAssignee } as Partial<SearchFields<State>>)}
+          >
+            No assignee
+          </Button>
+        </fieldset>
+        {aside && <div className="ml-auto">{aside}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <RepoFilter
-          repo={repo}
-          slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
-          onChoose={chooseRepo}
-        />
+        {!fixedRepo && (
+          <RepoFilter
+            repo={repo}
+            slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
+            onChoose={chooseRepo}
+          />
+        )}
         <FilterInput label="Label" value={fields.label} onChange={(label) => set({ label })} options={suggest.labels} />
         <FilterInput
           label="Assignee"
@@ -907,12 +1117,24 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
           {problem}
         </p>
       )}
+      {bulk && items.length > 0 && !search.isPending && (
+        <TickAll
+          count={items.length}
+          ticked={selected.length}
+          onChange={(all) => setTicked(all ? new Set(items.map((item) => item.url)) : new Set(), null)}
+        />
+      )}
+      {bulk?.(
+        selected,
+        () => setTicked(new Set(), null),
+        (keep) => setTicked(keep, null),
+      )}
       {search.isPending ? (
         <ListLoading label={`Searching ${many}`} />
       ) : items.length === 0 && !search.error ? (
         <Empty>No {one} matches the search</Empty>
       ) : (
-        items.length > 0 && list(items)
+        items.length > 0 && list(items, ticks)
       )}
       {last && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -1010,11 +1232,47 @@ function Labels({ labels }: { labels: FoundIssue["labels"] }) {
   );
 }
 
-function IssueList({ issues, now }: { issues: FoundIssue[]; now: number }) {
+/** The tick box over a browser's list that ticks every item loaded, or none. */
+function TickAll({ count, ticked, onChange }: { count: number; ticked: number; onChange: (all: boolean) => void }) {
+  const box = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (box.current) box.current.indeterminate = ticked > 0 && ticked < count;
+  }, [ticked, count]);
+  return (
+    <label className="flex w-fit cursor-pointer items-center gap-2 px-3 text-xs text-muted-foreground">
+      <input
+        ref={box}
+        type="checkbox"
+        className="size-4 accent-primary"
+        checked={ticked > 0 && ticked === count}
+        onChange={() => onChange(ticked < count)}
+      />
+      {ticked === count ? `All ${count} loaded selected` : `Select all ${count} loaded`}
+      <span className="hidden sm:inline">(shift-click selects a run)</span>
+    </label>
+  );
+}
+
+function IssueList({ issues, now, ticks }: { issues: FoundIssue[]; now: number; ticks?: Ticks }) {
   return (
     <List>
       {issues.map((issue) => (
-        <Item key={issue.url} href={issueHref(issue.slug, issue.number)} github={issue.url}>
+        <Item
+          key={issue.url}
+          href={issueHref(issue.slug, issue.number)}
+          github={issue.url}
+          lead={
+            ticks && (
+              <input
+                type="checkbox"
+                className="ml-3 size-4 shrink-0 accent-primary"
+                aria-label={`Select ${issue.slug}#${issue.number}`}
+                checked={ticks.has(issue.url)}
+                onChange={(event) => ticks.toggle(issue.url, (event.nativeEvent as MouseEvent).shiftKey)}
+              />
+            )
+          }
+        >
           {issue.state === "open" ? (
             <CircleDot className="size-4 shrink-0 text-green-600" aria-label="Open" />
           ) : (
@@ -1042,21 +1300,29 @@ function PullStateIcon({ pull }: { pull: FoundPull }) {
   return <GitPullRequest className="size-4 shrink-0 text-green-600" aria-label="Open" />;
 }
 
-function PullList({ pulls, now }: { pulls: FoundPull[]; now: number }) {
+/**
+ * Pull requests of a browser. An open one the board polls (in `board`) also shows its checks and
+ * review decision, which GitHub search does not give.
+ */
+function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; board: Map<string, PullSummary> }) {
   return (
     <List>
-      {pulls.map((pull) => (
-        <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
-          <PullStateIcon pull={pull} />
-          <Lines
-            title={pull.title}
-            detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago`}
-          />
-          {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
-          {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
-          <Labels labels={pull.labels} />
-        </Item>
-      ))}
+      {pulls.map((pull) => {
+        const polled = pull.state === "open" ? board.get(`${pull.slug.toLowerCase()}#${pull.number}`) : undefined;
+        return (
+          <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
+            <PullStateIcon pull={pull} />
+            {polled && <CheckIcon state={polled.checks} />}
+            <Lines
+              title={pull.title}
+              detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
+            />
+            {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
+            {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
+            <Labels labels={pull.labels} />
+          </Item>
+        );
+      })}
     </List>
   );
 }

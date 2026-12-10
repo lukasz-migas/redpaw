@@ -54,3 +54,8 @@ export function openRowOnGitHub(): void {
   if (url) window.open(url, "_blank", "noopener,noreferrer");
   else showToast("info", "This has no page on GitHub");
 }
+
+/** The GitHub page of the row focused, or moved to last; null when there is none or it has no page. */
+export function currentRowUrl(): string | null {
+  return currentRow(visibleRows())?.dataset.row || null;
+}

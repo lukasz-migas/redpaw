@@ -326,6 +326,11 @@ const PAGE_BOUND = new Set<ShortcutAction>([
   "nextRow",
   "previousRow",
   "openRowOnGitHub",
+  "tickRow",
+  "tickedClose",
+  "tickedComment",
+  "tickedLabels",
+  "tickedAssignees",
 ]);
 
 /**
