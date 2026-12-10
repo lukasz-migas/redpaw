@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import type { LocalRepo, RootStatus, WorktreeState } from "../shared/types.ts";
+import type { IdleDefaultBranch, LocalRepo, RootStatus, WorktreeState } from "../shared/types.ts";
 import { commandText, noteCommand } from "./history.ts";
 
 const MAX_GIT_PROCESSES = 8;
@@ -152,6 +152,80 @@ export function parseStatus(output: string): ParsedStatus {
   return status;
 }
 
+/** Names tried for the default branch when origin/HEAD does not name one. */
+const FALLBACK_DEFAULTS = ["main", "master"];
+
+/** The branch origin/HEAD names, or null when it is not set. */
+async function readOriginHead(mainPath: string): Promise<string | null> {
+  const head = (await git(mainPath, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).catch(() => ""))
+    .trim()
+    .replace(/^origin\//, "");
+  return head || null;
+}
+
+/**
+ * Parse `for-each-ref` lines of full ref name, commit id, upstream ref, its short name and track,
+ * NUL-separated, into the first of `names` listed as a local branch. A gone upstream counts as
+ * none. The upstream's commit id is known when its ref is listed too.
+ */
+function parseIdleDefault(output: string, names: string[]): IdleDefaultBranch | undefined {
+  const rows = new Map(
+    output
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [ref = "", oid = "", upstreamRef = "", upstream = "", track = ""] = line.split("\0");
+        return [ref, { oid, upstreamRef, upstream, track }] as const;
+      }),
+  );
+  for (const name of names) {
+    const row = rows.get(`refs/heads/${name}`);
+    if (!row) continue;
+    const counts = track(row.track);
+    const tracked = counts !== null && row.upstream !== "";
+    return {
+      name,
+      head: row.oid.slice(0, 7),
+      upstream: tracked ? row.upstream : null,
+      upstreamOid: tracked ? (rows.get(row.upstreamRef)?.oid ?? null) : null,
+      ahead: counts?.ahead ?? 0,
+      behind: counts?.behind ?? 0,
+    };
+  }
+  return undefined;
+}
+
+/** Ahead and behind counts from `%(upstream:track)`, such as "[ahead 1, behind 2]"; null when "[gone]". */
+function track(text: string): { ahead: number; behind: number } | null {
+  if (text === "[gone]") return null;
+  return {
+    ahead: Number(/ahead (\d+)/.exec(text)?.[1] ?? 0),
+    behind: Number(/behind (\d+)/.exec(text)?.[1] ?? 0),
+  };
+}
+
+/**
+ * The default branch of a clone when no worktree has it checked out. `originHead` is the branch
+ * origin/HEAD names; without it, main or master. Nothing for a clone without a remote.
+ */
+async function readIdleDefault(
+  mainPath: string,
+  originHead: string | null,
+  hasRemote: boolean,
+  worktrees: WorktreeState[],
+): Promise<IdleDefaultBranch | undefined> {
+  if (!hasRemote) return undefined;
+  const names = originHead ? [originHead] : FALLBACK_DEFAULTS;
+  if (worktrees.some((worktree) => worktree.branch !== null && names.includes(worktree.branch))) return undefined;
+  const output = await git(mainPath, [
+    "for-each-ref",
+    "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:track)",
+    // origin's branches too, for the commit the upstream is at
+    ...names.flatMap((name) => [`refs/heads/${name}`, `refs/remotes/origin/${name}`]),
+  ]).catch(() => "");
+  return parseIdleDefault(output, names);
+}
+
 /** A worktree's state with the full commit id of its HEAD, which the state shortens. */
 interface WorktreeRead {
   state: WorktreeState;
@@ -256,6 +330,15 @@ interface CloneState {
   stamp: string | null;
   /** Full id of the commit `repo.lastCommit` describes. */
   lastOid: string | null;
+  /** The branch origin/HEAD named when the layout was read. */
+  originHead: string | null;
+}
+
+/** The repo with `idleDefault` set from its worktrees as they are now, or left out. */
+async function withIdleDefault(repo: LocalRepo, originHead: string | null): Promise<LocalRepo> {
+  const { idleDefault: _old, ...rest } = repo;
+  const idleDefault = await readIdleDefault(repo.path, originHead, repo.origin !== null, repo.worktrees);
+  return idleDefault ? { ...rest, idleDefault } : rest;
 }
 
 async function readClone(read: CandidateRead): Promise<CloneState> {
@@ -264,16 +347,17 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
     (out) => out.trim() || null,
     () => null,
   );
-  const [last, reads] = await Promise.all([
+  const [last, reads, originHead] = await Promise.all([
     readLastCommit(mainPath),
     Promise.all(
       entries
         .filter((entry) => !entry.bare && !entry.prunable)
         .map((entry) => readWorktree(entry.path, entry.path === mainPath, origin !== null)),
     ),
+    origin ? readOriginHead(mainPath) : null,
   ]);
-  return {
-    repo: {
+  const repo = await withIdleDefault(
+    {
       path: mainPath,
       name: path.basename(mainPath),
       origin,
@@ -281,10 +365,15 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
       worktrees: reads.map((read) => read.state),
       lastCommit: last.lastCommit,
     },
+    originHead,
+  );
+  return {
+    repo,
     bare: entries[0]?.bare ?? false,
     common: read.common,
     stamp: read.stamp,
     lastOid: last.oid,
+    originHead,
   };
 }
 
@@ -303,6 +392,7 @@ function failedClone(candidate: string, error: unknown): CloneState {
     common: null,
     stamp: null,
     lastOid: null,
+    originHead: null,
   };
 }
 
@@ -485,14 +575,18 @@ export class LocalScanner {
     const main = fresh.get(repo.path);
     const moved = main !== undefined && main.oid !== clone.lastOid;
     const latest = last ?? (moved ? await readLastCommit(repo.path) : null);
-    // new objects throughout: the board compares the new list with the one it holds
+    // new objects throughout: the board compares the new list with the one it holds; the default
+    // branch is read again each time, as a fetch or a switch in any worktree may have moved it
     this.clones.set(repo.path, {
       ...clone,
-      repo: {
-        ...repo,
-        worktrees: repo.worktrees.map((worktree) => fresh.get(worktree.path)?.state ?? worktree),
-        lastCommit: latest ? latest.lastCommit : repo.lastCommit,
-      },
+      repo: await withIdleDefault(
+        {
+          ...repo,
+          worktrees: repo.worktrees.map((worktree) => fresh.get(worktree.path)?.state ?? worktree),
+          lastCommit: latest ? latest.lastCommit : repo.lastCommit,
+        },
+        clone.originHead,
+      ),
       lastOid: latest ? latest.oid : clone.lastOid,
     });
     return true;

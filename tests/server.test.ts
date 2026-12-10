@@ -441,6 +441,7 @@ describe("write routes", () => {
       "/api/git/commit-message",
       "/api/git/push",
       "/api/git/pull",
+      "/api/git/pull-default",
       "/api/git/switch",
       "/api/git/fetch",
       "/api/open",

@@ -27,6 +27,7 @@ import {
   mergeBaseInto,
   parseChanges,
   pull,
+  pullBranch,
   pullConflicts,
   push,
   startBranch,
@@ -630,5 +631,65 @@ describe("write actions on real repos", () => {
     expect(byName.other).toMatchObject({ ok: true, message: "Already up to date." });
     expect(byName.app?.ok).toBe(false); // diverged, so not a fast-forward
     expect(git(app, "log", "-1", "--format=%s")).toBe("local only");
+  });
+});
+
+describe("pullBranch", () => {
+  let root: string;
+  let app: string;
+  let other: string;
+  const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-pull-branch-")));
+    git(root, "init", "--bare", "-q", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "app");
+    app = path.join(root, "app");
+    git(app, ...commitAs, "commit", "-q", "--allow-empty", "-m", "first");
+    git(app, "checkout", "-q", "-B", "main");
+    git(app, "push", "-q", "-u", "origin", "main");
+    git(app, "switch", "-q", "-c", "topic");
+    git(root, "clone", "-q", "upstream.git", "other");
+    other = path.join(root, "other");
+    git(other, ...commitAs, "commit", "-q", "--allow-empty", "-m", "second");
+    git(other, "push", "-q", "origin", "HEAD:main");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("fast-forwards a branch that is not checked out, leaving the worktree alone", async () => {
+    await pullBranch(app, "main");
+    expect(git(app, "rev-parse", "main")).toBe(git(other, "rev-parse", "HEAD"));
+    expect(git(app, "branch", "--show-current")).toBe("topic");
+  });
+
+  it("is part of pull all, and fetches what was not fetched yet", async () => {
+    git(other, ...commitAs, "commit", "-q", "--allow-empty", "-m", "not fetched");
+    git(other, "push", "-q", "origin", "HEAD:main");
+    const repos = await readLocalRepos([], [app]);
+    expect(repos[0]?.idleDefault).toMatchObject({ name: "main", behind: 0 });
+    expect(bulkSize("pull", repos)).toBe(1);
+    const results = await bulk("pull", repos);
+    expect(results).toEqual([{ path: app, name: "app (main)", ok: true, message: "Pulled" }]);
+    expect(git(app, "rev-parse", "main")).toBe(git(other, "rev-parse", "HEAD"));
+  });
+
+  it("refuses a move that is not a fast-forward, and a branch without an upstream", async () => {
+    git(app, ...commitAs, "commit", "-q", "--allow-empty", "-m", "local only");
+    git(app, "branch", "-q", "-f", "main", "HEAD");
+    git(other, ...commitAs, "commit", "-q", "--allow-empty", "-m", "third");
+    git(other, "push", "-q", "origin", "HEAD:main");
+    const before = git(app, "rev-parse", "main");
+    await expect(pullBranch(app, "main")).rejects.toThrow(/non-fast-forward|rejected/);
+    expect(git(app, "rev-parse", "main")).toBe(before);
+    await expect(pullBranch(app, "topic")).rejects.toThrow(/no upstream/);
+  });
+
+  it("refuses a branch that a worktree has checked out", async () => {
+    git(app, "switch", "-q", "main");
+    git(app, "reset", "-q", "--keep", "origin/main~1");
+    await expect(pullBranch(app, "main")).rejects.toThrow(/checked out/);
+    expect(git(app, "rev-parse", "main")).toBe(git(app, "rev-parse", "origin/main~1"));
   });
 });

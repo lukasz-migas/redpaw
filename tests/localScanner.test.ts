@@ -61,7 +61,7 @@ describe("LocalScanner", () => {
   it("reuses the clone layout and reruns only status when nothing changed", async () => {
     const scanner = new LocalScanner();
     const first = await scanner.scan([path.join(root, "repos")], [], []);
-    expect(ran()).toEqual(["config", "log", "rev-list", "status", "status", "worktree"]);
+    expect(ran()).toEqual(["config", "log", "rev-list", "status", "status", "symbolic-ref", "worktree"]);
 
     const again = await scanner.scan([path.join(root, "repos")], [], []);
     expect(again).toEqual(first);
@@ -161,5 +161,35 @@ describe("LocalScanner", () => {
 
     expect(await scanner.refresh(["/not/on/the/board"], "clone")).toEqual(repos);
     expect(ran()).toEqual([]);
+  });
+  it("shows the default branch while no worktree has it checked out, and how far behind it is", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    let [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toBeUndefined();
+
+    git(app, "switch", "-q", "-c", "topic");
+    git(root, "clone", "-q", "upstream.git", "elsewhere");
+    const elsewhere = path.join(root, "elsewhere");
+    git(elsewhere, "commit", "-q", "--allow-empty", "-m", "upstream work");
+    git(elsewhere, "push", "-q", "origin", "HEAD:main");
+    git(app, "fetch", "-q");
+    ran();
+
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toEqual({
+      name: "main",
+      head: git(app, "rev-parse", "--short=7", "main"),
+      upstream: "origin/main",
+      upstreamOid: git(elsewhere, "rev-parse", "HEAD"),
+      ahead: 0,
+      behind: 1,
+    });
+    // read on every pass, since a fetch moves it without touching the layout
+    expect(ran()).toContain("for-each-ref");
+
+    git(app, "switch", "-q", "main");
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toBeUndefined();
   });
 });
