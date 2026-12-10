@@ -8,12 +8,12 @@ import { LocalScanner } from "../src/server/git.ts";
 // pass every call through, so the test can see which git commands a scan ran
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, execFile: vi.fn(actual.execFile) };
+  return { ...actual, spawn: vi.fn(actual.spawn) };
 });
 
 /** The git subcommands run since the last call, sorted. */
 function ran(): string[] {
-  const spy = vi.mocked(childProcess.execFile);
+  const spy = vi.mocked(childProcess.spawn);
   const commands = spy.mock.calls.map((call) => (call[1] as string[])[1] ?? "");
   spy.mockClear();
   return commands.sort();
@@ -53,7 +53,7 @@ describe("LocalScanner", () => {
     git(app, "worktree", "add", "-q", "-b", "agent", linked, "origin/main");
     git(linked, "branch", "--unset-upstream");
     settle();
-    vi.mocked(childProcess.execFile).mockClear();
+    vi.mocked(childProcess.spawn).mockClear();
   });
 
   afterEach(() => rmSync(root, { recursive: true, force: true }));

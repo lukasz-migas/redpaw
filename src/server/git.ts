@@ -1,83 +1,312 @@
 /** Read-only inspection of local clones through the installed git binary. Writes are in gitActions.ts. */
 
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { LocalRepo, RootStatus, WorktreeState } from "../shared/types.ts";
 import { commandText, noteCommand } from "./history.ts";
 
-const MAX_GIT_PROCESSES = 8;
+/** Git processes that work on local files only, at once. */
+const MAX_LOCAL_PROCESSES = 8;
+/** Git processes that talk to a remote, at once: a pool of their own (see `git`). */
+const MAX_NETWORK_PROCESSES = 4;
+/** Commits and pushes at once: a pool of their own, since their hooks may run for minutes. */
+const MAX_HOOKED_PROCESSES = 4;
+/** The subcommands that talk to a remote, and can wait on it for as long as their timeout. */
+const NETWORK_COMMANDS = new Set(["fetch", "pull", "push", "ls-remote"]);
+/** The subcommands whose hooks can take longest (gitActions gives them the longest timeout). */
+const HOOKED_COMMANDS = new Set(["commit", "push"]);
 const GIT_TIMEOUT_MS = 15_000;
+/** How long git (or its process group) has to end after SIGTERM before it gets SIGKILL. */
+const GROUP_KILL_GRACE_MS = 5_000;
 
-let running = 0;
-const waiting: (() => void)[] = [];
+/** At most `size` jobs at once; the rest wait in order. */
+export class Pool {
+  private running = 0;
+  private readonly waiting: (() => void)[] = [];
+  private readonly size: number;
+
+  constructor(size: number) {
+    this.size = size;
+  }
+
+  async run<T>(job: () => Promise<T>): Promise<T> {
+    if (this.running < this.size) this.running += 1;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve)); // given a slot, see below
+    try {
+      return await job();
+    } finally {
+      // the slot goes straight to the next job: freeing it first would let a job that arrives
+      // before the next one wakes take it too
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.running -= 1;
+    }
+  }
+}
+
+const localPool = new Pool(MAX_LOCAL_PROCESSES);
+const networkPool = new Pool(MAX_NETWORK_PROCESSES);
+const hookedPool = new Pool(MAX_HOOKED_PROCESSES);
+
+/** The git subcommand in `args`, as in "commit" (empty when there is none). */
+function subcommand(args: string[]): string {
+  return args.find((arg) => !arg.startsWith("-")) ?? "";
+}
 
 /**
- * Run git in a directory and return stdout. At most MAX_GIT_PROCESSES run at once.
+ * What keeps git from waiting on a prompt nobody will answer: its own password prompt, an askpass
+ * program (an empty GIT_ASKPASS also skips `core.askPass` and SSH_ASKPASS, such as an editor's
+ * helper inherited from the terminal redpaw was started in), a Git Credential Manager sign-in
+ * window, and ssh's askpass program. ssh's passphrase and host-key questions need a terminal,
+ * which network commands and writes do not have (they run in a session of their own, see
+ * runProcess), so ssh fails at once instead. Writes use it too: hooks and LFS filters may fetch.
+ */
+export const NO_PROMPT_ENV: Record<string, string> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  GCM_INTERACTIVE: "never",
+  SSH_ASKPASS_REQUIRE: "never",
+};
+
+/** ssh gives up on a host it cannot reach (VPN off) after this, not the system's minute or more. */
+const SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=10";
+
+/**
+ * The environment for a command run in `cwd` that talks to a remote: NO_PROMPT_ENV, then `extra`,
+ * and SSH_COMMAND unless the user chose their ssh command already. GIT_SSH_COMMAND wins over
+ * GIT_SSH and over `core.sshCommand`, so it is set only when none of the three is.
+ */
+export async function networkEnv(cwd: string, extra: Record<string, string> = {}): Promise<Record<string, string>> {
+  const env = { ...NO_PROMPT_ENV, ...extra };
+  const chosen = { ...process.env, ...env };
+  if (chosen.GIT_SSH_COMMAND || chosen.GIT_SSH) return env;
+  // git's own exit code 1 is "not set"; outside a clone it reads the user's global config
+  const config = await runGit(cwd, ["config", "--get", "core.sshCommand"], {
+    timeout: GIT_TIMEOUT_MS,
+    maxBuffer: 64 * 1024,
+    env,
+  });
+  return config.stdout.toString().trim() ? env : { ...env, GIT_SSH_COMMAND: SSH_COMMAND };
+}
+
+/** What a finished process left behind. */
+export interface Outcome {
+  stdout: Buffer;
+  stderr: string;
+  /** The exit code, or null when a signal ended the process. */
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** Why redpaw stopped the process itself, if it did. */
+  stopped: "timeout" | "too large" | null;
+  /** The process could not be started, as in "spawn git ENOENT". */
+  startError: Error | null;
+}
+
+export interface RunOptions {
+  timeout: number;
+  maxBuffer: number;
+  env?: Record<string, string>;
+  group?: boolean;
+}
+
+/** The process groups started with `group` that are still running, by the pid that leads each. */
+const liveGroups = new Set<number>();
+const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/**
+ * The server is being stopped by a signal: stop the groups still running too (with SIGTERM, which
+ * also reaches a hook's background jobs, where SIGINT is ignored), then stop as the signal would
+ * have without this handler. A group has a session of its own, so Ctrl+C in the server's terminal
+ * no longer reaches it: a commit's hooks would go on (and could still commit) after redpaw quit.
+ * Listening only while a group runs leaves the server's own handling alone otherwise.
+ */
+function forwardShutdown(signal: NodeJS.Signals): void {
+  for (const pid of liveGroups) signalGroup(pid, "SIGTERM");
+  for (const name of SHUTDOWN_SIGNALS) process.removeListener(name, forwardShutdown);
+  process.removeListener("exit", stopGroupsOnExit);
+  process.kill(process.pid, signal);
+}
+
+/** The server is exiting (process.exit): stop the groups still running. */
+function stopGroupsOnExit(): void {
+  for (const pid of liveGroups) signalGroup(pid, "SIGTERM");
+}
+
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // the group has ended
+  }
+}
+
+function watchGroup(pid: number): void {
+  if (liveGroups.size === 0) {
+    for (const name of SHUTDOWN_SIGNALS) process.on(name, forwardShutdown);
+    process.on("exit", stopGroupsOnExit);
+  }
+  liveGroups.add(pid);
+}
+
+function unwatchGroup(pid: number): void {
+  if (!liveGroups.delete(pid) || liveGroups.size > 0) return;
+  for (const name of SHUTDOWN_SIGNALS) process.removeListener(name, forwardShutdown);
+  process.removeListener("exit", stopGroupsOnExit);
+}
+
+/**
+ * Run a program once and wait until it and everything holding its output have ended. On a
+ * timeout, or output above `maxBuffer` (stdout and stderr each), it is sent SIGTERM and, if it is
+ * still there GROUP_KILL_GRACE_MS later, SIGKILL.
+ *
+ * With `group`, it runs in a process group (and session) of its own, so without a terminal, and
+ * those signals go to the whole group: the hooks git started too. Stopping git alone leaves a
+ * slow hook running, still changing files, and holding the output open, so the answer waits for
+ * it anyway. The SIGKILL still goes out when git has ended by then: a hook that ignores SIGTERM
+ * and let go of the output would otherwise run on. Node's execFile ignores `detached`, so this
+ * uses spawn.
+ */
+export function runProcess(command: string, args: string[], cwd: string, options: RunOptions): Promise<Outcome> {
+  // Windows has no process groups to signal, and a detached process there gets a console window
+  const group = Boolean(options.group) && process.platform !== "win32";
+  return new Promise<Outcome>((resolve) => {
+    const child = spawn(command, args, {
+      cwd,
+      env: options.env ? { ...process.env, ...options.env } : process.env,
+      detached: group,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const pid = child.pid;
+    if (group && pid !== undefined) watchGroup(pid);
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const sizes = { stdout: 0, stderr: 0 };
+    let stopped: Outcome["stopped"] = null;
+    let startError: Error | null = null;
+
+    const signal = (name: NodeJS.Signals) => {
+      if (group && pid !== undefined) signalGroup(pid, name);
+      else child.kill(name);
+    };
+    const stop = (why: NonNullable<Outcome["stopped"]>) => {
+      if (stopped) return;
+      stopped = why;
+      signal("SIGTERM");
+      // a hook that ignores SIGTERM would hold the output open and the answer would never come, or
+      // let go of it and run on; this one is not cancelled when the process ends
+      setTimeout(() => {
+        signal("SIGKILL");
+        if (group && pid !== undefined) unwatchGroup(pid);
+      }, GROUP_KILL_GRACE_MS).unref();
+    };
+    const collect = (stream: "stdout" | "stderr", into: Buffer[]) => (chunk: Buffer) => {
+      sizes[stream] += chunk.length;
+      if (sizes[stream] > options.maxBuffer) stop("too large");
+      else into.push(chunk);
+    };
+    child.stdout.on("data", collect("stdout", stdout));
+    child.stderr.on("data", collect("stderr", stderr));
+    const timer = setTimeout(() => stop("timeout"), options.timeout);
+
+    let settled = false;
+    const finish = (code: number | null, exitSignal: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // a stopped group stays watched until its SIGKILL has gone out
+      if (group && pid !== undefined && !stopped) unwatchGroup(pid);
+      const text = Buffer.concat(stderr).toString();
+      resolve({ stdout: Buffer.concat(stdout), stderr: text, code, signal: exitSignal, stopped, startError });
+    };
+    child.on("error", (error) => {
+      startError = error;
+      finish(null, null);
+    });
+    child.on("close", finish);
+  });
+}
+
+/** Run git once (see runProcess). */
+function runGit(cwd: string, args: string[], options: RunOptions): Promise<Outcome> {
+  // --no-optional-locks keeps background polling from blocking the user's own git commands
+  return runProcess("git", ["--no-optional-locks", ...args], cwd, options);
+}
+
+/**
+ * Run git in a directory and return stdout. At most MAX_LOCAL_PROCESSES run at once, and apart
+ * from those MAX_NETWORK_PROCESSES of the commands that talk to a remote and MAX_HOOKED_PROCESSES
+ * commits and pushes.
  * `timeout` (milliseconds) and `env` (added to the server's environment) are for the slower
  * commands that talk to a remote. `okCodes` lists exit codes that still count as success, such
- * as 1 from `git diff --no-index` when the files differ.
+ * as 1 from `git diff --no-index` when the files differ. `group` stops git's hooks with it on a
+ * timeout (see runGit); writes use it. Commands that talk to a remote always run as a group,
+ * with networkEnv.
  */
 export async function git(
   cwd: string,
   args: string[],
-  options: { timeout?: number; env?: Record<string, string>; okCodes?: number[] } = {},
+  options: { timeout?: number; env?: Record<string, string>; okCodes?: number[]; group?: boolean } = {},
 ): Promise<string> {
-  return limited(
-    () =>
-      new Promise<string>((resolve, reject) => {
-        // --no-optional-locks keeps background polling from blocking the user's own git commands
-        const fullArgs = ["--no-optional-locks", ...args];
-        const done = noteCommand(() => commandText("git", fullArgs));
-        execFile(
-          "git",
-          fullArgs,
-          {
-            cwd,
-            timeout: options.timeout ?? GIT_TIMEOUT_MS,
-            maxBuffer: 16 * 1024 * 1024,
-            env: options.env ? { ...process.env, ...options.env } : process.env,
-          },
-          (error, stdout, stderr) => {
-            const ok = !error || (typeof error.code === "number" && options.okCodes?.includes(error.code));
-            done(Boolean(ok));
-            if (!ok) reject(new Error(stderr.trim() || error.message));
-            else resolve(stdout);
-          },
-        );
-      }),
-  );
+  const command = subcommand(args);
+  const network = NETWORK_COMMANDS.has(command);
+  // "fetch all" with eight unreachable remotes, or four pushes whose pre-push hooks run the tests,
+  // would otherwise hold every process for minutes, and the status scan, diffs and background
+  // fetches would wait behind them
+  const pool = HOOKED_COMMANDS.has(command) ? hookedPool : network ? networkPool : localPool;
+  return pool.run(async () => {
+    const done = noteCommand(() => commandText("git", ["--no-optional-locks", ...args]));
+    const timeout = options.timeout ?? GIT_TIMEOUT_MS;
+    const outcome = await runGit(cwd, args, {
+      timeout,
+      maxBuffer: 16 * 1024 * 1024,
+      env: network ? await networkEnv(cwd, options.env) : options.env,
+      // without a terminal, and a timeout stops ssh too, which would hold git's output open
+      group: options.group ?? network,
+    });
+    const ok = succeeded(outcome) || (outcome.code !== null && options.okCodes?.includes(outcome.code) === true);
+    done(ok && !outcome.stopped);
+    if (!ok || outcome.stopped) throw new Error(failureText(outcome, `git ${command}`, timeout));
+    return outcome.stdout.toString();
+  });
 }
 
 /** Run git and return stdout as bytes, for file contents that may not be text. Fails above `maxBytes`. */
 export async function gitBytes(cwd: string, args: string[], maxBytes: number): Promise<Buffer> {
-  return limited(
-    () =>
-      new Promise<Buffer>((resolve, reject) => {
-        execFile(
-          "git",
-          ["--no-optional-locks", ...args],
-          { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: maxBytes, encoding: "buffer" },
-          (error, stdout, stderr) => {
-            if (error) reject(new Error(stderr.toString().trim() || error.message));
-            else resolve(stdout);
-          },
-        );
-      }),
-  );
+  return localPool.run(async () => {
+    const outcome = await runGit(cwd, args, { timeout: GIT_TIMEOUT_MS, maxBuffer: maxBytes });
+    if (!succeeded(outcome))
+      throw new Error(failureText({ ...outcome, stdout: Buffer.alloc(0) }, `git ${subcommand(args)}`, GIT_TIMEOUT_MS));
+    return outcome.stdout;
+  });
 }
 
-/** Run a git process once fewer than MAX_GIT_PROCESSES are running. */
-async function limited<T>(run: () => Promise<T>): Promise<T> {
-  if (running >= MAX_GIT_PROCESSES) await new Promise<void>((resolve) => waiting.push(resolve));
-  running += 1;
-  try {
-    return await run();
-  } finally {
-    running -= 1;
-    waiting.shift()?.();
-  }
+/** Whether a process ran and exited with 0. */
+export function succeeded(outcome: Outcome): boolean {
+  return outcome.code === 0 && !outcome.stopped && !outcome.startError;
+}
+
+/** The end of stdout a failure shows when stderr is empty: enough for "nothing to commit". */
+const STDOUT_IN_FAILURE = 2000;
+
+/**
+ * Why a command failed, for the person who asked for it: what it wrote to stderr, else the end of
+ * what it wrote to stdout ("nothing to commit" goes there), else a plain reason. A timeout or too
+ * much output says so even when something was written first. `command` names it, as in "git
+ * commit": never the arguments, which hold the whole commit message and every path.
+ */
+export function failureText(outcome: Outcome, command: string, timeoutMs: number): string {
+  command = command.trim();
+  if (outcome.startError) return outcome.startError.message;
+  if (outcome.stopped === "too large") return `${command} wrote more output than redpaw reads`;
+  if (outcome.stopped === "timeout") return `${command} timed out after ${timeoutMs / 1000} s`;
+  const out = outcome.stdout.toString().trim();
+  const written =
+    outcome.stderr.trim() || (out.length > STDOUT_IN_FAILURE ? `...${out.slice(-STDOUT_IN_FAILURE)}` : out);
+  if (written) return written;
+  if (outcome.code !== null) return `${command} failed with exit code ${outcome.code}`;
+  return `${command} was stopped by ${outcome.signal}`;
 }
 
 /** Extract "owner/name" from a github.com remote URL, or null for anything else. */

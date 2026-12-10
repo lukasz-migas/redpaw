@@ -486,6 +486,25 @@ describe("attachmentLocation", () => {
     expect((seen[0]?.init.headers as Record<string, string>).Authorization).toBe("Bearer test-token");
   });
 
+  it("says why a request that got no answer failed, not only 'fetch failed'", async () => {
+    const lookup = Object.assign(new Error("getaddrinfo ENOTFOUND github.com"), { code: "ENOTFOUND" });
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("fetch failed", { cause: lookup });
+    });
+    await expect(attachmentLocation(upload)).rejects.toThrow("fetch failed: getaddrinfo ENOTFOUND github.com");
+    // refused on every address: an AggregateError without a message, only a code
+    const refused = Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" });
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("fetch failed", { cause: refused });
+    });
+    await expect(attachmentLocation(upload)).rejects.toThrow("fetch failed: ECONNREFUSED");
+    // a timeout already says what happened and keeps its name
+    vi.stubGlobal("fetch", async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    await expect(attachmentLocation(upload)).rejects.toMatchObject({ name: "TimeoutError" });
+  });
+
   it("is null when GitHub does not forward", async () => {
     vi.stubGlobal("fetch", async () => new Response("Not Found", { status: 404 }));
     expect(await attachmentLocation(upload)).toBeNull();

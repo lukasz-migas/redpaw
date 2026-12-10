@@ -344,6 +344,19 @@ export function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * A fetch that never got an answer fails with just "fetch failed"; the reason (the name lookup,
+ * the connection, the certificate) is in its `cause`. Put that reason in the message, so the
+ * board's "GitHub data is not updating" line says why. Other errors are returned as they are.
+ */
+function withCause(error: unknown): unknown {
+  if (!(error instanceof TypeError) || !(error.cause instanceof Error)) return error;
+  const cause = error.cause as Error & { code?: unknown };
+  // a refused connection to every address of a host is an AggregateError with no message of its own
+  const reason = cause.message || (typeof cause.code === "string" ? cause.code : "");
+  return reason ? new Error(`${error.message}: ${reason}`, { cause: error }) : error;
+}
+
+/**
  * Send a request to GitHub, at most MAX_REQUESTS at once and one search at a time. While a rate
  * limit is used up, requests that count against it fail at once with a RateLimitError instead of
  * reaching GitHub. `onSlot` runs once the request may go, so a caller timing it leaves out the
@@ -368,6 +381,8 @@ async function request(url: string, init: RequestInit = {}, onSlot?: () => void)
           ...init.headers,
         },
         signal: init.signal ?? AbortSignal.timeout(30_000),
+      }).catch((error: unknown) => {
+        throw withCause(error);
       });
       if (response.status === 401) cachedToken = null; // token was revoked or rotated; ask gh again next time
       if (!api) return response;
