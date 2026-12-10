@@ -16,6 +16,7 @@ import type {
   PruneList,
   PruneRequest,
   Summary,
+  WorktreeState,
 } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
@@ -28,6 +29,7 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
+import { hasCommit } from "../git.ts";
 import {
   bulk,
   bulkSize,
@@ -41,6 +43,7 @@ import {
   openWithFiles,
   pruneBranch,
   pull,
+  pullBranch,
   push,
   switchBranch,
   worktreeBlob,
@@ -497,6 +500,45 @@ export function gitRoutes(
     });
   });
 
+  /**
+   * Fast-forward a clone's default branch while no worktree has it checked out. The request names
+   * the clone by its main path; the branch is the one the board shows for it.
+   */
+  app.post("/api/git/pull-default", async (c) => {
+    const dir = (await readBody(c)).path;
+    const repo = board.snapshot.local.find((candidate) => candidate.path === dir);
+    if (!repo) return c.json({ error: "path is not a clone on the board" }, 400);
+    const branch = repo.idleDefault?.name;
+    if (!branch) return c.json({ error: "The default branch is checked out or missing" }, 400);
+    const fields = {
+      type: "git.pull" as const,
+      summary: `Pulled ${branch}`,
+      ...worktreeFields(repo, null),
+      branch,
+    };
+    return attempt(c, 500, async () => {
+      try {
+        await record(c, fields, () => pullBranch(repo.path, branch));
+      } finally {
+        // also after a refusal: the fetch moved the remote-tracking branch all the same
+        await board.refreshLocal([repo.path], "clone");
+      }
+    });
+  });
+
+  /**
+   * Whether a clone on the board has the commit `sha`, a full id: GitHub's tip of a branch the
+   * clone does not have is news a fetch would bring.
+   */
+  app.get("/api/git/has-commit", async (c) => {
+    const dir = c.req.query("path");
+    const repo = board.snapshot.local.find((candidate) => candidate.path === dir);
+    if (!repo) return c.json({ error: "path is not a clone on the board" }, 400);
+    const sha = c.req.query("sha") ?? "";
+    if (!/^[0-9a-f]{40}$/.test(sha)) return c.json({ error: "sha must be a full commit id" }, 400);
+    return attempt(c, 500, async () => ({ known: await hasCommit(repo.path, sha) }));
+  });
+
   /** Fetch all remotes of the repo that owns the given worktree. */
   app.post("/api/git/fetch", async (c) => {
     const found = findWorktree((await readBody(c)).path);
@@ -511,6 +553,14 @@ export function gitRoutes(
       await board.refreshLocal([found.repo.path], "clone");
     });
   });
+
+  /** What the history records for one outcome of a bulk action. */
+  const bulkFields = (action: "fetch" | "pull", repo: LocalRepo, worktree: WorktreeState | null) => {
+    if (action === "fetch") return { summary: `Fetched ${repoName(repo)}`, ...worktreeFields(repo, null) };
+    // no worktree for a pull: the default branch no worktree has checked out
+    const branch = worktree ? worktree.branch : (repo.idleDefault?.name ?? null);
+    return { summary: `Pulled ${branch ?? "HEAD"}`, ...worktreeFields(repo, worktree), branch };
+  };
 
   /**
    * "Fetch all" and "pull all" across every repo that is not hidden, or only those of the repo
@@ -546,8 +596,7 @@ export function gitRoutes(
             c,
             {
               type: `git.${action}`,
-              summary: worktree ? `Pulled ${worktree.branch ?? "HEAD"}` : `Fetched ${repoName(repo)}`,
-              ...worktreeFields(repo, worktree),
+              ...bulkFields(action, repo, worktree),
               batch,
             },
             run,

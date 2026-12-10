@@ -185,6 +185,28 @@ function branchStatsQuery(worktree: WorktreeState | null) {
   };
 }
 
+/**
+ * For each check, whether the clone at `path` has the commit `sha`, by path; a clone not asked
+ * about (`sha` null) or not answered yet is missing. `stamp` changes when a fetch may have brought
+ * the commit, so it is asked again then.
+ */
+export function useHasCommits(checks: { path: string; sha: string | null; stamp: string }[]): Map<string, boolean> {
+  const results = useQueries({
+    queries: checks.map(({ path, sha, stamp }) => ({
+      queryKey: ["has-commit", path, sha, stamp],
+      queryFn: () => json<{ known: boolean }>(`/api/git/has-commit?${new URLSearchParams({ path, sha: sha ?? "" })}`),
+      enabled: sha !== null,
+      staleTime: Number.POSITIVE_INFINITY,
+    })),
+  });
+  return new Map(
+    checks.flatMap(({ path }, index) => {
+      const data = results[index]?.data;
+      return data ? [[path, data.known] as const] : [];
+    }),
+  );
+}
+
 /** Commit count, newest commit and comparison with the default branch of one worktree. */
 export function useBranchStats(worktree: WorktreeState | null) {
   return useQuery(branchStatsQuery(worktree));

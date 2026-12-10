@@ -346,20 +346,47 @@ export async function pull(cwd: string): Promise<string> {
   );
 }
 
+/**
+ * Fast-forward a local branch that no worktree has checked out to its upstream, by fetching the
+ * upstream into it. Git refuses when the branch is checked out somewhere or the move is not a
+ * fast-forward, so local commits on it are never lost.
+ */
+export async function pullBranch(clone: string, branch: string): Promise<void> {
+  const [remote = "", ref = ""] = (
+    await git(clone, [
+      "for-each-ref",
+      "--format=%(upstream:remotename)%00%(upstream:remoteref)",
+      `refs/heads/${branch}`,
+    ])
+  )
+    .trim()
+    .split("\0");
+  if (!remote || !ref) throw new Error(`${branch} has no upstream branch to pull from`);
+  await write(clone, ["fetch", "--no-tags", remote, `${ref}:refs/heads/${branch}`]);
+}
+
 /** The repos a bulk action covers: those with a remote that git could read. */
 function bulkRepos(repos: LocalRepo[]): LocalRepo[] {
   return repos.filter((repo) => repo.origin && !repo.error);
 }
 
-/** How many outcomes `bulk` will report: one per repo for fetch, one per worktree with an upstream for pull. */
+/**
+ * How many outcomes `bulk` will report: one per repo for fetch; for pull, one per worktree with an
+ * upstream plus one for a default branch no worktree has checked out, when it has an upstream.
+ */
 export function bulkSize(action: "fetch" | "pull", repos: LocalRepo[]): number {
   const covered = bulkRepos(repos);
   if (action === "fetch") return covered.length;
-  return covered.reduce((sum, repo) => sum + repo.worktrees.filter((worktree) => worktree.upstream).length, 0);
+  return covered.reduce(
+    (sum, repo) =>
+      sum + repo.worktrees.filter((worktree) => worktree.upstream).length + (repo.idleDefault?.upstream ? 1 : 0),
+    0,
+  );
 }
 
 /**
- * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch.
+ * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch, and the
+ * default branch when no worktree has it checked out.
  * One failure never stops the rest; each repo or worktree reports its own outcome, also to
  * `onResult` as soon as it is known, for showing progress. `around` runs the work of each one,
  * for recording it as an action.
@@ -401,6 +428,11 @@ export async function bulk(
         if (!worktree.upstream) continue;
         const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
         results.push(await attempt(repo, worktree, name, () => pull(worktree.path)));
+      }
+      const idle = repo.idleDefault;
+      if (idle?.upstream) {
+        const name = `${repo.name} (${idle.name})`;
+        results.push(await attempt(repo, null, name, () => pullBranch(repo.path, idle.name).then(() => "Pulled")));
       }
       return results;
     }),

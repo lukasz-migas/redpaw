@@ -4,7 +4,9 @@
  * something going on.
  */
 
-import { Search } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { ArrowDown, GitBranch, Search } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
@@ -13,13 +15,16 @@ import {
   type BranchStats,
   DEFAULT_FAR_BEHIND,
   DEFAULT_STALE_DAYS,
+  type IdleDefaultBranch,
   type LocalRepo,
   type PruneCandidate,
   type RemoteRepo,
   type WorktreeState,
 } from "../../shared/types.ts";
-import { useBranchStatsOf, useConfig, useFinished } from "../api.ts";
+import { post, useBranchStatsOf, useConfig, useFinished, useHasCommits, useSnapshot } from "../api.ts";
 import { navigate, openOverlay, type RepoParams, repoHref } from "../route.ts";
+import { tracked } from "../toast.ts";
+import { WorkChips } from "./status.tsx";
 import { WorktreeRow } from "./WorktreeRow.tsx";
 
 export type WorktreeSort = "board" | "changes" | "recent";
@@ -102,7 +107,10 @@ export function RepoWorktrees({
   );
 
   const matching = local.worktrees.filter((worktree) => matchesWorktree(worktree, filter));
-  const cleanCount = matching.filter(isClean).length;
+  const idle = useIdleDefaults(local, onGitHub);
+  const matchingIdle = idle.filter((row) => row.branch.name.toLowerCase().includes(filter.trim().toLowerCase()));
+  const shownIdle = hideClean ? matchingIdle.filter((row) => !idleClean(row)) : matchingIdle;
+  const cleanCount = matching.filter(isClean).length + matchingIdle.filter(idleClean).length;
   const shown = sortWorktrees(hideClean ? matching.filter((worktree) => !isClean(worktree)) : matching, sort, stats);
   const commitsOf = (worktree: WorktreeState, branchOnly: boolean) =>
     repoHref(repoKey, {
@@ -145,12 +153,15 @@ export function RepoWorktrees({
           </Button>
         </div>
       )}
-      {shown.length === 0 ? (
+      {shown.length === 0 && shownIdle.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           {matching.length === 0 ? "No worktree matches the filter." : "Every worktree here is clean."}
         </p>
       ) : (
         <ul className="divide-y rounded-lg border">
+          {shownIdle.map((row) => (
+            <IdleDefaultRow key={`idle:${row.clone.path}`} {...row} otherClone={row.clone !== local} />
+          ))}
           {shown.map((worktree) => {
             const pull =
               onGitHub && worktree.branch && worktree.branch !== onGitHub.defaultBranch
@@ -181,5 +192,137 @@ export function RepoWorktrees({
         </ul>
       )}
     </div>
+  );
+}
+
+/** A clone's default branch that no worktree has checked out, with GitHub's tip when it was not fetched yet. */
+interface IdleRow {
+  clone: LocalRepo;
+  branch: IdleDefaultBranch;
+  /** GitHub's commit of the branch when the clone does not have it; null otherwise or not known yet. */
+  unfetched: string | null;
+}
+
+/** Nothing to pull or push and nothing new on GitHub, as a clean worktree. */
+function idleClean(row: IdleRow): boolean {
+  return row.branch.ahead === 0 && row.branch.behind === 0 && !row.unfetched;
+}
+
+/**
+ * The idle default branches of every clone of the row: `local` first, then the other clones of
+ * the same repo as the board read them. GitHub's tip of the branch is news only when origin's copy
+ * here is elsewhere and the clone does not have that commit; a GitHub poll behind a fetch is not.
+ */
+function useIdleDefaults(local: LocalRepo, onGitHub: RemoteRepo | null): IdleRow[] {
+  const { snapshot } = useSnapshot();
+  const others = new Set(local.worktrees.flatMap((worktree) => worktree.clone ?? []));
+  const clones = [local, ...(snapshot?.local ?? []).filter((clone) => others.has(clone.path))];
+  const idle = clones.flatMap((clone) => (clone.idleDefault ? [{ clone, branch: clone.idleDefault }] : []));
+  const checks = idle.map(({ clone, branch }) => {
+    const github = onGitHub?.defaultBranch === branch.name ? onGitHub.defaultBranchSha : null;
+    const differs = github !== null && branch.upstreamOid !== null && github !== branch.upstreamOid;
+    return { path: clone.path, sha: differs ? github : null, stamp: branch.upstreamOid ?? "" };
+  });
+  const known = useHasCommits(checks);
+  return idle.map((row, index) => {
+    const sha = checks[index]?.sha ?? null;
+    return { ...row, unfetched: sha && known.get(row.clone.path) === false ? sha : null };
+  });
+}
+
+/**
+ * The default branch while no worktree of its clone has it checked out: how it compares with its
+ * upstream and with GitHub, a fast-forward pull that moves it without checking it out, and a
+ * switch of the main clone to it.
+ */
+function IdleDefaultRow({
+  clone: repo,
+  branch,
+  unfetched,
+  otherClone,
+}: IdleRow & {
+  /** It belongs to another clone of the repo than the row's own. */
+  otherClone: boolean;
+}) {
+  const name = `${branch.name} in ${repo.name}`;
+  const action = useMutation({
+    mutationFn: (kind: "pull" | "switch") =>
+      kind === "pull"
+        ? tracked(() => post("/api/git/pull-default", { path: repo.path }), `Pulling ${name}`, `Pulled ${name}`)
+        : tracked(
+            () => post("/api/git/switch", { path: repo.path, branch: branch.name }),
+            `Switching ${repo.name} to ${branch.name}`,
+            `Switched ${repo.name} to ${branch.name}`,
+          ),
+  });
+  const running = (kind: "pull" | "switch") => action.isPending && action.variables === kind;
+  const main = repo.worktrees.find((worktree) => worktree.isMain && !worktree.clone);
+  // tracked changes would come along to the default branch, which is rarely meant here
+  const mainDirty = main ? main.changed + main.conflicted > 0 : false;
+  return (
+    <li className="space-y-2 px-3 py-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-mono text-sm">{branch.name}</span>
+        <Badge variant="outline" title={`No worktree has ${branch.name} checked out`}>
+          default branch, not checked out
+        </Badge>
+        {otherClone && (
+          <Badge variant="outline" title={`Part of the clone in ${repo.path}`}>
+            other clone
+          </Badge>
+        )}
+        <span className="ml-auto flex items-center gap-1">
+          <WorkChips changed={0} untracked={0} ahead={branch.ahead} behind={branch.behind} />
+          {branch.ahead === 0 && branch.behind === 0 && !unfetched && (
+            <span className="text-xs text-muted-foreground/60">up to date</span>
+          )}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground/70">
+        <span>{branch.upstream ? `tracks ${branch.upstream}` : "no upstream branch"}</span>
+        <span className="font-mono">{branch.head}</span>
+        {unfetched && (
+          <span className="text-warn" title={`GitHub has ${branch.name} at ${unfetched}`}>
+            GitHub is at {unfetched.slice(0, 7)}, not fetched yet
+          </span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {branch.upstream &&
+          (branch.behind > 0 || unfetched) &&
+          (branch.ahead > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              {branch.name} has {branch.ahead} commit{branch.ahead === 1 ? "" : "s"} not on {branch.upstream}, so it
+              cannot be fast-forwarded
+            </span>
+          ) : (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={action.isPending}
+              title={`Fetch ${branch.upstream} and fast-forward ${branch.name} to it, without checking it out`}
+              onClick={() => action.mutate("pull")}
+            >
+              <ArrowDown /> {running("pull") ? "Pulling" : "Pull"}
+            </Button>
+          ))}
+        {main &&
+          (mainDirty ? (
+            <span className="text-xs text-muted-foreground">
+              Commit the changes on {main.branch ?? "the detached HEAD"} to switch the main clone to {branch.name}
+            </span>
+          ) : (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={action.isPending}
+              title={`Switch the main clone from ${main.branch ?? "a detached HEAD"} to ${branch.name}`}
+              onClick={() => action.mutate("switch")}
+            >
+              <GitBranch /> {running("switch") ? "Switching" : "Switch main clone"}
+            </Button>
+          ))}
+      </div>
+    </li>
   );
 }

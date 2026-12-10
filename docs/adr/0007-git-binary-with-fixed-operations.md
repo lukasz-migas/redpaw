@@ -13,7 +13,9 @@ control for every configured repo and will be reachable from a phone (ADR 0012).
 ## Write scope
 
 Allowed: stage whole files, commit, push, fetch, fast-forward pull, including "fetch all" and
-"pull all" across repos.
+"pull all" across repos. The default branch can also be fast-forwarded while no worktree has it
+checked out, by fetching its upstream into it (`git fetch <remote> <ref>:refs/heads/<branch>`, never
+with `+`); git refuses a move that is not a fast-forward. "Pull all" includes it.
 
 Never: force-push, discard or reset local changes, delete branches (except a finished branch with
 its worktree, ADR 0018).

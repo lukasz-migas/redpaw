@@ -242,6 +242,19 @@ export interface WorktreeState {
   error?: string;
 }
 
+/** The local default branch while no worktree has it checked out, compared with its upstream. */
+export interface IdleDefaultBranch {
+  name: string;
+  /** Abbreviated commit id of the branch. */
+  head: string;
+  /** Upstream branch, or null when none is configured or it is gone. */
+  upstream: string | null;
+  /** Full commit id of the upstream branch when it is on origin, as last fetched; null otherwise. */
+  upstreamOid: string | null;
+  ahead: number;
+  behind: number;
+}
+
 /** A local clone together with all of its worktrees. */
 export interface LocalRepo {
   /** Path of the main worktree. */
@@ -251,6 +264,11 @@ export interface LocalRepo {
   /** "owner/name" when origin points at github.com, otherwise null. */
   slug: string | null;
   worktrees: WorktreeState[];
+  /**
+   * The default branch (origin's, else main or master) when it exists locally and no worktree has
+   * it checked out, so it can still be seen and pulled. Missing otherwise.
+   */
+  idleDefault?: IdleDefaultBranch;
   lastCommit: { subject: string; date: string } | null;
   error?: string;
 }

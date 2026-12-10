@@ -34,7 +34,7 @@ describe("LocalScanner", () => {
   /** Move the clone's layout stamps into the past, as if the last change was long ago. */
   const settle = () => {
     const past = new Date(Date.now() - 3_600_000);
-    for (const name of ["worktrees", "config"]) {
+    for (const name of ["worktrees", "config", "refs/remotes/origin/HEAD"]) {
       const file = path.join(app, ".git", name);
       if (existsSync(file)) utimesSync(file, past, past);
     }
@@ -61,7 +61,7 @@ describe("LocalScanner", () => {
   it("reuses the clone layout and reruns only status when nothing changed", async () => {
     const scanner = new LocalScanner();
     const first = await scanner.scan([path.join(root, "repos")], [], []);
-    expect(ran()).toEqual(["config", "log", "rev-list", "status", "status", "worktree"]);
+    expect(ran()).toEqual(["config", "log", "rev-list", "status", "status", "symbolic-ref", "worktree"]);
 
     const again = await scanner.scan([path.join(root, "repos")], [], []);
     expect(again).toEqual(first);
@@ -161,5 +161,81 @@ describe("LocalScanner", () => {
 
     expect(await scanner.refresh(["/not/on/the/board"], "clone")).toEqual(repos);
     expect(ran()).toEqual([]);
+  });
+  it("shows the default branch while no worktree has it checked out, and how far behind it is", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    let [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toBeUndefined();
+
+    git(app, "switch", "-q", "-c", "topic");
+    git(root, "clone", "-q", "upstream.git", "elsewhere");
+    const elsewhere = path.join(root, "elsewhere");
+    git(elsewhere, "commit", "-q", "--allow-empty", "-m", "upstream work");
+    git(elsewhere, "push", "-q", "origin", "HEAD:main");
+    git(app, "fetch", "-q");
+    ran();
+
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toEqual({
+      name: "main",
+      head: git(app, "rev-parse", "--short=7", "main"),
+      upstream: "origin/main",
+      upstreamOid: git(elsewhere, "rev-parse", "HEAD"),
+      ahead: 0,
+      behind: 1,
+    });
+    // read on every pass, since a fetch moves it without touching the layout
+    expect(ran()).toContain("for-each-ref");
+
+    git(app, "switch", "-q", "main");
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toBeUndefined();
+  });
+
+  it("counts the default branch as checked out where git does: a gone worktree, a rebase", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    git(app, "switch", "-q", "-c", "topic");
+    const gone = path.join(root, "wt", "app-main");
+    git(app, "worktree", "add", "-q", gone, "main");
+    rmSync(gone, { recursive: true, force: true });
+    let [repo] = await scanner.scan(roots, [], [], true);
+    expect(repo?.worktrees.map((worktree) => worktree.path)).not.toContain(gone);
+    expect(repo?.idleDefault).toBeUndefined();
+
+    git(app, "worktree", "prune");
+    [repo] = await scanner.scan(roots, [], [], true);
+    expect(repo?.idleDefault?.name).toBe("main");
+
+    // a rebase of main stopped on a conflict leaves the worktree detached, main still taken
+    git(app, "switch", "-q", "main");
+    writeFileSync(path.join(app, "a.txt"), "main\n");
+    git(app, "commit", "-qam", "main side");
+    git(app, "switch", "-q", "topic");
+    writeFileSync(path.join(app, "a.txt"), "topic\n");
+    git(app, "commit", "-qam", "topic side");
+    expect(() => git(app, "rebase", "topic", "main")).toThrow();
+    [repo] = await scanner.scan(roots, [], [], true);
+    expect(repo?.worktrees.find((worktree) => worktree.isMain)?.branch).toBeNull();
+    expect(repo?.idleDefault).toBeUndefined();
+    git(app, "rebase", "--abort");
+  });
+
+  it("follows origin/HEAD when the remote's default branch changes, without a full scan", async () => {
+    const scanner = new LocalScanner();
+    const roots = [path.join(root, "repos")];
+    git(app, "push", "-q", "origin", "main:trunk");
+    git(app, "fetch", "-q");
+    git(app, "branch", "-q", "--track", "trunk", "origin/trunk");
+    git(app, "remote", "set-head", "origin", "main");
+    settle();
+    let [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault).toBeUndefined();
+
+    git(app, "remote", "set-head", "origin", "trunk");
+    settle();
+    [repo] = await scanner.scan(roots, [], []);
+    expect(repo?.idleDefault?.name).toBe("trunk");
   });
 });
