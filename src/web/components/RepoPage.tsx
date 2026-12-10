@@ -306,7 +306,7 @@ export function RepoPage({
 
       {shown === "health" && local && (
         <div role="tabpanel">
-          <RepoHealthPanel health={health} error={healthError} hidden={hidden} />
+          <RepoHealthPanel health={health} error={healthError} hidden={hidden} remote={remote} />
         </div>
       )}
 

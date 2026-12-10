@@ -75,9 +75,13 @@ describe("normaliseConfig", () => {
       healthStaleMonths: 6,
       healthPythonFloor: "",
       healthNodeFloor: "",
+      deleteBranchAfterMerge: false,
       worktreeFarBehind: 25,
       worktreeStaleDays: 30,
+      mergeWhenGreen: false,
     });
+    expect(normaliseConfig({ mergeWhenGreen: true }).mergeWhenGreen).toBe(true);
+    expect(normaliseConfig({ mergeWhenGreen: "yes" }).mergeWhenGreen).toBe(false);
   });
 
   it("keeps the worktree thresholds whole and in range", () => {
@@ -592,6 +596,7 @@ describe("write routes", () => {
       ],
       ["/api/pull/auto-merge", { slug: "org/app", number: 1, method: "squash" }, "headSha is missing"],
       ["/api/pull/delete-branch", { slug: "org/app", number: 1 }, "branch is missing"],
+      ["/api/repo/delete-merged-branches", { slug: "org/elsewhere" }, "slug must be a repository on the board"],
       [
         "/api/pull/viewed",
         { slug: "org/app", number: 1, path: "a.ts", viewed: "yes" },

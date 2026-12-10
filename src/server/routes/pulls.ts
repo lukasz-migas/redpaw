@@ -12,23 +12,27 @@ import type { AppEnv } from "../app.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
-import { headline, newBatch } from "../history.ts";
+import { headline, newBatch, Refusal } from "../history.ts";
 import { changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
   changeReviewers,
   commentOnPull,
+  deleteMergedBranch,
   deletePullBranch,
   disablePullAutoMerge,
   enablePullAutoMerge,
+  fetchBehind,
   fetchPull,
   mergeCheckedPull,
   pullBlob,
   pullChanges,
+  reRequestReviews,
   reviewPull,
   setFileViewed,
   setPullDraft,
   setPullState,
+  updatePullBranch,
 } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import {
@@ -52,13 +56,16 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 const changes = (add: string[], remove: string[]): string =>
   [...add.map((name) => `+${name}`), ...remove.map((name) => `-${name}`)].join(", ");
 
+/** Pull requests one behind count request may ask about. */
+const MAX_BEHIND = 50;
+
 /** Pull requests one dependency batch may act on. */
 const MAX_DEP_BATCH = 100;
 
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
@@ -153,6 +160,25 @@ export function pullRoutes(
   const unknownPull = (c: Context) =>
     c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);
 
+  /**
+   * How many commits pull requests are behind their base (issue #106), asked for as `pull`, repeated,
+   * each `slug#number`; answers by lower-cased `slug#number`, null when GitHub could not compare them.
+   */
+  app.get("/api/pulls/behind", async (c) => {
+    const asked = c.req.queries("pull") ?? [];
+    if (asked.length === 0 || asked.length > MAX_BEHIND) {
+      return c.json({ error: `pull must name 1 to ${MAX_BEHIND} pull requests` }, 400);
+    }
+    const targets = asked.map((item) => {
+      const at = item.lastIndexOf("#");
+      return at > 0 ? pullTarget(item.slice(0, at), item.slice(at + 1)) : null;
+    });
+    if (targets.some((target) => target === null)) {
+      return c.json({ error: "each pull must be slug#number of a repository on the board" }, 400);
+    }
+    return attempt(c, 502, () => fetchBehind(targets as { slug: string; number: number }[]));
+  });
+
   app.get("/api/pull", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
     if (!target) return unknownPull(c);
@@ -234,9 +260,10 @@ export function pullRoutes(
   type PullBody = Record<string, unknown>;
   /**
    * What an action will do: its summary and the work, built only from checked input. Throws on
-   * input it refuses, before anything is recorded or sent.
+   * input it refuses, before anything is recorded or sent. The work may answer with a note (a
+   * string) for the user, which it also adds to the recorded summary.
    */
-  type Planned = { summary: string; run: () => Promise<void> };
+  type Planned = { summary: string; run: (known: { summary: string }) => Promise<unknown> };
   const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Planned> = {
     comment: (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
@@ -260,7 +287,16 @@ export function pullRoutes(
       if (!method) throw new Error("method must be merge, squash or rebase");
       const headSha = body.headSha;
       if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
-      return { summary: `Merged #${number} (${method})`, run: () => mergeCheckedPull(slug, number, method, headSha) };
+      return {
+        summary: `Merged #${number} (${method})`,
+        run: async (known) => {
+          await mergeCheckedPull(slug, number, method, headSha);
+          if (body.deleteBranch !== true) return;
+          const note = await deleteMergedBranch(slug, number, headSha);
+          known.summary += `; ${note}`;
+          return note;
+        },
+      };
     },
     "auto-merge": (slug, number, body) => {
       const method = MERGE_METHODS.find((candidate) => candidate === body.method);
@@ -272,6 +308,20 @@ export function pullRoutes(
         run: () => enablePullAutoMerge(slug, number, method, headSha),
       };
     },
+    "update-branch": (slug, number, body) => {
+      const headSha = body.headSha;
+      if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error("headSha is missing");
+      return {
+        summary: `Updated the branch of #${number} with its base`,
+        run: () => updatePullBranch(slug, number, headSha),
+      };
+    },
+    "re-request-review": (slug, number) => ({
+      summary: `Asked for another review of #${number}`,
+      run: async () => {
+        await reRequestReviews(slug, number);
+      },
+    }),
     "disable-auto-merge": (slug, number) => ({
       summary: `Turned off auto-merge for #${number}`,
       run: () => disablePullAutoMerge(slug, number),
@@ -352,8 +402,9 @@ export function pullRoutes(
         target: `#${target.number}`,
         link: { page: "pull" as const, slug: target.slug, number: target.number },
       };
+      let note: unknown;
       try {
-        await record(c, fields, planned.run);
+        note = await record(c, fields, planned.run);
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
@@ -362,9 +413,62 @@ export function pullRoutes(
         // an edit refused because GitHub holds newer text is a conflict, not a failure of GitHub
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }
-      return c.json({ ok: true });
+      return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });
     });
   }
+
+  /**
+   * Set a pull request to merge once its checks pass (ADR 0025), at `headSha`, the head the page
+   * showed, with `method` when the repo allows it, else its default: GitHub's auto-merge where branch
+   * protection waits for checks, otherwise kept by redpaw. Answers which one it was.
+   */
+  app.post("/api/pull/merge-when-green", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const headSha = body.headSha;
+    if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) {
+      return c.json({ error: "headSha must be a full commit id" }, 400);
+    }
+    const method = MERGE_METHODS.find((candidate) => candidate === body.method) ?? null;
+    const fields = {
+      type: "pull.auto-merge" as const,
+      summary: `Did not set #${target.number} to merge when its checks pass`,
+      repo: target.slug,
+      target: `#${target.number}`,
+      link: { page: "pull" as const, slug: target.slug, number: target.number },
+    };
+    // one that cannot be set as it is (moved, a draft, behind...) is a Refusal: 400, and not recorded
+    return attempt(c, 502, async () => {
+      const result = await record(c, fields, async (known) => {
+        const set = await greenMerger.set(target.slug, target.number, headSha, method);
+        known.summary = set.summary;
+        return set;
+      });
+      if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
+      return result;
+    });
+  });
+
+  /** Stop a pull request redpaw keeps to merge when green. Nothing is sent to GitHub. */
+  app.post("/api/pull/stop-merge-when-green", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const fields = {
+      type: "pull.disable-auto-merge" as const,
+      summary: `Stopped #${target.number} from merging when its checks pass`,
+      repo: target.slug,
+      target: `#${target.number}`,
+      link: { page: "pull" as const, slug: target.slug, number: target.number },
+    };
+    return attempt(c, 502, async () => {
+      await record(c, fields, async () => {
+        if (!greenMerger.stop(target.slug, target.number)) throw new Refusal("It was not set to merge when green");
+      });
+      return { ok: true };
+    });
+  });
 
   /**
    * Mark a file viewed, or not, for the viewer, as GitHub's "Viewed" checkbox does. Not recorded in
@@ -407,6 +511,8 @@ export function pullRoutes(
     const action = body.action;
     if (action !== "merge" && action !== "auto-merge")
       return c.json({ error: "action must be merge or auto-merge" }, 400);
+    // an auto-merge happens later, on GitHub, so only a merge made here can delete the branch
+    const deleteBranch = action === "merge" && body.deleteBranch === true;
     const asked = Array.isArray(body.pulls) ? (body.pulls as unknown[]) : [];
     if (asked.length === 0 || asked.length > MAX_DEP_BATCH) {
       return c.json({ error: `pulls must list 1 to ${MAX_DEP_BATCH} pull requests` }, 400);
@@ -455,7 +561,8 @@ export function pullRoutes(
           };
           try {
             const done = await record(c, fields, async (known) => {
-              const result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+              let result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+              if (deleteBranch) result += `; ${await deleteMergedBranch(target.slug, target.number, target.headSha)}`;
               known.summary = result;
               return result;
             });

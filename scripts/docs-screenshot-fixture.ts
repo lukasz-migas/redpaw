@@ -55,6 +55,7 @@ const pullSummary: PullSummary = {
   url: `${url}/pull/42`,
   isDraft: false,
   updatedAt: at(1),
+  createdAt: at(3),
   author: "maya",
   headRef: "fix/workspace-drafts",
   baseRef: "main",
@@ -62,6 +63,8 @@ const pullSummary: PullSummary = {
   checks: "FAILURE",
   reviewRequested: [viewer],
   mergeable: "MERGEABLE",
+  headSha: "a".repeat(40),
+  autoMerge: false,
 };
 const issue = {
   number: 39,
@@ -233,7 +236,9 @@ const pull: PullDetail = {
   body: "Keep each workspace draft when the user switches to another workspace.\n\n- Restore drafts by workspace ID.\n- Add coverage for switching between saved and empty drafts.\n\nCloses #39.",
   state: "OPEN",
   viewerIsAuthor: false,
-  can: { edit: true, close: true, reopen: false, deleteBranch: false, triage: true },
+  can: { edit: true, close: true, reopen: false, deleteBranch: false, push: true, triage: true },
+  crossRepository: false,
+  deleteBranchOnMerge: false,
   headSha: sha,
   mergeable: "MERGEABLE",
   checkRuns: [

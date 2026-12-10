@@ -1,7 +1,16 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
 import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
-import type { Config, LocalRepo, PinState, ReleaseRun, RemoteRepo, RunSummary, Snapshot } from "../shared/types.ts";
+import type {
+  Config,
+  GreenMerge,
+  LocalRepo,
+  PinState,
+  ReleaseRun,
+  RemoteRepo,
+  RunSummary,
+  Snapshot,
+} from "../shared/types.ts";
 import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
@@ -150,6 +159,8 @@ export class Board {
   private waitingRemote: { slugs: Map<string, string>; inbox: boolean; done: Promise<void> } | null = null;
   /** When refreshRemote last read each repo (lower-cased slug) without a failure. */
   private readonly remoteReadAt = new Map<string, number>();
+  /** Merge when green (ADR 0025), read on the polling ticks; it sets itself here. */
+  greenMerger: { tick(seen: boolean): void } | null = null;
 
   constructor(config: Config, cache: Cache, ci: CiProvider) {
     this.config = config;
@@ -171,7 +182,14 @@ export class Board {
       remoteAt: saved?.remoteAt ?? null,
       pinsAt: saved?.pinsAt ?? null,
       releaseRun: null,
+      greenMerges: [],
     };
+  }
+
+  /** Put the pull requests set to merge when green (ADR 0025) in the snapshot and send them to every open page. */
+  setGreenMerges(greenMerges: GreenMerge[]): void {
+    this.snapshot.greenMerges = greenMerges;
+    for (const listener of this.listeners) listener({ greenMerges });
   }
 
   /** Put the release run (ADR 0021) in the snapshot and send it to every open page. */
@@ -256,6 +274,7 @@ export class Board {
         .catch(logFailure("GitHub data"));
     } else if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
     if (due("pins", PINS_EVERY_MS)) this.run("pins", true).catch(logFailure("pinned workflows"));
+    this.greenMerger?.tick(this.seen);
   }
 
   /**
