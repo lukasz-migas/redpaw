@@ -97,6 +97,11 @@ export const SHORTCUT_ACTIONS = {
   nextRow: "Move to the next row of a list",
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",
+  tickRow: "Select or unselect the issue moved to",
+  tickedClose: "Close the selected issues as completed",
+  tickedComment: "Comment on the selected issues",
+  tickedLabels: "Change the labels of the selected issues",
+  tickedAssignees: "Change the assignees of the selected issues",
   filter: "Filter the list of the tab shown",
   pickGroup: "Choose the repository group the board shows",
   goAttention: "Go to Needs attention",
@@ -174,6 +179,11 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   nextRow: ["j"],
   previousRow: ["k"],
   openRowOnGitHub: ["o"],
+  tickRow: ["x"],
+  tickedClose: ["shift+c"],
+  tickedComment: ["shift+r"],
+  tickedLabels: ["shift+l"],
+  tickedAssignees: ["shift+a"],
   filter: ["f"],
   pickGroup: ["g"],
   goAttention: [],
@@ -284,6 +294,14 @@ export const ISSUE_STATES = ["open", "closed", "all"] as const;
 /** The states the pull request browser of the board can show; "closed" leaves merged ones out. */
 export const PULL_STATES = ["open", "merged", "closed", "all"] as const;
 
+/**
+ * The orders of the issue and pull request browsers, as GitHub search sorts: a field, then
+ * `-asc` for the oldest or fewest first. The first is the default.
+ */
+export const SEARCH_SORTS = ["updated", "updated-asc", "created", "created-asc", "comments", "reactions"] as const;
+
+export type SearchSort = (typeof SEARCH_SORTS)[number];
+
 /** What the issue or pull request browser of the board asks GitHub search for. */
 export interface SearchFilters<State extends string> {
   /** Slugs of the repos to search; at least one. */
@@ -296,6 +314,12 @@ export interface SearchFilters<State extends string> {
   assignee: string;
   /** A login, or `@me`. */
   author: string;
+  /** Only items without a label (`no:label`); the label filter is then empty. */
+  noLabel?: boolean;
+  /** Only items without an assignee (`no:assignee`); the assignee filter is then empty. */
+  noAssignee?: boolean;
+  /** The order of the results; most recently updated first when missing. */
+  sort?: SearchSort;
 }
 
 export type IssueFilters = SearchFilters<(typeof ISSUE_STATES)[number]>;
@@ -1229,6 +1253,21 @@ export interface PruneRequest {
 export type RunAction = "rerun" | "rerun-failed" | "cancel";
 
 /** Labels and people that can be put on a new issue. */
+/** The writes the issue browsers can make to many issues at once (ADR 0024). */
+export const BULK_ISSUE_ACTIONS = ["comment", "close", "reopen", "labels", "assignees"] as const;
+
+export type BulkIssueAction = (typeof BULK_ISSUE_ACTIONS)[number];
+
+/** Most issues one bulk write may change. */
+export const BULK_ISSUE_LIMIT = 100;
+
+/** How one issue of a bulk write went: null when it was changed, else why not. */
+export interface BulkIssueResult {
+  slug: string;
+  number: number;
+  error: string | null;
+}
+
 export interface IssueOptions {
   labels: { name: string; color: string }[];
   assignees: string[];

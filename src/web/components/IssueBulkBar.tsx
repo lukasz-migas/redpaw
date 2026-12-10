@@ -1,0 +1,327 @@
+/**
+ * The bar over a list of issues with some of them ticked: comment on, close, reopen, label or
+ * assign them all in one go (ADR 0024). Each issue is written on its own, so one that fails leaves
+ * the others done.
+ */
+
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CircleCheck, CircleSlash, MessageSquare, RotateCcw, Tag, UserPlus, X } from "lucide-react";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
+import type { BulkIssueResult, CloseReason, FoundIssue } from "../../shared/types.ts";
+import { post, useConfig, useSharedIssueOptions } from "../api.ts";
+import { type BulkChange, bulkPatch, updateSearches } from "../searchCache.ts";
+import { shortcutHint, useShortcut } from "../shortcuts.ts";
+import { showToast, tracked } from "../toast.ts";
+import { ErrorText, Toggles, toggled } from "./form.tsx";
+import { MarkdownEditor } from "./MarkdownEditor.tsx";
+
+/** What each write says in its toast, while it runs and once it is done. */
+const BULK_TEXT: Record<BulkChange["action"], { busy: string; done: string }> = {
+  comment: { busy: "Commenting on", done: "Commented on" },
+  close: { busy: "Closing", done: "Closed" },
+  reopen: { busy: "Reopening", done: "Reopened" },
+  labels: { busy: "Changing the labels of", done: "Changed the labels of" },
+  assignees: { busy: "Changing the assignees of", done: "Changed the assignees of" },
+};
+
+const count = (n: number) => `${n} ${n === 1 ? "issue" : "issues"}`;
+
+/** The toast once a bulk write is done: how many changed, and why the others did not. */
+export function bulkOutcome(action: BulkChange["action"], results: BulkIssueResult[]): string {
+  const failed = results.filter((result) => result.error !== null);
+  const done = `${BULK_TEXT[action].done} ${failed.length === 0 ? count(results.length) : `${results.length - failed.length} of ${count(results.length)}`}`;
+  if (failed.length === 0) return done;
+  const reasons = failed.map((result) => `${result.slug}#${result.number}: ${result.error}`);
+  return `${done}. Not changed: ${reasons.join("; ")}`;
+}
+
+type Panel = "comment" | "labels" | "assignees";
+
+export function IssueBulkBar({
+  selected,
+  onClear,
+  onDone,
+}: {
+  /** The ticked issues; the bar shows only while there is one. */
+  selected: FoundIssue[];
+  onClear: () => void;
+  /** After a write, with the URLs of the issues it could not change, which stay ticked. */
+  onDone: (failed: Set<string>) => void;
+}) {
+  const client = useQueryClient();
+  const shortcuts = useConfig()?.shortcuts;
+  const [editing, setEditing] = useState<Panel | null>(null);
+  const [mode, setMode] = useState<"add" | "remove">("add");
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [text, setText] = useState("");
+  const [reason, setReason] = useState<CloseReason>("completed");
+  const slugs = [...new Set(selected.map((issue) => issue.slug))];
+  const shared = useSharedIssueOptions(editing === "labels" || editing === "assignees" ? slugs : []);
+
+  const write = useMutation({
+    mutationFn: ({ change, issues }: { change: BulkChange; issues: FoundIssue[] }) =>
+      tracked(
+        async () => {
+          const results = await post<BulkIssueResult[]>("/api/issues/bulk", {
+            ...change,
+            issues: issues.map(({ slug, number }) => ({ slug, number })),
+          });
+          const first = results.find((result) => result.error !== null);
+          if (first && results.every((result) => result.error !== null)) {
+            throw new Error(`No issue was changed: ${first.error}`);
+          }
+          return results;
+        },
+        `${BULK_TEXT[change.action].busy} ${count(issues.length)}`,
+        (results) => bulkOutcome(change.action, results),
+        { history: true },
+      ),
+    onSuccess: (results, { change, issues }) => {
+      const known = shared.options?.labels ?? [];
+      const failed = new Set<string>();
+      for (const result of results) {
+        const issue = issues.find((one) => one.number === result.number && one.slug === result.slug);
+        if (!issue) continue;
+        if (result.error) failed.add(issue.url);
+        else updateSearches(client, "issues", bulkPatch(issue, change, known));
+      }
+      // an issue page held in the cache shows the change on return to it
+      void client.invalidateQueries({ queryKey: ["issue"] });
+      setEditing(null);
+      setText("");
+      onDone(failed);
+    },
+  });
+
+  const open = selected.filter((issue) => issue.state === "open");
+  const closed = selected.filter((issue) => issue.state === "closed");
+  const busy = write.isPending;
+  const run = (change: BulkChange, issues = selected) => write.mutate({ change, issues });
+  const startEditing = (panel: Panel, toggle = true) => {
+    setEditing(editing === panel && toggle ? null : panel);
+    setMode("add");
+    setChosen(new Set());
+  };
+  /** Run a shortcut of the bar, or say why it does nothing yet. */
+  const withTicked = (work: () => void) => () => {
+    if (selected.length === 0) showToast("info", "Select issues first");
+    else if (!busy) work();
+  };
+  useShortcut(
+    "tickedClose",
+    withTicked(() => {
+      if (open.length > 0) run({ action: "close", reason: "completed" }, open);
+      else showToast("info", "None of the selected issues is open");
+    }),
+  );
+  useShortcut(
+    "tickedComment",
+    withTicked(() => startEditing("comment", false)),
+  );
+  useShortcut(
+    "tickedLabels",
+    withTicked(() => startEditing("labels", false)),
+  );
+  useShortcut(
+    "tickedAssignees",
+    withTicked(() => startEditing("assignees", false)),
+  );
+
+  if (selected.length === 0) return null;
+  const hint = (action: "tickedClose" | "tickedComment" | "tickedLabels" | "tickedAssignees") =>
+    shortcutHint(shortcuts?.[action] ?? []);
+
+  // what can be added is what every repo of the ticked issues has; what can be removed is what they carry
+  const choices =
+    editing === "labels"
+      ? mode === "add"
+        ? (shared.options?.labels ?? [])
+        : uniqueBy(selected.flatMap((issue) => issue.labels))
+      : (mode === "add" ? (shared.options?.assignees ?? []) : [...new Set(selected.flatMap((i) => i.assignees))]).map(
+          (name) => ({ name, color: null }),
+        );
+  const hasText = text.trim() !== "";
+
+  return (
+    <section aria-label="Ticked issues" className="space-y-2 rounded-lg border bg-muted/40 p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="px-1 text-sm font-medium tabular-nums" aria-live="polite">
+          {selected.length} selected
+        </span>
+        {open.length > 0 && (
+          <>
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              title={`Close as completed${hint("tickedClose")}`}
+              onClick={() => run({ action: "close", reason: "completed" }, open)}
+            >
+              <CircleCheck className="text-merged" /> Close {open.length < selected.length && open.length} as completed
+            </Button>
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() => run({ action: "close", reason: "not_planned" }, open)}
+            >
+              <CircleSlash /> Close as not planned
+            </Button>
+          </>
+        )}
+        {closed.length > 0 && (
+          <Button variant="outline" size="xs" disabled={busy} onClick={() => run({ action: "reopen" }, closed)}>
+            <RotateCcw className="text-ok" /> Reopen {closed.length < selected.length && closed.length}
+          </Button>
+        )}
+        {(
+          [
+            ["comment", MessageSquare, "Comment", "tickedComment"],
+            ["labels", Tag, "Labels", "tickedLabels"],
+            ["assignees", UserPlus, "Assignees", "tickedAssignees"],
+          ] as const
+        ).map(([panel, Icon, label, action]) => (
+          <Button
+            key={panel}
+            variant={editing === panel ? "secondary" : "outline"}
+            size="xs"
+            disabled={busy}
+            aria-expanded={editing === panel}
+            title={`${label}${hint(action)}`}
+            onClick={() => startEditing(panel)}
+          >
+            <Icon /> {label}
+          </Button>
+        ))}
+        <Button variant="ghost" size="xs" className="ml-auto" disabled={busy} onClick={onClear}>
+          <X /> Clear
+        </Button>
+      </div>
+      {editing === "comment" && (
+        <div className="space-y-2 border-t pt-2">
+          <MarkdownEditor
+            label={`Comment on each of the ${count(selected.length)}`}
+            value={text}
+            onChange={setText}
+            images={false}
+            autoFocus
+            placeholder="The same comment on each issue (markdown)"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && hasText && !busy) {
+                run({ action: "comment", body: text });
+              }
+              if (event.key === "Escape") setEditing(null);
+            }}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              disabled={busy || !hasText}
+              title="Ctrl or Cmd + Enter"
+              onClick={() => run({ action: "comment", body: text })}
+            >
+              <MessageSquare /> Comment on {count(selected.length)}
+            </Button>
+            {open.length > 0 && (
+              <>
+                <Segmented
+                  label="Close as"
+                  value={reason}
+                  options={[
+                    { value: "completed", label: "Completed" },
+                    { value: "not_planned", label: "Not planned" },
+                  ]}
+                  onChange={setReason}
+                />
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy || !hasText}
+                  onClick={() => run({ action: "close", reason, body: text }, open)}
+                >
+                  {reason === "not_planned" ? <CircleSlash /> : <CircleCheck className="text-merged" />}
+                  Close {count(open.length)} with comment
+                </Button>
+              </>
+            )}
+            {closed.length > 0 && (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={busy || !hasText}
+                onClick={() => run({ action: "reopen", body: text }, closed)}
+              >
+                <RotateCcw className="text-ok" /> Reopen {count(closed.length)} with comment
+              </Button>
+            )}
+            <Button variant="outline" size="xs" disabled={busy} onClick={() => setEditing(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+      {(editing === "labels" || editing === "assignees") && (
+        <div className="space-y-2 border-t pt-2">
+          <Segmented
+            label={editing === "labels" ? "Labels" : "Assignees"}
+            value={mode}
+            options={[
+              { value: "add", label: "Add" },
+              { value: "remove", label: "Remove" },
+            ]}
+            onChange={(next) => {
+              setMode(next);
+              setChosen(new Set());
+            }}
+          />
+          {mode === "add" && !shared.options && !shared.error && (
+            <p className="text-xs text-muted-foreground">Loading choices</p>
+          )}
+          {choices.length === 0 && (mode === "remove" || shared.options) ? (
+            <p className="text-xs text-muted-foreground">
+              {mode === "remove"
+                ? `The ticked issues have no ${editing}.`
+                : slugs.length > 1
+                  ? `The repositories of the ticked issues have no ${editing} in common.`
+                  : `This repository has no ${editing} to offer.`}
+            </p>
+          ) : (
+            <Toggles
+              label={mode === "add" ? "Add to each" : "Remove from each"}
+              options={choices.map((choice) => ({
+                name: choice.name,
+                mark: choice.color && (
+                  <span className="size-2 rounded-full" style={{ background: `#${choice.color}` }} />
+                ),
+              }))}
+              chosen={chosen}
+              onToggle={(name) => setChosen((old) => toggled(old, name))}
+            />
+          )}
+          <div className="flex gap-2">
+            <Button
+              size="xs"
+              disabled={busy || chosen.size === 0}
+              onClick={() => {
+                const names = [...chosen];
+                run({ action: editing, add: mode === "add" ? names : [], remove: mode === "remove" ? names : [] });
+              }}
+            >
+              {busy ? "Saving" : `${mode === "add" ? "Add to" : "Remove from"} ${count(selected.length)}`}
+            </Button>
+            <Button variant="outline" size="xs" disabled={busy} onClick={() => setEditing(null)}>
+              Cancel
+            </Button>
+          </div>
+          <ErrorText error={shared.error} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function uniqueBy(labels: FoundIssue["labels"]): FoundIssue["labels"] {
+  return labels.filter((label, index) => labels.findIndex((other) => other.name === label.name) === index);
+}

@@ -512,6 +512,9 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
         label: filters.label,
         assignee: filters.assignee,
         author: filters.author,
+        sort: filters.sort ?? "updated",
+        nolabel: filters.noLabel ? "1" : "",
+        noassignee: filters.noAssignee ? "1" : "",
         page: String(pageParam),
       });
       for (const slug of filters.repos) query.append("repo", slug);
@@ -538,12 +541,46 @@ export function useMentions(slug: string | null, enabled: boolean) {
   });
 }
 
-export function useIssueOptions(slug: string | null) {
-  return useQuery({
+function issueOptionsQuery(slug: string | null) {
+  return {
     queryKey: ["issue-options", slug],
     queryFn: () => json<IssueOptions>(`/api/issue-options?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
     staleTime: 300_000,
+  };
+}
+
+export function useIssueOptions(slug: string | null) {
+  return useQuery(issueOptionsQuery(slug));
+}
+
+/**
+ * The labels and assignable people every one of `slugs` has, for a write to issues of several
+ * repos at once; undefined until each repo's list is read. Labels are matched by name, people by login.
+ */
+export function useSharedIssueOptions(slugs: string[]): {
+  options: IssueOptions | undefined;
+  error: unknown;
+} {
+  return useQueries({
+    queries: slugs.map((slug) => issueOptionsQuery(slug)),
+    combine: (results) => {
+      const error = results.find((result) => result.error)?.error ?? null;
+      if (results.length === 0 || results.some((result) => !result.data)) return { options: undefined, error };
+      const [first, ...rest] = results.map((result) => result.data as IssueOptions);
+      const lower = (names: string[]) => new Set(names.map((name) => name.toLowerCase()));
+      const labelSets = rest.map((options) => lower(options.labels.map((label) => label.name)));
+      const peopleSets = rest.map((options) => lower(options.assignees));
+      return {
+        error,
+        options: {
+          labels: (first?.labels ?? []).filter((label) => labelSets.every((set) => set.has(label.name.toLowerCase()))),
+          assignees: (first?.assignees ?? []).filter((login) =>
+            peopleSets.every((set) => set.has(login.toLowerCase())),
+          ),
+        },
+      };
+    },
   });
 }
 

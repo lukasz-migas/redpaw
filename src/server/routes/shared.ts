@@ -7,7 +7,7 @@
 import type { Context } from "hono";
 import { blobType } from "../../shared/files.ts";
 import type { AiChoice, LocalRepo, NewPull, SearchFilters, WorktreeState } from "../../shared/types.ts";
-import { LOGIN_FILTER, SCOPE_QUALIFIER } from "../../shared/types.ts";
+import { LOGIN_FILTER, SCOPE_QUALIFIER, SEARCH_SORTS } from "../../shared/types.ts";
 import type { AiProvider } from "../ai.ts";
 import type { AppEnv } from "../app.ts";
 import type { Board } from "../board.ts";
@@ -193,5 +193,10 @@ export function searchRequest<State extends string>(
   const page = Number(c.req.query("page") ?? 1);
   if (!Number.isInteger(page) || page < 1) return c.json({ error: "page must be a whole number from 1" }, 400);
   const label = c.req.query("label") ?? "";
-  return { filters: { repos: slugs as string[], state, text, label, assignee, author }, page };
+  const sort = SEARCH_SORTS.find((name) => name === (c.req.query("sort") ?? "updated"));
+  if (!sort) return c.json({ error: `sort must be ${SEARCH_SORTS.join(", ")}` }, 400);
+  const noLabel = c.req.query("nolabel") === "1";
+  const noAssignee = c.req.query("noassignee") === "1";
+  const filters = { repos: slugs as string[], state, text, label, assignee, author, noLabel, noAssignee, sort };
+  return { filters, page };
 }

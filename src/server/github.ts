@@ -974,6 +974,8 @@ function searchQuery(type: string, state: string[], filters: SearchFilters<strin
   if (label) parts.push(`label:"${label}"`);
   if (filters.assignee.trim()) parts.push(`assignee:${filters.assignee.trim()}`);
   if (filters.author.trim()) parts.push(`author:${filters.author.trim()}`);
+  if (filters.noLabel) parts.push("no:label");
+  if (filters.noAssignee) parts.push("no:assignee");
   if (filters.text.trim()) parts.push(filters.text.trim());
   return parts.join(" ");
 }
@@ -1017,7 +1019,7 @@ function foundPull(item: Json): FoundPull | null {
 }
 
 /**
- * One page (from 1) of the issues matching `filters`, most recently updated first. Text that is
+ * One page (from 1) of the issues matching `filters`, in the order of `filters.sort`. Text that is
  * an issue number reads that issue of each repo instead, whatever the other filters say, since
  * GitHub search does not match numbers. Search results are not cached: nearly every search is a
  * new address, so they would only fill the cache.
@@ -1076,7 +1078,9 @@ async function search<Item extends { slug: string }>(
     return { total: items.length, items, hasMore: false, incomplete: false };
   }
   const q = encodeURIComponent(query);
-  const path = `/search/issues?q=${q}&sort=updated&order=desc&per_page=${ISSUE_PAGE_SIZE}&page=${page}`;
+  const [field, order] = (filters.sort ?? "updated").split("-");
+  const sort = `sort=${field}&order=${order === "asc" ? "asc" : "desc"}`;
+  const path = `/search/issues?q=${q}&${sort}&per_page=${ISSUE_PAGE_SIZE}&page=${page}`;
   if (path.length > MAX_SEARCH_PATH) throw new Error("Too many repositories for one search; pick a repository");
   const body = await restGet(null, path);
   const asked = new Set(filters.repos.map((slug) => slug.toLowerCase()));

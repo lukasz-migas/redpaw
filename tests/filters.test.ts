@@ -92,14 +92,23 @@ describe("filters in the address", () => {
       label: "bug",
       assignee: "@me",
       author: "ann",
+      noLabel: false,
+      noAssignee: false,
+      sort: "updated",
     });
-    expect(searchFieldsOfQuery(new URLSearchParams("state=merged"), ISSUE_STATES)).toEqual({
+    expect(searchFieldsOfQuery(new URLSearchParams("state=merged&sort=random"), ISSUE_STATES)).toEqual({
       state: "open",
       text: "",
       label: "",
       assignee: "",
       author: "",
+      noLabel: false,
+      noAssignee: false,
+      sort: "updated",
     });
+    const triage = searchFieldsOfQuery(new URLSearchParams("nolabel=1&noassignee=1"), ISSUE_STATES);
+    expect([triage.noLabel, triage.noAssignee]).toEqual([true, true]);
+    expect(searchFieldsOfQuery(new URLSearchParams("sort=created-asc"), ISSUE_STATES).sort).toBe("created-asc");
     expect(searchFieldsOfQuery(new URLSearchParams("state=merged"), PULL_STATES).state).toBe("merged");
   });
 

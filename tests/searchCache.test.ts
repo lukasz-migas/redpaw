@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FoundIssue, IssueFilters, SearchPage } from "../src/shared/types.ts";
 import {
+  bulkPatch,
   invalidateSearches,
   placeItem,
   SEARCH_INDEX_DELAY_MS,
@@ -104,6 +105,78 @@ describe("placeItem", () => {
     expect(numbers(placeItem(start, filters, issue(9), null, true))).toEqual([[9, 1]]);
     expect(placeItem(start, { ...filters, text: "crash" }, issue(9), null, true)).toBe(start);
     expect(placeItem(start, { ...filters, state: "closed" }, issue(9), null, true)).toBe(start);
+  });
+});
+
+describe("searchMatch for triage", () => {
+  it("knows an item with a label or an assignee is not in a no-label or no-assignee search", () => {
+    const bug = issue(1, { labels: [{ name: "bug", color: "f00" }] });
+    expect(searchMatch({ ...filters, noLabel: true }, bug, "me")).toBe(false);
+    expect(searchMatch({ ...filters, noLabel: true }, issue(1), "me")).toBe(true);
+    expect(searchMatch({ ...filters, noAssignee: true }, issue(1, { assignees: ["ann"] }), "me")).toBe(false);
+    expect(searchMatch({ ...filters, noAssignee: true }, issue(1), "me")).toBe(true);
+  });
+});
+
+describe("placeItem in another order", () => {
+  it("keeps a written item in its place unless the search puts the most recently updated first", () => {
+    const start = search([issue(1), issue(2)], [issue(3)]);
+    const placed = placeItem(
+      start,
+      { ...filters, sort: "comments" },
+      { slug: "org/app", number: 3, title: "New" },
+      null,
+    );
+    expect(numbers(placed)).toEqual([[1, 2], [3]]);
+    expect(placed.pages[1]?.items[0]).toMatchObject({ title: "New" });
+    const closed = { slug: "org/app", number: 2, state: "closed" as const };
+    expect(numbers(placeItem(start, { ...filters, sort: "created-asc" }, closed, null))).toEqual([[1], [3]]);
+  });
+
+  it("adds a new item to the top only of a search with the newest first", () => {
+    const start = search([issue(1)]);
+    expect(numbers(placeItem(start, { ...filters, sort: "created" }, issue(9), null, true))).toEqual([[9, 1]]);
+    expect(placeItem(start, { ...filters, sort: "created-asc" }, issue(9), null, true)).toBe(start);
+    expect(placeItem(start, { ...filters, sort: "comments" }, issue(9), null, true)).toBe(start);
+  });
+});
+
+describe("bulkPatch", () => {
+  const known = [{ name: "docs", color: "0000ff" }];
+  const bug = { name: "bug", color: "ff0000" };
+
+  it("leaves a comment's issue as it was, only newer", () => {
+    const patch = bulkPatch(issue(1), { action: "comment", body: "hi" }, []);
+    expect(Object.keys(patch).sort()).toEqual(["number", "slug", "updatedAt"]);
+  });
+
+  it("closes and reopens", () => {
+    expect(bulkPatch(issue(1), { action: "close", reason: "not_planned" }, [])).toMatchObject({ state: "closed" });
+    expect(bulkPatch(issue(1, { state: "closed" }), { action: "reopen" }, [])).toMatchObject({ state: "open" });
+  });
+
+  it("adds labels with their colours and removes others, ignoring case", () => {
+    const patch = bulkPatch(
+      issue(1, { labels: [bug] }),
+      { action: "labels", add: ["docs", "BUG", "new"], remove: [] },
+      known,
+    );
+    expect(patch.labels).toEqual([bug, { name: "docs", color: "0000ff" }, { name: "new", color: "ededed" }]);
+    expect(
+      bulkPatch(issue(1, { labels: [bug] }), { action: "labels", add: [], remove: ["Bug"] }, known).labels,
+    ).toEqual([]);
+  });
+
+  it("adds and removes assignees without doubling one", () => {
+    const patch = bulkPatch(
+      issue(1, { assignees: ["ann"] }),
+      { action: "assignees", add: ["Ann", "bob"], remove: [] },
+      [],
+    );
+    expect(patch.assignees).toEqual(["ann", "bob"]);
+    expect(
+      bulkPatch(issue(1, { assignees: ["ann"] }), { action: "assignees", add: [], remove: ["ANN"] }, []).assignees,
+    ).toEqual([]);
   });
 });
 

@@ -1,12 +1,12 @@
 /** Issues: the issue browser, new issues, one issue and its writes (ADR 0014), and starting work (ADR 0017). */
 
 import type { Context, Hono } from "hono";
-import type { LocalRepo, StartedWork } from "../../shared/types.ts";
-import { ISSUE_STATES } from "../../shared/types.ts";
+import type { BulkIssueResult, LocalRepo, StartedWork } from "../../shared/types.ts";
+import { BULK_ISSUE_ACTIONS, BULK_ISSUE_LIMIT, ISSUE_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { openIn, startBranch } from "../gitActions.ts";
 import { createIssue, issueOptions, listMentions, searchIssues } from "../github.ts";
-import { headline } from "../history.ts";
+import { headline, newBatch } from "../history.ts";
 import {
   changeAssignees,
   changeLabels,
@@ -143,6 +143,69 @@ export function issueRoutes(
       };
     },
   };
+  /** The history entry of one issue action. */
+  const actionFields = (name: string, target: { slug: string; number: number }, summary: string) => ({
+    type: `issue.${name}` as "issue.comment",
+    summary,
+    repo: target.slug,
+    target: `#${target.number}`,
+    link: { page: "issue" as const, slug: target.slug, number: target.number },
+  });
+
+  /** The name of each bulk write in the action history, over the entries of its issues. */
+  const BULK_LABEL: Record<(typeof BULK_ISSUE_ACTIONS)[number], string> = {
+    comment: "Comment on issues",
+    close: "Close issues",
+    reopen: "Reopen issues",
+    labels: "Label issues",
+    assignees: "Assign issues",
+  };
+
+  /**
+   * One write to many issues (ADR 0024): comment, close, reopen, labels or assignees, with the same body as
+   * the one-issue route. The issues are changed one after another, as GitHub asks of writes, each
+   * kept in the action history; one that fails does not stop the others. The board reads GitHub
+   * once, after the last.
+   */
+  app.post("/api/issues/bulk", async (c) => {
+    const body = await readBody(c);
+    const action = BULK_ISSUE_ACTIONS.find((name) => name === body.action);
+    if (!action) return c.json({ error: `action must be ${BULK_ISSUE_ACTIONS.join(", ")}` }, 400);
+    const asked = Array.isArray(body.issues) ? (body.issues as Record<string, unknown>[]) : [];
+    if (asked.length === 0 || asked.length > BULK_ISSUE_LIMIT) {
+      return c.json({ error: `issues must name 1 to ${BULK_ISSUE_LIMIT} issues` }, 400);
+    }
+    const targets = new Map<string, { slug: string; number: number }>();
+    for (const issue of asked) {
+      const target = pullTarget(issue?.slug, issue?.number);
+      if (!target) return unknownIssue(c);
+      // an issue named twice is written once
+      targets.set(`${target.slug.toLowerCase()}#${target.number}`, target);
+    }
+    const plan = issueActions[action] as (typeof issueActions)[string];
+    const planned: { target: { slug: string; number: number }; plan: Planned }[] = [];
+    for (const target of targets.values()) {
+      try {
+        planned.push({ target, plan: plan(target.slug, target.number, body) });
+      } catch (error) {
+        return c.json({ error: message(error) }, 400);
+      }
+    }
+    const batch = newBatch(BULK_LABEL[action]);
+    const results: BulkIssueResult[] = [];
+    for (const { target, plan } of planned) {
+      try {
+        await record(c, { ...actionFields(action, target, plan.summary), batch }, plan.run);
+        results.push({ ...target, error: null });
+      } catch (error) {
+        results.push({ ...target, error: message(error) });
+      }
+    }
+    const slugs = [...new Set(planned.map(({ target }) => target.slug))];
+    void board.refreshRemote(slugs, { inbox: true }).catch(() => undefined);
+    return c.json(results);
+  });
+
   for (const [name, plan] of Object.entries(issueActions)) {
     app.post(`/api/issue/${name}`, async (c) => {
       const body = await readBody(c);
@@ -154,15 +217,8 @@ export function issueRoutes(
       } catch (error) {
         return c.json({ error: message(error) }, 400);
       }
-      const fields = {
-        type: `issue.${name}` as "issue.comment",
-        summary: planned.summary,
-        repo: target.slug,
-        target: `#${target.number}`,
-        link: { page: "issue" as const, slug: target.slug, number: target.number },
-      };
       try {
-        await record(c, fields, planned.run);
+        await record(c, actionFields(name, target, planned.summary), planned.run);
       } catch (error) {
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }

@@ -992,6 +992,9 @@ describe("issueSearchQuery", () => {
   it("asks for issues only, of the given repos, in the given state", () => {
     expect(issueSearchQuery(filters)).toBe("is:issue repo:o/a repo:o/b state:open");
     expect(issueSearchQuery({ ...filters, state: "all" })).toBe("is:issue repo:o/a repo:o/b");
+    expect(issueSearchQuery({ ...filters, noLabel: true, noAssignee: true })).toBe(
+      "is:issue repo:o/a repo:o/b state:open no:label no:assignee",
+    );
   });
 
   it("adds the label quoted, the people and the free text", () => {
@@ -1055,6 +1058,7 @@ describe("searchIssues", () => {
     expect(url.pathname).toBe("/search/issues");
     expect(url.searchParams.get("q")).toBe("is:issue repo:o/r");
     expect(url.searchParams.get("sort")).toBe("updated");
+    expect(url.searchParams.get("order")).toBe("desc");
     expect(url.searchParams.get("page")).toBe("1");
     expect(page).toEqual({
       total: 2,
@@ -1075,6 +1079,21 @@ describe("searchIssues", () => {
         expect.objectContaining({ number: 3, state: "closed" }),
       ],
     });
+  });
+
+  it("asks GitHub for the chosen order", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ total_count: 0, incomplete_results: false, items: [] }));
+    });
+    await searchIssues({ ...filters, sort: "created-asc" }, 1);
+    await searchIssues({ ...filters, sort: "comments" }, 1);
+    const orders = urls.map((url) => {
+      const query = new URL(url).searchParams;
+      return `${query.get("sort")} ${query.get("order")}`;
+    });
+    expect(orders).toEqual(["created asc", "comments desc"]);
   });
 
   it("works out further pages from GitHub's count, not from the issues kept", async () => {

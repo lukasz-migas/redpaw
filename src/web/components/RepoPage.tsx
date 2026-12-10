@@ -10,13 +10,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { clonePaths, type RepoRow } from "../../shared/board.ts";
-import { findGroup, inGroup } from "../../shared/groups.ts";
 import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, RepoGroup, ShortcutAction } from "../../shared/types.ts";
-import { ago, post, useConfig, useHealth } from "../api.ts";
-import { currentGroup, issueHref, navigate, pullHref, type RepoParams, repoHref, searchHref } from "../route.ts";
+import { post, useConfig, useHealth } from "../api.ts";
+import { navigate, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
+import { IssuesTab, PullsTab } from "./BoardTabs.tsx";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
@@ -26,9 +26,8 @@ import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { RepoWorktrees } from "./RepoWorktrees.tsx";
-import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
-import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL } from "./status.tsx";
+import { ChecksLink } from "./status.tsx";
 
 export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
 
@@ -36,6 +35,8 @@ export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" |
 const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
   worktrees: ["filter", "sort", "hideClean"],
   commits: ["q", "commit", "worktree", "ref", "branchOnly"],
+  issues: ["q", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
+  pulls: ["q", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
 };
 
 /** What each tab of each repo page had in its address last, by repo key and tab. */
@@ -74,21 +75,13 @@ const TAB_LABEL: Record<RepoTab, string> = {
   health: "Health",
 };
 
-function AllOnGitHub({ href, shown, total }: { href: string; shown: number; total: number }) {
-  if (total <= shown) return null;
-  return (
-    <a className="text-xs text-muted-foreground hover:underline" href={href} target="_blank" rel="noreferrer">
-      all {total} on GitHub
-    </a>
-  );
-}
-
 export function RepoPage({
   repoKey,
   params,
   row,
   hidden,
   now,
+  signedIn,
   onToggleHidden,
   onPin,
   onNewIssue,
@@ -106,6 +99,8 @@ export function RepoPage({
   row: RepoRow | null;
   hidden: boolean;
   now: number;
+  /** Whether GitHub is signed in, for the issues tab. */
+  signedIn: boolean;
   onToggleHidden: () => void;
   /** Open the pin picker for this repo. */
   onPin: () => void;
@@ -125,9 +120,6 @@ export function RepoPage({
   // its own search, filters and sort, which come back with it
   const setTab = (name: RepoTab) => navigate(leaveTabHref(repoKey, params, name));
   const shortcuts = useConfig()?.shortcuts;
-  // the board links below keep the group the board shows, when this repo is in it
-  const boardGroup = findGroup(groups, currentGroup());
-  const linkGroup = boardGroup && inGroup(boardGroup, repoKey) ? boardGroup.name : undefined;
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means
   useShortcut("repoWorktrees", () => setTab("worktrees"));
@@ -318,98 +310,23 @@ export function RepoPage({
 
       {shown === "pulls" && remote && (
         <div role="tabpanel">
-          <Section
-            title={`Open pull requests ${remote.pullCount}`}
-            aside={
-              <div className="flex items-center gap-3">
-                <a
-                  className="text-xs text-muted-foreground hover:underline"
-                  href={searchHref("pulls", remote.slug, linkGroup)}
-                >
-                  search all pull requests
-                </a>
-                <AllOnGitHub href={`${remote.url}/pulls`} shown={remote.pulls.length} total={remote.pullCount} />
-              </div>
-            }
-          >
-            {remote.pulls.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No open pull requests.</p>
-            ) : (
-              <ul className="divide-y rounded-lg border">
-                {remote.pulls.map((pull) => (
-                  <li key={pull.number}>
-                    <a
-                      href={pullHref(remote.slug, pull.number)}
-                      data-row={pull.url}
-                      className="block space-y-0.5 px-3 py-2 hover:bg-muted/50"
-                    >
-                      <div className="flex items-center gap-2 text-sm">
-                        <CheckIcon state={pull.checks} />
-                        <span className="truncate">{pull.title}</span>
-                        {pull.isDraft && <Badge variant="outline">draft</Badge>}
-                        <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />
-                      </div>
-                      <div className="truncate pl-6 text-xs text-muted-foreground">
-                        #{pull.number} by {pull.author ?? "unknown"}, {ago(pull.updatedAt, now)} ago
-                        {pull.reviewDecision && `, ${REVIEW_LABEL[pull.reviewDecision]}`}
-                      </div>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
+          <PullsTab rows={[row]} now={now} signedIn={signedIn} repo={remote.slug} />
         </div>
       )}
 
       {shown === "issues" && remote && (
         <div role="tabpanel">
-          <Section
-            title={`Open issues ${remote.issueCount}`}
+          <IssuesTab
+            rows={[row]}
+            now={now}
+            signedIn={signedIn}
+            repo={remote.slug}
             aside={
-              <div className="flex items-center gap-3">
-                <a
-                  className="text-xs text-muted-foreground hover:underline"
-                  href={searchHref("issues", remote.slug, linkGroup)}
-                >
-                  search all issues
-                </a>
-                <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
-                  <CirclePlus /> New issue
-                </Button>
-              </div>
+              <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
+                <CirclePlus /> New issue
+              </Button>
             }
-          >
-            {remote.issues.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No open issues.</p>
-            ) : (
-              <ul className="divide-y rounded-lg border">
-                {remote.issues.map((issue) => (
-                  <li key={issue.number}>
-                    <a
-                      href={issueHref(remote.slug, issue.number)}
-                      data-row={issue.url}
-                      className="block space-y-0.5 px-3 py-2 hover:bg-muted/50"
-                    >
-                      <div className="flex items-center gap-2 text-sm">
-                        <span className="truncate">{issue.title}</span>
-                        {issue.labels.map((label) => (
-                          <Badge key={label.name} variant="outline" className="shrink-0">
-                            <span className="size-2 rounded-full" style={{ background: `#${label.color}` }} />
-                            {label.name}
-                          </Badge>
-                        ))}
-                      </div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        #{issue.number} by {issue.author ?? "unknown"}, {ago(issue.updatedAt, now)} ago
-                        {issue.assignees.length > 0 && `, assigned to ${issue.assignees.join(", ")}`}
-                      </div>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Section>
+          />
         </div>
       )}
       {onGitHub && newPullPath && (

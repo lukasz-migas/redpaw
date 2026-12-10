@@ -1789,7 +1789,9 @@ describe("shortcut combos", () => {
   it("finds the action a combo is bound to", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "mod+k")).toBe("search");
     expect(actionFor(DEFAULT_SHORTCUTS, "n")).toBe("newIssue");
-    expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "z")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBe("tickRow");
+    expect(actionFor(DEFAULT_SHORTCUTS, "shift+c", "repo")).toBe("tickedClose");
     expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+e")).toBe("explainFailure");
     expect(actionFor(DEFAULT_SHORTCUTS, "alt+c")).toBe("writeCommitMessage");

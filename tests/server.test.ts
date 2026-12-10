@@ -503,6 +503,16 @@ describe("write routes", () => {
       ["/api/pull/comment", { slug: "org/app", number: "1; drop", body: "hi" }],
       ["/api/issue/comment", { slug: "other/repo", number: 1, body: "hi" }],
       ["/api/issue/close", { slug: "other/repo", number: 1, reason: "completed" }],
+      [
+        "/api/issues/bulk",
+        {
+          action: "reopen",
+          issues: [
+            { slug: "org/app", number: 1 },
+            { slug: "other/repo", number: 1 },
+          ],
+        },
+      ],
       ["/api/issue/edit", { slug: "org/app", number: -1, field: "title", value: "t", was: "" }],
       ["/api/pull/edit", { slug: "other/repo", number: 1, field: "title", value: "t", was: "" }],
       ["/api/pull/close", { slug: "other/repo", number: 1 }],
@@ -553,7 +563,12 @@ describe("write routes", () => {
     );
     expect(issueAnswer.status).toBe(400);
     // refused before anything is sent to GitHub
+    const one = [{ slug: "org/app", number: 1 }];
     for (const [url, body, error] of [
+      ["/api/issues/bulk", { action: "edit", issues: one }, "action must be comment, close, reopen, labels, assignees"],
+      ["/api/issues/bulk", { action: "comment", issues: one, body: " " }, "The comment is empty"],
+      ["/api/issues/bulk", { action: "reopen", issues: [] }, "issues must name 1 to 100 issues"],
+      ["/api/issues/bulk", { action: "close", issues: one, reason: "done" }, "reason must be completed or not_planned"],
       ["/api/issue/comment", { slug: "org/app", number: 1, body: " " }, "The comment is empty"],
       ["/api/issue/close", { slug: "org/app", number: 1, reason: "done" }, "reason must be completed or not_planned"],
       ["/api/issue/edit", { slug: "org/app", number: 1, field: "author", value: "x" }, "field must be title or body"],
