@@ -11,6 +11,26 @@ Polling runs only while at least one browser tab holds the event stream open, an
 to tabs as patches. While every open tab is hidden, GitHub is polled less often: the overview every
 10 minutes and no pinned workflow more often than once a minute.
 
+## Considered Options
+
+- **Webhooks instead of polling.** Webhooks only say that something changed: the first load,
+  writes, logs, diffs and the inbox searches still need REST and GraphQL. They would bring changes
+  in seconds and allow alerts with no tab open, but they need a public HTTPS endpoint (a tunnel, or
+  a relay, which ADR 0002 rules out), and that endpoint would reach a server that can commit and
+  push. A repo webhook needs admin rights on the repo (the `gh` token's `repo` scope allows it, but
+  GitHub refuses on repos the user only contributes to), and an org webhook needs an org admin; a
+  GitHub App would need a hosted service. GitHub does not retry a failed delivery on its own, so
+  events sent while the laptop sleeps are lost and polling would stay to catch up anyway. Hooks
+  would have to be registered again whenever the tunnel URL changes, are visible to collaborators,
+  and are left behind when redpaw is removed. Repo webhooks do not cover mentions or review requests
+  across GitHub either. The rate limit saving is small, since 304 answers are free and the
+  fingerprint costs a point per 10 repos (about 200 points an hour at 100 repos).
+- **Webhooks as an early nudge, opt-in.** Only for repos the user admins and only with Tailscale
+  Funnel on: a delivery, checked by its HMAC signature, would only start the fingerprint refresh
+  early, its payload never applied, with polling still the source of truth. Not taken for now: it
+  adds a public endpoint, a secret, and hook setup and cleanup for faster updates on a part of the
+  repos. A shorter overview interval for a few busy repos is the cheaper way to faster updates.
+
 ## Consequences
 
 - REST calls revalidate with ETags, because a "not modified" answer does not count against the
