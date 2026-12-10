@@ -47,7 +47,8 @@ Two writes to the clone, in this order, one branch at a time per clone:
   still refuses a branch checked out in any worktree.
 
 Still never: forcing, deleting the branch on GitHub, removing the main clone, deleting a branch
-that is not finished.
+that is not finished. (A merge from redpaw can delete the merged branch on GitHub; see ADR 0025.
+Prune itself still leaves GitHub alone.)
 
 ## Consequences
 

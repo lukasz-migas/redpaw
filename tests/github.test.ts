@@ -32,6 +32,9 @@ import {
 } from "../src/server/issues.ts";
 import {
   commentOnPull,
+  deleteMergedBranch,
+  keepBranchReason,
+  type MergedHead,
   mapPull,
   mergeCheckedPull,
   mergePull,
@@ -173,6 +176,83 @@ describe("GitHub writes", () => {
     answer = { status: 200, body: { head: { sha: "def" }, mergeable: true } };
     await expect(mergeCheckedPull("o/r", 8, "merge", "abc", noWait)).rejects.toThrow(/new commits/);
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
+  });
+});
+
+describe("deleting the branch after a merge", () => {
+  const head: MergedHead = {
+    merged: true,
+    crossRepository: false,
+    branch: "fix-it",
+    defaultBranch: "main",
+    tip: "abc",
+    canDelete: true,
+    openOnto: 0,
+  };
+
+  it("keeps a branch that is not the merged work alone, or that GitHub would not let go", () => {
+    expect(keepBranchReason(head, "abc")).toBeNull();
+    expect(keepBranchReason({ ...head, merged: false }, "abc")).toMatch(/not merged/);
+    expect(keepBranchReason({ ...head, crossRepository: true }, "abc")).toMatch(/fork/);
+    expect(keepBranchReason({ ...head, tip: null }, "abc")).toMatch(/already deleted/);
+    expect(keepBranchReason({ ...head, branch: "main" }, "abc")).toMatch(/default branch/);
+    expect(keepBranchReason(head, "def")).toMatch(/not merged/);
+    expect(keepBranchReason({ ...head, openOnto: 2 }, "abc")).toBe("2 open pull requests target it");
+    expect(keepBranchReason({ ...head, canDelete: false }, "abc")).toMatch(/does not let you/);
+  });
+
+  /** Answer GraphQL queries with `pull` and `openOnto`, and keep the mutations sent. */
+  function stubGraphql(pull: Record<string, unknown>, openOnto: number, deletesOnMerge = false): string[] {
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit = {}) => {
+      const { query } = JSON.parse(String(init.body)) as { query: string };
+      sent.push(query.trim().split(/[\s(]/)[0] ?? "");
+      const data = query.includes("deleteRef")
+        ? { deleteRef: { clientMutationId: null } }
+        : query.includes("baseRefName")
+          ? { repository: { pullRequests: { totalCount: openOnto } } }
+          : {
+              repository: {
+                defaultBranchRef: { name: "main" },
+                deleteBranchOnMerge: deletesOnMerge,
+                pullRequest: pull,
+              },
+            };
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    });
+    return sent;
+  }
+  const merged = {
+    merged: true,
+    isCrossRepository: false,
+    headRefName: "fix-it",
+    viewerCanDeleteHeadRef: true,
+    headRef: { id: "REF", target: { oid: "abc" } },
+  };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("deletes the merged branch on GitHub", async () => {
+    const sent = stubGraphql(merged, 0);
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("deleted the branch fix-it");
+    expect(sent.at(-1)).toBe("mutation");
+  });
+
+  it("keeps a branch another pull request targets, and says why", async () => {
+    const sent = stubGraphql(merged, 1);
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("kept the branch fix-it: 1 open pull request targets it");
+    expect(sent).not.toContain("mutation");
+  });
+
+  it("leaves the branch to GitHub when the repo deletes merged branches itself", async () => {
+    const sent = stubGraphql(merged, 0, true);
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toBe("GitHub deletes the branch fix-it");
+    expect(sent).not.toContain("mutation");
+  });
+
+  it("never throws, since the merge is done either way", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 500 }));
+    expect(await deleteMergedBranch("o/r", 5, "abc")).toMatch(/^kept the branch/);
   });
 });
 

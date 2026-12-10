@@ -448,6 +448,8 @@ export interface RemoteRepo {
   /** Most recently updated open issues (capped); issueCount is the true total. */
   issues: IssueSummary[];
   issueCount: number;
+  /** Whether GitHub deletes a pull request's branch once it is merged; unknown until read. */
+  deleteBranchOnMerge?: boolean;
   error?: string;
   /** Set when the last refresh of this repo failed: the data is from an earlier one, and this says why. */
   stale?: string;
@@ -572,6 +574,8 @@ export interface Config {
   healthPythonFloor: string;
   /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
   healthNodeFloor: string;
+  /** Whether a merge from redpaw deletes the pull request's branch on GitHub by default (ADR 0025). */
+  deleteBranchAfterMerge: boolean;
   /** Commits behind the default branch from which a worktree is marked as falling far behind. */
   worktreeFarBehind: number;
   /** Days without a commit after which a linked worktree is marked stale. */
@@ -792,6 +796,7 @@ export const HEALTH_CHECKS = [
   "release-workflow",
   "release-age",
   "actions",
+  "branch-cleanup",
 ] as const;
 export type HealthCheckId = (typeof HEALTH_CHECKS)[number];
 

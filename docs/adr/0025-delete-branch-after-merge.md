@@ -1,0 +1,48 @@
+---
+status: accepted
+date: 2026-12-10
+---
+
+# Delete the branch after a merge
+
+Merged branches pile up on GitHub in repos that do not delete them. A merge from redpaw can now
+delete the pull request's branch on GitHub, as the "Delete branch" button on github.com does, and
+a health check points at repos where GitHub keeps merged branches. This amends ADR 0018, which
+ruled out deleting branches on GitHub, and widens the merge writes of ADR 0010 and ADR 0022.
+
+## Setting and confirmation
+
+One setting, "Delete the branch after merging" (General, Pull requests), off by default. It sets
+where a checkbox starts in the merge dialog of a pull request and in the dialog of a batch merge
+of dependency updates; the checkbox decides for that merge. Auto-merge, on its own or in a batch,
+happens later on GitHub, so redpaw never deletes its branch; the repo setting below does.
+
+## What is deleted
+
+After the merge, the pull request is read again, and its branch is deleted with `deleteRef`
+unless any of these holds, in which case it stays and the action's summary says why:
+
+- the pull request is not merged;
+- the branch is in a fork;
+- the branch is already gone, or is the default branch;
+- its tip is not the head that was merged, so nothing pushed since is lost;
+- an open pull request targets it, which GitHub would close;
+- GitHub says the viewer cannot delete it (protection, permissions).
+
+A repo with GitHub's own "Automatically delete head branches" on is left to GitHub, so the two
+deletes never race. A failed read or delete never fails the merge, which has already happened.
+
+## Health check
+
+`branch-cleanup` warns when GitHub keeps merged branches in a repo, with a link to its settings.
+It reads `deleteBranchOnMerge` from what the board already reads of each repo, so it costs no
+extra API call; a repo not read from GitHub is `n/a`. Report only, as ADR 0023: turning the
+setting on needs admin rights and changes the repo for everyone, so it stays on github.com.
+
+## Consequences
+
+- The merge's entry in the action history ends with what happened to the branch, and the toast
+  says the same.
+- A branch deleted by mistake can be restored from the pull request's page on GitHub.
+- Settings saved before this list the health checks they run, so `branch-cleanup` is off there
+  until it is ticked in Settings, Repositories.

@@ -18,6 +18,7 @@ import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
   changeReviewers,
   commentOnPull,
+  deleteMergedBranch,
   deletePullBranch,
   disablePullAutoMerge,
   enablePullAutoMerge,
@@ -200,9 +201,10 @@ export function pullRoutes(
   type PullBody = Record<string, unknown>;
   /**
    * What an action will do: its summary and the work, built only from checked input. Throws on
-   * input it refuses, before anything is recorded or sent.
+   * input it refuses, before anything is recorded or sent. The work may answer with a note (a
+   * string) for the user, which it also adds to the recorded summary.
    */
-  type Planned = { summary: string; run: () => Promise<void> };
+  type Planned = { summary: string; run: (known: { summary: string }) => Promise<unknown> };
   const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Planned> = {
     comment: (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
@@ -226,7 +228,16 @@ export function pullRoutes(
       if (!method) throw new Error("method must be merge, squash or rebase");
       const headSha = body.headSha;
       if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
-      return { summary: `Merged #${number} (${method})`, run: () => mergeCheckedPull(slug, number, method, headSha) };
+      return {
+        summary: `Merged #${number} (${method})`,
+        run: async (known) => {
+          await mergeCheckedPull(slug, number, method, headSha);
+          if (body.deleteBranch !== true) return;
+          const note = await deleteMergedBranch(slug, number, headSha);
+          known.summary += `; ${note}`;
+          return note;
+        },
+      };
     },
     "auto-merge": (slug, number, body) => {
       const method = MERGE_METHODS.find((candidate) => candidate === body.method);
@@ -318,8 +329,9 @@ export function pullRoutes(
         target: `#${target.number}`,
         link: { page: "pull" as const, slug: target.slug, number: target.number },
       };
+      let note: unknown;
       try {
-        await record(c, fields, planned.run);
+        note = await record(c, fields, planned.run);
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
@@ -328,7 +340,7 @@ export function pullRoutes(
         // an edit refused because GitHub holds newer text is a conflict, not a failure of GitHub
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }
-      return c.json({ ok: true });
+      return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });
     });
   }
 
@@ -373,6 +385,8 @@ export function pullRoutes(
     const action = body.action;
     if (action !== "merge" && action !== "auto-merge")
       return c.json({ error: "action must be merge or auto-merge" }, 400);
+    // an auto-merge happens later, on GitHub, so only a merge made here can delete the branch
+    const deleteBranch = action === "merge" && body.deleteBranch === true;
     const asked = Array.isArray(body.pulls) ? (body.pulls as unknown[]) : [];
     if (asked.length === 0 || asked.length > MAX_DEP_BATCH) {
       return c.json({ error: `pulls must list 1 to ${MAX_DEP_BATCH} pull requests` }, 400);
@@ -421,7 +435,8 @@ export function pullRoutes(
           };
           try {
             const done = await record(c, fields, async (known) => {
-              const result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+              let result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+              if (deleteBranch) result += `; ${await deleteMergedBranch(target.slug, target.number, target.headSha)}`;
               known.summary = result;
               return result;
             });

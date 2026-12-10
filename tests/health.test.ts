@@ -46,6 +46,7 @@ const input = (of: HealthFacts, over: Partial<CheckInput> = {}): CheckInput => (
   tag: null,
   staleMonths: 6,
   now: NOW,
+  deletesBranches: null,
   link: (file) => `https://github.com/o/r/blob/main/${file}`,
   page: (name) => `https://github.com/o/r/${name}`,
   ...over,
@@ -283,6 +284,16 @@ describe("health checks", () => {
     });
     expect(CHECKS.actions(input(facts()))).toMatchObject({ status: "n/a" });
   });
+
+  it("warns about a repo where GitHub keeps merged branches", () => {
+    const check = CHECKS["branch-cleanup"];
+    expect(check(input(facts(), { deletesBranches: true }))).toMatchObject({
+      status: "pass",
+      url: "https://github.com/o/r/settings",
+    });
+    expect(check(input(facts(), { deletesBranches: false }))).toMatchObject({ status: "warn" });
+    expect(check(input(facts()))).toMatchObject({ status: "n/a" });
+  });
 });
 
 describe("health summary", () => {
@@ -378,6 +389,7 @@ describe("repoHealth in real repos", () => {
       "release-workflow": "warn",
       "release-age": "pass",
       actions: "pass",
+      "branch-cleanup": "n/a",
     });
     expect(byKey.get("org/good")?.results[0]?.url).toBe("https://github.com/org/good/blob/main/LICENSE");
 
@@ -393,6 +405,7 @@ describe("repoHealth in real repos", () => {
       "release-workflow": "warn",
       "release-age": "warn",
       actions: "warn",
+      "branch-cleanup": "n/a",
     });
     const actions = byKey.get("org/bare")?.results.find((result) => result.id === "actions");
     expect(actions?.message).toBe("actions/checkout@v3 (board uses v4)");

@@ -345,6 +345,103 @@ export async function deletePullBranch(slug: string, number: number, branch: str
   );
 }
 
+/** What decides whether the branch of a pull request just merged is deleted (ADR 0025). */
+export interface MergedHead {
+  merged: boolean;
+  /** The branch is in a fork, not in the repo. */
+  crossRepository: boolean;
+  branch: string;
+  defaultBranch: string | null;
+  /** The branch's tip now; null when the branch is gone. */
+  tip: string | null;
+  canDelete: boolean;
+  /** Open pull requests into this branch, which GitHub would close if it went. */
+  openOnto: number;
+}
+
+/**
+ * Why the branch of a pull request just merged at `headSha` stays on GitHub, or null when it can
+ * go. The tip must still be the merged head, so a commit pushed since is never lost.
+ */
+export function keepBranchReason(head: MergedHead, headSha: string): string | null {
+  if (!head.merged) return "the pull request is not merged";
+  if (head.crossRepository) return "it is in a fork";
+  if (head.tip === null) return "it was already deleted";
+  if (head.branch === head.defaultBranch) return "it is the default branch";
+  if (head.tip !== headSha) return "it has commits that were not merged";
+  if (head.openOnto > 0) return `${head.openOnto} open pull request${head.openOnto === 1 ? " targets" : "s target"} it`;
+  if (!head.canDelete) return "GitHub does not let you delete it";
+  return null;
+}
+
+/**
+ * Delete the branch of a pull request redpaw just merged at `headSha`, unless keepBranchReason
+ * says to keep it. Never throws: the merge is done either way, so it answers with what happened,
+ * for the action's summary.
+ */
+export async function deleteMergedBranch(slug: string, number: number, headSha: string): Promise<string> {
+  const [owner, name] = slug.split("/");
+  let branch = "";
+  try {
+    const payload = await graphql(
+      `query($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          defaultBranchRef { name }
+          deleteBranchOnMerge
+          pullRequest(number: $number) {
+            merged isCrossRepository headRefName viewerCanDeleteHeadRef
+            headRef { id target { oid } }
+          }
+        }
+      }`,
+      { owner, name, number },
+    );
+    const repository = payload.data?.repository;
+    const pull = repository?.pullRequest;
+    if (!pull) throw new Error(payload.errors?.[0]?.message ?? `No pull request #${number} in ${slug}`);
+    branch = pull.headRefName;
+    // deleting it too would race GitHub's own delete
+    if (repository.deleteBranchOnMerge === true && pull.merged === true && pull.isCrossRepository !== true)
+      return `GitHub deletes the branch ${branch}`;
+    const onto = pull.headRef
+      ? await graphql(
+          `query($owner: String!, $name: String!, $branch: String!) {
+            repository(owner: $owner, name: $name) {
+              pullRequests(states: OPEN, baseRefName: $branch, first: 1) { totalCount }
+            }
+          }`,
+          { owner, name, branch },
+        )
+      : null;
+    const openOnto = onto?.data?.repository?.pullRequests?.totalCount;
+    if (onto && typeof openOnto !== "number")
+      throw new Error(onto.errors?.[0]?.message ?? "GitHub did not say which pull requests target it");
+    const reason = keepBranchReason(
+      {
+        merged: pull.merged === true,
+        crossRepository: pull.isCrossRepository === true,
+        branch,
+        defaultBranch: repository.defaultBranchRef?.name ?? null,
+        tip: pull.headRef?.target?.oid ?? null,
+        canDelete: pull.viewerCanDeleteHeadRef === true,
+        openOnto: openOnto ?? 0,
+      },
+      headSha,
+    );
+    if (reason) return `kept the branch ${branch}: ${reason}`;
+    await mutate(
+      "mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }",
+      { id: pull.headRef.id },
+      "deleteRef",
+      "GitHub did not delete the branch",
+    );
+    return `deleted the branch ${branch}`;
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return `kept the branch${branch ? ` ${branch}` : ""}: ${why}`;
+  }
+}
+
 export const AUTO_MERGE_MUTATION = `
 mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
   enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {

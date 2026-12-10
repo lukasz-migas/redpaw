@@ -1,7 +1,8 @@
 /**
  * Repo health checks (ADR 0023): files every repo should have, version floors that agree across
  * the board, releases that are not stale, and actions on the board's newest major. Read with git
- * from each clone's `origin/<default>` as last fetched, like the release train; read only.
+ * from each clone's `origin/<default>` as last fetched, like the release train, and from what the
+ * board last read of the repo on GitHub; read only.
  */
 
 import { buildRows, type RepoRow } from "../shared/board.ts";
@@ -72,6 +73,8 @@ export interface CheckInput {
   tag: TagInfo | null;
   staleMonths: number;
   now: number;
+  /** Whether GitHub deletes a pull request's branch once it is merged; null when not known. */
+  deletesBranches: boolean | null;
   /** The address of a file of the commit on GitHub, or undefined when the repo is not there. */
   link: (file: string) => string | undefined;
   /** The address of a page of the repo on GitHub, such as "actions". */
@@ -251,6 +254,17 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
       };
     }
     return { status: "warn", message: behind.join(", "), url: page("tree/HEAD/.github/workflows") };
+  },
+
+  "branch-cleanup": ({ deletesBranches, page }) => {
+    if (deletesBranches === null) return { status: "n/a", message: "Not read from GitHub" };
+    return deletesBranches
+      ? { status: "pass", message: "GitHub deletes a pull request's branch once it is merged", url: page("settings") }
+      : {
+          status: "warn",
+          message: 'GitHub keeps merged branches; turn on "Automatically delete head branches" in the repo\'s settings',
+          url: page("settings"),
+        };
   },
 };
 
@@ -442,6 +456,7 @@ export async function repoHealth(snapshot: Snapshot, config: Config, now = Date.
       tag,
       staleMonths: config.healthStaleMonths,
       now,
+      deletesBranches: row.remote?.deleteBranchOnMerge ?? null,
       link: (file) => (base && linkRef ? `${base}/blob/${linkRef}/${file}` : undefined),
       page: (name) => (base ? `${base}/${name}` : undefined),
     };

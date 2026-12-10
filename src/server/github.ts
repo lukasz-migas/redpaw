@@ -412,7 +412,7 @@ export async function attachmentLocation(url: string): Promise<string | null> {
 }
 
 const REPO_FIELDS = `
-  nameWithOwner url isPrivate isArchived
+  nameWithOwner url isPrivate isArchived deleteBranchOnMerge
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
@@ -443,7 +443,7 @@ const REPO_FIELDS = `
  * without a readable head branch (its fork deleted) has no such checks, so its repo is read in full.
  */
 const FINGERPRINT_FIELDS = `
-  nameWithOwner url isPrivate isArchived
+  nameWithOwner url isPrivate isArchived deleteBranchOnMerge
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
@@ -459,13 +459,15 @@ const FINGERPRINT_FIELDS = `
  * same form from both, so a full read also gives the fingerprint its data was read at.
  */
 function fingerprintOf(node: Json): string {
-  const { nameWithOwner, url, isPrivate, isArchived, defaultBranchRef, pullRequests, issues } = node;
+  const { nameWithOwner, url, isPrivate, isArchived, deleteBranchOnMerge, defaultBranchRef, pullRequests, issues } =
+    node;
   const pulls = (pullRequests?.nodes ?? []).map((pull: Json) => [pull.updatedAt, pull.mergeable, pull.headRef ?? null]);
   return JSON.stringify([
     nameWithOwner,
     url,
     isPrivate,
     isArchived,
+    deleteBranchOnMerge ?? null,
     defaultBranchRef ?? null,
     pullRequests?.totalCount,
     pulls,
@@ -594,6 +596,7 @@ export function mapRepository(node: Json): RemoteRepo {
     pullCount: node.pullRequests?.totalCount ?? pulls.length,
     issues,
     issueCount: node.issues?.totalCount ?? issues.length,
+    ...(typeof node.deleteBranchOnMerge === "boolean" ? { deleteBranchOnMerge: node.deleteBranchOnMerge } : {}),
   };
 }
 

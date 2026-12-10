@@ -46,7 +46,7 @@ import type {
   PullReview,
   PullReviewer,
 } from "../../shared/types.ts";
-import { ago, post, usePull, usePullConflicts } from "../api.ts";
+import { ago, post, useConfig, usePull, usePullConflicts } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
@@ -202,13 +202,14 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       action: PullAction;
       body?: string;
       method?: MergeMethod;
+      deleteBranch?: boolean;
       add?: string[];
       remove?: string[];
     }) => {
       const name = `pull request #${pull.number}`;
       return tracked(
         () =>
-          post(`/api/pull/${action}`, {
+          post<{ note?: string }>(`/api/pull/${action}`, {
             slug: pull.slug,
             number: pull.number,
             headSha: pull.headSha,
@@ -216,7 +217,9 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
             ...fields,
           }),
         `${ACTION_TEXT[action].busy} ${name}`,
-        `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}`,
+        // a merge that deleted, or kept, the branch says so
+        ({ note }) =>
+          `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}${note ? `; ${note}` : ""}`,
         { history: true },
       );
     },
@@ -495,12 +498,15 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
+  // set from the settings each time the merge dialog opens
+  const [deleteBranch, setDeleteBranch] = useState(false);
+  const deleteByDefault = useConfig()?.deleteBranchAfterMerge === true;
   const box = useRef<HTMLTextAreaElement>(null);
   useShortcut("pullComment", () => box.current?.focus());
   const act = usePullAct(pull, clonePath);
   const run = (action: PullAction) =>
     act.mutate(
-      { action, body: text, method },
+      { action, body: text, method, ...(action === "merge" ? { deleteBranch } : {}) },
       {
         // the text went with these; it stays for any other action
         onSuccess: () => (action === "comment" || action === "approve" || action === "request-changes") && setText(""),
@@ -600,6 +606,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
           size="sm"
           disabled={busy || blocked !== null}
           onClick={() => {
+            setDeleteBranch(deleteByDefault);
             setConfirming(true);
             void client.invalidateQueries({ queryKey: pullKey });
           }}
@@ -641,6 +648,17 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             </DialogDescription>
             {blocked && <p className="text-sm text-bad">{blocked}</p>}
           </DialogHeader>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={deleteBranch}
+              disabled={busy}
+              onChange={(event) => setDeleteBranch(event.target.checked)}
+            />
+            <span className="min-w-0 break-words">
+              Delete the branch <span className="font-mono">{pull.headRef}</span> on GitHub after merging
+            </span>
+          </label>
           <DialogFooter>
             <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
               Cancel

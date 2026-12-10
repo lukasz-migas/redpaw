@@ -475,6 +475,19 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
         </div>
       </Group>
       <Group
+        title="Pull requests"
+        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that an open pull request targets is kept. Auto-merge happens later on GitHub, so only the repo's own setting deletes its branch."
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.deleteBranchAfterMerge}
+            onChange={(event) => onSave({ ...config, deleteBranchAfterMerge: event.target.checked })}
+          />
+          Delete the branch after merging
+        </label>
+      </Group>
+      <Group
         title="Forgotten work"
         help="Listed on the Needs attention tab, across every clone. Merged branches are only listed; deleting them stays in the terminal."
       >

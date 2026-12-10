@@ -75,6 +75,7 @@ describe("normaliseConfig", () => {
       healthStaleMonths: 6,
       healthPythonFloor: "",
       healthNodeFloor: "",
+      deleteBranchAfterMerge: false,
       worktreeFarBehind: 25,
       worktreeStaleDays: 30,
     });

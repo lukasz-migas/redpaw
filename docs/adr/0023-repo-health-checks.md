@@ -29,6 +29,7 @@ commit does not have counts as missing.
 | release-workflow | the repo publishes a package and no workflow releases or publishes on a pushed tag (the release mode of ADR 0020) | warn |
 | release-age | the repo publishes a package and its newest tag is missing or older than N months (default 6) | warn |
 | actions | a workflow uses `owner/repo@vN` with N below the highest major of that action anywhere on the board | warn |
+| branch-cleanup | GitHub keeps a pull request's branch after it is merged (ADR 0025); read from the board's GitHub data | warn |
 
 A check that does not apply is `n/a`: no Python project, no `package.json`, no package published,
 no action at a version tag, or no baseline to compare with. A repo publishes a package when its
