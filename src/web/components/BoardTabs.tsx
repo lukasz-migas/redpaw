@@ -4,11 +4,14 @@ import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query
 import {
   AtSign,
   BellDot,
+  BookmarkPlus,
   Check,
   CircleCheck,
   CircleDot,
   CircleX,
   Eye,
+  FolderGit2,
+  FunnelX,
   GitCommit,
   GitMerge,
   GitPullRequest,
@@ -42,7 +45,6 @@ import {
   SEARCH_SORTS,
   type SearchFilters,
   type SearchPage,
-  type SearchSort,
   type ShortcutAction,
 } from "../../shared/types.ts";
 import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
@@ -60,9 +62,19 @@ import {
 import { currentRowUrl } from "../rowNav.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { FilterBox } from "./FilterBox.tsx";
-import { ErrorText, SELECT } from "./form.tsx";
+import { ErrorText } from "./form.tsx";
 import { IssueBulkBar } from "./IssueBulkBar.tsx";
 import { ListLoading } from "./PageLoading.tsx";
+import {
+  activeFilters,
+  type FilterChange,
+  FilterChips,
+  FilterPopover,
+  FiltersPopover,
+  MineToggles,
+  SortMenu,
+  TOUCH,
+} from "./SearchFilterBar.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
@@ -324,6 +336,7 @@ export function AttentionTab({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
         <Segmented
           label="Saved filters"
           value={
@@ -374,7 +387,6 @@ export function AttentionTab({
             Unseen only
           </Button>
         </fieldset>
-        <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
         {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
           <SaveFilter
             taken={saved.map((filter) => filter.name)}
@@ -520,18 +532,19 @@ function RepoPicker({
         ? chosen.filter((other) => other.toLowerCase() !== slug.toLowerCase())
         : [...chosen, slug],
     );
-  const count = chosen.length;
   const gone = reposNotShown(chosen, rows);
   return (
-    <details className="relative text-xs">
-      <summary className="cursor-pointer rounded-md px-2 py-1 text-muted-foreground hover:bg-muted">
-        {count === 0 ? "All repositories" : `${count} ${count === 1 ? "repository" : "repositories"}`}
-      </summary>
-      <fieldset className="absolute z-10 mt-1 max-h-72 w-64 overflow-y-auto rounded-lg border bg-popover p-2 shadow-md">
-        <legend className="sr-only">Repositories</legend>
+    <FilterPopover label="Repositories" icon={FolderGit2} count={chosen.length} className="p-2">
+      <fieldset className="max-h-72 min-w-0 overflow-x-hidden overflow-y-auto">
+        <legend className="px-1 pb-1 text-xs font-medium text-muted-foreground">
+          Show only these, or all when none is ticked
+        </legend>
         {rows.flatMap((row) =>
           row.remote ? (
-            <label key={row.key} className="flex items-center gap-2 py-0.5">
+            <label
+              key={row.key}
+              className="flex items-center gap-2 rounded-md px-1 py-1 hover:bg-muted pointer-coarse:min-h-11"
+            >
               <input type="checkbox" checked={picked.has(row.key)} onChange={() => toggle(row.remote?.slug ?? "")} />
               <span className="truncate">
                 {row.owner}/{row.name}
@@ -542,13 +555,24 @@ function RepoPicker({
           ),
         )}
         {gone.map((slug) => (
-          <label key={slug} className="flex items-center gap-2 py-0.5 text-muted-foreground">
+          <label
+            key={slug}
+            className="flex items-center gap-2 rounded-md px-1 py-1 text-muted-foreground hover:bg-muted pointer-coarse:min-h-11"
+          >
             <input type="checkbox" checked onChange={() => toggle(slug)} />
             <span className="truncate">{slug} (not on the board)</span>
           </label>
         ))}
       </fieldset>
-    </details>
+      {chosen.length > 0 && (
+        <div className="mt-2 flex justify-end border-t pt-2">
+          <Button type="button" variant="ghost" size="xs" className={TOUCH} onClick={() => onChange([])}>
+            <FunnelX aria-hidden />
+            Show all repositories
+          </Button>
+        </div>
+      )}
+    </FilterPopover>
   );
 }
 
@@ -559,7 +583,7 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
   const problem = taken.includes(clean) ? "A filter has that name" : null;
   return (
     <form
-      className="flex items-center gap-1"
+      className="ml-auto flex items-center gap-1"
       onSubmit={(event) => {
         event.preventDefault();
         if (!clean || problem) return;
@@ -573,10 +597,11 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
         placeholder="Filter name"
         aria-label="Name of the filter to save"
         maxLength={60}
-        className="h-6 w-32 text-xs"
+        className={cn("h-8 w-32", TOUCH)}
         title={problem ?? undefined}
       />
-      <Button type="submit" size="xs" variant="outline" disabled={!clean || problem !== null}>
+      <Button type="submit" size="sm" variant="outline" className={TOUCH} disabled={!clean || problem !== null}>
+        <BookmarkPlus aria-hidden />
         Save filter
       </Button>
     </form>
@@ -682,15 +707,6 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
   all: "All",
 };
 
-const SORT_LABEL: Record<SearchSort, string> = {
-  updated: "Recently updated",
-  "updated-asc": "Least recently updated",
-  created: "Newest",
-  "created-asc": "Oldest",
-  comments: "Most commented",
-  reactions: "Most reactions",
-};
-
 /** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
@@ -790,7 +806,7 @@ export function IssuesTab({
   signedIn: boolean;
   /** The slug of the one repo to show, on a repo page. */
   repo?: string;
-  /** Controls at the end of the first row, such as "New issue". */
+  /** Controls at the end of the filter row, such as "New issue". */
   aside?: ReactNode;
 }) {
   return (
@@ -837,7 +853,7 @@ export function PullsTab({
   signedIn: boolean;
   /** The slug of the one repo to show, on a repo page. */
   repo?: string;
-  /** Controls at the end of the first row. */
+  /** Controls at the end of the filter row. */
   aside?: ReactNode;
 }) {
   const board = useMemo(() => boardPulls(rows), [rows]);
@@ -975,15 +991,17 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   }
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
-  const set = (change: Partial<SearchFields<State>>) =>
+  const set = (change: Partial<SearchFields<State>> & Pick<FilterChange, "repo">) =>
     setHashQuery({
+      ...(change.repo !== undefined && { repo: change.repo }),
       ...(change.state !== undefined && { state: change.state === states[0] ? undefined : change.state }),
       ...(change.text !== undefined && { q: change.text }),
       ...(change.label !== undefined && { label: change.label }),
       ...(change.assignee !== undefined && { assignee: change.assignee }),
-      // "no label" and a label filter rule each other out, as do "no assignee" and an assignee
-      ...(change.label && { nolabel: undefined }),
-      ...(change.assignee && { noassignee: undefined }),
+      // "no label" and a label filter rule each other out, as do "no assignee" and an assignee; a
+      // hidden "no label" is dropped too, so clearing a label never turns it back on
+      ...(change.label !== undefined && { nolabel: undefined }),
+      ...(change.assignee !== undefined && { noassignee: undefined }),
       ...(change.noLabel !== undefined && { nolabel: change.noLabel ? "1" : undefined, label: undefined }),
       ...(change.noAssignee !== undefined && {
         noassignee: change.noAssignee ? "1" : undefined,
@@ -992,8 +1010,10 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
       ...(change.author !== undefined && { author: change.author }),
       ...(change.sort !== undefined && { sort: change.sort === SEARCH_SORTS[0] ? undefined : change.sort }),
     });
-  const chooseRepo = (slug: string) => setHashQuery({ repo: slug });
-  const toggleMe = (field: "assignee" | "author") => set({ [field]: fields[field] === "@me" ? "" : "@me" });
+  const chooseRepo = (slug: string) => set({ repo: slug });
+  // a change from the filter controls, which never touch the state
+  const change = (filters: FilterChange) => set(filters);
+  const active = activeFilters(fields, fixedRepo ? null : repo);
 
   const pages = search.data?.pages ?? [];
   // an item updated between two pages moves and can come back on the next one
@@ -1019,7 +1039,29 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   return (
     <section aria-label={TAB_LABEL[tab]} className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <FilterBox value={fields.text} onChange={(text) => set({ text })} label={`Search ${many} or #number`} />
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <FiltersPopover
+            fields={fields}
+            active={active}
+            suggest={suggest}
+            onChange={change}
+            repoPicker={
+              !fixedRepo && (
+                <RepoFilter
+                  repo={repo}
+                  slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
+                  onChoose={chooseRepo}
+                />
+              )
+            }
+          />
+          <FilterBox
+            value={fields.text}
+            onChange={(text) => set({ text })}
+            label={`Search ${many} or #number`}
+            className="min-w-0 flex-1 sm:w-64 sm:flex-none"
+          />
+        </div>
         <Segmented
           label="State"
           value={fields.state}
@@ -1034,84 +1076,13 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
           }))}
           onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
         />
-        <select
-          className={cn(SELECT, "w-auto")}
-          aria-label="Sort"
-          value={fields.sort}
-          onChange={(event) => set({ sort: event.target.value as SearchSort })}
-        >
-          {SEARCH_SORTS.map((sort) => (
-            <option key={sort} value={sort}>
-              {SORT_LABEL[sort]}
-            </option>
-          ))}
-        </select>
-        <fieldset className="flex gap-1">
-          <legend className="sr-only">Mine</legend>
-          <Button
-            type="button"
-            size="xs"
-            variant={fields.assignee === "@me" ? "secondary" : "ghost"}
-            aria-pressed={fields.assignee === "@me"}
-            onClick={() => toggleMe("assignee")}
-          >
-            Assigned to me
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant={fields.author === "@me" ? "secondary" : "ghost"}
-            aria-pressed={fields.author === "@me"}
-            onClick={() => toggleMe("author")}
-          >
-            Created by me
-          </Button>
-        </fieldset>
-        <fieldset className="flex gap-1">
-          <legend className="sr-only">Needs triage</legend>
-          <Button
-            type="button"
-            size="xs"
-            variant={fields.noLabel ? "secondary" : "ghost"}
-            aria-pressed={fields.noLabel}
-            onClick={() => set({ noLabel: !fields.noLabel } as Partial<SearchFields<State>>)}
-          >
-            No label
-          </Button>
-          <Button
-            type="button"
-            size="xs"
-            variant={fields.noAssignee ? "secondary" : "ghost"}
-            aria-pressed={fields.noAssignee}
-            onClick={() => set({ noAssignee: !fields.noAssignee } as Partial<SearchFields<State>>)}
-          >
-            No assignee
-          </Button>
-        </fieldset>
-        {aside && <div className="ml-auto">{aside}</div>}
+        <MineToggles fields={fields} onChange={change} />
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          <SortMenu sort={fields.sort ?? SEARCH_SORTS[0]} onChange={(sort) => change({ sort })} />
+          {aside}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {!fixedRepo && (
-          <RepoFilter
-            repo={repo}
-            slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
-            onChoose={chooseRepo}
-          />
-        )}
-        <FilterInput label="Label" value={fields.label} onChange={(label) => set({ label })} options={suggest.labels} />
-        <FilterInput
-          label="Assignee"
-          value={fields.assignee}
-          onChange={(assignee) => set({ assignee })}
-          options={suggest.people}
-        />
-        <FilterInput
-          label="Author"
-          value={fields.author}
-          onChange={(author) => set({ author })}
-          options={suggest.people}
-        />
-      </div>
+      <FilterChips active={active} onChange={change} />
       {problem && (
         <p role="status" className="text-xs text-muted-foreground">
           {problem}
@@ -1163,30 +1134,6 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   );
 }
 
-/** A small text box with suggestions, for one filter of a browser; any text is a filter. */
-function FilterInput({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: string[];
-}) {
-  return (
-    <SuggestBox
-      label={label}
-      text={value}
-      options={options}
-      onType={onChange}
-      onPick={onChange}
-      className="w-full sm:w-36"
-    />
-  );
-}
-
 const ALL_REPOS = "All repositories";
 
 /** A searchable picker of the repo a browser shows; what is typed only narrows the list. */
@@ -1214,7 +1161,7 @@ function RepoFilter({
         onChoose(option === ALL_REPOS ? "" : option);
       }}
       onDismiss={() => setDraft(null)}
-      className="w-full sm:w-56"
+      className="w-full"
     />
   );
 }

@@ -18,6 +18,7 @@ import {
   searchFilters,
 } from "../src/web/components/BoardTabs.tsx";
 import { filterPins } from "../src/web/components/PinsTab.tsx";
+import { activeFilters, clearAll } from "../src/web/components/SearchFilterBar.tsx";
 import { matchOptions } from "../src/web/components/SuggestBox.tsx";
 import { withQuery } from "../src/web/route.ts";
 
@@ -178,5 +179,40 @@ describe("matchOptions", () => {
 
   it("offers every suggestion again once one is chosen", () => {
     expect(matchOptions(options, "bug")).toEqual(options);
+  });
+});
+
+describe("activeFilters", () => {
+  const none = { label: "", assignee: "", author: "" };
+
+  it("lists nothing when only the mine toggles are on, as they show themselves", () => {
+    expect(activeFilters(none, null)).toEqual([]);
+    expect(activeFilters({ ...none, assignee: "@me", author: "@me" }, null)).toEqual([]);
+  });
+
+  it("lists the filters set in the order of the popover, each with the change that clears it", () => {
+    const active = activeFilters(
+      { label: " bug ", assignee: "ann", author: "bob", noLabel: false, noAssignee: false, sort: "comments" },
+      "Org/App",
+    );
+    expect(active.map(({ key, text }) => [key, text])).toEqual([
+      ["repo", "Repository: Org/App"],
+      ["label", "Label: bug"],
+      ["assignee", "Assignee: ann"],
+      ["author", "Author: bob"],
+    ]);
+    expect(active.map((filter) => filter.clear)).toEqual([
+      { repo: "" },
+      { label: "" },
+      { assignee: "" },
+      { author: "" },
+    ]);
+  });
+
+  it("lists no label and no assignee, and clears everything listed in one change", () => {
+    const active = activeFilters({ ...none, noLabel: true, noAssignee: true, author: "@me" }, "Org/App");
+    expect(active.map((filter) => filter.text)).toEqual(["Repository: Org/App", "No label", "No assignee"]);
+    expect(clearAll(active)).toEqual({ repo: "", noLabel: false, noAssignee: false });
+    expect(clearAll([])).toEqual({});
   });
 });

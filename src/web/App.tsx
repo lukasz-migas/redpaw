@@ -4,6 +4,8 @@ import {
   Bell,
   CirclePlus,
   CloudDownload,
+  Eye,
+  EyeOff,
   GitBranchMinus,
   History,
   RefreshCw,
@@ -801,17 +803,21 @@ function Board({
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <FilterBox value={filter} onChange={(q) => setHashQuery({ q })} label="Filter repositories" />
                     {hidden.size > 0 && (
-                      <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <input
-                          type="checkbox"
-                          checked={showHidden}
-                          onChange={(event) => setHashQuery({ hidden: event.target.checked ? "1" : undefined })}
-                        />
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={showHidden ? "secondary" : "ghost"}
+                        className="pointer-coarse:h-11"
+                        aria-pressed={showHidden}
+                        onClick={() => setHashQuery({ hidden: showHidden ? undefined : "1" })}
+                      >
+                        {showHidden ? <Eye aria-hidden /> : <EyeOff aria-hidden />}
                         Show {hidden.size} hidden
-                      </label>
+                      </Button>
                     )}
                     {!group && config.groups.length > 0 && (
                       <Segmented
+                        className="ml-auto"
                         label="Sections"
                         value={reposQuery.get("by") === "group" ? "group" : "owner"}
                         options={[
