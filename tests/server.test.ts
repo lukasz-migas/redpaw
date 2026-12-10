@@ -458,6 +458,8 @@ describe("write routes", () => {
       "/api/git/commit?path=/etc&sha=abcdef1",
       "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
       "/api/git/refs?path=/etc",
+      `/api/git/has-commit?path=/etc&sha=${"a".repeat(40)}`,
+      "/api/git/has-commit?path=/r/app&sha=HEAD",
       "/api/git/blob?path=/etc&file=a.png&side=after",
       "/api/git/blob?path=/r/app&file=a.png&side=middle",
       "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",

@@ -91,6 +91,8 @@ export interface WorktreeEntry {
   path: string;
   bare: boolean;
   prunable: boolean;
+  /** The branch checked out, or null when HEAD is detached or the entry is bare. */
+  branch: string | null;
 }
 
 /** Parse `git worktree list --porcelain`. The main worktree is always first. */
@@ -100,8 +102,9 @@ export function parseWorktreeList(output: string): WorktreeEntry[] {
     let entry: WorktreeEntry | null = null;
     for (const line of block.split("\n")) {
       if (line.startsWith("worktree ")) {
-        entry = { path: line.slice("worktree ".length), bare: false, prunable: false };
+        entry = { path: line.slice("worktree ".length), bare: false, prunable: false, branch: null };
       } else if (entry && line === "bare") entry.bare = true;
+      else if (entry && line.startsWith("branch refs/heads/")) entry.branch = line.slice("branch refs/heads/".length);
       else if (entry && line.startsWith("prunable")) entry.prunable = true;
     }
     if (entry) entries.push(entry);
@@ -204,19 +207,39 @@ function track(text: string): { ahead: number; behind: number } | null {
   };
 }
 
+/** The branch a detached worktree is rebasing or bisecting, which git still counts as checked out. */
+async function busyBranch(dir: string): Promise<string | null> {
+  const gitDir = await gitDirOf(dir);
+  if (!gitDir) return null;
+  for (const file of ["rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START"]) {
+    const text = (await readFile(path.join(gitDir, file), "utf8").catch(() => "")).trim();
+    if (text) return text.replace(/^refs\/heads\//, "");
+  }
+  return null;
+}
+
 /**
- * The default branch of a clone when no worktree has it checked out. `originHead` is the branch
- * origin/HEAD names; without it, main or master. Nothing for a clone without a remote.
+ * The default branch of a clone when no worktree has it checked out, as git counts it: on a
+ * worktree's HEAD, being rebased or bisected in a detached one, or on a worktree whose folder is
+ * gone (`held`). `originHead` is the branch origin/HEAD names; without it, main or master. Nothing
+ * for a clone without a remote, or while a worktree could not be read.
  */
 async function readIdleDefault(
   mainPath: string,
   originHead: string | null,
   hasRemote: boolean,
   worktrees: WorktreeState[],
+  held: string[],
 ): Promise<IdleDefaultBranch | undefined> {
-  if (!hasRemote) return undefined;
+  if (!hasRemote || worktrees.some((worktree) => worktree.error !== undefined)) return undefined;
   const names = originHead ? [originHead] : FALLBACK_DEFAULTS;
-  if (worktrees.some((worktree) => worktree.branch !== null && names.includes(worktree.branch))) return undefined;
+  const detached = worktrees.filter((worktree) => worktree.branch === null && worktree.head !== null);
+  const busy = [
+    ...held,
+    ...worktrees.flatMap((worktree) => worktree.branch ?? []),
+    ...(await Promise.all(detached.map((worktree) => busyBranch(worktree.path)))).flatMap((name) => name ?? []),
+  ];
+  if (busy.some((name) => names.includes(name))) return undefined;
   const output = await git(mainPath, [
     "for-each-ref",
     "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:track)",
@@ -266,38 +289,44 @@ async function readLastCommit(mainPath: string): Promise<{ oid: string | null; l
   }
 }
 
-/**
- * The git folder a clone's worktrees share, found from the `.git` folder or file without running
- * git, or null when it cannot be found.
- */
-async function commonDir(dir: string): Promise<string | null> {
+/** The git folder of one worktree, found from its `.git` folder or file without running git. */
+async function gitDirOf(dir: string): Promise<string | null> {
   const dotGit = path.join(dir, ".git");
   try {
     if ((await stat(dotGit)).isDirectory()) return dotGit;
     // a linked worktree or a separate git folder: ".git" is a file naming the real one
     const gitDir = /^gitdir: (.+)$/m.exec(await readFile(dotGit, "utf8"))?.[1]?.trim();
-    if (!gitDir) return null;
-    const resolved = path.resolve(dir, gitDir);
-    const common = await readFile(path.join(resolved, "commondir"), "utf8").catch(() => null);
-    return common ? path.resolve(resolved, common.trim()) : resolved;
+    return gitDir ? path.resolve(dir, gitDir) : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The git folder a clone's worktrees share, found from the `.git` folder or file without running
+ * git, or null when it cannot be found.
+ */
+async function commonDir(dir: string): Promise<string | null> {
+  const gitDir = await gitDirOf(dir);
+  if (!gitDir) return null;
+  const common = await readFile(path.join(gitDir, "commondir"), "utf8").catch(() => null);
+  return common ? path.resolve(gitDir, common.trim()) : gitDir;
 }
 
 /** A file stamp this recent may be followed by a change within the same timestamp, so it is not trusted. */
 const RACY_MS = 2_000;
 
 /**
- * A stamp of the clone's worktree folder and config file. Adding or removing a worktree changes
- * the folder's modification time, and editing the config (remote, upstreams) changes the file's.
+ * A stamp of the clone's worktree folder, config file and origin/HEAD. Adding or removing a
+ * worktree changes the folder's modification time, editing the config (remote, upstreams) changes
+ * the file's, and `git remote set-head` rewrites origin/HEAD (a symbolic ref is never packed).
  * Null means the stamp cannot be trusted, so the clone is read again next time.
  */
 async function layoutStamp(common: string | null): Promise<string | null> {
   if (!common) return null;
   const now = Date.now();
   const parts: string[] = [];
-  for (const name of ["worktrees", "config"]) {
+  for (const name of ["worktrees", "config", "refs/remotes/origin/HEAD"]) {
     const info = await stat(path.join(common, name)).catch(() => null);
     if (info && now - info.mtimeMs < RACY_MS) return null;
     parts.push(info ? `${name}:${info.ino}:${info.mtimeMs}` : `${name}:-`);
@@ -332,12 +361,20 @@ interface CloneState {
   lastOid: string | null;
   /** The branch origin/HEAD named when the layout was read. */
   originHead: string | null;
+  /** Branches of worktrees whose folder is gone, which git still counts as checked out. */
+  held: string[];
 }
 
 /** The repo with `idleDefault` set from its worktrees as they are now, or left out. */
-async function withIdleDefault(repo: LocalRepo, originHead: string | null): Promise<LocalRepo> {
+async function withIdleDefault(repo: LocalRepo, clone: Pick<CloneState, "originHead" | "held">): Promise<LocalRepo> {
   const { idleDefault: _old, ...rest } = repo;
-  const idleDefault = await readIdleDefault(repo.path, originHead, repo.origin !== null, repo.worktrees);
+  const idleDefault = await readIdleDefault(
+    repo.path,
+    clone.originHead,
+    repo.origin !== null,
+    repo.worktrees,
+    clone.held,
+  );
   return idleDefault ? { ...rest, idleDefault } : rest;
 }
 
@@ -356,6 +393,7 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
     ),
     origin ? readOriginHead(mainPath) : null,
   ]);
+  const held = entries.flatMap((entry) => (entry.prunable && entry.branch ? [entry.branch] : []));
   const repo = await withIdleDefault(
     {
       path: mainPath,
@@ -365,7 +403,7 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
       worktrees: reads.map((read) => read.state),
       lastCommit: last.lastCommit,
     },
-    originHead,
+    { originHead, held },
   );
   return {
     repo,
@@ -374,6 +412,7 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
     stamp: read.stamp,
     lastOid: last.oid,
     originHead,
+    held,
   };
 }
 
@@ -393,6 +432,7 @@ function failedClone(candidate: string, error: unknown): CloneState {
     stamp: null,
     lastOid: null,
     originHead: null,
+    held: [],
   };
 }
 
@@ -585,7 +625,7 @@ export class LocalScanner {
           worktrees: repo.worktrees.map((worktree) => fresh.get(worktree.path)?.state ?? worktree),
           lastCommit: latest ? latest.lastCommit : repo.lastCommit,
         },
-        clone.originHead,
+        clone,
       ),
       lastOid: latest ? latest.oid : clone.lastOid,
     });
@@ -600,4 +640,12 @@ export class LocalScanner {
  */
 export async function readLocalRepos(roots: string[], repos: string[], excluded: string[] = []): Promise<LocalRepo[]> {
   return new LocalScanner().scan(roots, repos, excluded, true);
+}
+
+/** Whether a clone has the commit `sha` (a full id), so it was fetched. */
+export async function hasCommit(cwd: string, sha: string): Promise<boolean> {
+  return git(cwd, ["cat-file", "-e", `${sha}^{commit}`]).then(
+    () => true,
+    () => false,
+  );
 }

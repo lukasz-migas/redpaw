@@ -58,7 +58,7 @@ describe("parseStatus", () => {
 });
 
 describe("parseWorktreeList", () => {
-  it("lists worktrees with bare and prunable flags", () => {
+  it("lists worktrees with their branch and bare and prunable flags", () => {
     const output = [
       "worktree /repos/app\nHEAD abc\nbranch refs/heads/main",
       "worktree /wt/app-feature\nHEAD def\ndetached",
@@ -66,10 +66,10 @@ describe("parseWorktreeList", () => {
       "worktree /repos/bare.git\nbare",
     ].join("\n\n");
     expect(parseWorktreeList(`${output}\n`)).toEqual([
-      { path: "/repos/app", bare: false, prunable: false },
-      { path: "/wt/app-feature", bare: false, prunable: false },
-      { path: "/wt/gone", bare: false, prunable: true },
-      { path: "/repos/bare.git", bare: true, prunable: false },
+      { path: "/repos/app", bare: false, prunable: false, branch: "main" },
+      { path: "/wt/app-feature", bare: false, prunable: false, branch: null },
+      { path: "/wt/gone", bare: false, prunable: true, branch: "old" },
+      { path: "/repos/bare.git", bare: true, prunable: false, branch: null },
     ]);
   });
 });

@@ -32,7 +32,7 @@ const TEXT = {
   pull: {
     title: (group: string | null) => (group ? `Pull the repositories of ${group}` : "Pull all repositories"),
     explain: (count: number) =>
-      `Fetches ${count} repositories and fast-forwards every worktree that tracks a remote branch. A branch that cannot be fast-forwarded is left as it is and reported.`,
+      `Fetches ${count} repositories and fast-forwards every worktree that tracks a remote branch, and the default branch where no worktree has it checked out. A branch that cannot be fast-forwarded is left as it is and reported.`,
     go: "Pull all",
     busy: "Pulling",
     toast: (group: string | null) => (group ? `Pulling the repositories of ${group}` : "Pulling all repositories"),
@@ -135,7 +135,7 @@ export function BulkDialog({
         {results.length > 0 && (
           <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border">
             {results.map((result) => (
-              <li key={result.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
+              <li key={`${result.path}:${result.name}`} className="flex items-start gap-2 px-3 py-1.5 text-sm">
                 {result.ok ? (
                   <CircleCheck aria-label="Succeeded" className="mt-0.5 size-4 shrink-0 text-ok" />
                 ) : (

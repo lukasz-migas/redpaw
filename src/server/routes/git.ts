@@ -29,6 +29,7 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
+import { hasCommit } from "../git.ts";
 import {
   bulk,
   bulkSize,
@@ -516,9 +517,26 @@ export function gitRoutes(
       branch,
     };
     return attempt(c, 500, async () => {
-      await record(c, fields, () => pullBranch(repo.path, branch));
-      await board.refreshLocal([repo.path], "clone");
+      try {
+        await record(c, fields, () => pullBranch(repo.path, branch));
+      } finally {
+        // also after a refusal: the fetch moved the remote-tracking branch all the same
+        await board.refreshLocal([repo.path], "clone");
+      }
     });
+  });
+
+  /**
+   * Whether a clone on the board has the commit `sha`, a full id: GitHub's tip of a branch the
+   * clone does not have is news a fetch would bring.
+   */
+  app.get("/api/git/has-commit", async (c) => {
+    const dir = c.req.query("path");
+    const repo = board.snapshot.local.find((candidate) => candidate.path === dir);
+    if (!repo) return c.json({ error: "path is not a clone on the board" }, 400);
+    const sha = c.req.query("sha") ?? "";
+    if (!/^[0-9a-f]{40}$/.test(sha)) return c.json({ error: "sha must be a full commit id" }, 400);
+    return attempt(c, 500, async () => ({ known: await hasCommit(repo.path, sha) }));
   });
 
   /** Fetch all remotes of the repo that owns the given worktree. */
