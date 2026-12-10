@@ -8,7 +8,7 @@ import type { BulkEvent, BulkResult, ReleaseRepo } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { rangeMessages } from "../commits.ts";
 import { fetchRepo, pushTag } from "../gitActions.ts";
-import { newBatch } from "../history.ts";
+import { newBatch, Refusal } from "../history.ts";
 import { RunError } from "../releaseRun.ts";
 import { newTagProblem, releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
@@ -93,8 +93,8 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
     return attempt(c, 502, () =>
       record(c, fields, async () => {
         const release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
-        if (!release) throw new Error(`${row.name} publishes no package`);
-        if (release.commitCount === 0) throw new Error(`${row.name} has no commits since ${release.tag}`);
+        if (!release) throw new Refusal(`${row.name} publishes no package`);
+        if (release.commitCount === 0) throw new Refusal(`${row.name} has no commits since ${release.tag}`);
         const ref = release.defaultBranch ? `refs/remotes/origin/${release.defaultBranch}` : "HEAD";
         const messages = release.tag
           ? await rangeMessages(cwd, `refs/tags/${release.tag}`, ref).catch(() => null)

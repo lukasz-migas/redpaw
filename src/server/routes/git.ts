@@ -49,7 +49,7 @@ import {
   worktreeBlob,
 } from "../gitActions.ts";
 import { listBranches, mergedPullHeads } from "../github.ts";
-import { headline, newBatch } from "../history.ts";
+import { headline, newBatch, Refusal } from "../history.ts";
 import { commitPushPull } from "../multiCommit.ts";
 import { pruneCandidates } from "../prune.ts";
 import {
@@ -344,7 +344,7 @@ export function gitRoutes(
   const chosenDiffs = async (path: string, names: string[]): Promise<CommitFile[]> => {
     const chosen = new Set(names);
     const changes = (await listChanges(path)).filter((change) => chosen.has(change.path));
-    if (changes.length === 0) throw new Error("No files selected");
+    if (changes.length === 0) throw new Refusal("No files selected");
     // read diffs one by one until there is no room left to send them
     const files: CommitFile[] = [];
     let room = COMMIT_DIFF_BUDGET;
@@ -407,7 +407,7 @@ export function gitRoutes(
       target: sha.slice(0, 7),
     };
     return attempt(c, 502, () =>
-      record(c, fields, async () => {
+      record(c, fields, async (known) => {
         const detail = await commitDetail(path, sha);
         const files: CommitFile[] = [];
         let room = COMMIT_DIFF_BUDGET;
@@ -418,7 +418,16 @@ export function gitRoutes(
         }
         const material = explainMaterial(detail, files);
         return {
-          summary: await summarise(cache, commitExplainKey(sha), provider, EXPLAIN_COMMIT_INSTRUCTIONS, material),
+          summary: await summarise(
+            cache,
+            commitExplainKey(sha),
+            provider,
+            EXPLAIN_COMMIT_INSTRUCTIONS,
+            material,
+            () => {
+              known.summary = `${fields.summary}, shared with a request already running`;
+            },
+          ),
         };
       }),
     );

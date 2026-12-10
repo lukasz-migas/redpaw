@@ -114,6 +114,8 @@ export interface ActionCommand {
   durationMs: number;
   /** Still running when the action ended, so how it went is not known; `ok` is then false. */
   running?: boolean;
+  /** The full instructions of an AI call, which `text` shows cut short; never the material. */
+  instructions?: string;
 }
 
 /** One recorded action, as the history list shows it. */

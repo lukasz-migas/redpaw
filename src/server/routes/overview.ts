@@ -9,6 +9,7 @@ import { allMyCommits, byDate, recentGitHubActivity, standupMaterial, validRange
 import type { AppEnv } from "../app.ts";
 import { listCommits } from "../commits.ts";
 import { forgottenWork } from "../forgotten.ts";
+import { Refusal } from "../history.ts";
 import { STANDUP_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
 import { attempt, message, type RouteContext, readBody } from "./shared.ts";
 
@@ -62,7 +63,7 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
     return attempt(c, 502, () =>
       record(c, fields, async () => {
         const items = activityInGroup((await activity(from, to)).items, group);
-        if (items.length === 0) throw new Error("There is no activity to write about");
+        if (items.length === 0) throw new Refusal("There is no activity to write about");
         const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
         const summary = await provider.complete(instructions, standupMaterial(items, from, to));
         return { summary: summary.trim(), provider: provider.label };

@@ -18,7 +18,7 @@ import {
   type CodexModelId,
   type CopilotModelId,
 } from "../shared/types.ts";
-import { commandText, noteCommand } from "./history.ts";
+import { commandText, noteCommand, ShortenedError } from "./history.ts";
 
 export interface AiProvider {
   /** Shown next to a summary, for example "Claude". */
@@ -35,12 +35,47 @@ const OLLAMA_TIMEOUT = 300_000;
 const sizeOf = (text: string): string => `${text.length.toLocaleString("en-US")} characters`;
 
 /**
+ * Why a CLI failed. The page gets what it said, stderr first, then stdout; the action history only
+ * the first line of that. A CLI whose stderr is a `transcript` of the whole session, prompt and
+ * material included (codex), is only taken at its own `ERROR:` lines, for both.
+ */
+function cliError(
+  command: string,
+  code: number | null,
+  stdout: string,
+  stderr: string,
+  transcript: boolean,
+): ShortenedError {
+  const fallback = code === 0 ? `${command} gave no answer` : `${command} exited with code ${code}`;
+  if (transcript) {
+    const errors = stderr
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("ERROR:"));
+    const said = errors.length > 0 ? errors.join("\n").slice(0, 500) : fallback;
+    return new ShortenedError(said, said);
+  }
+  const said = (stderr.trim() || stdout.trim()).slice(0, 500);
+  if (!said) return new ShortenedError(fallback, fallback);
+  const first = said.split("\n", 1)[0]?.trim().slice(0, 300) || fallback;
+  return new ShortenedError(said, first);
+}
+
+/**
  * Run an AI CLI once, outside any project so there are no project files or instructions to pick
  * up, with `input` on stdin. Resolves with what it printed; rejects with what it said on failure.
- * Inside an action, the command line is noted in the action history (ADR 0019).
+ * Inside an action, the command line and the full `instructions` are noted in the action history
+ * (ADR 0019).
  */
-function runCli(name: string, command: string, args: string[], input: string): Promise<string> {
-  const done = noteCommand(() => `${commandText(command, args)} < stdin (${sizeOf(input)})`);
+function runCli(
+  name: string,
+  command: string,
+  args: string[],
+  input: string,
+  instructions: string,
+  transcript = false,
+): Promise<string> {
+  const done = noteCommand(() => `${commandText(command, args)} < stdin (${sizeOf(input)})`, instructions);
   return new Promise<string>((resolve, reject) => {
     const child = spawn(command, args, { cwd: os.tmpdir(), timeout: CLI_TIMEOUT });
     let output = "";
@@ -55,9 +90,8 @@ function runCli(name: string, command: string, args: string[], input: string): P
       const ok = !signal && code === 0 && output.trim() !== "";
       done(ok);
       if (signal) reject(new Error(`${name} took too long and was stopped`));
-      else if (!ok) {
-        reject(new Error((errors.trim() || output.trim() || `${command} exited with code ${code}`).slice(0, 500)));
-      } else resolve(output.trim());
+      else if (!ok) reject(cliError(command, code, output, errors, transcript));
+      else resolve(output.trim());
     });
     child.stdin.on("error", () => undefined); // the close handler reports a process that died early
     child.stdin.end(input);
@@ -89,6 +123,7 @@ function claude(model: ClaudeModelId, effort: AiEffort): AiProvider {
           ...(effort === "default" ? [] : ["--effort", effort]),
         ],
         material,
+        instructions,
       ),
   };
 }
@@ -172,6 +207,8 @@ function codex(model: CodexModelId, effort: AiEffort): AiProvider {
           instructions,
         ],
         material,
+        instructions,
+        true, // codex writes the whole session to stderr
       ),
   };
 }
@@ -204,6 +241,7 @@ function copilot(model: CopilotModelId, effort: AiEffort): AiProvider {
           ...(effort === "default" ? [] : ["--reasoning-effort", effort]),
         ],
         `${instructions}\n\n<material>\n${material}\n</material>`,
+        instructions,
       ),
   };
 }
@@ -219,6 +257,7 @@ function ollama(model: string, effort: AiEffort): AiProvider {
       const done = noteCommand(
         () =>
           `POST ${OLLAMA}/api/generate model=${model}${think === undefined ? "" : ` think=${think}`} (${sizeOf(instructions + material)})`,
+        instructions,
       );
       try {
         const response = await fetch(`${OLLAMA}/api/generate`, {

@@ -415,7 +415,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               </details>
             )}
 
-            <ErrorText error={plan.error ?? options.error ?? write.error} />
+            <ErrorText error={plan.error ?? options.error ?? write.error} history={!plan.error && !options.error} />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={onClose}>
                 Cancel

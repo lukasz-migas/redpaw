@@ -474,6 +474,8 @@ export interface StepSummary {
 
 export interface JobSummary {
   id: number;
+  /** The run the job is part of, as GitHub names it. */
+  runId?: number;
   name: string;
   status: string;
   conclusion: string | null;

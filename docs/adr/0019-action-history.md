@@ -57,8 +57,19 @@ passed through. Outside an action, as in background polling, nothing is noted.
   got one of the few request slots, not the wait for one.
 - AI: the `claude`, `codex` or `copilot` command line with its flags, the instructions cut to 200
   characters like any argument, and how many characters went in on stdin; for Ollama, the URL,
-  model and think level with the size of the request. The material (diffs, logs) and the answer
+  model and think level with the size of the request. The full instructions (the built-in ones
+  and the user's own from the settings) are kept with the command, as they hold nothing of the
+  repo, and the dialog shows them folded under it. The material (diffs, logs) and the answer
   are never stored; a generated commit or pull request title is kept in the summary.
+- A failed AI CLI: the page shows what it said, stderr first, then stdout, up to 500 characters;
+  the history keeps only its first line, as a CLI may go on to print a partial answer or a stack.
+  Codex writes its whole session to stderr, prompt and material included, so for codex both keep
+  only its own `ERROR:` lines, or the exit code.
+- A request found impossible before anything was sent to the provider (no files chosen, a job
+  still running, no activity in the range) throws a `Refusal`: it answers 400 and is not
+  recorded, like any request refused for its input, and the reads that found it out go with it.
+- A summary request that joins one already running for the same key ran nothing itself, and its
+  summary says so.
 
 A command still running when its action ends, such as one left behind by a timeout, is stored
 as running, with no outcome.
@@ -75,7 +86,8 @@ is logged too, and the history is then kept in memory until redpaw stops.
 
 ## Consequences
 
-- `GET /api/actions` filters on the server (text, category, type, repo, failed, since) and pages 200
+- `GET /api/actions` filters on the server (text, category, a category to leave out, type, repo,
+  failed, since) and pages 200
   entries at a time by id; `GET /api/actions/detail?id=` gives one entry's commands and error;
   `POST /api/actions/clear` empties it. Paired devices follow the same rules as for other writes,
   except that only this computer can clear the history, so a device cannot hide what it did.
@@ -85,3 +97,8 @@ is logged too, and the history is then kept in memory until redpaw stops.
   It shows one 28px line per entry under day headings. A bulk run is one line that opens to its
   entries, and an entry's commands are read only when it is opened. Rows off screen are left to
   `content-visibility: auto` rather than a virtualised list; switch if profiling ever shows a need.
+- With all kinds shown, a "Hide AI" box leaves the AI entries out. An AI feature whose error is
+  shown in its page rather than in a toast (a summary, a commit message, a review, a pull request
+  draft, release notes, a standup) offers "View in history" next to it, opening the dialog on
+  failed actions as the toast of a failed action does; only after a 5xx answer, as a refusal never
+  ran and a request with no answer may never have reached the server.

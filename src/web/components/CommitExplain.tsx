@@ -48,7 +48,7 @@ export function CommitExplain({ path, sha, now }: { path: string; sha: string; n
           {write.isPending ? "Writing" : summary ? "Explain again" : "Explain this commit"}
         </Button>
       </div>
-      <ErrorText error={write.error ?? saved.error} />
+      <ErrorText error={write.error ?? saved.error} history={Boolean(write.error)} />
       {summary && <Markdown text={summary.text} images={false} />}
     </div>
   );

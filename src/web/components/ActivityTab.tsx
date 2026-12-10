@@ -166,7 +166,7 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
         )}
       </div>
 
-      <ErrorText error={activity.error ?? standup.error} />
+      <ErrorText error={activity.error ?? standup.error} history={!activity.error} />
       {activity.data?.problems.map((problem) => (
         <p key={problem} className="text-xs text-muted-foreground">
           {problem}
