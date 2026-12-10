@@ -77,7 +77,7 @@ export function SummaryPanel({
       }
     >
       {write.isPending && <p className="text-sm text-muted-foreground">Asking {provider}. This can take a minute.</p>}
-      <ErrorText error={write.error} className="text-sm" />
+      <ErrorText error={write.error} className="text-sm" history />
       {summary ? (
         <div className="space-y-1 rounded-lg border bg-card px-3 py-2">
           {/* pictures stay links: text made from untrusted input must not make the browser load an address */}

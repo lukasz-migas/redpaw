@@ -417,7 +417,8 @@ const REPO_FIELDS = `
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
     nodes {
-      number title url isDraft updatedAt headRefName baseRefName reviewDecision mergeable
+      number title url isDraft updatedAt createdAt headRefName headRefOid baseRefName reviewDecision mergeable
+      autoMergeRequest { enabledAt }
       headRef { target { ... on Commit { oid statusCheckRollup { state } } } }
       author { login }
       reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
@@ -569,6 +570,7 @@ export function mapRepository(node: Json): RemoteRepo {
       url: pull.url,
       isDraft: pull.isDraft,
       updatedAt: pull.updatedAt,
+      createdAt: pull.createdAt ?? pull.updatedAt,
       author: pull.author?.login ?? null,
       headRef: pull.headRefName,
       baseRef: pull.baseRefName ?? "",
@@ -578,6 +580,8 @@ export function mapRepository(node: Json): RemoteRepo {
         .map((request: Json) => request.requestedReviewer?.login)
         .filter((login: unknown): login is string => typeof login === "string"),
       mergeable: mergeableOf(pull.mergeable),
+      headSha: pull.headRefOid ?? "",
+      autoMerge: Boolean(pull.autoMergeRequest),
     }),
   );
   const issues: IssueSummary[] = (node.issues?.nodes ?? []).map(

@@ -13,6 +13,7 @@ import {
   type LucideIcon,
   Search,
   Smartphone,
+  Sparkles,
   Workflow,
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -28,7 +29,11 @@ import {
   type ActionEntry,
   type ActionLink,
   type ActionPeriod,
+  AI_ACTION_LABELS,
+  type AiActionType,
   actionCategory,
+  isActionCategory,
+  isActionType,
   periodStart,
 } from "../../shared/actions.ts";
 import { type HistoryRow, historyRows, whereOf } from "../actionHistory.ts";
@@ -43,7 +48,11 @@ const CATEGORY_ICON: Record<ActionCategory, LucideIcon> = {
   issue: CircleDot,
   ci: Workflow,
   remote: Smartphone,
+  ai: Sparkles,
 };
+
+/** What the kind filter can pick: every kind, one category, or one AI feature. */
+type Kind = ActionCategory | AiActionType | "";
 
 /** How long typing in the search box waits before asking the server. */
 const SEARCH_DELAY_MS = 250;
@@ -125,12 +134,26 @@ function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
               {data.commands.map((command, index) => (
                 // commands repeat, so their place is part of the key
                 // biome-ignore lint/suspicious/noArrayIndexKey: a recorded list never changes order
-                <li key={index} className="flex gap-2">
-                  <span className={command.running ? "text-warn" : command.ok ? "text-ok" : "text-bad"}>
-                    {command.running ? "running" : command.ok ? "ok" : "failed"}
-                  </span>
-                  <span className="min-w-0 flex-1 break-all">{command.text}</span>
-                  <span className="shrink-0 text-muted-foreground tabular-nums">{durationOf(command.durationMs)}</span>
+                <li key={index}>
+                  <div className="flex gap-2">
+                    <span className={command.running ? "text-warn" : command.ok ? "text-ok" : "text-bad"}>
+                      {command.running ? "running" : command.ok ? "ok" : "failed"}
+                    </span>
+                    <span className="min-w-0 flex-1 break-all">{command.text}</span>
+                    <span className="shrink-0 text-muted-foreground tabular-nums">
+                      {durationOf(command.durationMs)}
+                    </span>
+                  </div>
+                  {command.instructions && (
+                    <details className="mt-0.5 mb-1 ml-8">
+                      <summary className="cursor-pointer font-sans text-muted-foreground hover:text-foreground">
+                        Instructions sent ({command.instructions.length.toLocaleString()} characters)
+                      </summary>
+                      <pre className="mt-1 max-h-64 overflow-y-auto rounded border bg-muted/40 p-2 whitespace-pre-wrap break-words">
+                        {command.instructions}
+                      </pre>
+                    </details>
+                  )}
                 </li>
               ))}
             </ol>
@@ -254,7 +277,7 @@ export function ActionHistoryDialog({
 }: {
   open: boolean;
   /**
-   * Counts the openings from the toast of a failed action, 0 for any other. Each new one shows
+   * Counts the openings from the toast or error of a failed action, 0 for any other. Each new one shows
    * every failure, whatever was filtered before; closing turns Failed only off again.
    */
   failedOnly?: number;
@@ -266,9 +289,10 @@ export function ActionHistoryDialog({
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
   const [period, setPeriod] = useState<ActionPeriod>("today");
-  const [category, setCategory] = useState<ActionCategory | "">("");
+  const [kind, setKind] = useState<Kind>("");
   const [repo, setRepo] = useState("");
   const [failed, setFailed] = useState(false);
+  const [hideAi, setHideAi] = useState(false);
   const [openEntries, setOpenEntries] = useState<ReadonlySet<number>>(new Set());
   const [openBatches, setOpenBatches] = useState<ReadonlySet<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
@@ -288,8 +312,9 @@ export function ActionHistoryDialog({
     fromToast.current = true;
     setText("");
     setQ("");
-    setCategory("");
+    setKind("");
     setRepo("");
+    setHideAi(false);
     setFailed(true);
   }, [open, failedOnly]);
 
@@ -301,7 +326,11 @@ export function ActionHistoryDialog({
   // worked out when the preset is picked, so the list is not asked for again every render
   // biome-ignore lint/correctness/useExhaustiveDependencies: opening again starts the preset from now
   const since = useMemo(() => periodStart(period), [period, open]);
-  const history = useActionHistory({ q, category, repo, failed, since }, open);
+  const category = isActionCategory(kind) ? kind : "";
+  const type = isActionType(kind) ? kind : "";
+  // AI entries are only left out of all kinds; picking an AI kind shows them anyway
+  const except = hideAi && kind === "" ? "ai" : "";
+  const history = useActionHistory({ q, category, except, type, repo, failed, since }, open);
   const { fetchNextPage, hasNextPage, isFetchingNextPage } = history;
   const entries = useMemo(() => history.data?.pages.flatMap((page) => page.entries) ?? [], [history.data]);
   const repos = history.data?.pages[0]?.repos ?? [];
@@ -395,7 +424,7 @@ export function ActionHistoryDialog({
     }
   };
 
-  const filtered = q.trim() !== "" || category !== "" || repo !== "" || failed;
+  const filtered = q.trim() !== "" || kind !== "" || except !== "" || repo !== "" || failed;
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
@@ -417,8 +446,8 @@ export function ActionHistoryDialog({
         <DialogHeader>
           <DialogTitle>Action history</DialogTitle>
           <DialogDescription>
-            What was run on your repositories and on GitHub, from this computer and paired devices. Kept for 180 days,
-            up to 5,000 entries.
+            What was run on your repositories, on GitHub and through your AI provider, from this computer and paired
+            devices. Kept for 180 days, up to 5,000 entries.
           </DialogDescription>
         </DialogHeader>
 
@@ -446,15 +475,27 @@ export function ActionHistoryDialog({
           <select
             className={cn(SELECT, "w-auto")}
             aria-label="Kind of action"
-            value={category}
-            onChange={(event) => setCategory(event.target.value as ActionCategory | "")}
+            value={kind}
+            onChange={(event) => setKind(event.target.value as Kind)}
           >
             <option value="">All kinds</option>
-            {(Object.entries(ACTION_CATEGORIES) as [ActionCategory, string][]).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
+            {(Object.entries(ACTION_CATEGORIES) as [ActionCategory, string][]).map(([value, label]) =>
+              value === "ai" ? (
+                // AI entries can also be narrowed to one feature, such as commit messages
+                <optgroup key={value} label={label}>
+                  <option value={value}>All AI</option>
+                  {(Object.entries(AI_ACTION_LABELS) as [AiActionType, string][]).map(([type, typeLabel]) => (
+                    <option key={type} value={type}>
+                      {typeLabel}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ),
+            )}
           </select>
           <select
             className={cn(SELECT, "w-auto max-w-48")}
@@ -474,6 +515,12 @@ export function ActionHistoryDialog({
             <input type="checkbox" checked={failed} onChange={(event) => setFailed(event.target.checked)} />
             Failed only
           </label>
+          {kind === "" && (
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={hideAi} onChange={(event) => setHideAi(event.target.checked)} />
+              Hide AI
+            </label>
+          )}
           <div className={cn("ml-auto items-center gap-1", local ? "flex" : "hidden")}>
             {confirmClear ? (
               <>

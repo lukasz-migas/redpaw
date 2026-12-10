@@ -217,6 +217,19 @@ function refused(error: unknown): boolean {
   return status === 400 || status === 401 || status === 403 || status === 404;
 }
 
+const FAILED_HISTORY_EVENT = "redpaw:failed-history";
+
+/** Open the action history on its failed actions, from an error shown outside a toast. */
+export function openFailedHistory(): void {
+  window.dispatchEvent(new Event(FAILED_HISTORY_EVENT));
+}
+
+/** Call `listener` each time `openFailedHistory` is called. Returns how to stop. */
+export function onOpenFailedHistory(listener: () => void): () => void {
+  window.addEventListener(FAILED_HISTORY_EVENT, listener);
+  return () => window.removeEventListener(FAILED_HISTORY_EVENT, listener);
+}
+
 /**
  * Like `tracked`, but resolves to undefined when the work failed, so callers need no error
  * handling of their own.

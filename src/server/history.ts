@@ -38,12 +38,14 @@ const running = new AsyncLocalStorage<Running>();
 
 /**
  * Note a command that is starting, for the action running now. `describe` is only called inside
- * an action. Returns what to call with the outcome once the command has finished.
+ * an action. `instructions` are the full instructions of an AI call, which its command line only
+ * shows cut short. Returns what to call with the outcome once the command has finished.
  */
-export function noteCommand(describe: () => string): (ok: boolean) => void {
+export function noteCommand(describe: () => string, instructions?: string): (ok: boolean) => void {
   const action = running.getStore();
   if (!action || action.done) return () => undefined;
   const command: ActionCommand = { text: describe(), ok: true, durationMs: 0 };
+  if (instructions) command.instructions = instructions;
   action.commands.push(command);
   action.unfinished.set(command, performance.now());
   return (ok) => {
@@ -99,6 +101,27 @@ export interface ActionFields {
   error?: string | null;
 }
 
+/**
+ * Thrown by an action's work when it finds, before it changes or sends anything, that it cannot be
+ * done (a job still running, no files chosen, no activity to write about). The reads that found
+ * this may have run; the action is still not recorded, as for a request refused for its input,
+ * and the route answers 400. Never throw it after a write or after asking an AI provider.
+ */
+export class Refusal extends Error {}
+
+/**
+ * An error whose message is right for the page but more than the history should keep, such as
+ * the full output of a failed AI CLI: the history keeps `recorded` instead.
+ */
+export class ShortenedError extends Error {
+  readonly recorded: string;
+
+  constructor(message: string, recorded: string) {
+    super(message);
+    this.recorded = recorded;
+  }
+}
+
 /** The entries of one bulk run, such as "Pull all", share a batch. */
 export interface Batch {
   id: string;
@@ -115,6 +138,10 @@ export interface ActionFilters {
   /** Text found in the summary, repo, branch, target, device, batch or error, ignoring case. */
   q?: string;
   category?: ActionCategory;
+  /** Leave out the entries of this category, such as `ai`. */
+  except?: ActionCategory;
+  /** Only entries of this one type, such as `ai.commit-message`. */
+  type?: ActionType;
   repo?: string;
   failed?: boolean;
   /** Only entries from this time on, in milliseconds since the epoch. */
@@ -238,8 +265,8 @@ export class ActionHistory {
 
   /**
    * Run the work of one action and record it when it ends: as failed when it throws (the error
-   * is thrown on) or sets `error`, otherwise as done. A history that cannot be written is
-   * reported on the console and never fails the action.
+   * is thrown on) or sets `error`, otherwise as done. A `Refusal` is thrown on without recording
+   * anything. A history that cannot be written is reported on the console and never fails the action.
    */
   async record<T>(start: ActionFields, work: (fields: ActionFields) => Promise<T>): Promise<T> {
     const fields: ActionFields = { ...start };
@@ -279,7 +306,9 @@ export class ActionHistory {
     try {
       result = await running.run(action, () => work(fields));
     } catch (error) {
-      finish(error instanceof Error ? error.message : String(error));
+      if (error instanceof Refusal) action.done = true;
+      else if (error instanceof ShortenedError) finish(error.recorded);
+      else finish(error instanceof Error ? error.message : String(error));
       throw error;
     }
     finish(fields.error ?? null);
@@ -330,6 +359,14 @@ export class ActionHistory {
     if (filters.category) {
       where.push("type LIKE ?");
       values.push(`${filters.category}.%`);
+    }
+    if (filters.except) {
+      where.push("type NOT LIKE ?");
+      values.push(`${filters.except}.%`);
+    }
+    if (filters.type) {
+      where.push("type = ?");
+      values.push(filters.type);
     }
     if (filters.repo) {
       where.push("repo = ?");

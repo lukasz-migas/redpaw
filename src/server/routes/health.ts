@@ -1,4 +1,4 @@
-/** Repo health checks (ADR 0023), and the one setting they can turn on (ADR 0025). */
+/** Repo health checks (ADR 0023), and the one setting they can turn on (ADR 0026). */
 
 import type { Hono } from "hono";
 import type { AppEnv } from "../app.ts";

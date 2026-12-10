@@ -3,8 +3,9 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { ago } from "../api.ts";
+import { ago, RequestError } from "../api.ts";
 import type { Restored } from "../drafts.ts";
+import { openFailedHistory } from "../toast.ts";
 
 const CONTROL =
   "w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30";
@@ -24,11 +25,38 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 
 /** An error from the server, or nothing. */
-export function ErrorText({ error, className }: { error: unknown; className?: string }) {
+export function ErrorText({
+  error,
+  className,
+  history = false,
+}: {
+  error: unknown;
+  className?: string;
+  /**
+   * The failed work is recorded in the action history, so offer to open it there: only when the
+   * server answered with a failure (5xx). A refusal (4xx) never ran, and a request that never got
+   * an answer may never have reached the server.
+   */
+  history?: boolean;
+}) {
   if (!error) return null;
   return (
     <p role="alert" className={cn("whitespace-pre-wrap break-words text-xs text-bad", className)}>
       {error instanceof Error ? error.message : String(error)}
+      {history && error instanceof RequestError && error.status >= 500 && (
+        <>
+          {" "}
+          <Button
+            type="button"
+            variant="link"
+            size="xs"
+            className="h-auto px-0 align-baseline text-[length:inherit]"
+            onClick={openFailedHistory}
+          >
+            View in history
+          </Button>
+        </>
+      )}
     </p>
   );
 }

@@ -12,7 +12,7 @@ import type { AppEnv } from "../app.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
-import { headline, newBatch } from "../history.ts";
+import { headline, newBatch, Refusal } from "../history.ts";
 import { changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
@@ -22,13 +22,16 @@ import {
   deletePullBranch,
   disablePullAutoMerge,
   enablePullAutoMerge,
+  fetchBehind,
   fetchPull,
   mergeCheckedPull,
   pullBlob,
+  reRequestReviews,
   reviewPull,
   setFileViewed,
   setPullDraft,
   setPullState,
+  updatePullBranch,
 } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import {
@@ -49,13 +52,16 @@ const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 const changes = (add: string[], remove: string[]): string =>
   [...add.map((name) => `+${name}`), ...remove.map((name) => `-${name}`)].join(", ");
 
+/** Pull requests one behind count request may ask about. */
+const MAX_BEHIND = 50;
+
 /** Pull requests one dependency batch may act on. */
 const MAX_DEP_BATCH = 100;
 
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
@@ -87,14 +93,24 @@ export function pullRoutes(
     if (!source) return unknownSource(c);
     const provider = ai(board.config.summaryAi);
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
-    return attempt(c, 502, async () => {
-      const plan = await planPull(cache, source.path, source.slug, wanted(body.target, body.base));
-      const material = await pullDraftMaterial(source.path, plan);
-      const instructions = withUserInstructions(PULL_DRAFT_INSTRUCTIONS, board.config.pullInstructions);
-      const draft = parseCommitMessage(await provider.complete(instructions, material));
-      if (!draft.title) throw new Error(`${provider.label} did not answer with a title`);
-      return { ...draft, provider: provider.label };
-    });
+    const fields = {
+      type: "ai.pull-draft" as const,
+      summary: `Pull request title and description by ${provider.label}`,
+      repo: source.slug,
+      branch: source.branch,
+      path: source.path,
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async (known) => {
+        const plan = await planPull(cache, source.path, source.slug, wanted(body.target, body.base));
+        const material = await pullDraftMaterial(source.path, plan);
+        const instructions = withUserInstructions(PULL_DRAFT_INSTRUCTIONS, board.config.pullInstructions);
+        const draft = parseCommitMessage(await provider.complete(instructions, material));
+        if (!draft.title) throw new Error(`${provider.label} did not answer with a title`);
+        known.summary = `${fields.summary}: ${headline(draft.title)}`;
+        return { ...draft, provider: provider.label };
+      }),
+    );
   });
 
   /** Push the worktree's branch if needed and open a pull request from it. */
@@ -139,6 +155,25 @@ export function pullRoutes(
 
   const unknownPull = (c: Context) =>
     c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);
+
+  /**
+   * How many commits pull requests are behind their base (issue #106), asked for as `pull`, repeated,
+   * each `slug#number`; answers by lower-cased `slug#number`, null when GitHub could not compare them.
+   */
+  app.get("/api/pulls/behind", async (c) => {
+    const asked = c.req.queries("pull") ?? [];
+    if (asked.length === 0 || asked.length > MAX_BEHIND) {
+      return c.json({ error: `pull must name 1 to ${MAX_BEHIND} pull requests` }, 400);
+    }
+    const targets = asked.map((item) => {
+      const at = item.lastIndexOf("#");
+      return at > 0 ? pullTarget(item.slice(0, at), item.slice(at + 1)) : null;
+    });
+    if (targets.some((target) => target === null)) {
+      return c.json({ error: "each pull must be slug#number of a repository on the board" }, 400);
+    }
+    return attempt(c, 502, () => fetchBehind(targets as { slug: string; number: number }[]));
+  });
 
   app.get("/api/pull", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
@@ -249,6 +284,20 @@ export function pullRoutes(
         run: () => enablePullAutoMerge(slug, number, method, headSha),
       };
     },
+    "update-branch": (slug, number, body) => {
+      const headSha = body.headSha;
+      if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error("headSha is missing");
+      return {
+        summary: `Updated the branch of #${number} with its base`,
+        run: () => updatePullBranch(slug, number, headSha),
+      };
+    },
+    "re-request-review": (slug, number) => ({
+      summary: `Asked for another review of #${number}`,
+      run: async () => {
+        await reRequestReviews(slug, number);
+      },
+    }),
     "disable-auto-merge": (slug, number) => ({
       summary: `Turned off auto-merge for #${number}`,
       run: () => disablePullAutoMerge(slug, number),
@@ -343,6 +392,59 @@ export function pullRoutes(
       return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });
     });
   }
+
+  /**
+   * Set a pull request to merge once its checks pass (ADR 0025), at `headSha`, the head the page
+   * showed, with `method` when the repo allows it, else its default: GitHub's auto-merge where branch
+   * protection waits for checks, otherwise kept by redpaw. Answers which one it was.
+   */
+  app.post("/api/pull/merge-when-green", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const headSha = body.headSha;
+    if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) {
+      return c.json({ error: "headSha must be a full commit id" }, 400);
+    }
+    const method = MERGE_METHODS.find((candidate) => candidate === body.method) ?? null;
+    const fields = {
+      type: "pull.auto-merge" as const,
+      summary: `Did not set #${target.number} to merge when its checks pass`,
+      repo: target.slug,
+      target: `#${target.number}`,
+      link: { page: "pull" as const, slug: target.slug, number: target.number },
+    };
+    // one that cannot be set as it is (moved, a draft, behind...) is a Refusal: 400, and not recorded
+    return attempt(c, 502, async () => {
+      const result = await record(c, fields, async (known) => {
+        const set = await greenMerger.set(target.slug, target.number, headSha, method);
+        known.summary = set.summary;
+        return set;
+      });
+      if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
+      return result;
+    });
+  });
+
+  /** Stop a pull request redpaw keeps to merge when green. Nothing is sent to GitHub. */
+  app.post("/api/pull/stop-merge-when-green", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const fields = {
+      type: "pull.disable-auto-merge" as const,
+      summary: `Stopped #${target.number} from merging when its checks pass`,
+      repo: target.slug,
+      target: `#${target.number}`,
+      link: { page: "pull" as const, slug: target.slug, number: target.number },
+    };
+    return attempt(c, 502, async () => {
+      await record(c, fields, async () => {
+        if (!greenMerger.stop(target.slug, target.number)) throw new Refusal("It was not set to merge when green");
+      });
+      return { ok: true };
+    });
+  });
 
   /**
    * Mark a file viewed, or not, for the viewer, as GitHub's "Viewed" checkbox does. Not recorded in

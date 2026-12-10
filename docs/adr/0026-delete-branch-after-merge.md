@@ -15,9 +15,10 @@ ruled out deleting branches on GitHub, and widens the merge writes of ADR 0010 a
 One setting, "Delete the branch after merging" (General, Pull requests), off by default. It sets
 where a checkbox starts in the merge dialog of a pull request and in the dialog of a batch merge
 of dependency updates; the checkbox decides for that merge. Auto-merge, on its own or in a batch,
-happens later on GitHub, so redpaw never deletes its branch; the repo setting below does. A pull
-request's own merge dialog leaves the checkbox out for a branch in a fork and for a viewer who may
-not push to the repo, and says the repo's settings delete the branch where that setting is on.
+happens later on GitHub, so redpaw never deletes its branch; the repo setting below does. The
+same goes for merge when green (ADR 0025), even where redpaw makes the merge from its polling. A
+pull request's own merge dialog leaves the checkbox out for a branch in a fork and for a viewer who
+may not push to the repo, and says the repo's settings delete the branch where that setting is on.
 
 ## What is deleted
 

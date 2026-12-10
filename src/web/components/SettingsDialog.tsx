@@ -476,7 +476,7 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
       </Group>
       <Group
         title="Pull requests"
-        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that other open pull requests use is kept. Auto-merge happens later on GitHub, so only the repo's own setting deletes its branch."
+        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that other open pull requests use is kept. Auto-merge and merge when green happen later, so only the repo's own setting deletes their branch."
       >
         <label className="flex items-center gap-2 text-sm">
           <input
@@ -485,6 +485,19 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
             onChange={(event) => onSave({ ...config, deleteBranchAfterMerge: event.target.checked })}
           />
           Delete the branch after merging
+        </label>
+      </Group>
+      <Group
+        title="Merge when green"
+        help="An Auto-merge button on open pull requests, in the pull request lists and on a pull request's page. It merges once every check passes, at the commit you saw: GitHub's own auto-merge where branch protection waits for checks, otherwise redpaw merges it, but only while a redpaw page is open. A new push stops it."
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.mergeWhenGreen}
+            onChange={(event) => onSave({ ...config, mergeWhenGreen: event.target.checked })}
+          />
+          Offer to merge pull requests when their checks pass
         </label>
       </Group>
       <Group

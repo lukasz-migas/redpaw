@@ -327,6 +327,84 @@ export async function setPullDraft(slug: string, number: number, draft: boolean)
   );
 }
 
+/**
+ * Bring a pull request's branch up to date with its base on GitHub, by merging the base into it
+ * (issue #106). `headSha` is the head the user saw; GitHub refuses when the branch moved since.
+ */
+export async function updatePullBranch(slug: string, number: number, headSha: string): Promise<void> {
+  await restSend("PUT", `/repos/${slug}/pulls/${number}/update-branch`, { expected_head_sha: headSha });
+}
+
+const REVIEWS_QUERY = `
+query PullReviewers($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      author { login }
+      latestReviews(first: 50) { nodes { state author { __typename login } } }
+      reviewRequests(first: 50) { nodes { requestedReviewer { ... on User { login } } } }
+    }
+  }
+}`;
+
+/**
+ * Ask the people whose latest review requested changes or only commented to review again, as
+ * GitHub's re-request button does (issue #106). Returns their logins; throws when there is nobody
+ * to ask. Bots, the author and those already asked are left out.
+ */
+export async function reRequestReviews(slug: string, number: number): Promise<string[]> {
+  const [owner, name] = slug.split("/");
+  const pull = (await graphql(REVIEWS_QUERY, { owner, name, number })).data?.repository?.pullRequest;
+  if (!pull) throw new Error("Pull request not found");
+  const author = String(pull.author?.login ?? "").toLowerCase();
+  const asked = new Set(
+    (pull.reviewRequests?.nodes ?? []).map((node: Json) => String(node?.requestedReviewer?.login ?? "").toLowerCase()),
+  );
+  const logins = (pull.latestReviews?.nodes ?? [])
+    .filter(
+      (review: Json) =>
+        (review?.state === "CHANGES_REQUESTED" || review?.state === "COMMENTED") &&
+        review.author?.__typename === "User" &&
+        typeof review.author.login === "string",
+    )
+    .map((review: Json) => review.author.login as string)
+    .filter((login: string) => login.toLowerCase() !== author && !asked.has(login.toLowerCase()));
+  if (logins.length === 0) throw new Error("Nobody who reviewed it can be asked again");
+  await changeReviewers(slug, number, logins, []);
+  return logins;
+}
+
+/** Pull requests asked about in one query of fetchBehind. */
+const BEHIND_PER_QUERY = 20;
+
+/**
+ * How many commits each pull request's branch is behind its base, by lower-cased `slug#number`;
+ * null when GitHub could not compare them (the base branch is gone). Its head is compared as
+ * `refs/pull/N/head`, which also covers pull requests from forks. 20 pull requests per query.
+ */
+export async function fetchBehind(pulls: { slug: string; number: number }[]): Promise<Record<string, number | null>> {
+  const behind: Record<string, number | null> = {};
+  for (let start = 0; start < pulls.length; start += BEHIND_PER_QUERY) {
+    const chunk = pulls.slice(start, start + BEHIND_PER_QUERY);
+    const variables: Record<string, unknown> = {};
+    const parameters: string[] = [];
+    const fields = chunk.map(({ slug, number }, index) => {
+      const [owner, name] = slug.split("/");
+      Object.assign(variables, { [`o${index}`]: owner, [`n${index}`]: name, [`k${index}`]: number });
+      variables[`h${index}`] = `refs/pull/${number}/head`;
+      parameters.push(`$o${index}: String!, $n${index}: String!, $k${index}: Int!, $h${index}: String!`);
+      return `p${index}: repository(owner: $o${index}, name: $n${index}) { pullRequest(number: $k${index}) { baseRef { compare(headRef: $h${index}) { behindBy } } } }`;
+    });
+    const payload = await graphql(`query PullsBehind(${parameters.join(", ")}) { ${fields.join(" ")} }`, variables);
+    // one that GitHub could not read comes back null, with an error naming it; the others still count
+    if (!payload.data) throw new Error(payload.errors?.[0]?.message ?? "GitHub did not compare the branches");
+    chunk.forEach(({ slug, number }, index) => {
+      const count = payload.data[`p${index}`]?.pullRequest?.baseRef?.compare?.behindBy;
+      behind[`${slug.toLowerCase()}#${number}`] = typeof count === "number" ? count : null;
+    });
+  }
+  return behind;
+}
+
 /** Close a pull request without merging it, or reopen a closed one. */
 export async function setPullState(slug: string, number: number, state: "closed" | "open"): Promise<void> {
   await restSend("PATCH", `/repos/${slug}/pulls/${number}`, { state });
@@ -397,7 +475,7 @@ export async function deletePullBranch(slug: string, number: number, branch: str
   );
 }
 
-/** What decides whether the branch of a pull request just merged is deleted (ADR 0025). */
+/** What decides whether the branch of a pull request just merged is deleted (ADR 0026). */
 export interface MergedHead {
   merged: boolean;
   /** The branch is in a fork, not in the repo. */
@@ -496,7 +574,7 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
 }
 
 /**
- * Turn on GitHub's "Automatically delete head branches" for a repo (ADR 0025), so GitHub deletes a
+ * Turn on GitHub's "Automatically delete head branches" for a repo (ADR 0026), so GitHub deletes a
  * pull request's branch once it is merged, however it was merged. Needs admin rights.
  */
 export async function turnOnBranchDeletion(slug: string): Promise<void> {

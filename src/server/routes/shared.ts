@@ -15,7 +15,8 @@ import type { CiProvider } from "../ci.ts";
 import { MissingFile } from "../commits.ts";
 import type { Cache } from "../config.ts";
 import { isSlug } from "../config.ts";
-import type { ActionFields, ActionHistory } from "../history.ts";
+import { GreenMerger } from "../greenMerge.ts";
+import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
 
@@ -37,6 +38,8 @@ export interface RouteContext {
   history: ActionHistory;
   /** The release run (ADR 0021). */
   runner: ReleaseRunner;
+  /** Pull requests set to merge when their checks pass (ADR 0025). */
+  greenMerger: GreenMerger;
   /** Run the work of one action and keep it in the action history, with the paired device that asked. */
   record: <T>(c: Context<AppEnv>, fields: ActionFields, work: (fields: ActionFields) => Promise<T>) => Promise<T>;
 }
@@ -79,7 +82,23 @@ export function routeContext(
   const record: RouteContext["record"] = (c, fields, work) =>
     history.record({ ...fields, device: c.get("device")?.name ?? null }, work);
 
-  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget, history, runner, record };
+  const greenMerger = new GreenMerger(board, cache, history);
+
+  return {
+    board,
+    cache,
+    ci,
+    remote,
+    ai,
+    findWorktree,
+    trackedSlug,
+    numbered,
+    pullTarget,
+    history,
+    runner,
+    greenMerger,
+    record,
+  };
 }
 
 /** How the action history names a clone's repo: its slug, or its folder name when it is not on GitHub. */
@@ -136,12 +155,15 @@ export const unknownRepo = (c: Context) => c.json({ error: "slug is not a reposi
 export const unknownNumbered = (c: Context) =>
   c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
 
-/** Answer with the action's result, or with its error under the given status. */
+/**
+ * Answer with the action's result, or with its error under the given status; a `Refusal` under
+ * 400, as the request never ran.
+ */
 export const attempt = async (c: Context, status: 500 | 502, action: () => Promise<unknown>) => {
   try {
     return c.json((await action()) ?? { ok: true });
   } catch (error) {
-    return c.json({ error: message(error) }, status);
+    return c.json({ error: message(error) }, error instanceof Refusal ? 400 : status);
   }
 };
 

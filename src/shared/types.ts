@@ -285,6 +285,7 @@ export interface PullSummary {
   url: string;
   isDraft: boolean;
   updatedAt: string;
+  createdAt: string;
   author: string | null;
   headRef: string;
   /** The branch it would merge into. */
@@ -294,6 +295,10 @@ export interface PullSummary {
   /** Logins of users whose review is requested (team requests are not expanded). */
   reviewRequested: string[];
   mergeable: Mergeable;
+  /** The head commit, as GitHub last reported it. */
+  headSha: string;
+  /** GitHub's own auto-merge is on. */
+  autoMerge: boolean;
 }
 
 export interface IssueSummary {
@@ -478,6 +483,8 @@ export interface StepSummary {
 
 export interface JobSummary {
   id: number;
+  /** The run the job is part of, as GitHub names it. */
+  runId?: number;
   name: string;
   status: string;
   conclusion: string | null;
@@ -576,12 +583,17 @@ export interface Config {
   healthPythonFloor: string;
   /** The Node `engines` every repo should ask for, such as ">=20"; empty to use the board's most common. */
   healthNodeFloor: string;
-  /** Whether a merge from redpaw deletes the pull request's branch on GitHub by default (ADR 0025). */
+  /** Whether a merge from redpaw deletes the pull request's branch on GitHub by default (ADR 0026). */
   deleteBranchAfterMerge: boolean;
   /** Commits behind the default branch from which a worktree is marked as falling far behind. */
   worktreeFarBehind: number;
   /** Days without a commit after which a linked worktree is marked stale. */
   worktreeStaleDays: number;
+  /**
+   * Pull requests can be set to merge once their checks pass (ADR 0025): with GitHub's auto-merge
+   * where branch protection waits for checks, otherwise by redpaw while a page is open.
+   */
+  mergeWhenGreen: boolean;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
@@ -1662,4 +1674,26 @@ export interface Snapshot {
   pinsAt: string | null;
   /** The release run (ADR 0021), active or finished and not dismissed yet. */
   releaseRun?: ReleaseRun | null;
+  /** Pull requests set to merge when their checks pass (ADR 0025), and those that finished in the last hour. */
+  greenMerges?: GreenMerge[];
+}
+
+/**
+ * A pull request redpaw merges once its checks pass (ADR 0025). `waiting` while it is set; `merged`
+ * or `stopped` for a while after, so open pages can say what happened.
+ */
+export interface GreenMerge {
+  slug: string;
+  number: number;
+  title: string;
+  /** The head it was set at; a push past it stops it. */
+  headSha: string;
+  method: MergeMethod;
+  state: "waiting" | "merged" | "stopped";
+  /** What a waiting one waits for, or why it stopped or how it merged; null before the first check. */
+  note: string | null;
+  /** When it was set, ISO 8601. */
+  since: string;
+  /** When it merged or stopped, ISO 8601; null while waiting. */
+  endedAt: string | null;
 }

@@ -55,6 +55,7 @@ const pullSummary: PullSummary = {
   url: `${url}/pull/42`,
   isDraft: false,
   updatedAt: at(1),
+  createdAt: at(3),
   author: "maya",
   headRef: "fix/workspace-drafts",
   baseRef: "main",
@@ -62,6 +63,8 @@ const pullSummary: PullSummary = {
   checks: "FAILURE",
   reviewRequested: [viewer],
   mergeable: "MERGEABLE",
+  headSha: "a".repeat(40),
+  autoMerge: false,
 };
 const issue = {
   number: 39,

@@ -86,7 +86,7 @@ export function RepoHealthPanel({
 }
 
 /**
- * Turns on GitHub's deleting of merged branches (ADR 0025) for a repo whose `branch-cleanup` check
+ * Turns on GitHub's deleting of merged branches (ADR 0026) for a repo whose `branch-cleanup` check
  * warns, when the viewer may change its settings, after a confirmation. The board reads the repo
  * again afterwards, and the check follows.
  */

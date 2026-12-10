@@ -284,7 +284,8 @@ const running = new Map<string, Promise<Summary>>();
 
 /**
  * Ask the provider and keep the answer under `key`. Two requests for the same key share one call
- * to the provider.
+ * to the provider; `onShared` is called for the one that joins a call already running, which
+ * then runs no command of its own.
  */
 export function summarise(
   cache: Cache,
@@ -292,9 +293,11 @@ export function summarise(
   provider: AiProvider,
   instructions: string,
   material: string,
+  onShared?: () => void,
 ): Promise<Summary> {
   let pending = running.get(key);
-  if (!pending) {
+  if (pending) onShared?.();
+  else {
     pending = provider
       .complete(instructions, material)
       .then((text) => {

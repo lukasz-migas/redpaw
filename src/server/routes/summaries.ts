@@ -1,9 +1,13 @@
-/** AI summaries of pull requests, failed runs and failed steps, kept in the cache. */
+/**
+ * AI summaries of pull requests, failed runs and failed steps, kept in the cache. Each one written
+ * is recorded in the action history (ADR 0019).
+ */
 
 import type { Hono } from "hono";
 import type { Summary } from "../../shared/types.ts";
 import { aiStatus } from "../ai.ts";
 import type { AppEnv } from "../app.ts";
+import { type ActionFields, Refusal } from "../history.ts";
 import { fetchPull } from "../pulls.ts";
 import {
   MAX_FAILED_JOBS,
@@ -20,7 +24,10 @@ import { jobReport } from "../testview.ts";
 import { attempt, type RouteContext, readBody, unknownNumbered } from "./shared.ts";
 
 /** Register the routes of AI summaries. */
-export function summaryRoutes(app: Hono<AppEnv>, { board, cache, ci, ai, trackedSlug, numbered }: RouteContext): void {
+export function summaryRoutes(
+  app: Hono<AppEnv>,
+  { board, cache, ci, ai, trackedSlug, numbered, record }: RouteContext,
+): void {
   app.get("/api/ai", (c) => attempt(c, 500, aiStatus));
 
   /** The summary made earlier from the given commit, run attempt or job step, if any. Never calls a provider. */
@@ -51,26 +58,57 @@ export function summaryRoutes(app: Hono<AppEnv>, { board, cache, ci, ai, tracked
     const { slug, id } = target;
     const pullInstructions = withUserInstructions(PULL_INSTRUCTIONS, board.config.pullInstructions);
     const runInstructions = withUserInstructions(RUN_INSTRUCTIONS, board.config.runInstructions);
-    return attempt(c, 502, async () => {
-      if (body.kind === "pull") {
-        const pull = await fetchPull(slug, id);
-        const key = summaryKey("pull", slug, pull.headSha);
-        return { summary: await summarise(cache, key, provider, pullInstructions, pullMaterial(pull)) };
-      }
-      if (body.kind === "step") {
-        const report = await jobReport(ci, cache, slug, id);
-        if (report.job.status !== "completed") throw new Error("This job is still running");
-        if (!report.job.steps.some((entry) => entry.number === step)) throw new Error("This job has no such step");
-        const key = summaryKey("step", slug, `${id}:${step}`);
-        const material = stepMaterial(report, step as number);
-        return { summary: await summarise(cache, key, provider, runInstructions, material) };
-      }
-      const run = await ci.getRun(slug, id);
-      const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
-      if (failed.length === 0) throw new Error("This run has no failed jobs to explain");
-      const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
-      const key = summaryKey("run", slug, `${id}:${run.attempt}`);
-      return { summary: await summarise(cache, key, provider, runInstructions, runMaterial(run, reports)) };
-    });
+    const fields: ActionFields =
+      body.kind === "pull"
+        ? {
+            type: "ai.pull-summary",
+            summary: `Summary of #${id} by ${provider.label}`,
+            repo: slug,
+            target: `#${id}`,
+            link: { page: "pull", slug, number: id },
+          }
+        : body.kind === "step"
+          ? {
+              type: "ai.run-summary",
+              summary: `Summary of step ${step} of job ${id} by ${provider.label}`,
+              repo: slug,
+              target: `job ${id}`,
+            }
+          : {
+              type: "ai.run-summary",
+              summary: `Summary of run ${id} by ${provider.label}`,
+              repo: slug,
+              target: `run ${id}`,
+              link: { page: "run", slug, number: id },
+            };
+    return attempt(c, 502, () =>
+      record(c, fields, async (known) => {
+        const shared = () => {
+          known.summary = `${fields.summary}, shared with a request already running`;
+        };
+        if (body.kind === "pull") {
+          const pull = await fetchPull(slug, id);
+          const key = summaryKey("pull", slug, pull.headSha);
+          return { summary: await summarise(cache, key, provider, pullInstructions, pullMaterial(pull), shared) };
+        }
+        if (body.kind === "step") {
+          const report = await jobReport(ci, cache, slug, id);
+          if (report.job.status !== "completed") throw new Refusal("This job is still running");
+          if (!report.job.steps.some((entry) => entry.number === step)) throw new Refusal("This job has no such step");
+          const { runId } = report.job;
+          if (runId) known.link = { page: "run", slug, number: runId };
+          const key = summaryKey("step", slug, `${id}:${step}`);
+          const material = stepMaterial(report, step as number);
+          return { summary: await summarise(cache, key, provider, runInstructions, material, shared) };
+        }
+        const run = await ci.getRun(slug, id);
+        const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
+        if (failed.length === 0) throw new Refusal("This run has no failed jobs to explain");
+        const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
+        const key = summaryKey("run", slug, `${id}:${run.attempt}`);
+        const material = runMaterial(run, reports);
+        return { summary: await summarise(cache, key, provider, runInstructions, material, shared) };
+      }),
+    );
   });
 }

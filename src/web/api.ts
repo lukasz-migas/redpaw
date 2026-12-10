@@ -14,7 +14,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { ActionCategory, ActionDetail, ActionPage } from "../shared/actions.ts";
+import type { ActionCategory, ActionDetail, ActionPage, ActionType } from "../shared/actions.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -35,12 +35,14 @@ import type {
   FoundIssue,
   FoundPull,
   GitHubUsage,
+  GreenMerge,
   InboxItem,
   IssueFilters,
   IssueLookup,
   IssueOptions,
   JobReport,
   Mention,
+  MergeMethod,
   PruneList,
   PullConflicts,
   PullDetail,
@@ -67,7 +69,7 @@ import type {
   WorktreeState,
 } from "../shared/types.ts";
 import { invalidateSearches } from "./searchCache.ts";
-import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
+import { errorMessage, finishSteps, showProgress, showToast, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
 export class RequestError extends Error {
@@ -443,6 +445,102 @@ export function useReleaseRun(): ReleaseRun | null {
     select: (snapshot) => snapshot.releaseRun ?? null,
   });
   return data ?? null;
+}
+
+/** Lower-cased `slug#number`, the key of a pull request set to merge when green. */
+export const greenMergeKey = (slug: string, number: number): string => `${slug.toLowerCase()}#${number}`;
+
+/** Pull requests set to merge when green (ADR 0025), and those that ended lately, by greenMergeKey. */
+export function useGreenMerges(): Map<string, GreenMerge> {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.greenMerges,
+  });
+  return new Map((data ?? []).map((merge) => [greenMergeKey(merge.slug, merge.number), merge]));
+}
+
+/** The GitHub login of the viewer, once the board has read it. */
+export function useViewer(): string | null {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.viewer,
+  });
+  return data ?? null;
+}
+
+/**
+ * How many commits pull requests are behind their base (issue #106), by greenMergeKey; read for
+ * the viewer's own open pull requests a list shows, again every 3 minutes, after a write and when a
+ * head moves (so a branch just updated is not shown behind from before).
+ */
+export function usePullsBehind(
+  pulls: { slug: string; number: number; headSha: string }[],
+): Record<string, number | null> {
+  const keys = [...new Set(pulls.map((pull) => `${pull.slug}#${pull.number}`))].sort().slice(0, 50);
+  const heads = pulls.map((pull) => pull.headSha).sort();
+  const { data } = useQuery({
+    queryKey: ["behind", keys, heads],
+    queryFn: () =>
+      json<Record<string, number | null>>(
+        `/api/pulls/behind?${keys.map((key) => `pull=${encodeURIComponent(key)}`).join("&")}`,
+      ),
+    enabled: keys.length > 0,
+    staleTime: 60_000,
+    refetchInterval: 180_000,
+    placeholderData: keepPreviousData,
+  });
+  return data ?? {};
+}
+
+/** What the server answers when a pull request is set to merge when green. */
+interface GreenMergeSet {
+  via: "github" | "redpaw";
+  method: MergeMethod;
+}
+
+/**
+ * Set a pull request to merge once its checks pass, at the head shown (GitHub's auto-merge where it
+ * can wait, else redpaw), or `stop` one redpaw keeps. The list itself comes with the board.
+ */
+export function useGreenMergeAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      slug,
+      number,
+      headSha,
+      method,
+      stop = false,
+    }: {
+      slug: string;
+      number: number;
+      headSha: string;
+      method?: MergeMethod;
+      stop?: boolean;
+    }) =>
+      stop
+        ? tracked(
+            () => post("/api/pull/stop-merge-when-green", { slug, number }),
+            `Stopping #${number} from merging when green`,
+            `#${number} no longer merges when its checks pass`,
+            { history: true },
+          )
+        : tracked(
+            () => post<GreenMergeSet>("/api/pull/merge-when-green", { slug, number, headSha, method }),
+            `Setting #${number} to merge when green`,
+            (set) =>
+              set.via === "github"
+                ? `GitHub merges #${number} once its checks pass`
+                : `redpaw merges #${number} once its checks pass, while a page is open`,
+            { history: true },
+          ),
+    onSuccess: (_data, { slug, number }) =>
+      client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] }),
+  });
 }
 
 /**
@@ -1104,6 +1202,10 @@ export function ago(iso: string | null | undefined, now: number): string {
 export interface HistoryFilters {
   q: string;
   category: ActionCategory | "";
+  /** A category to leave out, such as "ai", or "" for none. */
+  except: ActionCategory | "";
+  /** One type only, such as `ai.commit-message`, or "" for every type of the category. */
+  type: ActionType | "";
   repo: string;
   failed: boolean;
   /** Milliseconds since the epoch, or null for all of the history. */
@@ -1124,6 +1226,8 @@ export function useActionHistory(
       const query = new URLSearchParams();
       if (filters.q.trim()) query.set("q", filters.q.trim());
       if (filters.category) query.set("category", filters.category);
+      if (filters.except) query.set("except", filters.except);
+      if (filters.type) query.set("type", filters.type);
       if (filters.repo) query.set("repo", filters.repo);
       if (filters.failed) query.set("failed", "1");
       if (filters.since !== null) query.set("since", String(filters.since));
