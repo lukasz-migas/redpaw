@@ -367,11 +367,20 @@ export function gitRoutes(
     const provider = ai(commitChoice(board.config));
     if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
     const { path } = found.worktree;
-    return attempt(c, 502, async (): Promise<CommitReview> => {
-      const files = await chosenDiffs(path, strings(body.files));
-      const answer = await provider.complete(REVIEW_INSTRUCTIONS, commitMaterial(files));
-      return { findings: parseFindings(answer, new Set(files.map((file) => file.path))), provider: provider.label };
-    });
+    const fields = {
+      type: "ai.commit-review" as const,
+      summary: `Review of changes to commit by ${provider.label}`,
+      ...worktreeFields(found.repo, found.worktree),
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async (known): Promise<CommitReview> => {
+        const files = await chosenDiffs(path, strings(body.files));
+        const answer = await provider.complete(REVIEW_INSTRUCTIONS, commitMaterial(files));
+        const findings = parseFindings(answer, new Set(files.map((file) => file.path)));
+        known.summary = `${fields.summary}: ${findings.length} ${findings.length === 1 ? "finding" : "findings"} in ${files.length} ${files.length === 1 ? "file" : "files"}`;
+        return { findings, provider: provider.label };
+      }),
+    );
   });
 
   /** The explanation of a commit written earlier, or null. */
@@ -391,20 +400,28 @@ export function gitRoutes(
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
     const { path } = found.worktree;
     const sha = body.sha;
-    return attempt(c, 502, async () => {
-      const detail = await commitDetail(path, sha);
-      const files: CommitFile[] = [];
-      let room = COMMIT_DIFF_BUDGET;
-      for (const file of detail.files) {
-        const patch = room > 0 ? await commitFileDiff(path, sha, file.path) : null;
-        if (patch && patch.length <= room) room -= patch.length;
-        files.push({ path: file.path, kind: file.kind, patch });
-      }
-      const material = explainMaterial(detail, files);
-      return {
-        summary: await summarise(cache, commitExplainKey(sha), provider, EXPLAIN_COMMIT_INSTRUCTIONS, material),
-      };
-    });
+    const fields = {
+      type: "ai.commit-explain" as const,
+      summary: `Explanation of ${sha.slice(0, 7)} by ${provider.label}`,
+      ...worktreeFields(found.repo, found.worktree),
+      target: sha.slice(0, 7),
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async () => {
+        const detail = await commitDetail(path, sha);
+        const files: CommitFile[] = [];
+        let room = COMMIT_DIFF_BUDGET;
+        for (const file of detail.files) {
+          const patch = room > 0 ? await commitFileDiff(path, sha, file.path) : null;
+          if (patch && patch.length <= room) room -= patch.length;
+          files.push({ path: file.path, kind: file.kind, patch });
+        }
+        const material = explainMaterial(detail, files);
+        return {
+          summary: await summarise(cache, commitExplainKey(sha), provider, EXPLAIN_COMMIT_INSTRUCTIONS, material),
+        };
+      }),
+    );
   });
 
   /** A commit message for the chosen files, written by the provider chosen for commit messages. */
@@ -415,13 +432,21 @@ export function gitRoutes(
     const provider = ai(commitChoice(board.config));
     if (!provider) return c.json({ error: "AI commit messages are turned off in the settings" }, 400);
     const { path } = found.worktree;
-    return attempt(c, 502, async (): Promise<CommitDraft> => {
-      const files = await chosenDiffs(path, strings(body.files));
-      const instructions = withUserInstructions(COMMIT_INSTRUCTIONS, board.config.commitInstructions);
-      const message = parseCommitMessage(await provider.complete(instructions, commitMaterial(files)));
-      if (!message.title) throw new Error(`${provider.label} did not answer with a commit message`);
-      return { ...message, provider: provider.label };
-    });
+    const fields = {
+      type: "ai.commit-message" as const,
+      summary: `Commit message by ${provider.label}`,
+      ...worktreeFields(found.repo, found.worktree),
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async (known): Promise<CommitDraft> => {
+        const files = await chosenDiffs(path, strings(body.files));
+        const instructions = withUserInstructions(COMMIT_INSTRUCTIONS, board.config.commitInstructions);
+        const message = parseCommitMessage(await provider.complete(instructions, commitMaterial(files)));
+        if (!message.title) throw new Error(`${provider.label} did not answer with a commit message`);
+        known.summary = `${fields.summary}: ${headline(message.title)}`;
+        return { ...message, provider: provider.label };
+      }),
+    );
   });
 
   const worktreeActions = { push, pull } as const;

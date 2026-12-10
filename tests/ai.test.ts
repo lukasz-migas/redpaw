@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AiProvider, aiProvider, aiStatus } from "../src/server/ai.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
+import { ActionHistory } from "../src/server/history.ts";
 import {
   COMMIT_DIFF_BUDGET,
   commitMaterial,
@@ -209,6 +210,54 @@ describe("claude provider", () => {
       throw new Error("connection refused");
     });
     expect(await aiStatus()).toEqual({ claude: false, codex: false, copilot: false, ollama: false, ollamaModels: [] });
+  });
+});
+
+describe("action history", () => {
+  /** The commands an action noted while `work` ran, and how it went. */
+  const recorded = async (work: () => Promise<unknown>) => {
+    const history = new ActionHistory(":memory:");
+    await history.record({ type: "ai.commit-message", summary: "Commit message" }, work).catch(() => undefined);
+    const [entry] = history.list({}).entries;
+    return history.detail(entry?.id ?? 0);
+  };
+
+  it("notes the CLI command line and the size of stdin, never the material", async () => {
+    fakeClaude("cat > /dev/null; echo ok");
+    const claude = aiProvider(choiceOf({ provider: "claude", effort: "high" })) as AiProvider;
+    const detail = await recorded(() => claude.complete("Summarise this.", "secret diff"));
+    expect(detail?.commands).toHaveLength(1);
+    const [command] = detail?.commands ?? [];
+    expect(command?.ok).toBe(true);
+    expect(command?.text).toMatch(/^claude --print --tools "" .*--system-prompt "Summarise this\." /);
+    expect(command?.text).toMatch(/--model sonnet --effort high < stdin \(11 characters\)$/);
+    expect(command?.text).not.toContain("secret diff");
+  });
+
+  it("notes a CLI that failed as failed", async () => {
+    fakeClaude('cat > /dev/null; echo "Not logged in" >&2; exit 1');
+    const claude = aiProvider(choiceOf({ provider: "claude" })) as AiProvider;
+    const detail = await recorded(() => claude.complete("i", "m"));
+    expect(detail).toMatchObject({ status: "failed", error: "Not logged in", commands: [{ ok: false }] });
+  });
+
+  it("notes codex asking for its features before it runs", async () => {
+    fakeCli("codex", 'if [ "$1" = features ]; then echo "shell_tool stable true"; else cat > /dev/null; echo ok; fi');
+    const codex = aiProvider(choiceOf({ provider: "codex" })) as AiProvider;
+    const detail = await recorded(() => codex.complete("i", "m"));
+    expect(detail?.commands.map((command) => command.text.split(" ").slice(0, 2).join(" "))).toEqual([
+      "codex features",
+      "codex exec",
+    ]);
+  });
+
+  it("notes a call to Ollama with its model, never the body", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ response: "ok" }));
+    const ollama = aiProvider(choiceOf({ provider: "ollama", ollamaModel: "gpt-oss", effort: "high" })) as AiProvider;
+    const detail = await recorded(() => ollama.complete("abc", "secret"));
+    expect(detail?.commands).toMatchObject([
+      { text: "POST http://127.0.0.1:11434/api/generate model=gpt-oss think=high (9 characters)", ok: true },
+    ]);
   });
 });
 

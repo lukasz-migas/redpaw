@@ -115,6 +115,8 @@ export interface ActionFilters {
   /** Text found in the summary, repo, branch, target, device, batch or error, ignoring case. */
   q?: string;
   category?: ActionCategory;
+  /** Only entries of this one type, such as `ai.commit-message`. */
+  type?: ActionType;
   repo?: string;
   failed?: boolean;
   /** Only entries from this time on, in milliseconds since the epoch. */
@@ -330,6 +332,10 @@ export class ActionHistory {
     if (filters.category) {
       where.push("type LIKE ?");
       values.push(`${filters.category}.%`);
+    }
+    if (filters.type) {
+      where.push("type = ?");
+      values.push(filters.type);
     }
     if (filters.repo) {
       where.push("repo = ?");

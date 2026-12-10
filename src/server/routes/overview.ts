@@ -16,7 +16,7 @@ import { attempt, message, type RouteContext, readBody } from "./shared.ts";
 const SEARCH_PER_REPO = 5;
 
 /** Register the routes that look across every repo on the board. */
-export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai }: RouteContext): void {
+export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: RouteContext): void {
   /** The user's commits, pull requests, reviews and issues between two dates, newest first. */
   const activity = async (from: string, to: string): Promise<Activity> => {
     const viewer = board.snapshot.viewer;
@@ -55,13 +55,19 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai }: RouteCon
       return c.json({ error: `There is no repository group named ${String(body.group)}` }, 400);
     }
     const [from, to] = [body.from as string, body.to as string];
-    return attempt(c, 502, async () => {
-      const items = activityInGroup((await activity(from, to)).items, group);
-      if (items.length === 0) throw new Error("There is no activity to write about");
-      const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
-      const summary = await provider.complete(instructions, standupMaterial(items, from, to));
-      return { summary: summary.trim(), provider: provider.label };
-    });
+    const fields = {
+      type: "ai.standup" as const,
+      summary: `Standup for ${from === to ? from : `${from} to ${to}`}${group ? ` (${group.name})` : ""} by ${provider.label}`,
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async () => {
+        const items = activityInGroup((await activity(from, to)).items, group);
+        if (items.length === 0) throw new Error("There is no activity to write about");
+        const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
+        const summary = await provider.complete(instructions, standupMaterial(items, from, to));
+        return { summary: summary.trim(), provider: provider.label };
+      }),
+    );
   });
 
   /** Forgotten work in every clone on the board that is not hidden, of the kinds chosen in the settings. */

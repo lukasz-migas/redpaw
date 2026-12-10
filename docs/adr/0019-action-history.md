@@ -21,8 +21,12 @@ dialog lists the records (issue #73).
 - Remote-access changes: pairing, revoking a device, turning LAN or Tailscale access on or off.
   A wrong pairing code is not recorded: anyone who reaches the port could send them by the
   thousand and push the real entries out.
-- Not recorded: AI calls, opening the editor or terminal, refreshes, settings saves, clearing the
-  cache. They change nothing in a repo and would bury the entries that do.
+- Every AI call (ADR 0011), so the user can see what was sent to which provider: pull request
+  and CI failure summaries, pull request titles and descriptions, commit messages, commit reviews
+  and explanations, release notes and standups. They change nothing in a repo, so they have a
+  category of their own, `ai`, and the dialog can show one AI feature at a time.
+- Not recorded: opening the editor or terminal, refreshes, settings saves, clearing the cache.
+  They change nothing in a repo and would bury the entries that do.
 
 One entry per action, written when it ends, as done or failed with the error. A request refused
 for its input, such as an empty comment, never ran and is not recorded. An entry has:
@@ -51,6 +55,10 @@ passed through. Outside an action, as in background polling, nothing is noted.
 - GitHub: method and path of a write, and the field of a GraphQL mutation. Never a request body,
   a header or a token. GET requests are not noted. The time is GitHub's, from when the request
   got one of the few request slots, not the wait for one.
+- AI: the `claude`, `codex` or `copilot` command line with its flags, the instructions cut to 200
+  characters like any argument, and how many characters went in on stdin; for Ollama, the URL,
+  model and think level with the size of the request. The material (diffs, logs) and the answer
+  are never stored; a generated commit or pull request title is kept in the summary.
 
 A command still running when its action ends, such as one left behind by a timeout, is stored
 as running, with no outcome.
@@ -67,7 +75,7 @@ is logged too, and the history is then kept in memory until redpaw stops.
 
 ## Consequences
 
-- `GET /api/actions` filters on the server (text, category, repo, failed, since) and pages 200
+- `GET /api/actions` filters on the server (text, category, type, repo, failed, since) and pages 200
   entries at a time by id; `GET /api/actions/detail?id=` gives one entry's commands and error;
   `POST /api/actions/clear` empties it. Paired devices follow the same rules as for other writes,
   except that only this computer can clear the history, so a device cannot hide what it did.

@@ -1,7 +1,7 @@
 /** Action history (ADR 0019): the list of what redpaw did, one entry in full, and clearing it. */
 
 import type { Hono } from "hono";
-import { isActionCategory } from "../../shared/actions.ts";
+import { isActionCategory, isActionType } from "../../shared/actions.ts";
 import type { AppEnv } from "../app.ts";
 import type { ActionFilters } from "../history.ts";
 import type { RouteContext } from "./shared.ts";
@@ -16,12 +16,13 @@ const wholeNumber = (value: string | undefined): number | undefined => {
 /** Register the routes of the action history. */
 export function historyRoutes(app: Hono<AppEnv>, { history }: RouteContext): void {
   /**
-   * A page of the history, newest first, narrowed by `q`, `category`, `repo`, `failed=1` and
+   * A page of the history, newest first, narrowed by `q`, `category`, `type`, `repo`, `failed=1` and
    * `since` (milliseconds); the next page is asked for with `before`, the last id of this one.
    */
   app.get("/api/actions", (c) => {
-    const { q, category, repo, failed } = c.req.query();
+    const { q, category, type, repo, failed } = c.req.query();
     if (category && !isActionCategory(category)) return c.json({ error: "category is not known" }, 400);
+    if (type && !isActionType(type)) return c.json({ error: "type is not known" }, 400);
     const since = wholeNumber(c.req.query("since"));
     const before = wholeNumber(c.req.query("before"));
     if (Number.isNaN(since) || Number.isNaN(before)) {
@@ -30,6 +31,7 @@ export function historyRoutes(app: Hono<AppEnv>, { history }: RouteContext): voi
     const filters: ActionFilters = {
       q: q || undefined,
       category: isActionCategory(category) ? category : undefined,
+      type: isActionType(type) ? type : undefined,
       repo: repo || undefined,
       failed: failed === "1",
       since,

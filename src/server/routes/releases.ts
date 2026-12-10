@@ -85,21 +85,30 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
     const provider = ai(board.config.summaryAi);
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
     const cwd = row.local.path;
-    return attempt(c, 502, async () => {
-      const release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
-      if (!release) throw new Error(`${row.name} publishes no package`);
-      if (release.commitCount === 0) throw new Error(`${row.name} has no commits since ${release.tag}`);
-      const ref = release.defaultBranch ? `refs/remotes/origin/${release.defaultBranch}` : "HEAD";
-      const messages = release.tag ? await rangeMessages(cwd, `refs/tags/${release.tag}`, ref).catch(() => null) : null;
-      const material = [
-        `Library: ${release.packages.map((pkg) => pkg.name).join(", ")}`,
-        `Previous tag: ${release.tag ?? "none"}; next: ${release.nextTag}`,
-        `Commit messages, oldest first:\n${(messages ?? release.commits.map((commit) => commit.subject).reverse()).map((text) => `---\n${text}`).join("\n")}`,
-      ].join("\n\n");
-      const instructions = withUserInstructions(CHANGELOG_INSTRUCTIONS, board.config.writingInstructions);
-      const summary = await provider.complete(instructions, material);
-      return { summary: summary.trim(), provider: provider.label };
-    });
+    const fields = {
+      type: "ai.changelog" as const,
+      summary: `Release notes for ${row.name} by ${provider.label}`,
+      ...worktreeFields(row.local, null),
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async () => {
+        const release = (await releaseTrain(board.snapshot, [])).find((candidate) => candidate.key === row.key);
+        if (!release) throw new Error(`${row.name} publishes no package`);
+        if (release.commitCount === 0) throw new Error(`${row.name} has no commits since ${release.tag}`);
+        const ref = release.defaultBranch ? `refs/remotes/origin/${release.defaultBranch}` : "HEAD";
+        const messages = release.tag
+          ? await rangeMessages(cwd, `refs/tags/${release.tag}`, ref).catch(() => null)
+          : null;
+        const material = [
+          `Library: ${release.packages.map((pkg) => pkg.name).join(", ")}`,
+          `Previous tag: ${release.tag ?? "none"}; next: ${release.nextTag}`,
+          `Commit messages, oldest first:\n${(messages ?? release.commits.map((commit) => commit.subject).reverse()).map((text) => `---\n${text}`).join("\n")}`,
+        ].join("\n\n");
+        const instructions = withUserInstructions(CHANGELOG_INSTRUCTIONS, board.config.writingInstructions);
+        const summary = await provider.complete(instructions, material);
+        return { summary: summary.trim(), provider: provider.label };
+      }),
+    );
   });
   /**
    * Push a plain tag at the commit the train assesses (ADR 0020). Refused (409) unless the repo is

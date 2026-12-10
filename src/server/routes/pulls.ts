@@ -86,14 +86,24 @@ export function pullRoutes(
     if (!source) return unknownSource(c);
     const provider = ai(board.config.summaryAi);
     if (!provider) return c.json({ error: "AI summaries are turned off in the settings" }, 400);
-    return attempt(c, 502, async () => {
-      const plan = await planPull(cache, source.path, source.slug, wanted(body.target, body.base));
-      const material = await pullDraftMaterial(source.path, plan);
-      const instructions = withUserInstructions(PULL_DRAFT_INSTRUCTIONS, board.config.pullInstructions);
-      const draft = parseCommitMessage(await provider.complete(instructions, material));
-      if (!draft.title) throw new Error(`${provider.label} did not answer with a title`);
-      return { ...draft, provider: provider.label };
-    });
+    const fields = {
+      type: "ai.pull-draft" as const,
+      summary: `Pull request title and description by ${provider.label}`,
+      repo: source.slug,
+      branch: source.branch,
+      path: source.path,
+    };
+    return attempt(c, 502, () =>
+      record(c, fields, async (known) => {
+        const plan = await planPull(cache, source.path, source.slug, wanted(body.target, body.base));
+        const material = await pullDraftMaterial(source.path, plan);
+        const instructions = withUserInstructions(PULL_DRAFT_INSTRUCTIONS, board.config.pullInstructions);
+        const draft = parseCommitMessage(await provider.complete(instructions, material));
+        if (!draft.title) throw new Error(`${provider.label} did not answer with a title`);
+        known.summary = `${fields.summary}: ${headline(draft.title)}`;
+        return { ...draft, provider: provider.label };
+      }),
+    );
   });
 
   /** Push the worktree's branch if needed and open a pull request from it. */

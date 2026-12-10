@@ -18,6 +18,7 @@ import {
   type CodexModelId,
   type CopilotModelId,
 } from "../shared/types.ts";
+import { commandText, noteCommand } from "./history.ts";
 
 export interface AiProvider {
   /** Shown next to a summary, for example "Claude". */
@@ -30,21 +31,31 @@ const OLLAMA = "http://127.0.0.1:11434";
 const CLI_TIMEOUT = 180_000;
 const OLLAMA_TIMEOUT = 300_000;
 
+/** The size of what was sent, for a recorded command; the text itself is never recorded. */
+const sizeOf = (text: string): string => `${text.length.toLocaleString("en-US")} characters`;
+
 /**
  * Run an AI CLI once, outside any project so there are no project files or instructions to pick
  * up, with `input` on stdin. Resolves with what it printed; rejects with what it said on failure.
+ * Inside an action, the command line is noted in the action history (ADR 0019).
  */
 function runCli(name: string, command: string, args: string[], input: string): Promise<string> {
+  const done = noteCommand(() => `${commandText(command, args)} < stdin (${sizeOf(input)})`);
   return new Promise<string>((resolve, reject) => {
     const child = spawn(command, args, { cwd: os.tmpdir(), timeout: CLI_TIMEOUT });
     let output = "";
     let errors = "";
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (errors += chunk));
-    child.on("error", () => reject(new Error(`Could not start the ${command} CLI. Is it installed?`)));
+    child.on("error", () => {
+      done(false);
+      reject(new Error(`Could not start the ${command} CLI. Is it installed?`));
+    });
     child.on("close", (code, signal) => {
+      const ok = !signal && code === 0 && output.trim() !== "";
+      done(ok);
       if (signal) reject(new Error(`${name} took too long and was stopped`));
-      else if (code !== 0 || !output.trim()) {
+      else if (!ok) {
         reject(new Error((errors.trim() || output.trim() || `${command} exited with code ${code}`).slice(0, 500)));
       } else resolve(output.trim());
     });
@@ -117,9 +128,11 @@ const CODEX_FEATURES_OFF = [
  * updated while the server runs. All of them when codex cannot say, so that nothing is left on.
  */
 function codexFeaturesOff(): Promise<string[]> {
+  const done = noteCommand(() => commandText("codex", ["features", "list"]));
   return new Promise((resolve) => {
     const options = { cwd: os.tmpdir(), timeout: 10_000 };
     const child = execFile("codex", ["features", "list"], options, (error, stdout) => {
+      done(!error);
       const known = new Set(stdout.split("\n").map((line) => line.split(/\s+/)[0]));
       // an answer that does not name the shell tool is not a list of features
       const listed = !error && known.has("shell_tool");
@@ -202,18 +215,29 @@ function ollama(model: string, effort: AiEffort): AiProvider {
   return {
     label: `Ollama ${model}${effortLabel(effort)}`,
     async complete(instructions, material) {
-      const response = await fetch(`${OLLAMA}/api/generate`, {
-        method: "POST",
-        body: JSON.stringify({ model, system: instructions, prompt: material, stream: false, think }),
-        signal: AbortSignal.timeout(OLLAMA_TIMEOUT),
-      }).catch(() => {
-        throw new Error("Ollama did not answer. Is it running?");
-      });
-      const body = (await response.json().catch(() => null)) as { response?: string; error?: string } | null;
-      if (!response.ok || !body?.response?.trim()) {
-        throw new Error(body?.error ?? `Ollama responded ${response.status}`);
+      // the instructions and material go in the body, which is never recorded; only their size is
+      const done = noteCommand(
+        () =>
+          `POST ${OLLAMA}/api/generate model=${model}${think === undefined ? "" : ` think=${think}`} (${sizeOf(instructions + material)})`,
+      );
+      try {
+        const response = await fetch(`${OLLAMA}/api/generate`, {
+          method: "POST",
+          body: JSON.stringify({ model, system: instructions, prompt: material, stream: false, think }),
+          signal: AbortSignal.timeout(OLLAMA_TIMEOUT),
+        }).catch(() => {
+          throw new Error("Ollama did not answer. Is it running?");
+        });
+        const body = (await response.json().catch(() => null)) as { response?: string; error?: string } | null;
+        if (!response.ok || !body?.response?.trim()) {
+          throw new Error(body?.error ?? `Ollama responded ${response.status}`);
+        }
+        done(true);
+        return body.response.trim();
+      } catch (error) {
+        done(false);
+        throw error;
       }
-      return body.response.trim();
     },
   };
 }
