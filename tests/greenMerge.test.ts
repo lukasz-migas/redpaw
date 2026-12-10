@@ -3,8 +3,8 @@ import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import { decide, type GreenMergeGitHub, GreenMerger, type PullRead, SetRefused } from "../src/server/greenMerge.ts";
-import { ActionHistory } from "../src/server/history.ts";
+import { decide, type GreenMergeGitHub, GreenMerger, type PullRead } from "../src/server/greenMerge.ts";
+import { ActionHistory, Refusal } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { GreenMerge, MergeMethod } from "../src/shared/types.ts";
 import { diffAlerts } from "../src/web/alerts.ts";
@@ -146,7 +146,7 @@ describe("GreenMerger", () => {
       const { github } = fakeGitHub(read(change as Partial<PullRead>));
       const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
       await expect(merger.set("Org/App", 7, HEAD, null)).rejects.toThrow(error);
-      await expect(merger.set("Org/App", 7, HEAD, null)).rejects.toBeInstanceOf(SetRefused);
+      await expect(merger.set("Org/App", 7, HEAD, null)).rejects.toBeInstanceOf(Refusal);
       expect(merger.list()).toEqual([]);
     }
   });
@@ -286,7 +286,7 @@ describe("GreenMerger", () => {
 });
 
 describe("merge when green routes", () => {
-  it("records setting and stopping it, and refuses to stop one that is not waiting", async () => {
+  it("refuses, without recording it, to stop one that is not waiting or set one with a bad head", async () => {
     const { board } = fakeBoard();
     const history = new ActionHistory(":memory:");
     const app = createApp(board, new Cache(":memory:"), {} as CiProvider, new Remote(4318, null), () => null, history);
@@ -303,10 +303,10 @@ describe("merge when green routes", () => {
     expect((await post("/api/pull/merge-when-green", { slug: "org/app", number: 7, headSha: "nope" })).status).toBe(
       400,
     );
-    expect((await post("/api/pull/stop-merge-when-green", { slug: "org/app", number: 7 })).status).toBe(409);
-    expect(history.list({}).entries.map((entry) => [entry.type, entry.status])).toEqual([
-      ["pull.disable-auto-merge", "failed"],
-    ]);
+    const stop = await post("/api/pull/stop-merge-when-green", { slug: "org/app", number: 7 });
+    expect(stop.status).toBe(400);
+    expect(await stop.json()).toEqual({ error: "It was not set to merge when green" });
+    expect(history.list({}).entries).toEqual([]);
   });
 });
 

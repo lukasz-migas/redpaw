@@ -12,8 +12,7 @@ import type { AppEnv } from "../app.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
-import { SetRefused } from "../greenMerge.ts";
-import { headline, newBatch } from "../history.ts";
+import { headline, newBatch, Refusal } from "../history.ts";
 import { changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
@@ -403,18 +402,16 @@ export function pullRoutes(
       target: `#${target.number}`,
       link: { page: "pull" as const, slug: target.slug, number: target.number },
     };
-    try {
+    // one that cannot be set as it is (moved, a draft, behind...) is a Refusal: 400, and not recorded
+    return attempt(c, 502, async () => {
       const result = await record(c, fields, async (known) => {
         const set = await greenMerger.set(target.slug, target.number, headSha, method);
         known.summary = set.summary;
         return set;
       });
       if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
-      return c.json(result);
-    } catch (error) {
-      // one that cannot be set as it is (moved, a draft, behind...) is a conflict, not a failure of GitHub
-      return c.json({ error: message(error) }, error instanceof SetRefused ? 409 : 502);
-    }
+      return result;
+    });
   });
 
   /** Stop a pull request redpaw keeps to merge when green. Nothing is sent to GitHub. */
@@ -429,14 +426,12 @@ export function pullRoutes(
       target: `#${target.number}`,
       link: { page: "pull" as const, slug: target.slug, number: target.number },
     };
-    try {
+    return attempt(c, 502, async () => {
       await record(c, fields, async () => {
-        if (!greenMerger.stop(target.slug, target.number)) throw new Error("It was not set to merge when green");
+        if (!greenMerger.stop(target.slug, target.number)) throw new Refusal("It was not set to merge when green");
       });
-    } catch (error) {
-      return c.json({ error: message(error) }, 409);
-    }
-    return c.json({ ok: true });
+      return { ok: true };
+    });
   });
 
   /**

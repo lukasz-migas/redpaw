@@ -9,7 +9,7 @@ import type { CheckState, GreenMerge, MergeMethod } from "../shared/types.ts";
 import type { Board } from "./board.ts";
 import type { Cache } from "./config.ts";
 import { checkState, graphql, type Json } from "./github.ts";
-import type { ActionHistory } from "./history.ts";
+import { type ActionHistory, Refusal } from "./history.ts";
 import { enablePullAutoMerge, mergeMethodsOf, mergePull } from "./pulls.ts";
 
 /** How often the waiting pull requests are read while a page is shown, and while every page is hidden. */
@@ -135,9 +135,6 @@ export interface GreenMergeGitHub {
 
 const GITHUB: GreenMergeGitHub = { read: readPull, merge: mergePull, autoMerge: enablePullAutoMerge };
 
-/** A pull request that cannot be set to merge when green as it is; nothing was written. */
-export class SetRefused extends Error {}
-
 const keyOf = (slug: string, number: number) => `${slug.toLowerCase()}#${number}`;
 
 function message(error: unknown): string {
@@ -184,29 +181,29 @@ export class GreenMerger {
   /**
    * Set a pull request to merge once its checks pass, at `headSha`, the head the user saw. GitHub's
    * auto-merge is used when the repo allows it and branch protection is waiting for something;
-   * otherwise redpaw keeps it, when the settings allow. Throws SetRefused, before any write, on one
+   * otherwise redpaw keeps it, when the settings allow. Throws a Refusal, before any write, on one
    * that moved, is not open, is a draft, already has auto-merge, that the viewer cannot merge, or that
    * redpaw would stop at once (conflicts, or behind a base it must be up to date with).
    */
   async set(slug: string, number: number, headSha: string, asked: MergeMethod | null): Promise<SetResult> {
     const now = await this.github.read(slug, number);
-    if (!now) throw new SetRefused("Pull request not found");
-    if (now.state !== "OPEN") throw new SetRefused(`It is already ${now.state.toLowerCase()}`);
-    if (now.headSha !== headSha) throw new SetRefused("It has new commits since you looked; look again");
-    if (now.isDraft) throw new SetRefused("It is a draft; mark it ready for review first");
-    if (now.autoMerge) throw new SetRefused("GitHub's auto-merge is already on");
-    if (!now.canMerge) throw new SetRefused("You cannot merge pull requests in this repository");
+    if (!now) throw new Refusal("Pull request not found");
+    if (now.state !== "OPEN") throw new Refusal(`It is already ${now.state.toLowerCase()}`);
+    if (now.headSha !== headSha) throw new Refusal("It has new commits since you looked; look again");
+    if (now.isDraft) throw new Refusal("It is a draft; mark it ready for review first");
+    if (now.autoMerge) throw new Refusal("GitHub's auto-merge is already on");
+    if (!now.canMerge) throw new Refusal("You cannot merge pull requests in this repository");
     const method = asked && now.methods.includes(asked) ? asked : now.methods[0];
-    if (!method) throw new SetRefused("The repository allows no merge method");
+    if (!method) throw new Refusal("The repository allows no merge method");
     if (now.autoMergeAllowed && now.mergeState === "BLOCKED") {
       await this.github.autoMerge(slug, number, method, headSha);
       return { via: "github", method, summary: `Turned on auto-merge for #${number} (${method})` };
     }
     if (!this.board.config.mergeWhenGreen) {
-      throw new SetRefused("GitHub cannot wait for its checks here; turn on merge when green in the settings");
+      throw new Refusal("GitHub cannot wait for its checks here; turn on merge when green in the settings");
     }
     const verdict = decide({ headSha }, now);
-    if (verdict.kind === "stop") throw new SetRefused(verdict.note);
+    if (verdict.kind === "stop") throw new Refusal(verdict.note);
     const key = keyOf(slug, number);
     this.merges.delete(key); // one that ended before goes to the end, as a new one
     this.merges.set(key, {
