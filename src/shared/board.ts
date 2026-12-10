@@ -274,6 +274,7 @@ export interface PullNudge {
  * green, so being approved but not merged needs no nudge.
  */
 export function pullNudges(pull: PullSummary, behind: number | null, now: number, merging = false): PullNudge[] {
+
   if (pull.isDraft) return [];
   const nudges: PullNudge[] = [];
   if (behind !== null && behind > 0) {
@@ -285,6 +286,7 @@ export function pullNudges(pull: PullSummary, behind: number | null, now: number
   }
   const green = pull.checks === "SUCCESS" || pull.checks === null;
   if (pull.reviewDecision === "APPROVED" && green && pull.mergeable !== "CONFLICTING" && !pull.autoMerge && !merging) {
+
     nudges.push({
       tone: "warn",
       text: "approved, not merged",
