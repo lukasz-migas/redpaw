@@ -137,6 +137,9 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
       setBody(withCloses(answer.body, data?.closes ?? null));
     },
   });
+  /** Open the new pull request in place of the dialog's history entry, so back skips the dialog. */
+  const openPull = (slug: string, number: number) => navigate(pullHref(slug, number), true);
+
   const create = useMutation({
     mutationFn: () =>
       tracked(
@@ -185,7 +188,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
           true,
         );
       }
-      if (created.warnings.length === 0) navigate(pullHref(created.slug, created.number));
+      if (created.warnings.length === 0) openPull(created.slug, created.number);
     },
   });
 
@@ -239,7 +242,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               ))}
             </ul>
             <DialogFooter>
-              <Button onClick={() => create.data && navigate(pullHref(create.data.slug, create.data.number))}>
+              <Button onClick={() => create.data && openPull(create.data.slug, create.data.number)}>
                 Open the pull request
               </Button>
             </DialogFooter>

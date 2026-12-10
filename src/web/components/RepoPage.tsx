@@ -13,7 +13,7 @@ import { clonePaths, type RepoRow } from "../../shared/board.ts";
 import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, RepoGroup, ShortcutAction } from "../../shared/types.ts";
 import { post, useConfig, useHealth } from "../api.ts";
-import { navigate, type RepoParams, repoHref } from "../route.ts";
+import { closeOverlay, navigate, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { IssuesTab, PullsTab } from "./BoardTabs.tsx";
@@ -349,7 +349,7 @@ export function RepoPage({
       {onGitHub && newPullPath && (
         <NewPullDialog
           path={newPullPath}
-          onClose={() => navigate(repoHref(repoKey, { ...params, newPull: undefined }), true)}
+          onClose={() => closeOverlay(repoHref(repoKey, { ...params, newPull: undefined }))}
         />
       )}
     </article>
