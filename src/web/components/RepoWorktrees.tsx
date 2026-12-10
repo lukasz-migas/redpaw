@@ -19,7 +19,7 @@ import {
   type WorktreeState,
 } from "../../shared/types.ts";
 import { useBranchStatsOf, useConfig, useFinished } from "../api.ts";
-import { navigate, type RepoParams, repoHref } from "../route.ts";
+import { navigate, openOverlay, type RepoParams, repoHref } from "../route.ts";
 import { WorktreeRow } from "./WorktreeRow.tsx";
 
 export type WorktreeSort = "board" | "changes" | "recent";
@@ -171,7 +171,7 @@ export function RepoWorktrees({
                 branchCommitsHref={commitsOf(worktree, true)}
                 onCreatePull={
                   canOpenPull(local, worktree, onGitHub)
-                    ? () => navigate(repoHref(repoKey, { ...params, newPull: worktree.path }))
+                    ? () => openOverlay(repoHref(repoKey, { ...params, newPull: worktree.path }))
                     : undefined
                 }
                 onPrune={onPrune}

@@ -160,6 +160,14 @@ export function repoHref(key: string, params: RepoParams = {}): string {
   return `#/repo/${path}${query.size > 0 ? `?${query}` : ""}`;
 }
 
+/** Key in `history.state` marking an entry added by `openOverlay`. */
+const OVERLAY_KEY = "redpawOverlay";
+
+/** An address without its query. */
+function pathOf(hash: string): string {
+  return (hash || "#/").split("?")[0] ?? "";
+}
+
 /**
  * Go to an in-app address. `replace` swaps the current history entry instead of adding one, for
  * changes such as typing in a search box that back should skip.
@@ -169,9 +177,51 @@ export function navigate(href: string, replace = false): void {
     window.location.hash = href;
     return;
   }
-  window.history.replaceState(window.history.state, "", href);
+  const state = window.history.state;
+  // the entry stays a dialog's only while it stays on the page that dialog opened on
+  const samePage = pathOf(href) === pathOf(window.location.hash);
+  if (!samePage && state && typeof state === "object" && OVERLAY_KEY in state) {
+    const { [OVERLAY_KEY]: _, ...rest } = state as Record<string, unknown>;
+    window.history.replaceState(rest, "", href);
+  } else window.history.replaceState(state, "", href);
   // replaceState does not announce itself; the page listens for hash changes
   window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+/**
+ * Open a dialog whose state is in the address as a new history entry, so back closes it. The entry
+ * is marked, so `closeOverlay` can tell it from one a reload or a shared link opened on.
+ */
+export function openOverlay(href: string): void {
+  const state = window.history.state;
+  window.history.pushState(
+    {
+      ...(state && typeof state === "object" ? state : {}),
+      [DEPTH_KEY]: (depthOf(state) ?? 0) + 1,
+      [OVERLAY_KEY]: true,
+    },
+    "",
+    href,
+  );
+  // pushState does not announce itself; the page listens for hash changes
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+/**
+ * Close a dialog opened with `openOverlay` by going back, so the history keeps no stale entry. When
+ * the dialog was not opened that way, `href` (the address without it) replaces the current entry.
+ */
+export function closeOverlay(href: string): void {
+  const state = window.history.state;
+  const opened = state && typeof state === "object" && (state as Record<string, unknown>)[OVERLAY_KEY] === true;
+  if (!opened) {
+    navigate(href, true);
+    return;
+  }
+  // back lands later; until then a second close must not go back again
+  const { [OVERLAY_KEY]: _, ...rest } = state as Record<string, unknown>;
+  window.history.replaceState(rest, "");
+  window.history.back();
 }
 
 /** Link to the in-app page of a pull request. */

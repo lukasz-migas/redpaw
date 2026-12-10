@@ -137,11 +137,8 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
       setBody(withCloses(answer.body, data?.closes ?? null));
     },
   });
-  /** Open the new pull request; the dialog's entry is replaced first so back does not reopen it. */
-  const openPull = (slug: string, number: number) => {
-    onClose();
-    navigate(pullHref(slug, number));
-  };
+  /** Open the new pull request in place of the dialog's history entry, so back skips the dialog. */
+  const openPull = (slug: string, number: number) => navigate(pullHref(slug, number), true);
 
   const create = useMutation({
     mutationFn: () =>

@@ -108,9 +108,12 @@ import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
 import {
   boardHref,
   canGoBack,
+  closeOverlay,
   hashQuery,
   issueHref,
   lastTabHref,
+  navigate,
+  openOverlay,
   parseRoute,
   parseTab,
   pullHref,
@@ -3062,5 +3065,102 @@ describe("canGoBack", () => {
     win.history.replaceState({ redpawDepth: 2 });
     trackHistoryDepth()();
     expect(canGoBack()).toBe(true);
+  });
+});
+
+/**
+ * A window with the parts of the History API `openOverlay` and `closeOverlay` use. Like a browser,
+ * `back` lands only on `settle`, so two closes in a row can be told apart from one.
+ */
+function fakeOverlayWindow(hash: string) {
+  const entries: { state: unknown; hash: string }[] = [
+    { state: null, hash: "#/" },
+    { state: null, hash },
+  ];
+  let index = 1;
+  let pending = 0;
+  return {
+    location: {
+      get hash() {
+        return entries[index]?.hash ?? "";
+      },
+    },
+    history: {
+      get state() {
+        return entries[index]?.state ?? null;
+      },
+      pushState(state: unknown, _title: string, href: string) {
+        entries.splice(index + 1, entries.length, { state, hash: href });
+        index += 1;
+      },
+      replaceState(state: unknown, _title: string, href?: string) {
+        const entry = entries[index] as { state: unknown; hash: string };
+        entry.state = state;
+        if (href !== undefined) entry.hash = href;
+      },
+      back() {
+        pending += 1;
+      },
+    },
+    dispatchEvent: () => true,
+    settle() {
+      index = Math.max(0, index - pending);
+      pending = 0;
+    },
+    get index() {
+      return index;
+    },
+  };
+}
+
+describe("overlays in the history", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const setup = (hash = "#/repo/org/app?tab=worktrees") => {
+    const win = fakeOverlayWindow(hash);
+    vi.stubGlobal("window", win);
+    vi.stubGlobal("HashChangeEvent", class {});
+    return win;
+  };
+
+  it("closes a dialog it opened by going back", () => {
+    const win = setup();
+    openOverlay("#/repo/org/app?tab=worktrees&newPull=%2Fr");
+    expect(win.index).toBe(2);
+    closeOverlay("#/repo/org/app?tab=worktrees");
+    win.settle();
+    expect(win.index).toBe(1);
+    expect(win.location.hash).toBe("#/repo/org/app?tab=worktrees");
+  });
+
+  it("goes back only once when closed twice before the first back lands", () => {
+    const win = setup();
+    openOverlay("#/repo/org/app?newPull=%2Fr");
+    closeOverlay("#/repo/org/app");
+    closeOverlay("#/repo/org/app");
+    win.settle();
+    expect(win.index).toBe(1);
+  });
+
+  it("replaces the address of a dialog that a link or a reload opened", () => {
+    const win = setup("#/repo/org/app?newPull=%2Fr");
+    closeOverlay("#/repo/org/app");
+    win.settle();
+    expect(win.index).toBe(1);
+    expect(win.location.hash).toBe("#/repo/org/app");
+  });
+
+  it("keeps the dialog's mark through a change of query, but not on another page", () => {
+    const win = setup();
+    openOverlay("#/repo/org/app?newPull=%2Fr");
+    navigate("#/repo/org/app?newPull=%2Fr&q=x", true);
+    expect(win.history.state).toMatchObject({ redpawOverlay: true });
+    navigate(pullHref("org/app", 3), true);
+    expect(win.history.state).not.toHaveProperty("redpawOverlay");
+    expect(win.location.hash).toBe("#/pull/org/app/3");
+    // a close on the pull page would only replace its address, not leave it
+    closeOverlay("#/pull/org/app/3");
+    win.settle();
+    expect(win.index).toBe(2);
   });
 });
