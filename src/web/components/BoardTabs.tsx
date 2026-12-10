@@ -1281,10 +1281,13 @@ const MY_PULL_ACTIONS = {
 /**
  * The buttons of one of the viewer's open pull requests (issue #106), each only when it applies:
  * mark a draft ready, update a branch behind its base (not one with conflicts, which GitHub cannot
- * update), and ask reviewers who requested changes to look again.
+ * update), and ask reviewers who requested changes to look again. One that worked stays hidden at
+ * that head, since GitHub updates a branch later and the board learns of the change on its next poll.
  */
 function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary; behind: number | null }) {
   const client = useQueryClient();
+  const [done, setDone] = useState<Partial<Record<keyof typeof MY_PULL_ACTIONS, string>>>({});
+  const open = (action: keyof typeof MY_PULL_ACTIONS) => done[action] !== pull.headSha;
   const act = useMutation({
     mutationFn: (action: keyof typeof MY_PULL_ACTIONS) =>
       tracked(
@@ -1293,7 +1296,8 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
         `${MY_PULL_ACTIONS[action].done} #${pull.number}`,
         { history: true },
       ),
-    onSuccess: () => {
+    onSuccess: (_, action) => {
+      setDone((was) => ({ ...was, [action]: pull.headSha }));
       void client.invalidateQueries({ queryKey: ["behind"] });
       void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), pull.number] });
       searchesChanged(client);
@@ -1313,19 +1317,25 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
   );
   return (
     <>
-      {pull.isDraft && button("ready", <GitPullRequest />, "Ready for review", "Mark it ready for review")}
+      {pull.isDraft &&
+        open("ready") &&
+        button("ready", <GitPullRequest />, "Ready for review", "Mark it ready for review")}
       {!pull.isDraft &&
         behind !== null &&
         behind > 0 &&
         pull.mergeable !== "CONFLICTING" &&
         pull.headSha &&
+        open("update-branch") &&
         button(
           "update-branch",
           <RefreshCw />,
           "Update branch",
           `Merge ${pull.baseRef} into its branch on GitHub, as GitHub's own button does`,
         )}
+      {/* GitHub keeps the decision until a new review; once a review is asked for again, there is nobody left to ask */}
       {pull.reviewDecision === "CHANGES_REQUESTED" &&
+        pull.reviewRequested.length === 0 &&
+        open("re-request-review") &&
         button(
           "re-request-review",
           <UserRoundPlus />,
@@ -1405,14 +1415,20 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
     pull.state === "open" ? board.get(`${pull.slug.toLowerCase()}#${pull.number}`) : undefined;
   const isMine = (polled: PullSummary | undefined): polled is PullSummary =>
     Boolean(polled && viewer && polled.author?.toLowerCase() === viewer);
-  const behind = usePullsBehind(pulls.filter((pull) => isMine(polledOf(pull))));
+  const behind = usePullsBehind(
+    pulls.flatMap((pull) => {
+      const polled = polledOf(pull);
+      return isMine(polled) ? [{ slug: pull.slug, number: pull.number, headSha: polled.headSha }] : [];
+    }),
+  );
   return (
     <List>
       {pulls.map((pull) => {
         const polled = polledOf(pull);
         const mine = isMine(polled);
         const key = greenMergeKey(pull.slug, pull.number);
-        const nudges = polled && mine ? pullNudges(polled, behind[key] ?? null, now) : [];
+        const merging = greenMerges.get(key)?.state === "waiting";
+        const nudges = polled && mine ? pullNudges(polled, behind[key] ?? null, now, merging) : [];
         const trail = polled && (mine || mergeWhenGreen) && (
           <span className="mr-3 flex shrink-0 items-center gap-1">
             {mine && <MyPullActions slug={pull.slug} pull={polled} behind={behind[key] ?? null} />}
@@ -1425,7 +1441,7 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
             {polled && <CheckIcon state={polled.checks} />}
             <Lines
               title={pull.title}
-              detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, ${polled && mine ? `opened ${ago(polled.createdAt, now)} ago, ` : ""}updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
+              detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, ${polled && mine && polled.createdAt ? `opened ${ago(polled.createdAt, now)} ago, ` : ""}updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
             />
             {nudges.map((nudge) => (
               <Badge

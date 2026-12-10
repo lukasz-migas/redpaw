@@ -56,6 +56,7 @@ describe("pullNudges", () => {
     expect(texts({ reviewDecision: "APPROVED", checks: "PENDING" })).toEqual([]);
     expect(texts({ reviewDecision: "APPROVED", mergeable: "CONFLICTING" })).toEqual([]);
     expect(texts({ reviewDecision: "APPROVED", autoMerge: true })).toEqual([]);
+    expect(pullNudges(pull({ reviewDecision: "APPROVED" }), null, NOW, true)).toEqual([]);
   });
 
   it("says it waits for a review, and for how long once that is two days", () => {

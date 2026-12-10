@@ -270,9 +270,10 @@ export interface PullNudge {
  * conflicts, the review decision): how far behind its base it is (`behind`, null while not known),
  * that it was approved but not merged, or that it waits for a review, with for how long once that
  * is REVIEW_WAIT_DAYS or more. GitHub keeps no date for a review request, so the wait counts from the
- * last activity on the pull request. Nothing for a draft.
+ * last activity on the pull request. Nothing for a draft. `merging`: redpaw waits to merge it when
+ * green, so being approved but not merged needs no nudge.
  */
-export function pullNudges(pull: PullSummary, behind: number | null, now: number): PullNudge[] {
+export function pullNudges(pull: PullSummary, behind: number | null, now: number, merging = false): PullNudge[] {
   if (pull.isDraft) return [];
   const nudges: PullNudge[] = [];
   if (behind !== null && behind > 0) {
@@ -283,7 +284,7 @@ export function pullNudges(pull: PullSummary, behind: number | null, now: number
     });
   }
   const green = pull.checks === "SUCCESS" || pull.checks === null;
-  if (pull.reviewDecision === "APPROVED" && green && pull.mergeable !== "CONFLICTING" && !pull.autoMerge) {
+  if (pull.reviewDecision === "APPROVED" && green && pull.mergeable !== "CONFLICTING" && !pull.autoMerge && !merging) {
     nudges.push({
       tone: "warn",
       text: "approved, not merged",

@@ -474,12 +474,16 @@ export function useViewer(): string | null {
 
 /**
  * How many commits pull requests are behind their base (issue #106), by greenMergeKey; read for
- * the viewer's own open pull requests a list shows, again every 3 minutes and after a write.
+ * the viewer's own open pull requests a list shows, again every 3 minutes, after a write and when a
+ * head moves (so a branch just updated is not shown behind from before).
  */
-export function usePullsBehind(pulls: { slug: string; number: number }[]): Record<string, number | null> {
+export function usePullsBehind(
+  pulls: { slug: string; number: number; headSha: string }[],
+): Record<string, number | null> {
   const keys = [...new Set(pulls.map((pull) => `${pull.slug}#${pull.number}`))].sort().slice(0, 50);
+  const heads = pulls.map((pull) => pull.headSha).sort();
   const { data } = useQuery({
-    queryKey: ["behind", keys],
+    queryKey: ["behind", keys, heads],
     queryFn: () =>
       json<Record<string, number | null>>(
         `/api/pulls/behind?${keys.map((key) => `pull=${encodeURIComponent(key)}`).join("&")}`,
