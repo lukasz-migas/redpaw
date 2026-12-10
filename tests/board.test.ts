@@ -46,6 +46,8 @@ const pull = (over: Partial<PullSummary> = {}): PullSummary => ({
   checks: null,
   reviewRequested: [],
   mergeable: "UNKNOWN",
+  headSha: "a".repeat(40),
+  autoMerge: false,
   ...over,
 });
 const remote = (over: Partial<RemoteRepo> = {}): RemoteRepo => ({

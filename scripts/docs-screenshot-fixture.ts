@@ -62,6 +62,8 @@ const pullSummary: PullSummary = {
   checks: "FAILURE",
   reviewRequested: [viewer],
   mergeable: "MERGEABLE",
+  headSha: "a".repeat(40),
+  autoMerge: false,
 };
 const issue = {
   number: 39,

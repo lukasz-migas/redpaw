@@ -77,7 +77,10 @@ describe("normaliseConfig", () => {
       healthNodeFloor: "",
       worktreeFarBehind: 25,
       worktreeStaleDays: 30,
+      mergeWhenGreen: false,
     });
+    expect(normaliseConfig({ mergeWhenGreen: true }).mergeWhenGreen).toBe(true);
+    expect(normaliseConfig({ mergeWhenGreen: "yes" }).mergeWhenGreen).toBe(false);
   });
 
   it("keeps the worktree thresholds whole and in range", () => {

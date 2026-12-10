@@ -46,7 +46,16 @@ import type {
   PullReview,
   PullReviewer,
 } from "../../shared/types.ts";
-import { ago, post, usePull, usePullConflicts } from "../api.ts";
+import {
+  ago,
+  greenMergeKey,
+  post,
+  useConfig,
+  useGreenMergeAction,
+  useGreenMerges,
+  usePull,
+  usePullConflicts,
+} from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
@@ -498,6 +507,10 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const box = useRef<HTMLTextAreaElement>(null);
   useShortcut("pullComment", () => box.current?.focus());
   const act = usePullAct(pull, clonePath);
+  const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
+  const green = useGreenMerges().get(greenMergeKey(pull.slug, pull.number));
+  const waiting = green?.state === "waiting" ? green : null;
+  const greenAct = useGreenMergeAction();
   const run = (action: PullAction) =>
     act.mutate(
       { action, body: text, method },
@@ -507,7 +520,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         onSettled: () => setConfirming(false),
       },
     );
-  const busy = act.isPending;
+  const busy = act.isPending || greenAct.isPending;
   const blocked = pull.isDraft
     ? "Draft pull requests cannot be merged."
     : pull.mergeable === "CONFLICTING"
@@ -520,6 +533,9 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   // auto-merge waits for GitHub to work out whether it conflicts, so only these hold it back
   const canAutoMerge =
     pull.autoMergeAllowed && !pull.autoMerge && !pull.isDraft && pull.mergeable !== "CONFLICTING" && method;
+  // with merge when green on (ADR 0025), the server picks GitHub's auto-merge or keeps it itself
+  const canMergeWhenGreen =
+    mergeWhenGreen && !pull.autoMerge && !waiting && !pull.isDraft && pull.mergeable !== "CONFLICTING" && method;
 
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
@@ -606,7 +622,43 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         >
           <GitMerge /> Merge
         </Button>
-        {canAutoMerge && (
+        {canMergeWhenGreen && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
+            onClick={() =>
+              greenAct.mutate({
+                slug: pull.slug,
+                number: pull.number,
+                headSha: pull.headSha,
+                method: canMergeWhenGreen,
+              })
+            }
+          >
+            <Timer /> Auto-merge
+          </Button>
+        )}
+        {waiting && (
+          <span className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-merged">
+              redpaw merges it ({METHOD[waiting.method].toLowerCase()}) once its checks pass, while a page is open
+            </span>
+            {waiting.note && <span className="text-muted-foreground">{waiting.note}</span>}
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() =>
+                greenAct.mutate({ slug: pull.slug, number: pull.number, headSha: waiting.headSha, stop: true })
+              }
+            >
+              Stop
+            </Button>
+          </span>
+        )}
+        {!mergeWhenGreen && canAutoMerge && (
           <Button
             variant="outline"
             size="sm"

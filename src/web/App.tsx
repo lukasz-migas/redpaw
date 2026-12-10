@@ -359,6 +359,7 @@ function Board({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? allAttention.reviewRequested : null,
     run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
+    merges: snapshot ? (snapshot.greenMerges ?? []) : null,
   });
 
   /** Row key of the repo the current page is about, if any. */

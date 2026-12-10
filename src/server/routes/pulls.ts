@@ -54,7 +54,7 @@ const MAX_DEP_BATCH = 100;
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
@@ -331,6 +331,60 @@ export function pullRoutes(
       return c.json({ ok: true });
     });
   }
+
+  /**
+   * Set a pull request to merge once its checks pass (ADR 0025), at `headSha`, the head the page
+   * showed, with `method` when the repo allows it, else its default: GitHub's auto-merge where branch
+   * protection waits for checks, otherwise kept by redpaw. Answers which one it was.
+   */
+  app.post("/api/pull/merge-when-green", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const headSha = body.headSha;
+    if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) {
+      return c.json({ error: "headSha must be a full commit id" }, 400);
+    }
+    const method = MERGE_METHODS.find((candidate) => candidate === body.method) ?? null;
+    const fields = {
+      type: "pull.auto-merge" as const,
+      summary: `Did not set #${target.number} to merge when its checks pass`,
+      repo: target.slug,
+      target: `#${target.number}`,
+      link: { page: "pull" as const, slug: target.slug, number: target.number },
+    };
+    return attempt(c, 502, async () => {
+      const result = await record(c, fields, async (known) => {
+        const set = await greenMerger.set(target.slug, target.number, headSha, method);
+        known.summary = set.summary;
+        return set;
+      });
+      if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
+      return result;
+    });
+  });
+
+  /** Stop a pull request redpaw keeps to merge when green. Nothing is sent to GitHub. */
+  app.post("/api/pull/stop-merge-when-green", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const fields = {
+      type: "pull.disable-auto-merge" as const,
+      summary: `Stopped #${target.number} from merging when its checks pass`,
+      repo: target.slug,
+      target: `#${target.number}`,
+      link: { page: "pull" as const, slug: target.slug, number: target.number },
+    };
+    try {
+      await record(c, fields, async () => {
+        if (!greenMerger.stop(target.slug, target.number)) throw new Error("It was not set to merge when green");
+      });
+    } catch (error) {
+      return c.json({ error: message(error) }, 409);
+    }
+    return c.json({ ok: true });
+  });
 
   /**
    * Mark a file viewed, or not, for the viewer, as GitHub's "Viewed" checkbox does. Not recorded in

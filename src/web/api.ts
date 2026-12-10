@@ -35,12 +35,14 @@ import type {
   FoundIssue,
   FoundPull,
   GitHubUsage,
+  GreenMerge,
   InboxItem,
   IssueFilters,
   IssueLookup,
   IssueOptions,
   JobReport,
   Mention,
+  MergeMethod,
   PruneList,
   PullConflicts,
   PullDetail,
@@ -67,7 +69,7 @@ import type {
   WorktreeState,
 } from "../shared/types.ts";
 import { invalidateSearches } from "./searchCache.ts";
-import { errorMessage, finishSteps, showProgress, showToast } from "./toast.ts";
+import { errorMessage, finishSteps, showProgress, showToast, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
 export class RequestError extends Error {
@@ -443,6 +445,67 @@ export function useReleaseRun(): ReleaseRun | null {
     select: (snapshot) => snapshot.releaseRun ?? null,
   });
   return data ?? null;
+}
+
+/** Lower-cased `slug#number`, the key of a pull request set to merge when green. */
+export const greenMergeKey = (slug: string, number: number): string => `${slug.toLowerCase()}#${number}`;
+
+/** Pull requests set to merge when green (ADR 0025), and those that ended lately, by greenMergeKey. */
+export function useGreenMerges(): Map<string, GreenMerge> {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.greenMerges,
+  });
+  return new Map((data ?? []).map((merge) => [greenMergeKey(merge.slug, merge.number), merge]));
+}
+
+/** What the server answers when a pull request is set to merge when green. */
+interface GreenMergeSet {
+  via: "github" | "redpaw";
+  method: MergeMethod;
+}
+
+/**
+ * Set a pull request to merge once its checks pass, at the head shown (GitHub's auto-merge where it
+ * can wait, else redpaw), or `stop` one redpaw keeps. The list itself comes with the board.
+ */
+export function useGreenMergeAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      slug,
+      number,
+      headSha,
+      method,
+      stop = false,
+    }: {
+      slug: string;
+      number: number;
+      headSha: string;
+      method?: MergeMethod;
+      stop?: boolean;
+    }) =>
+      stop
+        ? tracked(
+            () => post("/api/pull/stop-merge-when-green", { slug, number }),
+            `Stopping #${number} from merging when green`,
+            `#${number} no longer merges when its checks pass`,
+            { history: true },
+          )
+        : tracked(
+            () => post<GreenMergeSet>("/api/pull/merge-when-green", { slug, number, headSha, method }),
+            `Setting #${number} to merge when green`,
+            (set) =>
+              set.via === "github"
+                ? `GitHub merges #${number} once its checks pass`
+                : `redpaw merges #${number} once its checks pass, while a page is open`,
+            { history: true },
+          ),
+    onSuccess: (_data, { slug, number }) =>
+      client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] }),
+  });
 }
 
 /**

@@ -2740,6 +2740,8 @@ describe("WorktreeRow", () => {
       checks: "SUCCESS" as const,
       reviewRequested: [],
       mergeable: "UNKNOWN" as const,
+      headSha: "a".repeat(40),
+      autoMerge: false,
     };
     const html = render(feature, { pull: { slug: "Org/App", pull } });
     expect(html).toContain(href(pullHref("Org/App", 12)));

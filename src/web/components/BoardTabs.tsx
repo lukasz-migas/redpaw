@@ -19,7 +19,9 @@ import {
   GitPullRequestDraft,
   Inbox,
   type LucideIcon,
+  Timer,
   UserCheck,
+  X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +35,7 @@ import {
   type AttentionFilter,
   type FoundIssue,
   type FoundPull,
+  type GreenMerge,
   INBOX_REASONS,
   type InboxItem,
   type InboxReason,
@@ -47,7 +50,17 @@ import {
   type SearchPage,
   type ShortcutAction,
 } from "../../shared/types.ts";
-import { ago, useConfig, useIssueSearch, useMarkSeen, usePullSearch, useSaveConfig } from "../api.ts";
+import {
+  ago,
+  greenMergeKey,
+  useConfig,
+  useGreenMergeAction,
+  useGreenMerges,
+  useIssueSearch,
+  useMarkSeen,
+  usePullSearch,
+  useSaveConfig,
+} from "../api.ts";
 import {
   issueHref,
   lastTabHref,
@@ -224,12 +237,15 @@ function Item({
   href,
   github,
   lead,
+  trail,
   children,
 }: {
   href: string;
   github: string | undefined;
   /** A control before the link, such as the tick box of a browser that can change many items at once. */
   lead?: ReactNode;
+  /** Controls after the link, such as the auto-merge button of a pull request. */
+  trail?: ReactNode;
   children: ReactNode;
 }) {
   const external = !href.startsWith("#");
@@ -244,6 +260,7 @@ function Item({
       >
         {children}
       </a>
+      {trail}
     </li>
   );
 }
@@ -1248,16 +1265,87 @@ function PullStateIcon({ pull }: { pull: FoundPull }) {
 }
 
 /**
+ * Auto-merge of an open pull request the board polls (ADR 0025): whether GitHub or redpaw will merge
+ * it once its checks pass, and a button to set or stop it.
+ */
+function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; merge: GreenMerge | undefined }) {
+  const act = useGreenMergeAction();
+  if (pull.autoMerge) {
+    return (
+      <Badge variant="outline" className="mr-3 shrink-0 text-merged" title="GitHub merges it once its checks pass">
+        <Timer /> auto-merge on
+      </Badge>
+    );
+  }
+  if (merge?.state === "waiting") {
+    return (
+      <span className="mr-3 flex shrink-0 items-center gap-1">
+        <Badge
+          variant="outline"
+          className="text-merged"
+          title={`redpaw merges it once its checks pass, while a page is open. ${merge.note ?? "Waiting for its checks"}`}
+        >
+          <Timer /> merges when green
+        </Badge>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          disabled={act.isPending}
+          aria-label={`Stop #${pull.number} from merging when green`}
+          title="Stop merging it when green"
+          onClick={() => act.mutate({ slug, number: pull.number, headSha: merge.headSha, stop: true })}
+        >
+          <X />
+        </Button>
+      </span>
+    );
+  }
+  if (pull.isDraft || pull.mergeable === "CONFLICTING" || !pull.headSha) return null;
+  return (
+    <Button
+      variant="outline"
+      size="xs"
+      className="mr-3 shrink-0"
+      disabled={act.isPending}
+      title={
+        merge?.state === "stopped"
+          ? `Stopped: ${merge.note ?? ""}. Set it again to merge once its checks pass`
+          : "Merge it once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a page is open"
+      }
+      onClick={() => act.mutate({ slug, number: pull.number, headSha: pull.headSha })}
+    >
+      <Timer /> Auto-merge
+    </Button>
+  );
+}
+
+/**
  * Pull requests of a browser. An open one the board polls (in `board`) also shows its checks and
  * review decision, which GitHub search does not give.
  */
 function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; board: Map<string, PullSummary> }) {
+  const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
+  const greenMerges = useGreenMerges();
   return (
     <List>
       {pulls.map((pull) => {
         const polled = pull.state === "open" ? board.get(`${pull.slug.toLowerCase()}#${pull.number}`) : undefined;
         return (
-          <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url}>
+          <Item
+            key={pull.url}
+            href={pullHref(pull.slug, pull.number)}
+            github={pull.url}
+            trail={
+              polled &&
+              mergeWhenGreen && (
+                <AutoMerge
+                  slug={pull.slug}
+                  pull={polled}
+                  merge={greenMerges.get(greenMergeKey(pull.slug, pull.number))}
+                />
+              )
+            }
+          >
             <PullStateIcon pull={pull} />
             {polled && <CheckIcon state={polled.checks} />}
             <Lines

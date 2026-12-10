@@ -640,6 +640,25 @@ the repo page. Decided in ADR 0023 (issue 108).
 - [ ] Later: GitHub-only repos through the contents API; branch protection where the token can
       read it
 
+## Step 19 - My pull requests and merge when green
+
+Every open pull request of the viewer with what it waits on, and merging when checks pass (issue
+#106). Merge when green is decided in ADR 0025.
+
+- [x] Setting, off by default: an Auto-merge button on open pull requests in the board's and the
+      repo page's pull request lists and on the PR page
+- [x] GitHub's auto-merge where the repo allows it and protection is waiting (BLOCKED); otherwise
+      redpaw keeps it in `cache.db` and merges it at the head shown, while a page is open, once
+      every check passed and GitHub reports it CLEAN or HAS_HOOKS. A push stops it; failed checks
+      wait for a rerun
+- [x] Alerts when one merges or stops; action history entries for setting, stopping and merging
+- [x] Tests: the decision rules, GitHub's path, merging and stopping, the setting, a restart, the
+      polling rate, the routes and the alerts
+- [ ] Try it in a browser on a repo without branch protection and on one with required checks
+- [ ] "Mine" preset of the Pull requests tab: behind base, age, nudges (waiting for review,
+      approved but not merged, conflicts) and actions (update branch, re-request review, ready for
+      review)
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code
