@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import { decide, type GreenMergeGitHub, GreenMerger, type PullRead } from "../src/server/greenMerge.ts";
+import { decide, type GreenMergeGitHub, GreenMerger, type PullRead, SetRefused } from "../src/server/greenMerge.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { GreenMerge, MergeMethod } from "../src/shared/types.ts";
@@ -38,7 +38,7 @@ describe("decide", () => {
     expect(decide(merge, read({ checks: null }))).toEqual({ kind: "merge" }); // a repo without checks
   });
 
-  it("waits for checks, a rerun, reviews, conflicts and branch protection, never going past it", () => {
+  it("waits for checks, a rerun, reviews and branch protection, never going past it", () => {
     for (const [change, note] of [
       [{ checks: "PENDING" }, /Waiting for its checks/],
       [{ checks: "EXPECTED" }, /Waiting for its checks/],
@@ -46,8 +46,6 @@ describe("decide", () => {
       [{ isDraft: true }, /draft/],
       [{ reviewDecision: "CHANGES_REQUESTED" }, /Changes were requested/],
       [{ mergeState: "BLOCKED" }, /Branch protection/],
-      [{ mergeState: "DIRTY" }, /conflicts/],
-      [{ mergeState: "BEHIND" }, /behind/],
       [{ mergeState: "UNKNOWN" }, /work out/],
     ] as const) {
       const verdict = decide(merge, read(change as Partial<PullRead>));
@@ -58,6 +56,9 @@ describe("decide", () => {
 
   it("stops on a push past the head, a closed or missing pull request, and notes one merged elsewhere", () => {
     expect(decide(merge, read({ headSha: OTHER }))).toMatchObject({ kind: "stop", note: /New commits/ });
+    // only a new head clears these, and a new head stops it anyway
+    expect(decide(merge, read({ mergeState: "DIRTY" }))).toMatchObject({ kind: "stop", note: /conflicts/ });
+    expect(decide(merge, read({ mergeState: "BEHIND" }))).toMatchObject({ kind: "stop", note: /up to date/ });
     expect(decide(merge, read({ state: "CLOSED" }))).toMatchObject({ kind: "stop" });
     expect(decide(merge, null)).toMatchObject({ kind: "stop" });
     expect(decide(merge, read({ state: "MERGED" }))).toMatchObject({ kind: "merged" });
@@ -134,6 +135,8 @@ describe("GreenMerger", () => {
 
   it("refuses before keeping one that moved, is a draft, has GitHub's auto-merge on or cannot be merged", async () => {
     for (const [change, error] of [
+      [{ mergeState: "BEHIND" }, /up to date/],
+      [{ mergeState: "DIRTY" }, /conflicts/],
       [{ headSha: OTHER }, /new commits/],
       [{ isDraft: true }, /draft/],
       [{ autoMerge: true }, /already on/],
@@ -143,6 +146,7 @@ describe("GreenMerger", () => {
       const { github } = fakeGitHub(read(change as Partial<PullRead>));
       const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
       await expect(merger.set("Org/App", 7, HEAD, null)).rejects.toThrow(error);
+      await expect(merger.set("Org/App", 7, HEAD, null)).rejects.toBeInstanceOf(SetRefused);
       expect(merger.list()).toEqual([]);
     }
   });
@@ -167,6 +171,51 @@ describe("GreenMerger", () => {
     raw.config = normaliseConfig({ mergeWhenGreen: false });
     merger.tick(true);
     expect(merger.list()).toMatchObject([{ state: "stopped", note: /turned off/ }]);
+  });
+
+  it("does not merge one stopped by turning the setting off while its read was under way", async () => {
+    const { board, raw } = fakeBoard();
+    let answer: (pull: PullRead) => void = () => undefined;
+    const merges: string[] = [];
+    let reads = 0;
+    const github: GreenMergeGitHub = {
+      read: (): Promise<PullRead> =>
+        ++reads <= 3 ? Promise.resolve(read({ checks: "PENDING" })) : new Promise((resolve) => (answer = resolve)),
+      merge: async () => {
+        merges.push("merge");
+      },
+      autoMerge: async () => undefined,
+    };
+    const merger = new GreenMerger(board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+    await merger.set("Org/App", 7, HEAD, null);
+    await merger.checkSoon(); // reads 2 and 3: the check set starts, and the one asked for meanwhile
+    const checking = merger.checkSoon(); // its read waits for `answer`
+    await vi.waitFor(() => expect(reads).toBe(4));
+    raw.config = normaliseConfig({ mergeWhenGreen: false });
+    merger.tick(true);
+    answer(read());
+    await checking;
+    expect(merges).toEqual([]);
+    expect(merger.list()).toMatchObject([{ state: "stopped", note: /turned off/ }]);
+  });
+
+  it("logs a check that fails to save or show, instead of leaving it unhandled", async () => {
+    const { board, raw } = fakeBoard();
+    const merger = new GreenMerger(
+      board,
+      new Cache(":memory:"),
+      new ActionHistory(":memory:"),
+      fakeGitHub(read({ checks: "PENDING" })).github,
+    );
+    await merger.set("Org/App", 7, HEAD, null);
+    await merger.checkSoon();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    raw.setGreenMerges = () => {
+      throw new Error("disk full");
+    };
+    merger.tick(true, Date.now() + 61_000);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.stringMatching(/disk full/)));
+    logged.mockRestore();
   });
 
   it("stops one with new commits, and one GitHub refuses to merge, with the reason", async () => {

@@ -1300,7 +1300,8 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
       </span>
     );
   }
-  if (pull.isDraft || pull.mergeable === "CONFLICTING" || !pull.headSha) return null;
+  // merged by redpaw, before the board's next read of the repo says so
+  if (merge?.state === "merged" || pull.isDraft || pull.mergeable === "CONFLICTING" || !pull.headSha) return null;
   return (
     <Button
       variant="outline"

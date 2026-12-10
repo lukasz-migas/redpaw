@@ -34,8 +34,9 @@ the board's repos have no protection, so the PR page's Auto-merge button could n
   admin's merge through the API would go past branch protection.
 - A push past that head stops it, so nothing unseen is merged (as ADR 0010 merges). So do closing
   it, its repo leaving the board, turning the setting off, and a merge GitHub refuses (with
-  GitHub's reason). Failed checks, conflicts and being behind only make it wait: a rerun that
-  passes still merges it.
+  GitHub's reason). So do conflicts and being behind a base it must be up to date with, since only
+  a new head clears them, and it is refused at once when set in either. Failed checks only make it
+  wait: a rerun that passes still merges it.
 - Approvals are not given: these are the viewer's or a colleague's pull requests, not bots' ones
   (ADR 0022).
 

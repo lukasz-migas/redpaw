@@ -12,6 +12,7 @@ import type { AppEnv } from "../app.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
+import { SetRefused } from "../greenMerge.ts";
 import { headline, newBatch } from "../history.ts";
 import { changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
@@ -353,15 +354,18 @@ export function pullRoutes(
       target: `#${target.number}`,
       link: { page: "pull" as const, slug: target.slug, number: target.number },
     };
-    return attempt(c, 502, async () => {
+    try {
       const result = await record(c, fields, async (known) => {
         const set = await greenMerger.set(target.slug, target.number, headSha, method);
         known.summary = set.summary;
         return set;
       });
       if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
-      return result;
-    });
+      return c.json(result);
+    } catch (error) {
+      // one that cannot be set as it is (moved, a draft, behind...) is a conflict, not a failure of GitHub
+      return c.json({ error: message(error) }, error instanceof SetRefused ? 409 : 502);
+    }
   });
 
   /** Stop a pull request redpaw keeps to merge when green. Nothing is sent to GitHub. */

@@ -109,10 +109,11 @@ export function decide(merge: Pick<GreenMerge, "headSha">, now: PullRead | null)
     case "CLEAN":
     case "HAS_HOOKS":
       return { kind: "merge" };
+    // both need a new head, which stops it anyway
     case "DIRTY":
-      return { kind: "wait", note: "It has conflicts with its base branch" };
+      return { kind: "stop", note: "It has conflicts with its base branch; fix them, then set it again" };
     case "BEHIND":
-      return { kind: "wait", note: "It is behind its base branch, which must be up to date to merge" };
+      return { kind: "stop", note: "It must be up to date with its base branch; update it, then set it again" };
     case "BLOCKED":
       return { kind: "wait", note: "Branch protection still wants a review or a check" };
     case "UNSTABLE":
@@ -134,10 +135,17 @@ export interface GreenMergeGitHub {
 
 const GITHUB: GreenMergeGitHub = { read: readPull, merge: mergePull, autoMerge: enablePullAutoMerge };
 
+/** A pull request that cannot be set to merge when green as it is; nothing was written. */
+export class SetRefused extends Error {}
+
 const keyOf = (slug: string, number: number) => `${slug.toLowerCase()}#${number}`;
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function logCheckFailure(error: unknown): void {
+  console.error(`Checking merges waiting for checks failed: ${message(error)}`);
 }
 
 /**
@@ -176,26 +184,29 @@ export class GreenMerger {
   /**
    * Set a pull request to merge once its checks pass, at `headSha`, the head the user saw. GitHub's
    * auto-merge is used when the repo allows it and branch protection is waiting for something;
-   * otherwise redpaw keeps it, when the settings allow. Throws, before any write, on one that moved,
-   * is not open, is a draft, already has auto-merge, or that the viewer cannot merge.
+   * otherwise redpaw keeps it, when the settings allow. Throws SetRefused, before any write, on one
+   * that moved, is not open, is a draft, already has auto-merge, that the viewer cannot merge, or that
+   * redpaw would stop at once (conflicts, or behind a base it must be up to date with).
    */
   async set(slug: string, number: number, headSha: string, asked: MergeMethod | null): Promise<SetResult> {
     const now = await this.github.read(slug, number);
-    if (!now) throw new Error("Pull request not found");
-    if (now.state !== "OPEN") throw new Error(`It is already ${now.state.toLowerCase()}`);
-    if (now.headSha !== headSha) throw new Error("It has new commits since you looked; look again");
-    if (now.isDraft) throw new Error("It is a draft; mark it ready for review first");
-    if (now.autoMerge) throw new Error("GitHub's auto-merge is already on");
-    if (!now.canMerge) throw new Error("You cannot merge pull requests in this repository");
+    if (!now) throw new SetRefused("Pull request not found");
+    if (now.state !== "OPEN") throw new SetRefused(`It is already ${now.state.toLowerCase()}`);
+    if (now.headSha !== headSha) throw new SetRefused("It has new commits since you looked; look again");
+    if (now.isDraft) throw new SetRefused("It is a draft; mark it ready for review first");
+    if (now.autoMerge) throw new SetRefused("GitHub's auto-merge is already on");
+    if (!now.canMerge) throw new SetRefused("You cannot merge pull requests in this repository");
     const method = asked && now.methods.includes(asked) ? asked : now.methods[0];
-    if (!method) throw new Error("The repository allows no merge method");
+    if (!method) throw new SetRefused("The repository allows no merge method");
     if (now.autoMergeAllowed && now.mergeState === "BLOCKED") {
       await this.github.autoMerge(slug, number, method, headSha);
       return { via: "github", method, summary: `Turned on auto-merge for #${number} (${method})` };
     }
     if (!this.board.config.mergeWhenGreen) {
-      throw new Error("GitHub cannot wait for its checks here; turn on merge when green in the settings");
+      throw new SetRefused("GitHub cannot wait for its checks here; turn on merge when green in the settings");
     }
+    const verdict = decide({ headSha }, now);
+    if (verdict.kind === "stop") throw new SetRefused(verdict.note);
     const key = keyOf(slug, number);
     this.merges.delete(key); // one that ended before goes to the end, as a new one
     this.merges.set(key, {
@@ -205,13 +216,13 @@ export class GreenMerger {
       headSha,
       method,
       state: "waiting",
-      note: decide({ headSha }, now).kind === "merge" ? "Its checks passed" : null,
+      note: verdict.kind === "merge" ? "Its checks passed" : null,
       since: new Date().toISOString(),
       endedAt: null,
     });
     this.save();
     this.publish();
-    this.checkSoon();
+    void this.checkSoon().catch(logCheckFailure);
     return { via: "redpaw", method, summary: `Set #${number} to merge when its checks pass (${method})` };
   }
 
@@ -239,7 +250,8 @@ export class GreenMerger {
     }
     if (this.dropEnded(now)) this.publish();
     if (waiting.length === 0 || this.checking) return;
-    if (now - this.checkedAt >= (seen ? CHECK_EVERY_MS : HIDDEN_CHECK_EVERY_MS)) this.checkSoon();
+    if (now - this.checkedAt >= (seen ? CHECK_EVERY_MS : HIDDEN_CHECK_EVERY_MS))
+      void this.checkSoon().catch(logCheckFailure);
   }
 
   /** Read the waiting ones now, or once the check under way ends. Resolves when the check is done. */
@@ -278,8 +290,9 @@ export class GreenMerger {
         merge.note = `Could not read it from GitHub: ${message(error)}`;
         continue;
       }
-      // stopped meanwhile by the user
-      if (this.merges.get(keyOf(merge.slug, merge.number)) !== merge) continue;
+      // stopped meanwhile, by the user or by the setting turned off
+      const stopped = this.merges.get(keyOf(merge.slug, merge.number)) !== merge || merge.state !== "waiting";
+      if (stopped || !this.board.config.mergeWhenGreen) continue;
       if (verdict.kind === "wait") merge.note = verdict.note;
       else if (verdict.kind === "stop") this.end(merge, "stopped", verdict.note);
       else if (verdict.kind === "merged") this.end(merge, "merged", verdict.note);

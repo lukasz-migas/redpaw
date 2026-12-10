@@ -534,8 +534,15 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const canAutoMerge =
     pull.autoMergeAllowed && !pull.autoMerge && !pull.isDraft && pull.mergeable !== "CONFLICTING" && method;
   // with merge when green on (ADR 0025), the server picks GitHub's auto-merge or keeps it itself
+  // one redpaw just merged stays open here until the page reads it again
   const canMergeWhenGreen =
-    mergeWhenGreen && !pull.autoMerge && !waiting && !pull.isDraft && pull.mergeable !== "CONFLICTING" && method;
+    mergeWhenGreen &&
+    !pull.autoMerge &&
+    !waiting &&
+    green?.state !== "merged" &&
+    !pull.isDraft &&
+    pull.mergeable !== "CONFLICTING" &&
+    method;
 
   return (
     <div className="space-y-3 rounded-lg border bg-card p-3">
