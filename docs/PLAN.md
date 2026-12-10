@@ -655,9 +655,20 @@ Every open pull request of the viewer with what it waits on, and merging when ch
 - [x] Tests: the decision rules, GitHub's path, merging and stopping, the setting, a restart, the
       polling rate, the routes and the alerts
 - [ ] Try it in a browser on a repo without branch protection and on one with required checks
-- [ ] "Mine" preset of the Pull requests tab: behind base, age, nudges (waiting for review,
-      approved but not merged, conflicts) and actions (update branch, re-request review, ready for
-      review)
+- [x] "Mine" is the Pull requests tab's "Created by me" toggle, which lists open ones by default.
+      The viewer's own open pull requests the board polls show their age and what they wait on:
+      commits behind base (one GraphQL `compare` against `refs/pull/N/head`, 20 pull requests per
+      query, read every 3 minutes while listed), approved but not merged, waiting for review (with
+      the days once it is 2 or more, counted from the last activity, as GitHub keeps no date for a
+      review request). Conflicts, checks and the review decision were on the row already
+- [x] Row actions, each only when it applies: Ready for review (a draft), Update branch (behind
+      base, no conflicts; `PUT .../update-branch` at the head shown, `pull.update-branch`),
+      Re-request review (changes requested; asks again those whose latest review requested changes
+      or commented, not bots, `pull.re-request-review`)
+- [x] Tests: the nudges, update branch, re-requesting reviews, behind counts and their route
+- [ ] Look at the rows in a browser, at desktop and phone width
+- [ ] Later: only the newest 20 open pull requests per repo are polled, so an older one of the
+      viewer's lists without the extras
 
 ## Review findings (2026-12-05)
 

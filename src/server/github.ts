@@ -417,7 +417,7 @@ const REPO_FIELDS = `
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
     nodes {
-      number title url isDraft updatedAt headRefName headRefOid baseRefName reviewDecision mergeable
+      number title url isDraft updatedAt createdAt headRefName headRefOid baseRefName reviewDecision mergeable
       autoMergeRequest { enabledAt }
       headRef { target { ... on Commit { oid statusCheckRollup { state } } } }
       author { login }
@@ -558,6 +558,7 @@ export function mapRepository(node: Json): RemoteRepo {
       url: pull.url,
       isDraft: pull.isDraft,
       updatedAt: pull.updatedAt,
+      createdAt: pull.createdAt ?? pull.updatedAt,
       author: pull.author?.login ?? null,
       headRef: pull.headRefName,
       baseRef: pull.baseRefName ?? "",

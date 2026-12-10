@@ -22,13 +22,16 @@ import {
   deletePullBranch,
   disablePullAutoMerge,
   enablePullAutoMerge,
+  fetchBehind,
   fetchPull,
   mergeCheckedPull,
   pullBlob,
+  reRequestReviews,
   reviewPull,
   setFileViewed,
   setPullDraft,
   setPullState,
+  updatePullBranch,
 } from "../pulls.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import {
@@ -48,6 +51,9 @@ const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
 /** "+a, -b" for the labels or people a request adds and removes. */
 const changes = (add: string[], remove: string[]): string =>
   [...add.map((name) => `+${name}`), ...remove.map((name) => `-${name}`)].join(", ");
+
+/** Pull requests one behind count request may ask about. */
+const MAX_BEHIND = 50;
 
 /** Pull requests one dependency batch may act on. */
 const MAX_DEP_BATCH = 100;
@@ -139,6 +145,25 @@ export function pullRoutes(
 
   const unknownPull = (c: Context) =>
     c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);
+
+  /**
+   * How many commits pull requests are behind their base (issue #106), asked for as `pull`, repeated,
+   * each `slug#number`; answers by lower-cased `slug#number`, null when GitHub could not compare them.
+   */
+  app.get("/api/pulls/behind", async (c) => {
+    const asked = c.req.queries("pull") ?? [];
+    if (asked.length === 0 || asked.length > MAX_BEHIND) {
+      return c.json({ error: `pull must name 1 to ${MAX_BEHIND} pull requests` }, 400);
+    }
+    const targets = asked.map((item) => {
+      const at = item.lastIndexOf("#");
+      return at > 0 ? pullTarget(item.slice(0, at), item.slice(at + 1)) : null;
+    });
+    if (targets.some((target) => target === null)) {
+      return c.json({ error: "each pull must be slug#number of a repository on the board" }, 400);
+    }
+    return attempt(c, 502, () => fetchBehind(targets as { slug: string; number: number }[]));
+  });
 
   app.get("/api/pull", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
@@ -239,6 +264,20 @@ export function pullRoutes(
         run: () => enablePullAutoMerge(slug, number, method, headSha),
       };
     },
+    "update-branch": (slug, number, body) => {
+      const headSha = body.headSha;
+      if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error("headSha is missing");
+      return {
+        summary: `Updated the branch of #${number} with its base`,
+        run: () => updatePullBranch(slug, number, headSha),
+      };
+    },
+    "re-request-review": (slug, number) => ({
+      summary: `Asked for another review of #${number}`,
+      run: async () => {
+        await reRequestReviews(slug, number);
+      },
+    }),
     "disable-auto-merge": (slug, number) => ({
       summary: `Turned off auto-merge for #${number}`,
       run: () => disablePullAutoMerge(slug, number),

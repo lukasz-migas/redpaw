@@ -461,6 +461,37 @@ export function useGreenMerges(): Map<string, GreenMerge> {
   return new Map((data ?? []).map((merge) => [greenMergeKey(merge.slug, merge.number), merge]));
 }
 
+/** The GitHub login of the viewer, once the board has read it. */
+export function useViewer(): string | null {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.viewer,
+  });
+  return data ?? null;
+}
+
+/**
+ * How many commits pull requests are behind their base (issue #106), by greenMergeKey; read for
+ * the viewer's own open pull requests a list shows, again every 3 minutes and after a write.
+ */
+export function usePullsBehind(pulls: { slug: string; number: number }[]): Record<string, number | null> {
+  const keys = [...new Set(pulls.map((pull) => `${pull.slug}#${pull.number}`))].sort().slice(0, 50);
+  const { data } = useQuery({
+    queryKey: ["behind", keys],
+    queryFn: () =>
+      json<Record<string, number | null>>(
+        `/api/pulls/behind?${keys.map((key) => `pull=${encodeURIComponent(key)}`).join("&")}`,
+      ),
+    enabled: keys.length > 0,
+    staleTime: 60_000,
+    refetchInterval: 180_000,
+    placeholderData: keepPreviousData,
+  });
+  return data ?? {};
+}
+
 /** What the server answers when a pull request is set to merge when green. */
 interface GreenMergeSet {
   via: "github" | "redpaw";
