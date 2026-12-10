@@ -475,6 +475,19 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
         </div>
       </Group>
       <Group
+        title="Merge when green"
+        help="An Auto-merge button on open pull requests, in the pull request lists and on a pull request's page. It merges once every check passes, at the commit you saw: GitHub's own auto-merge where branch protection waits for checks, otherwise redpaw merges it, but only while a redpaw page is open. A new push stops it."
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.mergeWhenGreen}
+            onChange={(event) => onSave({ ...config, mergeWhenGreen: event.target.checked })}
+          />
+          Offer to merge pull requests when their checks pass
+        </label>
+      </Group>
+      <Group
         title="Forgotten work"
         help="Listed on the Needs attention tab, across every clone. Merged branches are only listed; deleting them stays in the terminal."
       >

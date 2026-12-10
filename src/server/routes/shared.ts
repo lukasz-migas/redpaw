@@ -15,6 +15,7 @@ import type { CiProvider } from "../ci.ts";
 import { MissingFile } from "../commits.ts";
 import type { Cache } from "../config.ts";
 import { isSlug } from "../config.ts";
+import { GreenMerger } from "../greenMerge.ts";
 import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
@@ -37,6 +38,8 @@ export interface RouteContext {
   history: ActionHistory;
   /** The release run (ADR 0021). */
   runner: ReleaseRunner;
+  /** Pull requests set to merge when their checks pass (ADR 0025). */
+  greenMerger: GreenMerger;
   /** Run the work of one action and keep it in the action history, with the paired device that asked. */
   record: <T>(c: Context<AppEnv>, fields: ActionFields, work: (fields: ActionFields) => Promise<T>) => Promise<T>;
 }
@@ -79,7 +82,23 @@ export function routeContext(
   const record: RouteContext["record"] = (c, fields, work) =>
     history.record({ ...fields, device: c.get("device")?.name ?? null }, work);
 
-  return { board, cache, ci, remote, ai, findWorktree, trackedSlug, numbered, pullTarget, history, runner, record };
+  const greenMerger = new GreenMerger(board, cache, history);
+
+  return {
+    board,
+    cache,
+    ci,
+    remote,
+    ai,
+    findWorktree,
+    trackedSlug,
+    numbered,
+    pullTarget,
+    history,
+    runner,
+    greenMerger,
+    record,
+  };
 }
 
 /** How the action history names a clone's repo: its slug, or its folder name when it is not on GitHub. */

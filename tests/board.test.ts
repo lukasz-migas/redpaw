@@ -39,6 +39,7 @@ const pull = (over: Partial<PullSummary> = {}): PullSummary => ({
   url: "u",
   isDraft: false,
   updatedAt: "2026-01-01T00:00:00Z",
+  createdAt: "2026-01-01T00:00:00Z",
   author: "me",
   headRef: "b",
   baseRef: "main",
@@ -46,6 +47,8 @@ const pull = (over: Partial<PullSummary> = {}): PullSummary => ({
   checks: null,
   reviewRequested: [],
   mergeable: "UNKNOWN",
+  headSha: "a".repeat(40),
+  autoMerge: false,
   ...over,
 });
 const remote = (over: Partial<RemoteRepo> = {}): RemoteRepo => ({

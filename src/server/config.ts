@@ -166,6 +166,7 @@ export function normaliseConfig(input: unknown): Config {
     healthNodeFloor: floor(raw.healthNodeFloor),
     worktreeFarBehind: wholeIn(raw.worktreeFarBehind, 1, 10_000, DEFAULT_FAR_BEHIND),
     worktreeStaleDays: wholeIn(raw.worktreeStaleDays, 1, 365, DEFAULT_STALE_DAYS),
+    mergeWhenGreen: raw.mergeWhenGreen === true,
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
@@ -337,6 +338,8 @@ const CACHE_KINDS: CacheKind[] = [
   { prefix: "summary:", label: "AI summaries", keepDays: 90, maxBytes: 20 * MB },
   // one row, rewritten on every poll, that shows the board at once on start
   { prefix: "snapshot", label: "Board snapshot", keepDays: null, maxBytes: null },
+  // one small row; losing it would quietly stop merges someone asked for
+  { prefix: "greenMerges", label: "Merges waiting for checks", keepDays: null, maxBytes: null },
   { prefix: "", label: "Other", keepDays: 30, maxBytes: 10 * MB },
 ];
 

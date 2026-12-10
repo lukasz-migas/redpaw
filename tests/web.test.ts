@@ -2735,6 +2735,7 @@ describe("WorktreeRow", () => {
       url: "https://github.com/Org/App/pull/12",
       isDraft: true,
       updatedAt: "2026-12-08T00:00:00Z",
+      createdAt: "2026-12-08T00:00:00Z",
       author: "ann",
       headRef: "feature",
       baseRef: "main",
@@ -2742,6 +2743,8 @@ describe("WorktreeRow", () => {
       checks: "SUCCESS" as const,
       reviewRequested: [],
       mergeable: "UNKNOWN" as const,
+      headSha: "a".repeat(40),
+      autoMerge: false,
     };
     const html = render(feature, { pull: { slug: "Org/App", pull } });
     expect(html).toContain(href(pullHref("Org/App", 12)));

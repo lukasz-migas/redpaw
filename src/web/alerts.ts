@@ -1,13 +1,20 @@
 /**
- * Alerts: what changed on the board while the page was open (ADR 0012), and the steps of a release
- * run that need the user (ADR 0021). They are worked out in the browser from two looks at the
+ * Alerts: what changed on the board while the page was open (ADR 0012), the steps of a release
+ * run that need the user (ADR 0021), and pull requests merged or stopped by merge when green (ADR 0025). They are worked out in the browser from two looks at the
  * board, so nothing is sent while the page is closed.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Attention } from "../shared/board.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
-import { APP_NAME, type PinState, type ReleaseRun, type RunRepo, type RunSummary } from "../shared/types.ts";
+import {
+  APP_NAME,
+  type GreenMerge,
+  type PinState,
+  type ReleaseRun,
+  type RunRepo,
+  type RunSummary,
+} from "../shared/types.ts";
 import { runTone, type Tone } from "./components/status.tsx";
 import { lastTabHref, pullHref, runHref } from "./route.ts";
 
@@ -35,6 +42,8 @@ export interface Watched {
   reviews: Attention["reviewRequested"] | null;
   /** The release run; null when there is none, undefined while the board has not loaded. */
   run?: ReleaseRun | null;
+  /** Pull requests set to merge when green; null or left out while the board has not loaded. */
+  merges?: GreenMerge[] | null;
 }
 
 /** What a repo of a run waits for the user to do, so the same wait alerts only once. */
@@ -136,6 +145,22 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
       });
     }
   }
+  // one that was waiting at the last look and has merged or stopped since
+  if (before.merges && after.merges) {
+    const waiting = new Set(
+      before.merges.filter((merge) => merge.state === "waiting").map((merge) => `${merge.slug}#${merge.number}`),
+    );
+    for (const merge of after.merges) {
+      if (merge.state === "waiting" || !waiting.has(`${merge.slug}#${merge.number}`)) continue;
+      alerts.push({
+        id: `merge:${merge.slug}#${merge.number}:${merge.headSha}:${merge.state}`,
+        mark: merge.state === "merged" ? "ok" : "bad",
+        title: merge.state === "merged" ? `Merged #${merge.number}` : `#${merge.number} will not merge when green`,
+        body: `${merge.slug}: ${merge.note ?? merge.title}`,
+        href: pullHref(merge.slug, merge.number),
+      });
+    }
+  }
   return alerts;
 }
 
@@ -184,9 +209,9 @@ export function useAlerts(watched: Watched): {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [toasts, setToasts] = useState<Alert[]>([]);
   const [notify, setNotifyState] = useState(wantsNotifications);
-  const previous = useRef<Watched>({ pins: null, reviews: null, run: undefined });
+  const previous = useRef<Watched>({ pins: null, reviews: null, run: undefined, merges: null });
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const { pins, reviews, run } = watched;
+  const { pins, reviews, run, merges } = watched;
 
   const dismissToast = useCallback((id: string) => {
     clearTimeout(timers.current.get(id));
@@ -195,8 +220,8 @@ export function useAlerts(watched: Watched): {
   }, []);
 
   useEffect(() => {
-    const fresh = diffAlerts(previous.current, { pins, reviews, run });
-    previous.current = { pins, reviews, run };
+    const fresh = diffAlerts(previous.current, { pins, reviews, run, merges });
+    previous.current = { pins, reviews, run, merges };
     if (fresh.length === 0) return;
     setAlerts((old) => [...fresh, ...old].slice(0, 50));
     setToasts((old) =>
@@ -210,7 +235,7 @@ export function useAlerts(watched: Watched): {
       );
     }
     if (notify) fresh.forEach(show);
-  }, [pins, reviews, run, notify, dismissToast]);
+  }, [pins, reviews, run, merges, notify, dismissToast]);
 
   useEffect(() => {
     const pending = timers.current;

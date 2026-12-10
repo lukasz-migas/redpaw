@@ -42,6 +42,8 @@ export const ACTION_TYPES = [
   "pull.delete-branch",
   "pull.disable-auto-merge",
   "pull.reviewers",
+  "pull.re-request-review",
+  "pull.update-branch",
   "pull.labels",
   "pull.assignees",
   "issue.create",
