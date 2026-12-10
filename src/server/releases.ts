@@ -500,7 +500,6 @@ export async function newTagProblem(cwd: string, tag: string): Promise<{ status:
   }
   const remote = await git(cwd, ["ls-remote", "--tags", "origin", ref], {
     timeout: 60_000,
-    env: { GIT_TERMINAL_PROMPT: "0" },
   });
   return remote.trim() ? { status: 409, error: `${tag} already exists on origin` } : null;
 }

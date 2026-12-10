@@ -99,7 +99,6 @@ const REGISTRY = { python: "PyPI", npm: "npm" } as const;
 async function remoteTagSha(cwd: string, tag: string): Promise<string | null> {
   const out = await git(cwd, ["ls-remote", "--tags", "origin", `refs/tags/${tag}`], {
     timeout: 60_000,
-    env: { GIT_TERMINAL_PROMPT: "0" },
   });
   const line = out.split("\n").find((entry) => entry.endsWith(`\trefs/tags/${tag}`));
   return line ? (line.split("\t")[0] ?? null) : null;

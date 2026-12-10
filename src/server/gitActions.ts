@@ -25,21 +25,28 @@ import {
   type WorktreeState,
 } from "../shared/types.ts";
 import { listRefs, MissingFile, readBlob } from "./commits.ts";
-import { git, parseStatus } from "./git.ts";
+import { failureText, git, NO_PROMPT_ENV, networkEnv, parseStatus, runProcess, succeeded } from "./git.ts";
 import { commandText, noteCommand } from "./history.ts";
 
 /** Hooks, signing and network round trips can be slow. */
 const WRITE_TIMEOUT_MS = 120_000;
+/**
+ * Commit and push run the hooks that take longest: pre-commit installing its environments on a
+ * first run, a pre-push hook running the tests.
+ */
+const HOOKED_TIMEOUT_MS = 10 * 60_000;
 
 const WRITE_ENV = {
-  // fail instead of waiting for a password nobody can type
-  GIT_TERMINAL_PROMPT: "0",
+  // hooks, LFS filters and partial clones may reach a remote too (fetch, push and pull also get networkEnv from git())
+  ...NO_PROMPT_ENV,
   // file names from a request are names, never patterns
   GIT_LITERAL_PATHSPECS: "1",
 };
 
+/** Run a git write. A timeout stops its hooks with it (see `group` in git.ts). */
 function write(cwd: string, args: string[]): Promise<string> {
-  return git(cwd, args, { timeout: WRITE_TIMEOUT_MS, env: WRITE_ENV });
+  const timeout = args[0] === "commit" || args[0] === "push" ? HOOKED_TIMEOUT_MS : WRITE_TIMEOUT_MS;
+  return git(cwd, args, { timeout, env: WRITE_ENV, group: true });
 }
 
 /** Everything after the first `count` space-separated fields. Paths may contain spaces. */
@@ -411,19 +418,19 @@ export async function checkoutPull(cwd: string, number: number): Promise<void> {
     throw new Error("This clone has uncommitted changes. Commit or stash them first.");
   }
   const args = ["pr", "checkout", String(number)];
+  // gh fetches with git, so it gets what git's own network commands get
+  const env = await networkEnv(cwd, { ...WRITE_ENV, GH_PROMPT_DISABLED: "1" });
   const done = noteCommand(() => commandText("gh", args));
-  await new Promise<void>((resolve, reject) => {
-    execFile(
-      "gh",
-      args,
-      { cwd, timeout: WRITE_TIMEOUT_MS, env: { ...process.env, ...WRITE_ENV, GH_PROMPT_DISABLED: "1" } },
-      (error, _stdout, stderr) => {
-        done(!error);
-        if (error) reject(new Error(stderr.trim() || error.message));
-        else resolve();
-      },
-    );
+  // in a group, like a git write: without a terminal for ssh to ask on, and a timeout stops the
+  // git and ssh that gh started too
+  const outcome = await runProcess("gh", args, cwd, {
+    timeout: WRITE_TIMEOUT_MS,
+    maxBuffer: 1024 * 1024,
+    env,
+    group: true,
   });
+  done(succeeded(outcome));
+  if (!succeeded(outcome)) throw new Error(failureText(outcome, "gh pr checkout", WRITE_TIMEOUT_MS));
 }
 
 /** The paths of NUL-separated git output, without the empty ends. */
