@@ -251,3 +251,58 @@ export function atPullHead(worktree: Pick<WorktreeState, "branch" | "head">, bra
     worktree.branch === branch && worktree.head !== null && worktree.head !== "" && headSha.startsWith(worktree.head)
   );
 }
+
+/** Days without activity after which a pull request waiting for review says how long. */
+const REVIEW_WAIT_DAYS = 2;
+const DAY_MS = 86_400_000;
+
+/** Something one of the viewer's open pull requests waits on, for its row (issue #106). */
+export interface PullNudge {
+  /** `warn` asks the viewer to act; `info` only tells. */
+  tone: "warn" | "info";
+  text: string;
+  /** More on it, for a tooltip. */
+  detail: string;
+}
+
+/**
+ * What one of the viewer's open pull requests waits on, beyond what its row already shows (checks,
+ * conflicts, the review decision): how far behind its base it is (`behind`, null while not known),
+ * that it was approved but not merged, or that it waits for a review, with for how long once that
+ * is REVIEW_WAIT_DAYS or more. GitHub keeps no date for a review request, so the wait counts from the
+ * last activity on the pull request. Nothing for a draft.
+ */
+export function pullNudges(pull: PullSummary, behind: number | null, now: number): PullNudge[] {
+  if (pull.isDraft) return [];
+  const nudges: PullNudge[] = [];
+  if (behind !== null && behind > 0) {
+    nudges.push({
+      tone: "info",
+      text: `${behind} behind ${pull.baseRef}`,
+      detail: `${behind} ${behind === 1 ? "commit" : "commits"} on ${pull.baseRef} are not in this branch yet`,
+    });
+  }
+  const green = pull.checks === "SUCCESS" || pull.checks === null;
+  if (pull.reviewDecision === "APPROVED" && green && pull.mergeable !== "CONFLICTING" && !pull.autoMerge) {
+    nudges.push({
+      tone: "warn",
+      text: "approved, not merged",
+      detail: "Approved and its checks pass; it can be merged",
+    });
+  }
+  const waiting =
+    pull.reviewDecision === "REVIEW_REQUIRED" || (pull.reviewDecision === null && pull.reviewRequested.length > 0);
+  if (waiting) {
+    const days = Math.floor((now - Date.parse(pull.updatedAt)) / DAY_MS);
+    const long = days >= REVIEW_WAIT_DAYS;
+    nudges.push({
+      tone: long ? "warn" : "info",
+      text: long ? `waiting ${days} days for review` : "waiting for review",
+      detail:
+        pull.reviewRequested.length > 0
+          ? `Review asked of ${pull.reviewRequested.join(", ")}; no activity on it for ${days} ${days === 1 ? "day" : "days"}`
+          : `It needs a review; no activity on it for ${days} ${days === 1 ? "day" : "days"}`,
+    });
+  }
+  return nudges;
+}

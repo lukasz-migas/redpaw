@@ -39,6 +39,7 @@ const pull = (over: Partial<PullSummary> = {}): PullSummary => ({
   url: "u",
   isDraft: false,
   updatedAt: "2026-01-01T00:00:00Z",
+  createdAt: "2026-01-01T00:00:00Z",
   author: "me",
   headRef: "b",
   baseRef: "main",

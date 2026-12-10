@@ -285,6 +285,7 @@ export interface PullSummary {
   url: string;
   isDraft: boolean;
   updatedAt: string;
+  createdAt: string;
   author: string | null;
   headRef: string;
   /** The branch it would merge into. */

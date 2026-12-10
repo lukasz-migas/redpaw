@@ -55,6 +55,7 @@ const pullSummary: PullSummary = {
   url: `${url}/pull/42`,
   isDraft: false,
   updatedAt: at(1),
+  createdAt: at(3),
   author: "maya",
   headRef: "fix/workspace-drafts",
   baseRef: "main",

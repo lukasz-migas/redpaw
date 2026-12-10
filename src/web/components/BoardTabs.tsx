@@ -1,6 +1,6 @@
 /** The tab bar of the board and the list behind each "needs you" tab. */
 
-import type { InfiniteData, UseInfiniteQueryResult } from "@tanstack/react-query";
+import { type InfiniteData, type UseInfiniteQueryResult, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AtSign,
   BellDot,
@@ -19,8 +19,10 @@ import {
   GitPullRequestDraft,
   Inbox,
   type LucideIcon,
+  RefreshCw,
   Timer,
   UserCheck,
+  UserRoundPlus,
   X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -30,7 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
-import { hasLocalWork, isUnseen, scopeAttention } from "../../shared/board.ts";
+import { hasLocalWork, isUnseen, pullNudges, scopeAttention } from "../../shared/board.ts";
 import {
   type AttentionFilter,
   type FoundIssue,
@@ -53,13 +55,16 @@ import {
 import {
   ago,
   greenMergeKey,
+  post,
   useConfig,
   useGreenMergeAction,
   useGreenMerges,
   useIssueSearch,
   useMarkSeen,
   usePullSearch,
+  usePullsBehind,
   useSaveConfig,
+  useViewer,
 } from "../api.ts";
 import {
   issueHref,
@@ -73,7 +78,9 @@ import {
   useHashQuery,
 } from "../route.ts";
 import { currentRowUrl } from "../rowNav.ts";
+import { searchesChanged } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
+import { tracked } from "../toast.ts";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { IssueBulkBar } from "./IssueBulkBar.tsx";
@@ -1264,6 +1271,71 @@ function PullStateIcon({ pull }: { pull: FoundPull }) {
   return <GitPullRequest className="size-4 shrink-0 text-green-600" aria-label="Open" />;
 }
 
+/** What a row's own buttons do to one of the viewer's pull requests, with their toasts. */
+const MY_PULL_ACTIONS = {
+  ready: { busy: "Marking ready for review:", done: "Marked ready for review:" },
+  "update-branch": { busy: "Updating the branch of", done: "Updated the branch of" },
+  "re-request-review": { busy: "Asking again for a review of", done: "Asked again for a review of" },
+} as const;
+
+/**
+ * The buttons of one of the viewer's open pull requests (issue #106), each only when it applies:
+ * mark a draft ready, update a branch behind its base (not one with conflicts, which GitHub cannot
+ * update), and ask reviewers who requested changes to look again.
+ */
+function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary; behind: number | null }) {
+  const client = useQueryClient();
+  const act = useMutation({
+    mutationFn: (action: keyof typeof MY_PULL_ACTIONS) =>
+      tracked(
+        () => post(`/api/pull/${action}`, { slug, number: pull.number, headSha: pull.headSha }),
+        `${MY_PULL_ACTIONS[action].busy} #${pull.number}`,
+        `${MY_PULL_ACTIONS[action].done} #${pull.number}`,
+        { history: true },
+      ),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["behind"] });
+      void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), pull.number] });
+      searchesChanged(client);
+    },
+  });
+  const button = (action: keyof typeof MY_PULL_ACTIONS, icon: ReactNode, label: string, title: string) => (
+    <Button
+      variant="outline"
+      size="xs"
+      className="shrink-0"
+      disabled={act.isPending}
+      title={title}
+      onClick={() => act.mutate(action)}
+    >
+      {icon} {label}
+    </Button>
+  );
+  return (
+    <>
+      {pull.isDraft && button("ready", <GitPullRequest />, "Ready for review", "Mark it ready for review")}
+      {!pull.isDraft &&
+        behind !== null &&
+        behind > 0 &&
+        pull.mergeable !== "CONFLICTING" &&
+        pull.headSha &&
+        button(
+          "update-branch",
+          <RefreshCw />,
+          "Update branch",
+          `Merge ${pull.baseRef} into its branch on GitHub, as GitHub's own button does`,
+        )}
+      {pull.reviewDecision === "CHANGES_REQUESTED" &&
+        button(
+          "re-request-review",
+          <UserRoundPlus />,
+          "Re-request review",
+          "Ask those who requested changes or commented to review it again",
+        )}
+    </>
+  );
+}
+
 /**
  * Auto-merge of an open pull request the board polls (ADR 0025): whether GitHub or redpaw will merge
  * it once its checks pass, and a button to set or stop it.
@@ -1272,14 +1344,14 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
   const act = useGreenMergeAction();
   if (pull.autoMerge) {
     return (
-      <Badge variant="outline" className="mr-3 shrink-0 text-merged" title="GitHub merges it once its checks pass">
+      <Badge variant="outline" className="shrink-0 text-merged" title="GitHub merges it once its checks pass">
         <Timer /> auto-merge on
       </Badge>
     );
   }
   if (merge?.state === "waiting") {
     return (
-      <span className="mr-3 flex shrink-0 items-center gap-1">
+      <span className="flex shrink-0 items-center gap-1">
         <Badge
           variant="outline"
           className="text-merged"
@@ -1305,7 +1377,7 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
     <Button
       variant="outline"
       size="xs"
-      className="mr-3 shrink-0"
+      className="shrink-0"
       disabled={act.isPending}
       title={
         merge?.state === "stopped"
@@ -1326,32 +1398,44 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
 function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; board: Map<string, PullSummary> }) {
   const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
   const greenMerges = useGreenMerges();
+  const viewer = useViewer()?.toLowerCase();
+  // the viewer's own open pull requests the board polls get what they wait on and actions (issue #106)
+  const polledOf = (pull: FoundPull) =>
+    pull.state === "open" ? board.get(`${pull.slug.toLowerCase()}#${pull.number}`) : undefined;
+  const isMine = (polled: PullSummary | undefined): polled is PullSummary =>
+    Boolean(polled && viewer && polled.author?.toLowerCase() === viewer);
+  const behind = usePullsBehind(pulls.filter((pull) => isMine(polledOf(pull))));
   return (
     <List>
       {pulls.map((pull) => {
-        const polled = pull.state === "open" ? board.get(`${pull.slug.toLowerCase()}#${pull.number}`) : undefined;
+        const polled = polledOf(pull);
+        const mine = isMine(polled);
+        const key = greenMergeKey(pull.slug, pull.number);
+        const nudges = polled && mine ? pullNudges(polled, behind[key] ?? null, now) : [];
+        const trail = polled && (mine || mergeWhenGreen) && (
+          <span className="mr-3 flex shrink-0 items-center gap-1">
+            {mine && <MyPullActions slug={pull.slug} pull={polled} behind={behind[key] ?? null} />}
+            {mergeWhenGreen && <AutoMerge slug={pull.slug} pull={polled} merge={greenMerges.get(key)} />}
+          </span>
+        );
         return (
-          <Item
-            key={pull.url}
-            href={pullHref(pull.slug, pull.number)}
-            github={pull.url}
-            trail={
-              polled &&
-              mergeWhenGreen && (
-                <AutoMerge
-                  slug={pull.slug}
-                  pull={polled}
-                  merge={greenMerges.get(greenMergeKey(pull.slug, pull.number))}
-                />
-              )
-            }
-          >
+          <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url} trail={trail}>
             <PullStateIcon pull={pull} />
             {polled && <CheckIcon state={polled.checks} />}
             <Lines
               title={pull.title}
-              detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
+              detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, ${polled && mine ? `opened ${ago(polled.createdAt, now)} ago, ` : ""}updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}
             />
+            {nudges.map((nudge) => (
+              <Badge
+                key={nudge.text}
+                variant="outline"
+                className={cn("shrink-0", nudge.tone === "warn" ? "text-warn" : "text-muted-foreground")}
+                title={nudge.detail}
+              >
+                {nudge.text}
+              </Badge>
+            ))}
             {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
             {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
             <Labels labels={pull.labels} />
