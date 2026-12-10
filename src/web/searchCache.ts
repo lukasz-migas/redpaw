@@ -52,6 +52,8 @@ export function searchMatch(filters: SearchFilters<string>, item: Found, viewer:
   if (labels.length > 0 && !item.labels.some((known) => labels.some((label) => same(known.name, label)))) {
     return false;
   }
+  if (filters.noLabel && item.labels.length > 0) return false;
+  if (filters.noAssignee && item.assignees.length > 0) return false;
   let sure = filters.text.trim() === "";
   const people: [string, string[]][] = [
     [filters.assignee.trim(), item.assignees],
@@ -67,9 +69,11 @@ export function searchMatch(filters: SearchFilters<string>, item: Found, viewer:
 }
 
 /**
- * `search` after a write to one item: moved to the top with what `patch` says, as GitHub sorts by
- * last update, or left out once it surely no longer matches. An item the search does not hold is
- * added only when `add` (it was just created, so `patch` is all of it) and it surely matches.
+ * `search` after a write to one item: with what `patch` says, or left out once it surely no longer
+ * matches. A write makes it the most recently updated, so it moves to the top of a search sorted
+ * that way (the default) and keeps its place in any other. An item the search does not hold is
+ * added only when `add` (it was just created, so `patch` is all of it), it surely matches and
+ * the search puts the newest first.
  */
 export function placeItem(
   search: Search,
@@ -82,12 +86,15 @@ export function placeItem(
   if (!first) return search;
   const isIt = (item: Found) => item.number === patch.number && same(item.slug, patch.slug);
   const old = search.pages.flatMap((page) => page.items).find(isIt);
-  if (!old && !add) return search;
+  const sort = filters.sort ?? "updated";
+  const toTop = sort === "updated" || (!old && sort === "created");
+  if (!old && !(add && toTop)) return search;
   const item = { ...old, ...patch } as Found;
   const keep = old ? searchMatch(filters, item, viewer) !== false : searchMatch(filters, item, viewer) === true;
   if (!old && !keep) return search;
   const total = first.total + (keep ? 1 : 0) - (old ? 1 : 0);
   const pages = search.pages.map((page, index) => {
+    if (keep && !toTop) return { ...page, total, items: page.items.map((found) => (isIt(found) ? item : found)) };
     const items = page.items.filter((found) => !isIt(found));
     return { ...page, total, items: index === 0 && keep ? [item, ...items] : items };
   });
@@ -176,4 +183,33 @@ export function foundPull(pull: PullDetail): FoundPatch {
     state,
     mergeable: state === "open" ? mergeable : undefined,
   };
+}
+
+/** A write the issue browsers make to many issues at once (ADR 0024). */
+export type BulkChange =
+  | { action: "comment"; body: string }
+  | { action: "close"; reason: "completed" | "not_planned"; body?: string }
+  | { action: "reopen"; body?: string }
+  | { action: "labels" | "assignees"; add: string[]; remove: string[] };
+
+/**
+ * What a bulk write made of one issue of a browser, to show at once. `known` gives the colours of
+ * labels it adds.
+ */
+export function bulkPatch(issue: FoundIssue, change: BulkChange, known: FoundIssue["labels"]): FoundPatch {
+  const base = { slug: issue.slug, number: issue.number, updatedAt: new Date().toISOString() };
+  if (change.action === "comment") return base;
+  if (change.action === "close") return { ...base, state: "closed" };
+  if (change.action === "reopen") return { ...base, state: "open" };
+  const removed = (name: string) => change.remove.some((other) => same(other, name));
+  if (change.action === "assignees") {
+    const kept = issue.assignees.filter((login) => !removed(login));
+    const added = change.add.filter((login) => !kept.some((other) => same(other, login)));
+    return { ...base, assignees: [...kept, ...added] };
+  }
+  const kept = issue.labels.filter((label) => !removed(label.name));
+  const added = change.add
+    .filter((name) => !kept.some((label) => same(label.name, name)))
+    .map((name) => known.find((label) => same(label.name, name)) ?? { name, color: "ededed" });
+  return { ...base, labels: [...kept, ...added] };
 }

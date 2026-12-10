@@ -12,7 +12,7 @@ export type Route =
 export interface RepoParams {
   /** The tab, by name; the page's first tab when missing. */
   tab?: string;
-  /** The search of the commits tab. */
+  /** The search of the commits, issues or pull requests tab. */
   q?: string;
   /** The commit opened in the commits tab. */
   commit?: string;
@@ -26,10 +26,22 @@ export interface RepoParams {
   newPull?: string;
   /** The filter of the worktrees tab. */
   filter?: string;
-  /** The order of the worktrees tab, when not the folder order. */
+  /** The order of the worktrees, issues or pull requests tab, when not their first one. */
   sort?: string;
   /** "1" when the worktrees tab leaves out the clean worktrees. */
   hideClean?: string;
+  /** The state filter of the issues or pull requests tab, when not open. */
+  state?: string;
+  /** The label filter of the issues or pull requests tab. */
+  label?: string;
+  /** The assignee filter of the issues or pull requests tab. */
+  assignee?: string;
+  /** The author filter of the issues or pull requests tab. */
+  author?: string;
+  /** "1" when the issues or pull requests tab shows only issues without a label. */
+  nolabel?: string;
+  /** "1" when the issues or pull requests tab shows only issues without an assignee. */
+  noassignee?: string;
 }
 
 const REPO_PARAMS = [
@@ -43,6 +55,12 @@ const REPO_PARAMS = [
   "filter",
   "sort",
   "hideClean",
+  "state",
+  "label",
+  "assignee",
+  "author",
+  "nolabel",
+  "noassignee",
 ] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */

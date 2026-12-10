@@ -410,6 +410,8 @@ function Board({
         action === "explainFailure" ||
         action === "writeCommitMessage" ||
         action === "filter" ||
+        action === "tickRow" ||
+        action.startsWith("ticked") ||
         shortcutScope(action) === "repo" ||
         shortcutScope(action) === "issue" ||
         shortcutScope(action) === "pull"
@@ -714,6 +716,7 @@ function Board({
                   row={routeRow}
                   hidden={routeRow !== null && hidden.has(routeRow.key)}
                   now={now}
+                  signedIn={signedIn}
                   onToggleHidden={() => {
                     if (!routeRow) return;
                     const next = hidden.has(routeRow.key)
