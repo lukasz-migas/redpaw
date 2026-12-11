@@ -34,7 +34,7 @@ import { post, postLines, useChanges, useConfig } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
-import { commitMessage, KIND } from "./WorktreeChanges.tsx";
+import { commitMessage, KIND, suggestedTitle } from "./WorktreeChanges.tsx";
 
 /** A worktree the dialog can commit in. */
 export interface Candidate {
@@ -56,6 +56,13 @@ export interface Choice {
   files: string[] | null;
   /** Its own commit message; empty uses the shared one. */
   message: string;
+  /** The title suggested when one to three files are chosen, like "Update a.ts"; used when no message is written. */
+  hint?: string | null;
+}
+
+/** What a worktree commits: its own message, else the shared one, else its suggested title. */
+export function effectiveMessage(choice: Choice, shared: string): string {
+  return choice.message.trim() || shared.trim() || choice.hint || "";
 }
 
 export interface Step {
@@ -104,7 +111,7 @@ export function multiCommitSteps(
   return candidates.flatMap((candidate) => {
     const choice = choices[candidate.path];
     if (!choice?.files || choice.files.length === 0) return [];
-    const message = choice.message.trim() || shared.trim();
+    const message = effectiveMessage(choice, shared);
     const push = options.push && candidate.canPush;
     const [title = "", ...rest] = message.split("\n");
     const pull: NewPull | null =
@@ -220,15 +227,19 @@ function Pick({
   candidate,
   choice,
   prefer,
+  shared,
   drafting,
   draftError,
   onDraft,
   onChange,
+  onHint,
 }: {
   candidate: Candidate;
   choice: Choice | undefined;
   /** The files to choose when the list arrives, instead of all of them. */
   prefer?: string[];
+  /** The shared message, which a hint does not replace. */
+  shared: string;
   /** Whether AI is writing this worktree's message. */
   drafting: boolean;
   /** Why AI could not write the message, if it failed. */
@@ -236,6 +247,8 @@ function Pick({
   /** Write this worktree's message with AI; absent when AI commit messages are off. */
   onDraft?: () => void;
   onChange: (choice: Choice | undefined) => void;
+  /** Sets the suggested title without touching the rest of the choice. */
+  onHint: (hint: string | null) => void;
 }) {
   const changes = useChanges(choice ? candidate.path : null, candidate.stamp);
   const files = (changes.data ?? []).filter((file) => file.kind !== "conflicted");
@@ -246,6 +259,20 @@ function Pick({
       onChange({ ...choice, files: prefer ? paths.filter((path) => prefer.includes(path)) : paths });
     }
   }, [choice, loaded, files, prefer, onChange]);
+  const chosenFiles = choice?.files;
+  // only when every chosen file is still in the list, so the title describes what is committed
+  const chosenChanges = (chosenFiles ?? []).flatMap((path) => files.filter((file) => file.path === path));
+  const hint = loaded && chosenChanges.length === chosenFiles?.length ? suggestedTitle(chosenChanges) : null;
+  const effective =
+    choice?.files?.length && !drafting ? effectiveMessage({ ...choice, hint }, shared).split("\n")[0] : "";
+  // the callback is a new function each render, so the effect should not depend on it
+  const reportHint = useRef(onHint);
+  reportHint.current = onHint;
+  const hasChoice = choice !== undefined;
+  const currentHint = choice?.hint ?? null;
+  useEffect(() => {
+    if (hasChoice && currentHint !== hint) reportHint.current(hint);
+  }, [hasChoice, currentHint, hint]);
 
   return (
     <li className="space-y-1.5 px-3 py-2">
@@ -289,7 +316,12 @@ function Pick({
           <div className="flex items-start gap-1">
             <textarea
               aria-label={`Commit message for ${candidate.label}`}
-              placeholder="Own commit message for this repo (optional): a title, then a blank line and a description"
+              placeholder={
+                shared.trim()
+                  ? "Own commit message for this repo (optional); empty uses the shared one"
+                  : (hint ??
+                    "Own commit message for this repo (optional): a title, then a blank line and a description")
+              }
               className={cn(TEXTAREA, "min-h-14 text-xs", drafting && "animate-pulse")}
               disabled={drafting}
               value={choice.message}
@@ -308,6 +340,9 @@ function Pick({
               </Button>
             )}
           </div>
+          {!choice.message.trim() && effective && (
+            <p className="truncate text-xs text-muted-foreground">Will commit: {effective}</p>
+          )}
           {draftError && <p className="text-xs text-bad">{draftError}</p>}
         </div>
       )}
@@ -511,6 +546,13 @@ export function MultiCommitDialog({
                     candidate={candidate}
                     choice={choices[candidate.path]}
                     prefer={preset?.path === candidate.path ? preset.files : undefined}
+                    shared={commitMessage(title, body)}
+                    onHint={(hint) =>
+                      setChoices((previous) => {
+                        const current = previous[candidate.path];
+                        return current ? { ...previous, [candidate.path]: { ...current, hint } } : previous;
+                      })
+                    }
                     drafting={drafting.has(candidate.path)}
                     draftError={draftErrors[candidate.path]}
                     onDraft={
