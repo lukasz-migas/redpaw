@@ -443,13 +443,16 @@ export async function bulk(
 /**
  * Check out a pull request in a clone with `gh pr checkout`, which also handles forks. Refused
  * while tracked files have changes: they would be carried over to the pull request's branch.
- * Changes inside a submodule do not count, since a checkout leaves them where they are.
+ * Changes inside a submodule do not count, since a checkout leaves them where they are. `slug` is
+ * the repo on GitHub the pull request belongs to.
  */
-export async function checkoutPull(cwd: string, number: number): Promise<void> {
+export async function checkoutPull(cwd: string, number: number, slug: string): Promise<void> {
   if (await hasTrackedChanges(cwd)) {
     throw new Error("This clone has uncommitted changes. Commit or stash them first.");
   }
-  const args = ["pr", "checkout", String(number)];
+  // the repo is named: in a clone with several remotes (a fork and its upstream) gh may otherwise
+  // look the number up in another repo
+  const args = ["pr", "checkout", String(number), "--repo", slug];
   // gh fetches with git, so it gets what git's own network commands get
   const env = await networkEnv(cwd, { ...WRITE_ENV, GH_PROMPT_DISABLED: "1" });
   const done = noteCommand(() => commandText("gh", args));

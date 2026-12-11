@@ -4,7 +4,6 @@ import type { Hono } from "hono";
 import type { RunAction } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
-import { isSlug } from "../config.ts";
 import { commitInfo, listBranches } from "../github.ts";
 import { compareAttempts, jobReport, runReports } from "../testview.ts";
 import { attempt, type RouteContext, readBody, unknownNumbered, unknownRepo } from "./shared.ts";
@@ -13,10 +12,10 @@ import { attempt, type RouteContext, readBody, unknownNumbered, unknownRepo } fr
 export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, numbered, record }: RouteContext): void {
   // ---- CI ----
 
-  /** Workflows and branches of one repo, for the pin picker. */
+  /** Workflows and branches of a repo on the board, for the pin picker. */
   app.get("/api/workflows", async (c) => {
-    const slug = c.req.query("slug");
-    if (!isSlug(slug)) return c.json({ error: "slug must be owner/name" }, 400);
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
     return attempt(c, 502, async () => {
       const [workflows, branches] = await Promise.all([ci.listWorkflows(slug), listBranches(cache, slug)]);
       return { workflows, branches };

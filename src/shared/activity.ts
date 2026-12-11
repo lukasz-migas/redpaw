@@ -170,7 +170,7 @@ export function summarizeActivity(items: ActivityItem[], from: string, to: strin
     }
     const when = new Date(item.date);
     const slot = timeline.get(unit === "hour" ? String(when.getHours()).padStart(2, "0") : localDate(when));
-    // GitHub dates a result in UTC, so one can fall just outside the local range
+    // a commit is found by its commit date but dated by its author date, so one can fall outside the range
     if (slot) add(slot, item.kind);
     const repo = repos.get(item.repo) ?? emptyBar(item.repo);
     repos.set(item.repo, repo);

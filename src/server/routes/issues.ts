@@ -8,6 +8,7 @@ import { openIn, startBranch } from "../gitActions.ts";
 import { createIssue, issueOptions, listMentions, searchIssues } from "../github.ts";
 import { headline, newBatch } from "../history.ts";
 import {
+  CommentNotPosted,
   changeAssignees,
   changeLabels,
   closeIssue,
@@ -220,6 +221,10 @@ export function issueRoutes(
       try {
         await record(c, actionFields(name, target, planned.summary), planned.run);
       } catch (error) {
+        // the state changed and only the comment failed: the board shows the new state
+        if (error instanceof CommentNotPosted) {
+          void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
+        }
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }
       void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);

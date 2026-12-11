@@ -505,6 +505,9 @@ describe("write routes", () => {
     }
     const runs = await app.request("/api/runs?slug=other/repo", { headers: { host: "localhost" } }, LOCAL);
     expect(runs.status).toBe(400);
+    // the pin picker lists only the board's repos, so no other repo's workflows are read
+    const workflows = await app.request("/api/workflows?slug=other/repo", { headers: { host: "localhost" } }, LOCAL);
+    expect(workflows.status).toBe(400);
     expect(refreshed).toEqual([]);
   });
 

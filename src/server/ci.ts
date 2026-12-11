@@ -57,7 +57,7 @@ const ARTIFACT_BYTES = 20_000_000;
 const REPORT_BYTES = 5_000_000;
 const MAX_ARTIFACTS = 5;
 const MAX_REPORTS = 20;
-/** Pages of 100 jobs read for one attempt at most: a thousand jobs. */
+/** Pages of 100 jobs read for one run or attempt at most: a thousand jobs. */
 const MAX_JOB_PAGES = 10;
 /** Runs listed on a repo page. */
 const REPO_RUNS = 20;
@@ -96,10 +96,17 @@ function mapJob(job: Json): JobSummary {
   };
 }
 
+/** The jobs of a run's latest attempt, page by page up to MAX_JOB_PAGES, so a large matrix is read whole. */
 async function listJobs(slug: string, runId: number): Promise<JobSummary[]> {
-  // not cached: jobs of a run in flight change on every poll, and one cache row per run would pile up
-  const body = await restGet(null, `/repos/${slug}/actions/runs/${runId}/jobs?per_page=100`);
-  return (body.jobs ?? []).map(mapJob);
+  const jobs: JobSummary[] = [];
+  for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
+    // not cached: jobs of a run in flight change on every poll, and one cache row per run would pile up
+    const listed: Json[] =
+      (await restGet(null, `/repos/${slug}/actions/runs/${runId}/jobs?per_page=100&page=${page}`)).jobs ?? [];
+    jobs.push(...listed.map(mapJob));
+    if (listed.length < 100) break;
+  }
+  return jobs;
 }
 
 /** GitHub Actions as a CI provider. */

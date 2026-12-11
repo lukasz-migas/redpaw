@@ -4,7 +4,7 @@ redpaw is a free, MIT-licensed, local-first dashboard for managing many git repo
 The reasons behind the design are in [docs/adr](./adr). This file is the build order and the list of
 what is deliberately left out.
 
-Last updated: 2026-12-08.
+Last updated: 2026-12-10.
 
 redpaw is not a replacement for a desktop git client. Local commit handling (branches, discard,
 undo, amend, tags, partial staging, clone) stays in GitHub Desktop or the terminal; redpaw is for
@@ -26,7 +26,7 @@ github.com. Decided 2026-12-06.
 Open items from step 1:
 
 - [x] Look at the UI in a browser at desktop width (checked by hand on 2026-12-06)
-- [ ] Look at the UI at phone width (see the phone items in step 4)
+- [x] Look at the UI at phone width (user tested, 2026-12-10)
 - [ ] Try `npm run dev` (never run; the build and `npm start` have been)
 - [x] Add a LICENSE file with the copyright line
 - [x] `git init` and first commit
@@ -64,7 +64,7 @@ Open items from step 2:
 - [x] Diff viewer library: `@pierre/diffs`, with syntax highlighting and side-by-side (ADR 0010)
 - [x] Look at the new diff in a browser: colours against the dark theme, comments under lines, a
       pull request with many files (desktop width, 2026-12-06)
-- [ ] Side-by-side diff on a narrow screen
+- [x] Side-by-side diff on a narrow screen (user tested, 2026-12-10)
 - [x] Markdown renderer for descriptions and comments: `react-markdown` with `remark-gfm`
 - [x] Mentions and issue references linked; pictures shown, uploads in private repos included
 - [x] Look at rendered markdown in a browser: lists, tables, code blocks, pictures, a long
@@ -144,7 +144,8 @@ Open items from step 4:
       colour-blind change colours in the settings
 - [x] Pull requests tab on the board (`p`): the issue browser's search over `is:pr`, open, merged,
       closed or all, each opening the pull request page (#26)
-- [ ] Look at the Pull requests tab in a browser and try a search for real
+- [x] Look at the Pull requests tab in a browser and try a search for real (user tested,
+      2026-12-10)
 - [x] Needs attention as a personal inbox (#37): open issues assigned to the viewer, pull requests
       waiting for their review and open items that mention them, from GitHub search
       (`assignee:@me`, `user-review-requested:@me`, `mentions:@me`) over the board repos, read with
@@ -152,7 +153,8 @@ Open items from step 4:
       many more GitHub found). Each item opens its page in the app. Seen marks
       (kept by the server, so every device shares them) and saved filters of repos, reasons and
       unseen items (in the settings)
-- [ ] Look at the inbox in a browser and try it for real: seen marks across two tabs, a saved filter
+- [x] Look at the inbox in a browser and try it for real: seen marks across two tabs, a saved filter
+      (user tested, 2026-12-10)
 - [x] Run page of a rerun: failed tests set against the attempt before, as newly failing, still
       failing, passed on rerun, or not run or unknown, each linked to its job and step (#44,
       ADR 0009)
@@ -464,9 +466,9 @@ to be confirmed before they are added; esbuild was added as a dev dependency on 
       launching again opens the browser
 - [x] Tray menu: Open redpaw, status line (a button to the logs when the server stopped), Launch
       at login, Check for updates, Open config folder, Quit
-- [ ] Updater key: run `npx tauri signer generate`, put the public key in `tauri.conf.json`, the
-      private key and its password in CI secrets, and turn on `createUpdaterArtifacts`. Until
-      then "Check for updates" says it could not check
+- [ ] Updater key: the public key is in `tauri.conf.json`. Still to do: put the private key and
+      its password in CI secrets, and turn on `createUpdaterArtifacts` with the release workflow.
+      Until then "Check for updates" says it could not check
 - [ ] Try the tray by hand: every menu item, Launch at login, a second launch, a taken port
 - [ ] A monochrome template icon for the macOS menubar; it uses the app icon for now
 - [ ] Release workflow on `v*` tags: macOS arm64 (signed, notarized, sidecar with hardened runtime
@@ -636,7 +638,8 @@ the repo page. Decided in ADR 0023 (issue 108).
 - [x] Settings, Repositories: a checkbox per check, the stale months, the Python and Node floors
 - [x] Tests: each check on fixtures, floors and baselines, `uses:` parsing, the summary and sort,
       and the whole read against temporary git repos
-- [ ] Look at the column and the tab in a browser, at desktop and phone width
+- [x] Look at the column and the tab in a browser, at desktop and phone width (user tested,
+      2026-12-10)
 - [ ] Later: GitHub-only repos through the contents API; branch protection where the token can
       read it
 
@@ -666,7 +669,7 @@ Every open pull request of the viewer with what it waits on, and merging when ch
       Re-request review (changes requested; asks again those whose latest review requested changes
       or commented, not bots, `pull.re-request-review`)
 - [x] Tests: the nudges, update branch, re-requesting reviews, behind counts and their route
-- [ ] Look at the rows in a browser, at desktop and phone width
+- [x] Look at the rows in a browser, at desktop and phone width (user tested, 2026-12-10)
 - [ ] Later: only the newest 20 open pull requests per repo are polled, so an older one of the
       viewer's lists without the extras
 

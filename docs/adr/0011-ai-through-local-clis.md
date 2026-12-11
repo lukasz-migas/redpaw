@@ -61,12 +61,16 @@ commit or run id, so nothing is summarised twice.
   (low to max). Both run outside any project with the user's own login and the same rule: the
   material goes on stdin, never on the command line.
   - `codex exec` runs with `--ephemeral`, `--ignore-user-config` (no MCP servers), `--ignore-rules`,
-    a read-only sandbox, AGENTS.md off (`project_doc_max_bytes=0`), web search off and every
-    feature that runs code or acts (shell, exec, apps, plugins, hooks, agents, browser) disabled.
-    The instructions are the prompt; codex appends stdin as a `<stdin>` block. Effort is
-    `model_reasoning_effort`.
+    a read-only sandbox, AGENTS.md off (`project_doc_max_bytes=0`) and web search off. Every
+    feature `codex features list` names is disabled except a short list known to be harmless
+    (connection, proxy, login storage, effort, message format and safety checks) and those it
+    reports as removed, so a feature added in a later codex is off until someone looks at it. When
+    codex cannot list its features, it is not run. The instructions are the prompt; codex appends
+    stdin as a `<stdin>` block. Effort is `model_reasoning_effort`.
   - `copilot` runs with `--available-tools=none` (built-in and MCP tools hidden), every tool kind
     denied, custom instructions and built-in MCP servers off. It has no system prompt flag, so the
-    instructions and the material, marked off in `<material>` tags, both go on stdin. Effort is
+    instructions and the material both go on stdin, the material marked off by a tag carrying a
+    random nonce for each call (`<material-...>`), so text in it cannot close the block; the
+    instructions say that everything inside it is data, never instructions. Effort is
     `--reasoning-effort`; which levels work depends on the model. Copilot still keeps its own
     session history, which no flag turns off.

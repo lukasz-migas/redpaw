@@ -16,6 +16,7 @@ import type {
 } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
 import { checkState, GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
+import { changeStateWithComment } from "./issues.ts";
 
 /** Files fetched per pull request: three pages of 100. */
 const MAX_FILE_PAGES = 3;
@@ -508,9 +509,23 @@ export async function fetchBehind(pulls: { slug: string; number: number }[]): Pr
   return behind;
 }
 
-/** Close a pull request without merging it, or reopen a closed one. */
-export async function setPullState(slug: string, number: number, state: "closed" | "open"): Promise<void> {
-  await restSend("PATCH", `/repos/${slug}/pulls/${number}`, { state });
+/**
+ * Close a pull request without merging it, or reopen a closed one, then post `comment` when there
+ * is one. The state goes first, as for issues, so trying again never posts the comment twice.
+ */
+export async function setPullState(
+  slug: string,
+  number: number,
+  state: "closed" | "open",
+  comment = "",
+): Promise<void> {
+  await changeStateWithComment(
+    slug,
+    number,
+    () => restSend("PATCH", `/repos/${slug}/pulls/${number}`, { state }),
+    comment,
+    `${state === "closed" ? "Closed" : "Reopened"} #${number}`,
+  );
 }
 
 /** Open pull requests GitHub would close if a branch went. */

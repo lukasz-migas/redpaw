@@ -260,7 +260,11 @@ export interface LocalRepo {
   /** Path of the main worktree. */
   path: string;
   name: string;
-  origin: string | null;
+  /**
+   * Whether the clone has an origin remote. Only the yes or no leaves the server: the URL can carry
+   * credentials, so it is never sent to pages or paired devices.
+   */
+  origin: boolean;
   /** "owner/name" when origin points at github.com, otherwise null. */
   slug: string | null;
   worktrees: WorktreeState[];

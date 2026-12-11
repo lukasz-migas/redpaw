@@ -4,8 +4,8 @@ A local-first dashboard for many git repos at once: local state of every clone a
 pull requests and issues, CI status and pinned GitHub Actions workflows, in one view.
 
 It runs on your machine, reads your clones with your own `git`, and talks to GitHub with the token
-from the `gh` CLI. Your browser loads pictures in pull request descriptions and comments from
-their original hosts.
+from the `gh` CLI. Your browser loads pictures in pull request descriptions and comments only
+from GitHub; a picture on any other host is shown as a link.
 Optional AI features send the relevant diffs, logs or other material to your chosen provider when
 you ask for help.
 
@@ -159,7 +159,8 @@ scripts still work without it.
 | `just check` | lint, type-check, test and build, as CI would |
 | `just clean` | remove `dist/` and `build/` |
 
-Run `just check` before pushing.
+Run `just check` before pushing. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow, and
+[SECURITY.md](SECURITY.md) to report a security problem.
 
 ## Project website
 

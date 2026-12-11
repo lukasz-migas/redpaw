@@ -68,6 +68,7 @@ import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
 import { ErrorText, RestoredDraft } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
@@ -243,6 +244,8 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
       await reloadAfterWrite(client, pull);
     },
+    // a close whose comment failed did close it, which the page then shows
+    onError: (_error, { action }) => (action === "close" ? reloadAfterWrite(client, pull) : undefined),
   });
 }
 
@@ -263,6 +266,11 @@ const METHOD: Record<MergeMethod, string> = {
   squash: "Squash and merge",
   rebase: "Rebase and merge",
 };
+
+/** The pull request a confirmation acts on, in words: its title, branches and repo. */
+function pullInWords(pull: PullDetail): string {
+  return `"${pull.title}" (${pull.headRef} into ${pull.baseRef} in ${pull.slug})`;
+}
 
 function Checks({ pull }: { pull: PullDetail }) {
   if (pull.checkRuns.length === 0) return <p className="text-sm text-muted-foreground">No checks.</p>;
@@ -735,6 +743,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
+  // the other actions that ask first: closing, and either kind of auto-merge
+  const [asking, setAsking] = useState<"close" | "auto-merge" | "merge-when-green" | null>(null);
   // set from the settings each time the merge dialog opens
   const [deleteBranch, setDeleteBranch] = useState(false);
   const deleteByDefault = useConfig()?.deleteBranchAfterMerge === true;
@@ -753,7 +763,9 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
       { action, body: text, method, ...(action === "merge" && offerDelete ? { deleteBranch } : {}) },
       {
         // the text went with these; it stays for any other action
-        onSuccess: () => (action === "comment" || action === "approve" || action === "request-changes") && setText(""),
+        onSuccess: () =>
+          (action === "comment" || action === "approve" || action === "request-changes" || action === "close") &&
+          setText(""),
         onSettled: () => setConfirming(false),
       },
     );
@@ -835,8 +847,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             </Button>
           )}
           {pull.can.close && (
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => run("close")}>
-              <GitPullRequestClosed className="text-bad" /> Close pull request
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setAsking("close")}>
+              <GitPullRequestClosed className="text-bad" /> {text.trim() ? "Close with comment" : "Close pull request"}
             </Button>
           )}
         </div>
@@ -873,14 +885,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             size="sm"
             disabled={busy}
             title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
-            onClick={() =>
-              greenAct.mutate({
-                slug: pull.slug,
-                number: pull.number,
-                headSha: pull.headSha,
-                method: canMergeWhenGreen,
-              })
-            }
+            onClick={() => setAsking("merge-when-green")}
           >
             <Timer /> Auto-merge
           </Button>
@@ -909,7 +914,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             size="sm"
             disabled={busy}
             title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
-            onClick={() => run("auto-merge")}
+            onClick={() => setAsking("auto-merge")}
           >
             <Timer /> Auto-merge
           </Button>
@@ -927,6 +932,47 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         )}
         {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
       </div>
+
+      <ConfirmDialog
+        open={asking === "close"}
+        title={`Close pull request #${pull.number}?`}
+        description={`${pullInWords(pull)} is closed without merging.${text.trim() ? " Your comment is posted once it is closed." : ""}`}
+        confirmLabel={text.trim() ? "Close with comment" : "Close pull request"}
+        destructive
+        disabled={busy}
+        onCancel={() => setAsking(null)}
+        onConfirm={() => {
+          setAsking(null);
+          run("close");
+        }}
+      />
+      {/* the method and whether it still applies are read when confirmed, not when asked */}
+      <ConfirmDialog
+        open={asking === "merge-when-green"}
+        title={`Merge pull request #${pull.number} once its checks pass?`}
+        description={`${pullInWords(pull)} is merged${canMergeWhenGreen ? ` (${METHOD[canMergeWhenGreen].toLowerCase()})` : ""} with no further question once its checks pass: by GitHub's auto-merge where branch protection waits for them, otherwise by redpaw while a redpaw page is open. You can turn it off until then.`}
+        confirmLabel="Turn on auto-merge"
+        disabled={busy || !canMergeWhenGreen}
+        onCancel={() => setAsking(null)}
+        onConfirm={() => {
+          setAsking(null);
+          if (canMergeWhenGreen) {
+            greenAct.mutate({ slug: pull.slug, number: pull.number, headSha: pull.headSha, method: canMergeWhenGreen });
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={asking === "auto-merge"}
+        title={`Merge pull request #${pull.number} once it can be merged?`}
+        description={`GitHub merges ${pullInWords(pull)}${canAutoMerge ? ` (${METHOD[canAutoMerge].toLowerCase()})` : ""} with no further question once its checks and required reviews pass. You can turn it off until then.`}
+        confirmLabel="Turn on auto-merge"
+        disabled={busy || !canAutoMerge}
+        onCancel={() => setAsking(null)}
+        onConfirm={() => {
+          setAsking(null);
+          run("auto-merge");
+        }}
+      />
 
       <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
         <DialogContent className="sm:max-w-md">
@@ -975,6 +1021,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
 /** What is left to do once a pull request is merged or closed: delete its branch, or reopen it. */
 function Finished({ pull }: { pull: PullDetail }) {
   const act = usePullAct(pull, null);
+  const [confirming, setConfirming] = useState(false);
   const reopen = pull.state === "CLOSED" && pull.can.reopen;
   if (!pull.can.deleteBranch && !reopen) return null;
   return (
@@ -993,11 +1040,24 @@ function Finished({ pull }: { pull: PullDetail }) {
           size="sm"
           disabled={act.isPending}
           title="GitHub can restore it from the pull request's page"
-          onClick={() => act.mutate({ action: "delete-branch" })}
+          onClick={() => setConfirming(true)}
         >
           <Trash2 /> Delete branch
         </Button>
       )}
+      <ConfirmDialog
+        open={confirming}
+        title={`Delete the branch ${pull.headRef}?`}
+        description={`The branch ${pull.headRef} of pull request #${pull.number} is deleted from ${pull.slug} on GitHub. GitHub can restore it from the pull request's page.`}
+        confirmLabel="Delete branch"
+        destructive
+        disabled={act.isPending}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          act.mutate({ action: "delete-branch" });
+        }}
+      />
       {reopen && (
         <Button variant="outline" size="sm" disabled={act.isPending} onClick={() => act.mutate({ action: "reopen" })}>
           <RotateCcw className="text-ok" /> Reopen pull request

@@ -13,7 +13,7 @@ import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.t
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
-import { changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
+import { CommentNotPosted, changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
   changeReviewers,
@@ -326,7 +326,11 @@ export function pullRoutes(
       summary: `Turned off auto-merge for #${number}`,
       run: () => disablePullAutoMerge(slug, number),
     }),
-    close: (slug, number) => ({ summary: `Closed #${number}`, run: () => setPullState(slug, number, "closed") }),
+    // the comment box goes with it, as when closing an issue
+    close: (slug, number, body) => ({
+      summary: `Closed #${number}`,
+      run: () => setPullState(slug, number, "closed", typeof body.body === "string" ? body.body : ""),
+    }),
     reopen: (slug, number) => ({ summary: `Reopened #${number}`, run: () => setPullState(slug, number, "open") }),
     ready: (slug, number) => ({
       summary: `Marked #${number} ready for review`,
@@ -370,7 +374,7 @@ export function pullRoutes(
     checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
-      return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number) };
+      return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number, slug) };
     },
     edit: (slug, number, body) => {
       const field = body.field === "title" || body.field === "body" ? body.field : null;
@@ -410,6 +414,10 @@ export function pullRoutes(
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
         else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } catch (error) {
+        // the pull request was closed and only its comment failed: the board shows it closed
+        if (error instanceof CommentNotPosted) {
+          void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
+        }
         // an edit refused because GitHub holds newer text is a conflict, not a failure of GitHub
         return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
       }

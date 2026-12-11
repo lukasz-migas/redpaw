@@ -87,6 +87,15 @@ function draftKey(issue: IssueDetail, part: "title" | "body" | "comment"): strin
 /** A write to the issue; the page reads the issue again once it is done. */
 function useIssueWrite(issue: IssueDetail) {
   const client = useQueryClient();
+  // the issue browser shows the issue as read again, as GitHub search sees the write only later
+  const reload = async () => {
+    const key = issueKey(issue.slug, issue.number);
+    await client.invalidateQueries({ queryKey: key });
+    // when that read failed, the issue held is from before the write
+    const lookup = client.getQueryState(key)?.status === "success" ? client.getQueryData<IssueLookup>(key) : undefined;
+    if (lookup && "issue" in lookup) updateSearches(client, "issues", foundIssue(lookup.issue));
+    else searchesChanged(client);
+  };
   return useMutation({
     mutationFn: ({ action, ...body }: { action: IssueAction } & Record<string, unknown>) =>
       tracked(
@@ -95,16 +104,9 @@ function useIssueWrite(issue: IssueDetail) {
         `${ACTION_TEXT[action].done} issue #${issue.number}`,
         { history: true },
       ),
-    // the issue browser shows the issue as read again, as GitHub search sees the write only later
-    onSuccess: async () => {
-      const key = issueKey(issue.slug, issue.number);
-      await client.invalidateQueries({ queryKey: key });
-      // when that read failed, the issue held is from before the write
-      const lookup =
-        client.getQueryState(key)?.status === "success" ? client.getQueryData<IssueLookup>(key) : undefined;
-      if (lookup && "issue" in lookup) updateSearches(client, "issues", foundIssue(lookup.issue));
-      else searchesChanged(client);
-    },
+    onSuccess: reload,
+    // a close or reopen whose comment failed did change the state, which the page then shows
+    onError: (_error, { action }) => (action === "close" || action === "reopen" ? reload() : undefined),
   });
 }
 

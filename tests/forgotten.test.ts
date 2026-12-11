@@ -29,7 +29,7 @@ describe("forgottenWork", () => {
   const repo = (worktrees: WorktreeState[]): LocalRepo => ({
     path: dir,
     name: "app",
-    origin: "git@github.com:org/app.git",
+    origin: true,
     slug: "org/app",
     worktrees,
     lastCommit: null,

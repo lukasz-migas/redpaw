@@ -6,7 +6,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { GitPullRequestArrow, Sparkles, TriangleAlert } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -139,6 +139,14 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   });
   /** Open the new pull request in place of the dialog's history entry, so back skips the dialog. */
   const openPull = (slug: string, number: number) => navigate(pullHref(slug, number), true);
+  // a dialog gone by the time GitHub answers (the user went back) leaves the page alone; the toast says it was created
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const create = useMutation({
     mutationFn: () =>
@@ -188,7 +196,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
           true,
         );
       }
-      if (created.warnings.length === 0) openPull(created.slug, created.number);
+      if (created.warnings.length === 0 && mounted.current) openPull(created.slug, created.number);
     },
   });
 
@@ -211,7 +219,8 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   const opened = data?.files.find((file) => file.path === openFile) ?? null;
 
   return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
+    // kept open while it is created, so the new pull request opens from where it was asked for
+    <Dialog open onOpenChange={(next) => !next && !create.isPending && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>New pull request</DialogTitle>
@@ -417,7 +426,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
 
             <ErrorText error={plan.error ?? options.error ?? write.error} history={!plan.error && !options.error} />
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={onClose}>
+              <Button type="button" variant="outline" disabled={create.isPending} onClick={onClose}>
                 Cancel
               </Button>
               <Button type="submit" disabled={!ready} title="Ctrl or Cmd + Enter">

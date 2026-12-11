@@ -31,7 +31,7 @@ import {
   Sparkles,
   SquareTerminal,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { canOpenPull, type RepoRow } from "../../shared/board.ts";
@@ -633,6 +633,26 @@ export function searchItems(items: PaletteItem[], query: string): PaletteItem[] 
   return [...inTitle, ...inDetail].slice(0, MAX_RESULTS);
 }
 
+/**
+ * Where the highlight is among `results`: the item with `activeId`, or the first for null. An id no
+ * longer listed, after a live update of the board, highlights nothing (-1), so Enter cannot run
+ * another item in its place.
+ */
+export function activeIndex(results: readonly PaletteItem[], activeId: string | null): number {
+  if (activeId === null) return results.length > 0 ? 0 : -1;
+  return results.findIndex((item) => item.id === activeId);
+}
+
+/**
+ * The id to highlight after an arrow key (`step` 1 down, -1 up), staying at the ends. From no
+ * highlight, either key goes to the first result.
+ */
+export function stepActive(results: readonly PaletteItem[], activeId: string | null, step: 1 | -1): string | null {
+  const index = activeIndex(results, activeId);
+  const next = index < 0 ? 0 : Math.min(Math.max(index + step, 0), results.length - 1);
+  return results[next]?.id ?? activeId;
+}
+
 function go(item: PaletteItem): void {
   if (item.href.startsWith("#")) window.location.hash = item.href;
   else window.open(item.href, "_blank", "noreferrer");
@@ -672,7 +692,14 @@ export function CommandPalette({
   onGroup?: (name: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  // the highlighted item by id, so a live update that moves the results does not move the highlight
+  const [activeId, setActiveId] = useState<string | null>(null);
+  // whether the user moved the highlight (arrows or mouse) since the query last changed
+  const picked = useRef(false);
+  const pick = (id: string | null) => {
+    picked.current = true;
+    setActiveId(id);
+  };
   const list = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const { current } = context;
@@ -699,12 +726,20 @@ export function CommandPalette({
       .filter((item) => item !== null)
       .slice(0, MAX_RESULTS);
   }, [items, query, commitQuery, commits.data, rows, current, recentShown]);
+  const active = activeIndex(results, activeId);
+  // the first result is held by id from when it shows, so a reorder before Enter does not swap it; one
+  // the user did not pick that goes (new commit search results) gives way to the new first
+  useLayoutEffect(() => {
+    const first = results[0];
+    if (first && (activeId === null || (!picked.current && active < 0))) setActiveId(first.id);
+  }, [activeId, active, results]);
 
   // a fresh search each time it opens
   useEffect(() => {
     if (!open) return;
     setQuery("");
-    setActive(0);
+    setActiveId(null);
+    picked.current = false;
     setRecent(readRecent());
   }, [open]);
   useEffect(() => {
@@ -754,14 +789,18 @@ export function CommandPalette({
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActive(0);
+              setActiveId(null);
+              picked.current = false;
             }}
             onKeyDown={(event) => {
-              if (event.key === "ArrowDown") setActive((index) => Math.min(index + 1, results.length - 1));
-              else if (event.key === "ArrowUp") setActive((index) => Math.max(index - 1, 0));
-              else if (event.key === "Enter")
-                choose(results[active], event.metaKey || event.ctrlKey ? "github" : event.shiftKey ? "copy" : "go");
-              else return;
+              if (event.key === "ArrowDown") pick(stepActive(results, activeId, 1));
+              else if (event.key === "ArrowUp") pick(stepActive(results, activeId, -1));
+              else if (event.key === "Enter") {
+                // the highlighted item went in a live update: highlight the first, and run nothing yet
+                if (active < 0) setActiveId(results[0]?.id ?? null);
+                else
+                  choose(results[active], event.metaKey || event.ctrlKey ? "github" : event.shiftKey ? "copy" : "go");
+              } else return;
               event.preventDefault();
             }}
             placeholder="Search repositories, pull requests, issues and commands; commits: to search history"
@@ -794,7 +833,7 @@ export function CommandPalette({
                 role="option"
                 aria-selected={index === active}
                 tabIndex={-1}
-                onMouseMove={() => setActive(index)}
+                onMouseMove={() => pick(item.id)}
                 onClick={() => choose(item)}
                 onKeyDown={(event) => event.key === "Enter" && choose(item)}
                 className={cn(

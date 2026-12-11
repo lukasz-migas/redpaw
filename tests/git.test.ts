@@ -12,7 +12,17 @@ describe("parseSlug", () => {
     ["https://github.com/owner/repo.git", "owner/repo"],
     ["ssh://git@github.com/owner/my.repo.git", "owner/my.repo"],
     ["https://user@github.com/owner/repo/", "owner/repo"],
+    ["https://user:ghp_secret@github.com/owner/repo.git", "owner/repo"],
+    ["git://github.com/owner/repo.git", "owner/repo"],
+    ["https://www.github.com/Owner/Repo", "Owner/Repo"],
+    ["GIT@GITHUB.COM:owner/repo.git", "owner/repo"],
     ["git@gitlab.com:owner/repo.git", null],
+    ["git@mygithub.com:owner/repo.git", null],
+    ["https://evil.example/github.com/owner/repo", null],
+    ["https://github.com.evil.example/owner/repo", null],
+    ["https://evil.example/x@github.com/owner/repo", null],
+    ["github-work:owner/repo.git", null],
+    ["git@github-work:owner/repo.git", null],
     [null, null],
   ])("%s -> %s", (url, slug) => {
     expect(parseSlug(url)).toBe(slug);
@@ -136,9 +146,21 @@ describe("readLocalRepos", () => {
     expect(agent).toMatchObject({ branch: "agent", upstream: null, ahead: 1, changed: 0, untracked: 0 });
 
     const plain = repos[1]!;
+    expect(app.origin).toBe(true);
+    expect(plain.origin).toBe(false);
     expect(plain.slug).toBeNull();
     // nowhere to push to, so nothing counts as unpushed
     expect(plain.worktrees[0]).toMatchObject({ ahead: 0, changed: 0 });
+  });
+
+  it("never reports the remote URL, which can carry credentials", async () => {
+    const secret = path.join(root, "secret");
+    git(root, "init", "-b", "main", "secret");
+    git(secret, "remote", "add", "origin", "https://user:ghp_secret@github.com/Owner/Secret.git");
+    const repo = (await readLocalRepos([], [secret]))[0]!;
+    expect(repo).toMatchObject({ origin: true, slug: "Owner/Secret" });
+    expect(JSON.stringify(repo)).not.toContain("ghp_secret");
+    rmSync(secret, { recursive: true, force: true });
   });
 
   it("does not list a linked worktree as its own repo", async () => {

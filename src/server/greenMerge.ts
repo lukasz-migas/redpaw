@@ -18,6 +18,14 @@ const HIDDEN_CHECK_EVERY_MS = 180_000;
 /** How long a merged or stopped one stays in the snapshot, so pages can say what happened. */
 const ENDED_KEEP_MS = 60 * 60_000;
 const CACHE_KEY = "greenMerges";
+/**
+ * How long a head with no checks at all must stay that way, across reads, before it counts as
+ * having none. GitHub has no rollup in the moments after a push, and a repo whose workflows run only
+ * on pull requests, or whose default branch tip skipped CI, gives no hint that checks are coming.
+ * The tradeoff: a repo with no CI merges this much later; one whose checks take longer than this to
+ * register can still merge early.
+ */
+export const NO_CHECKS_GRACE_MS = 2 * 60_000;
 
 const PULL_QUERY = `
 query GreenMergePull($owner: String!, $name: String!, $number: Int!) {
@@ -42,7 +50,10 @@ export interface PullRead {
   /** GitHub's `mergeStateStatus`, such as CLEAN, BLOCKED or BEHIND. */
   mergeState: string;
   reviewDecision: string | null;
-  /** A head with no checks in a repo whose default branch has some is EXPECTED: they have not registered yet. */
+  /**
+   * A head with no checks in a repo whose default branch has some is EXPECTED: they have not
+   * registered yet. Null means none were found; the merger waits NO_CHECKS_GRACE_MS before trusting it.
+   */
   checks: CheckState;
   autoMerge: boolean;
   autoMergeAllowed: boolean;
@@ -160,6 +171,8 @@ export class GreenMerger {
   private checking: Promise<void> | null = null;
   /** Another check was asked for while one ran. */
   private again = false;
+  /** By `slug#number`, the head last read with no checks and when it was first read so; memory only. */
+  private readonly noChecksSince = new Map<string, { headSha: string; at: number }>();
 
   constructor(board: Board, cache: Cache, history: ActionHistory, github: GreenMergeGitHub = GITHUB) {
     this.board = board;
@@ -228,6 +241,7 @@ export class GreenMerger {
     const merge = this.merges.get(keyOf(slug, number));
     if (merge?.state !== "waiting") return false;
     this.merges.delete(keyOf(slug, number));
+    this.noChecksSince.delete(keyOf(slug, number));
     this.save();
     this.publish();
     return true;
@@ -282,7 +296,7 @@ export class GreenMerger {
       }
       let verdict: Verdict;
       try {
-        verdict = decide(merge, await this.github.read(merge.slug, merge.number));
+        verdict = decide(merge, this.withGrace(merge, await this.github.read(merge.slug, merge.number)));
       } catch (error) {
         merge.note = `Could not read it from GitHub: ${message(error)}`;
         continue;
@@ -298,6 +312,22 @@ export class GreenMerger {
     this.save();
     this.publish();
     if (merged.length > 0) void this.board.refreshRemote(merged, { inbox: true }).catch(() => undefined);
+  }
+
+  /**
+   * The read, with a head that has had no checks for less than NO_CHECKS_GRACE_MS (counted from the
+   * first read that found none, so a restart starts it again) still waiting for them, as EXPECTED.
+   */
+  private withGrace(merge: GreenMerge, read: PullRead | null, now = Date.now()): PullRead | null {
+    const key = keyOf(merge.slug, merge.number);
+    if (!read || read.checks !== null) {
+      this.noChecksSince.delete(key);
+      return read;
+    }
+    const seen = this.noChecksSince.get(key);
+    if (!seen || seen.headSha !== read.headSha) this.noChecksSince.set(key, { headSha: read.headSha, at: now });
+    const since = this.noChecksSince.get(key)?.at ?? now;
+    return now - since >= NO_CHECKS_GRACE_MS ? read : { ...read, checks: "EXPECTED" };
   }
 
   /** Merge a waiting one, recorded in the action history; one GitHub refuses stops with GitHub's reason. */
@@ -325,6 +355,7 @@ export class GreenMerger {
     merge.state = state;
     merge.note = note;
     merge.endedAt = new Date().toISOString();
+    this.noChecksSince.delete(keyOf(merge.slug, merge.number));
   }
 
   /** Drop those that ended over ENDED_KEEP_MS ago; true when any went. */

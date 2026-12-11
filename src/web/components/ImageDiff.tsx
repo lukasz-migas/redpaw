@@ -31,7 +31,14 @@ const CHECKERBOARD: CSSProperties = {
 };
 
 export interface LoadedImage {
+  /** An object URL of the fetched picture, for `<img>` only (see `src`). */
   url: string;
+  /**
+   * The server address the picture was fetched from. A link opens this, never `url`: a blob: page
+   * has the app's origin, so an SVG with a script would run as the app, while the server sends the
+   * picture with a sandboxing Content-Security-Policy.
+   */
+  src: string;
   bytes: number;
   width: number;
   height: number;
@@ -80,7 +87,7 @@ function useImage(src: string | null): ImageState {
       await element.decode();
       settle({
         status: "ready",
-        image: { url, bytes: blob.size, width: element.naturalWidth, height: element.naturalHeight },
+        image: { url, src, bytes: blob.size, width: element.naturalWidth, height: element.naturalHeight },
       });
     })().catch((error: unknown) => {
       settle({ status: "error", error: error instanceof Error ? error.message : "The picture could not be read" });
@@ -106,7 +113,7 @@ function Single({ label, state }: { label: string; state: ImageState }) {
         {state.status === "ready" && `, ${describe(state.image)}`}
       </figcaption>
       {state.status === "ready" ? (
-        <a href={state.image.url} target="_blank" rel="noreferrer" title="Open at full size">
+        <a href={state.image.src} target="_blank" rel="noreferrer" title="Open at full size">
           <img
             src={state.image.url}
             alt={label}

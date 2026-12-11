@@ -68,8 +68,9 @@ which tools are missing.
   icons only with the AppIndicator extension; that is documented, and the CLI is the alternative.
 - Later: Homebrew cask (the app) and formula (the CLI), and winget.
 - Updates through the Tauri updater plugin, with a signed `latest.json` on GitHub Releases. The
-  public key in `tauri.conf.json` stays empty, and updater files stay off, until the signing key
-  exists.
+  public key is in `tauri.conf.json`. Updater files stay off (`createUpdaterArtifacts`) until the
+  release workflow holds the private key, so until then "Check for updates" finds no `latest.json`
+  and says it could not check.
 - A `v*` tag runs a GitHub Actions matrix (macOS arm64, Windows x64, Linux x64) that builds, signs
   and uploads to a draft GitHub Release. The version lives only in `package.json`, which
   `tauri.conf.json` points to; the version in `Cargo.toml` is a placeholder nothing reads. The first

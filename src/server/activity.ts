@@ -4,6 +4,7 @@
  * GitHub search API. Read only.
  */
 
+import { localDate } from "../shared/activity.ts";
 import { localKey } from "../shared/board.ts";
 import type { ActivityItem, LocalRepo } from "../shared/types.ts";
 import { parseShortstat } from "./commits.ts";
@@ -124,7 +125,21 @@ function searches(viewer: string, range: string) {
   ] as const;
 }
 
-/** The user's pull requests, reviews and issues in the range, from the GitHub search API. */
+/**
+ * A moment of a local day as GitHub's search takes it, with this machine's offset from UTC on that
+ * day, such as `2026-03-02T00:00:00+01:00`. A bare date would be a UTC day.
+ */
+export function searchBound(day: string, time: "00:00:00" | "23:59:59"): string {
+  const minutes = -new Date(`${day}T${time}`).getTimezoneOffset();
+  const pad = (value: number) => String(Math.floor(value)).padStart(2, "0");
+  const sign = minutes < 0 ? "-" : "+";
+  return `${day}T${time}${sign}${pad(Math.abs(minutes) / 60)}:${pad(Math.abs(minutes) % 60)}`;
+}
+
+/**
+ * The user's pull requests, reviews and issues in the range, from the GitHub search API. The range
+ * is local days, as for commits, so an item is found for the day the activity tab groups it under.
+ */
 export async function myGitHubActivity(
   cache: Cache,
   viewer: string,
@@ -133,7 +148,7 @@ export async function myGitHubActivity(
 ): Promise<ActivityItem[]> {
   const items: ActivityItem[] = [];
   // one after another, as searches are sent anyway, so a failure stops the rest
-  for (const search of searches(viewer, `${from}..${to}`)) {
+  for (const search of searches(viewer, `${searchBound(from, "00:00:00")}..${searchBound(to, "23:59:59")}`)) {
     const body = await restGet(cache, `/search/issues?per_page=100&q=${encodeURIComponent(search.q)}`);
     for (const item of (body?.items ?? []) as SearchItem[]) {
       items.push({
@@ -177,16 +192,16 @@ export function recentGitHubActivity(
   return items;
 }
 
-/** Newest first. */
+/** Newest first, by the moment each happened: commits carry a local offset, GitHub items are in UTC. */
 export function byDate(items: ActivityItem[]): ActivityItem[] {
-  return [...items].sort((a, b) => b.date.localeCompare(a.date));
+  return [...items].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
 }
 
-/** The timeline as plain lines, oldest first, for an AI standup. */
+/** The timeline as plain lines, oldest first and dated by local day, for an AI standup. */
 export function standupMaterial(items: ActivityItem[], from: string, to: string): string {
   const lines = [...items].reverse().map((item) => {
     const ref = item.number ? `#${item.number}` : (item.sha?.slice(0, 7) ?? "");
-    return `${item.date.slice(0, 10)} ${item.kind} ${item.repo} ${ref}: ${item.title}`;
+    return `${localDate(new Date(item.date))} ${item.kind} ${item.repo} ${ref}: ${item.title}`;
   });
   return [`Activity from ${from} to ${to}:`, ...lines].join("\n");
 }

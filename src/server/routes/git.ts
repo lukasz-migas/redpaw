@@ -121,7 +121,7 @@ export function gitRoutes(
         if (!base) throw new Error("This repository has no default branch to compare with");
         exclude = base.ref;
       }
-      return listCommits(cwd, limit, found.repo.origin !== null, { query, ref, exclude });
+      return listCommits(cwd, limit, found.repo.origin, { query, ref, exclude });
     });
   });
 

@@ -20,14 +20,23 @@ describe("themes", () => {
     expect(isDarkTheme("monokai")).toBe(true);
   });
 
-  it("is listed in index.html, which applies it before the first paint, as light or dark", () => {
-    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-    const list = (name: string) => JSON.parse(html.match(new RegExp(`const ${name} = (\\[.*?\\]);`))?.[1] ?? "null");
+  it("is listed in the script that applies it before the first paint, as light or dark", () => {
+    const script = readFileSync(new URL("../public/theme-init.js", import.meta.url), "utf8");
+    const list = (name: string) => JSON.parse(script.match(new RegExp(`const ${name} = (\\[.*?\\]);`))?.[1] ?? "null");
     const choices = (Object.keys(THEMES) as ThemeChoice[]).filter(
       (theme): theme is Exclude<ThemeChoice, "system"> => theme !== "system",
     );
     expect(list("light")).toEqual(choices.filter((theme) => !isDarkTheme(theme)));
     expect(list("dark")).toEqual(choices.filter((theme) => isDarkTheme(theme)));
+  });
+
+  it("loads the theme script from its own file in <head>, before the app, with no inline script", () => {
+    const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+    const head = html.slice(0, html.indexOf("</head>"));
+    // no defer or async: it must run before the first paint
+    expect(head).toContain('<script src="/theme-init.js"></script>');
+    // the Content-Security-Policy (src/server/webApp.ts) allows no inline script
+    expect(html).not.toMatch(/<script(?![^>]*\ssrc=)[^>]*>/);
   });
 
   it("has colours in the stylesheet for every named theme", () => {
@@ -44,8 +53,7 @@ describe("themes", () => {
 
   it("uses the default palette before paint and respects saved palettes and named themes", () => {
     const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-    const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
-    if (!script) throw new Error("Missing theme bootstrap script");
+    const script = readFileSync(new URL("../public/theme-init.js", import.meta.url), "utf8");
     const initialPalette = html.match(/<html[^>]+data-palette="([^"]+)"/)?.[1];
     expect(initialPalette).toBe(PALETTE.fallback);
 

@@ -14,6 +14,7 @@ import {
 import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, hideWhitespace, parsePatch, patchSides } from "../src/shared/diff.ts";
 import { generatedKind } from "../src/shared/files.ts";
+import { isAllowedImageUrl } from "../src/shared/markdown.ts";
 import {
   type AttemptComparison,
   type BranchStats,
@@ -107,6 +108,7 @@ import { issueBranchName, worktreeBlocker } from "../src/web/components/StartWor
 import { MergeBadge } from "../src/web/components/status.tsx";
 import { Toaster } from "../src/web/components/Toaster.tsx";
 import {
+  addedSince,
   commitMessage,
   pathRange,
   suggestedTitle,
@@ -315,6 +317,8 @@ describe("Markdown", () => {
         "<!-- template note -->",
         '<script>alert("x")</script>',
         "![shot](https://example.com/shot.png)",
+        "![logo](https://raw.githubusercontent.com/Org/App/main/logo.png)",
+        '<img alt="tracker" src="https://evil.example/pixel.gif" />',
         '<img width="320" alt="upload" src="https://github.com/user-attachments/assets/0a1b2c3d-0000-4000-8000-00000000abcd" />',
         "Thanks @ann-b, like #7 and Other/Repo#8. Not mail@example.com, @types/node, `@code #9` or [#10](https://example.com/x).",
       ].join("\n\n"),
@@ -334,8 +338,14 @@ describe("Markdown", () => {
     expect(html).not.toContain("template note");
     expect(html).not.toContain("alert");
     expect(html).toMatch(
-      /<img [^>]*src="https:\/\/example\.com\/shot\.png"[^>]*alt="shot"[^>]*referrerPolicy="no-referrer"/,
+      /<img [^>]*src="https:\/\/raw\.githubusercontent\.com\/Org\/App\/main\/logo\.png"[^>]*alt="logo"[^>]*referrerPolicy="no-referrer"/,
     );
+  });
+
+  it("shows pictures on other hosts as links, so nothing is loaded without a click", () => {
+    expect(html).not.toMatch(/<img [^>]*src="https:\/\/(example\.com|evil\.example)/);
+    expect(html).toContain('<a href="https://example.com/shot.png" target="_blank" rel="noreferrer">shot</a>');
+    expect(html).toContain('<a href="https://evil.example/pixel.gif" target="_blank" rel="noreferrer">tracker</a>');
   });
 
   it("asks its own server for pictures uploaded to GitHub", () => {
@@ -375,6 +385,42 @@ describe("Markdown", () => {
     );
     expect(rendered).toContain('<a href="#/issue/Org/App/7">#7</a>');
     expect(rendered).toContain('<a href="https://github.com/Other/Repo/issues/8" target="_blank" rel="noreferrer">');
+  });
+});
+
+describe("isAllowedImageUrl", () => {
+  it("allows GitHub uploads and https pictures on GitHub's own hosts", () => {
+    expect(isAllowedImageUrl("https://github.com/user-attachments/assets/0a1b2c3d-0000-4000-8000-00000000abcd")).toBe(
+      true,
+    );
+    expect(isAllowedImageUrl("https://github.com/Org/App/raw/main/logo.png")).toBe(true);
+    expect(isAllowedImageUrl("https://raw.githubusercontent.com/Org/App/main/logo.png")).toBe(true);
+    expect(isAllowedImageUrl("https://avatars.githubusercontent.com/u/1?v=4")).toBe(true);
+    expect(isAllowedImageUrl("https://GitHub.com/Org/App/raw/main/logo.png")).toBe(true);
+  });
+
+  it("refuses other hosts and look-alikes", () => {
+    for (const url of [
+      "https://example.com/x.png",
+      "https://githubusercontent.com.evil.example/x.png",
+      "https://evilgithubusercontent.com/x.png",
+      "https://github.com.evil.example/x.png",
+      "https://github.com@evil.example/x.png",
+      "https://user:pass@github.com/x.png",
+      "https://github.com:8443/x.png",
+      "//github.com/x.png",
+      "//evil.example/x.png",
+      "http://github.com/x.png",
+      "http://raw.githubusercontent.com/x.png",
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      "javascript:alert(1)",
+      "/api/image?url=x",
+      "x.png",
+      "",
+      "https://",
+    ]) {
+      expect(isAllowedImageUrl(url), url).toBe(false);
+    }
   });
 });
 
@@ -801,7 +847,7 @@ describe("Repository tab loading", () => {
     const repo: LocalRepo = {
       name: "app",
       path: "/r/app",
-      origin: null,
+      origin: false,
       slug: null,
       lastCommit: null,
       worktrees: [
@@ -845,7 +891,7 @@ describe("Repository tab loading", () => {
     const repo: LocalRepo = {
       name: "app",
       path: "/r/app",
-      origin: null,
+      origin: false,
       slug: null,
       lastCommit: null,
       worktrees: [
@@ -888,7 +934,7 @@ describe("Repository tab loading", () => {
     const repo: LocalRepo = {
       name: "app",
       path: "/r/app",
-      origin: null,
+      origin: false,
       slug: null,
       lastCommit: null,
       worktrees: [main],
@@ -1068,7 +1114,7 @@ describe("PullPage", () => {
   const local: LocalRepo = {
     path: "/r/app",
     name: "app",
-    origin: null,
+    origin: false,
     slug: "Org/App",
     lastCommit: null,
     worktrees: [
@@ -1683,7 +1729,7 @@ describe("repo table sorting", () => {
       ? {
           path: `/r/${name}`,
           name,
-          origin: null,
+          origin: false,
           slug: null,
           worktrees: [],
           lastCommit: { subject: "s", date: over.commit },
@@ -1898,6 +1944,12 @@ describe("file list picking", () => {
     expect([...toggleIncluded(new Set(["a.ts"]), [])]).toEqual(["a.ts"]);
   });
 
+  it("points out the files to commit that were not in the list when it was last looked over", () => {
+    expect(addedSince(null, ["a.ts"])).toEqual([]);
+    expect(addedSince(new Set(["a.ts"]), ["a.ts", ".env.local"])).toEqual([".env.local"]);
+    expect(addedSince(new Set(["a.ts", "b.ts"]), ["a.ts"])).toEqual([]);
+  });
+
   it("renders the files as a list that picks several, with the first file shown", () => {
     const worktree: WorktreeState = {
       path: "/r/app",
@@ -2059,7 +2111,7 @@ describe("new pull requests", () => {
     expect(canOpenPull(local, worktree(null), remote)).toBe(false);
     expect(canOpenPull(local, worktree("feature", { head: null }), remote)).toBe(false);
     expect(canOpenPull(local, worktree("feature"), null)).toBe(false);
-    expect(canOpenPull({ ...local, origin: null }, worktree("feature"), remote)).toBe(false);
+    expect(canOpenPull({ ...local, origin: false }, worktree("feature"), remote)).toBe(false);
   });
 
   it("lists the offer in the command palette, linked to the dialog of that worktree", () => {
@@ -2789,7 +2841,7 @@ describe("MarkdownEditor", () => {
   });
 
   it("shows pictures as links when asked not to load them", () => {
-    const text = "![shot](https://example.com/shot.png)";
+    const text = "![shot](https://raw.githubusercontent.com/Org/App/main/shot.png)";
     expect(renderToString(createElement(MarkdownPreview, { text }))).toContain("<img");
     expect(renderToString(createElement(MarkdownPreview, { text, images: false }))).not.toContain("<img");
   });
@@ -2811,7 +2863,7 @@ describe("WorktreeRow", () => {
   const repo: LocalRepo = {
     path: "/r/app",
     name: "app",
-    origin: "git@github.com:Org/App.git",
+    origin: true,
     slug: "Org/App",
     worktrees: [worktree],
     lastCommit: null,

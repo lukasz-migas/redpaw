@@ -3,7 +3,13 @@ import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
-import { autoMergeDepPull, fetchDepUpdates, mapDepPull, mergeDepPull } from "../src/server/depUpdates.ts";
+import {
+  autoMergeDepPull,
+  fetchDepUpdates,
+  mapDepPull,
+  mergeDepPull,
+  NO_CHECKS_AFTER_MS,
+} from "../src/server/depUpdates.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import { autoMergeable, depState, groupUpdates, mergeable, parseUpdate } from "../src/shared/depUpdates.ts";
@@ -287,8 +293,26 @@ describe("dependency batches against GitHub", () => {
       { commits: { nodes: [{ commit: { statusCheckRollup: null } }] } },
       { defaultBranchRef: { target: { statusCheckRollup: { state: "SUCCESS" } } } },
     );
-    await expect(mergeDepPull(target, noWait)).rejects.toThrow("Its checks are not green (expected)");
+    await expect(mergeDepPull(target, noWait)).rejects.toThrow(/have not registered yet/);
     expect(writes()).toEqual([]);
+  });
+
+  it("merges a head with no checks in a repo without any only once it is no longer fresh", async () => {
+    const pushed = (ago: number) => ({
+      commits: {
+        nodes: [{ commit: { committedDate: new Date(Date.now() - ago).toISOString(), statusCheckRollup: null } }],
+      },
+    });
+    answers["graphql DepPullNow"] = now(pushed(10_000));
+    answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };
+    await expect(mergeDepPull(target, noWait)).rejects.toThrow(/have not registered yet/);
+    // no date at all counts as fresh
+    answers["graphql DepPullNow"] = now({ commits: { nodes: [{ commit: { statusCheckRollup: null } }] } });
+    await expect(mergeDepPull(target, noWait)).rejects.toThrow(/have not registered yet/);
+    expect(writes()).toEqual([]);
+
+    answers["graphql DepPullNow"] = now(pushed(NO_CHECKS_AFTER_MS + 1000));
+    expect(await mergeDepPull(target, noWait)).toBe("Approved and merged #7 (squash)");
   });
 
   it("refuses before any write one that moved, failed, is not a bot's, or is closed", async () => {

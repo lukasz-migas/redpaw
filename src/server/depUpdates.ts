@@ -148,10 +148,19 @@ query DepPullNow($owner: String!, $name: String!, $number: Int!) {
       author { __typename login }
       viewerLatestReview { state }
       autoMergeRequest { enabledAt }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
     }
   }
 }`;
+
+/**
+ * How old a head with no checks must be before it counts as having none, in a repo whose default
+ * branch has none either. GitHub has no rollup in the moments after a push, and a repo whose
+ * workflows run only on pull requests gives no other hint that checks are coming. The bots write a
+ * new commit on each push, so its commit date is close to when it was pushed. The tradeoff: a fresh
+ * head in a repo with no CI is refused for this long; checks that take longer to register are missed.
+ */
+export const NO_CHECKS_AFTER_MS = 2 * 60_000;
 
 /** What a batch acts on, as GitHub has it now. */
 interface PullNow {
@@ -166,10 +175,10 @@ interface PullNow {
 /**
  * Read a bot pull request again just before acting on it, and refuse, with why, one that is no
  * longer open, moved from the head the user was shown, is a draft, is not a bot's, or is in a repo
- * that allows no merge method. A head with no checks in a repo whose default branch has some is
- * waiting for its checks (EXPECTED), not green.
+ * that allows no merge method. A head with no checks is waiting for its checks (EXPECTED), not green,
+ * in a repo whose default branch has some, or while it is younger than NO_CHECKS_AFTER_MS.
  */
-async function pullNow(target: DepTarget): Promise<PullNow> {
+async function pullNow(target: DepTarget, now = Date.now()): Promise<PullNow> {
   const [owner, name] = target.slug.split("/");
   const repository = (await graphql(PULL_NOW_QUERY, { owner, name, number: target.number })).data.repository;
   const pull = repository?.pullRequest;
@@ -183,12 +192,15 @@ async function pullNow(target: DepTarget): Promise<PullNow> {
   if (pull.isDraft) throw new Error("It is a draft");
   const method = mergeMethodsOf(repository)[0];
   if (!method) throw new Error("The repository allows no merge method");
-  const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const commit = pull.commits?.nodes?.[0]?.commit;
+  const rollup = commit?.statusCheckRollup ?? null;
   const hasChecks = Boolean(repository.defaultBranchRef?.target?.statusCheckRollup);
+  // an unreadable date counts as fresh, so it waits rather than merges
+  const settled = now - (Date.parse(String(commit?.committedDate ?? "")) || now) >= NO_CHECKS_AFTER_MS;
   return {
     id: pull.id,
     method,
-    checks: rollup || !hasChecks ? checkState(rollup?.state) : "EXPECTED",
+    checks: rollup || (!hasChecks && settled) ? checkState(rollup?.state) : "EXPECTED",
     approved: pull.viewerLatestReview?.state === "APPROVED",
     autoMergeAllowed: repository.autoMergeAllowed === true,
     autoMerge: Boolean(pull.autoMergeRequest),
@@ -253,6 +265,7 @@ async function mergeState(
  */
 export async function mergeDepPull(target: DepTarget, wait: (ms: number) => Promise<void> = sleep): Promise<string> {
   const now = await pullNow(target);
+  if (now.checks === "EXPECTED") throw new Error("Its checks have not registered yet; try again in a few minutes");
   if (now.checks !== "SUCCESS" && now.checks !== null) {
     throw new Error(`Its checks are not green (${now.checks.toLowerCase()})`);
   }

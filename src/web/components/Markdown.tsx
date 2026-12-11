@@ -4,7 +4,7 @@ import { type ComponentProps, createContext, useContext, useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
-import { githubMarkdown, isAttachmentUrl, type MarkdownNode } from "../../shared/markdown.ts";
+import { githubMarkdown, isAllowedImageUrl, isAttachmentUrl, type MarkdownNode } from "../../shared/markdown.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { issueHref } from "../route.ts";
 
@@ -26,36 +26,43 @@ function Link({ node: _node, href, ...props }: ComponentProps<"a"> & { node?: un
   return <a {...props} href={href} target="_blank" rel="noreferrer" />;
 }
 
+/** A picture as a link to it, so that nothing is loaded until the reader opens it. */
+function ImageLink({ src, alt }: { src: string; alt?: string }) {
+  return (
+    <a href={src} target="_blank" rel="noreferrer">
+      {alt || src}
+    </a>
+  );
+}
+
 const COMPONENTS: Components = {
   a: Link,
   img: ({ node: _node, src, alt, ...props }) =>
-    typeof src === "string" ? (
+    typeof src !== "string" ? null : isAllowedImageUrl(src) ? (
       <img
         {...props}
-        // GitHub's own uploads need a login in private repos, so the server fetches those; any
-        // other picture is loaded from its host, without telling it which page asked
+        // GitHub's own uploads need a login in private repos, so the server fetches those; GitHub's
+        // other image hosts are loaded directly, without telling them which page asked
         src={isAttachmentUrl(src) ? `/api/image?url=${encodeURIComponent(src)}` : src}
         alt={alt ?? ""}
         loading="lazy"
         referrerPolicy="no-referrer"
       />
-    ) : null,
+    ) : (
+      // a picture on any other host would tell it who read the text and when
+      <ImageLink src={src} alt={alt} />
+    ),
 };
 
 /** The same, with every picture shown as a link to it, so that nothing is loaded. */
 const WITHOUT_IMAGES: Components = {
   ...COMPONENTS,
-  img: ({ src, alt }) =>
-    typeof src === "string" ? (
-      <a href={src} target="_blank" rel="noreferrer">
-        {alt || src}
-      </a>
-    ) : null,
+  img: ({ src, alt }) => (typeof src === "string" ? <ImageLink src={src} alt={alt} /> : null),
 };
 
 /**
  * Render text written by other people, with mentions and issue references linked and pictures
- * shown. Raw HTML in it is dropped, not run or shown, so a template's hidden comments stay hidden;
+ * from GitHub shown (pictures on other hosts become links). Raw HTML in it is dropped, not run or shown, so a template's hidden comments stay hidden;
  * the look comes from the `.markdown` rules in index.css. Pass `images={false}` for text a model
  * wrote: a picture's address could carry what the model read to another server.
  */

@@ -62,7 +62,9 @@ export async function jobReport(
 
 /**
  * Test results from the report files a finished run stored (layer 3). Kept per attempt, since a
- * rerun replaces the files.
+ * rerun replaces the files, and only once that attempt is finished and still the newest: a run
+ * that is still going has not stored all its files, and GitHub lists files per run, so those of
+ * an earlier attempt cannot be told from the newest one's.
  */
 export async function runReports(
   ci: CiProvider,
@@ -74,9 +76,9 @@ export async function runReports(
   const key = `junit:${slug.toLowerCase()}:${runId}:${attempt}`;
   const cached = cache.get<TestReport[]>(key);
   if (cached) return cached;
-  const files = await ci.reportFiles(slug, runId);
+  const [run, files] = await Promise.all([ci.getRun(slug, runId), ci.reportFiles(slug, runId)]);
   const reports = files.flatMap((file) => parseJunit(file.text, file.name) ?? []);
-  cache.set(key, reports);
+  if (run.run.status === "completed" && run.attempt === attempt) cache.set(key, reports);
   return reports;
 }
 
