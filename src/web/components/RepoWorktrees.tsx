@@ -5,12 +5,12 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowDown, GitBranch, Search } from "lucide-react";
+import { ArrowDown, GitBranch, GitCommit, Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
-import { canOpenPull, clonePaths, hasLocalWork } from "../../shared/board.ts";
+import { canCommit, canOpenPull, clonePaths, commitManyLabel, hasLocalWork } from "../../shared/board.ts";
 import {
   type BranchStats,
   DEFAULT_FAR_BEHIND,
@@ -82,6 +82,7 @@ export function RepoWorktrees({
   params,
   now,
   onPrune,
+  onCommitMany,
 }: {
   repoKey: string;
   local: LocalRepo;
@@ -91,6 +92,8 @@ export function RepoWorktrees({
   now: number;
   /** Open the prune dialog. */
   onPrune: () => void;
+  /** Open the dialog that commits in several worktrees of this repo at once. */
+  onCommitMany?: () => void;
 }) {
   // in the address, so back, reload and the new pull request dialog keep them
   const filter = params.filter ?? "";
@@ -111,6 +114,7 @@ export function RepoWorktrees({
   const matchingIdle = idle.filter((row) => row.branch.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const shownIdle = hideClean ? matchingIdle.filter((row) => !idleClean(row)) : matchingIdle;
   const cleanCount = matching.filter(isClean).length + matchingIdle.filter(idleClean).length;
+  const dirty = local.worktrees.filter(canCommit).length;
   const shown = sortWorktrees(hideClean ? matching.filter((worktree) => !isClean(worktree)) : matching, sort, stats);
   const commitsOf = (worktree: WorktreeState, branchOnly: boolean) =>
     repoHref(repoKey, {
@@ -151,6 +155,18 @@ export function RepoWorktrees({
           >
             Hide clean{cleanCount > 0 && ` (${cleanCount})`}
           </Button>
+          {onCommitMany && dirty > 0 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="sm:ml-auto"
+              title="Choose the files of each worktree, write the messages (with AI if it is on), then commit and push them all"
+              onClick={onCommitMany}
+            >
+              <GitCommit /> {commitManyLabel(1, dirty)}
+            </Button>
+          )}
         </div>
       )}
       {shown.length === 0 && shownIdle.length === 0 ? (

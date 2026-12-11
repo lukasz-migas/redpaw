@@ -5,15 +5,18 @@ import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Cache } from "../src/server/config.ts";
 import { commitPushPull } from "../src/server/multiCommit.ts";
-import type { RepoRow } from "../src/shared/board.ts";
+import { canCommit, commitManyLabel, type RepoRow } from "../src/shared/board.ts";
 import type { MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/shared/types.ts";
 import {
   commitCandidates,
+  draftTargets,
   multiCommitItems,
   multiCommitSteps,
   outcomeText,
   recordOutcome,
   retryItems,
+  runLimited,
+  sameFiles,
 } from "../src/web/components/MultiCommitDialog.tsx";
 
 // the token normally comes from `gh auth token`; git itself still runs
@@ -116,6 +119,69 @@ describe("committing in several repos", () => {
       { push: false, pull: true },
     );
     expect(steps.map((step) => [step.candidate.path, step.push, step.pull])).toEqual([["/code/feature", false, null]]);
+  });
+});
+
+describe("writing commit messages with AI in several repos", () => {
+  const candidates = commitCandidates(rows);
+  const choices = {
+    "/code/main": { files: ["a.txt"], message: "" },
+    "/code/feature": { files: ["b.txt"], message: "Own message" },
+    "/code/notes": { files: null, message: "" },
+  };
+
+  it("drafts for chosen repos with files and no own message, keeping messages written before", () => {
+    expect(draftTargets(candidates, choices)).toEqual([{ path: "/code/main", files: ["a.txt"] }]);
+  });
+
+  it("writes over an own message when asked, but never for a repo whose files are not loaded", () => {
+    // /code/notes is chosen with its files not loaded yet
+    expect(draftTargets(candidates, choices, { overwrite: true }).map((target) => target.path)).toEqual([
+      "/code/main",
+      "/code/feature",
+    ]);
+    expect(draftTargets(candidates, { "/code/main": { files: null, message: "" } }, { overwrite: true })).toEqual([]);
+  });
+
+  it("never drafts for a repo with no files chosen", () => {
+    expect(draftTargets(candidates, { "/code/main": { files: [], message: "" } }, { overwrite: true })).toEqual([]);
+  });
+
+  it("keeps a draft only for the files it was written from", () => {
+    expect(sameFiles(["a", "b"], ["b", "a"])).toBe(true);
+    expect(sameFiles(["a"], ["a", "b"])).toBe(false);
+    expect(sameFiles(["a", "c"], ["a", "b"])).toBe(false);
+    expect(sameFiles(null, [])).toBe(false);
+  });
+
+  it("names the action by how many repos and worktrees it covers", () => {
+    expect(commitManyLabel(1, 1)).toBe("Commit changes");
+    expect(commitManyLabel(1, 2)).toBe("Commit in several worktrees");
+    expect(commitManyLabel(2, 3)).toBe("Commit in several repositories");
+  });
+
+  it("offers only worktrees with changes and without conflicts or errors", () => {
+    const base = { conflicted: 0, changed: 1, untracked: 0 } as unknown as WorktreeState;
+    expect(canCommit(base)).toBe(true);
+    expect(canCommit({ ...base, conflicted: 1 })).toBe(false);
+    expect(canCommit({ ...base, error: "unreadable" } as WorktreeState)).toBe(false);
+    expect(canCommit({ ...base, changed: 0 })).toBe(false);
+  });
+
+  it("runs every item, never more than the limit at once", async () => {
+    let running = 0;
+    let most = 0;
+    const done: number[] = [];
+    await runLimited([1, 2, 3, 4, 5], 2, async (item) => {
+      running++;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 5 - item));
+      done.push(item);
+      running--;
+    });
+    expect(most).toBe(2);
+    expect(done.sort()).toEqual([1, 2, 3, 4, 5]);
+    await expect(runLimited([], 3, async () => {})).resolves.toBeUndefined();
   });
 });
 

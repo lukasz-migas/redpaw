@@ -5,7 +5,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CirclePlus, ExternalLink, Eye, EyeOff, GitBranchMinus, Pin, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -28,6 +28,10 @@ import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { RepoWorktrees } from "./RepoWorktrees.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { ChecksLink } from "./status.tsx";
+
+const MultiCommitDialog = lazy(() =>
+  import("./MultiCommitDialog.tsx").then((module) => ({ default: module.MultiCommitDialog })),
+);
 
 export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
 
@@ -154,6 +158,7 @@ export function RepoPage({
     },
   });
   const [pruning, setPruning] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const back = <Breadcrumbs />;
   if (!row) {
     return (
@@ -232,6 +237,12 @@ export function RepoPage({
             }}
           />
         )}
+        {committing && (
+          // outside the worktrees tab, so switching tabs keeps its choices and drafts
+          <Suspense fallback={null}>
+            <MultiCommitDialog open rows={[row]} onClose={() => setCommitting(false)} />
+          </Suspense>
+        )}
         {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
         {remote?.stale && <p className="text-sm text-warn">GitHub data is out of date: {remote.stale}</p>}
       </header>
@@ -275,6 +286,7 @@ export function RepoPage({
             params={params}
             now={now}
             onPrune={() => setPruning(true)}
+            onCommitMany={() => setCommitting(true)}
           />
         </div>
       )}

@@ -118,6 +118,17 @@ export function hasLocalWork(worktree: WorktreeState): boolean {
   return worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0 || worktree.ahead > 0;
 }
 
+/** True when a worktree has changes the commit dialogs can commit: no conflicts and no read error. */
+export function canCommit(worktree: WorktreeState): boolean {
+  return !worktree.error && worktree.conflicted === 0 && worktree.changed + worktree.untracked > 0;
+}
+
+/** The name of the commit-in-several-worktrees action, by how many repos and worktrees it covers. */
+export function commitManyLabel(repos: number, worktrees: number): string {
+  if (worktrees <= 1) return "Commit changes";
+  return repos > 1 ? "Commit in several repositories" : "Commit in several worktrees";
+}
+
 /**
  * True when a pull request could be opened from a worktree: it is on a branch with commits that is
  * not the default branch, the repo has a remote and is on GitHub, and no open pull request (of
