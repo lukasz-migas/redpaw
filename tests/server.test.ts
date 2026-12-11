@@ -79,9 +79,15 @@ describe("normaliseConfig", () => {
       worktreeFarBehind: 25,
       worktreeStaleDays: 30,
       mergeWhenGreen: false,
+      pullDefaultAfterMerge: true,
+      pruneAfterMerge: false,
     });
     expect(normaliseConfig({ mergeWhenGreen: true }).mergeWhenGreen).toBe(true);
     expect(normaliseConfig({ mergeWhenGreen: "yes" }).mergeWhenGreen).toBe(false);
+    expect(normaliseConfig({ pullDefaultAfterMerge: false }).pullDefaultAfterMerge).toBe(false);
+    expect(normaliseConfig({ pullDefaultAfterMerge: "no" }).pullDefaultAfterMerge).toBe(true);
+    expect(normaliseConfig({ pruneAfterMerge: true }).pruneAfterMerge).toBe(true);
+    expect(normaliseConfig({ pruneAfterMerge: "yes" }).pruneAfterMerge).toBe(false);
   });
 
   it("keeps the worktree thresholds whole and in range", () => {

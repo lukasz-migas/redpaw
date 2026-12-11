@@ -6,6 +6,7 @@
  */
 
 import type { CheckState, GreenMerge, MergeMethod } from "../shared/types.ts";
+import { afterMergeInBackground } from "./afterMerge.ts";
 import type { Board } from "./board.ts";
 import type { Cache } from "./config.ts";
 import { checkState, graphql, type Json } from "./github.ts";
@@ -343,6 +344,7 @@ export class GreenMerger {
         },
         () => this.github.merge(merge.slug, merge.number, merge.method, merge.headSha),
       );
+      afterMergeInBackground(this.board, this.history, merge);
       this.end(merge, "merged", `Merged (${merge.method}) once its checks passed`);
       return true;
     } catch (error) {
