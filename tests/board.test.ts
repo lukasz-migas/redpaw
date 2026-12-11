@@ -27,7 +27,7 @@ const worktree = (over: Partial<WorktreeState> = {}): WorktreeState => ({
 const local = (over: Partial<LocalRepo> = {}): LocalRepo => ({
   path: "/r/app",
   name: "app",
-  origin: "git@github.com:Org/App.git",
+  origin: true,
   slug: "Org/App",
   worktrees: [worktree()],
   lastCommit: null,
@@ -85,7 +85,7 @@ describe("buildRows", () => {
   it("joins local and remote by slug regardless of case, and keeps one-sided repos", () => {
     const rows = buildRows(
       snapshot({
-        local: [local(), local({ path: "/r/notes", name: "notes", origin: null, slug: null })],
+        local: [local(), local({ path: "/r/notes", name: "notes", origin: false, slug: null })],
         remote: { "org/app": remote(), "zed/remote-only": remote({ slug: "Zed/remote-only" }) },
       }),
     );
@@ -154,7 +154,7 @@ describe("localTotals", () => {
 
 describe("reuseRows", () => {
   const second = local({ path: "/r/app-2", worktrees: [worktree({ path: "/r/app-2" })] });
-  const other = local({ path: "/r/lib", name: "lib", slug: "Org/Lib", origin: "git@github.com:Org/Lib.git" });
+  const other = local({ path: "/r/lib", name: "lib", slug: "Org/Lib", origin: true });
 
   it("returns the previous rows when nothing changed, even for a repo cloned twice", () => {
     const state = { local: [local(), second, other], remote: { "org/app": remote() } };

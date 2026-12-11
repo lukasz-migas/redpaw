@@ -142,7 +142,7 @@ describe("pruneCandidates", () => {
   it("finds nothing without a remote", async () => {
     const { root } = makeClone();
     const repo = await readClone(root);
-    expect(await pruneCandidates({ ...repo, origin: null }, "main", null)).toEqual({
+    expect(await pruneCandidates({ ...repo, origin: false }, "main", null)).toEqual({
       candidates: [],
       warnings: [],
       unchecked: null,

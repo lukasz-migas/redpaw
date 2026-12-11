@@ -14,6 +14,7 @@ import { post, useConfig, useSharedIssueOptions } from "../api.ts";
 import { type BulkChange, bulkPatch, updateSearches } from "../searchCache.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ErrorText, Toggles, toggled } from "./form.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 
@@ -37,7 +38,18 @@ export function bulkOutcome(action: BulkChange["action"], results: BulkIssueResu
   return `${done}. Not changed: ${reasons.join("; ")}`;
 }
 
+/** The issues a confirmation names: the first `shown` of them, then how many more. */
+export function issueRefs(issues: Pick<FoundIssue, "slug" | "number">[], shown = 5): string {
+  const refs = issues.slice(0, shown).map((issue) => `${issue.slug}#${issue.number}`);
+  const more = issues.length - refs.length;
+  if (more > 0) return `${refs.join(", ")} and ${more} more`;
+  return refs.length > 1 ? `${refs.slice(0, -1).join(", ")} and ${refs[refs.length - 1]}` : (refs[0] ?? "");
+}
+
 type Panel = "comment" | "labels" | "assignees";
+
+/** A close the user asked for and has not confirmed yet, with the issues it was asked for. */
+type Closing = { change: Extract<BulkChange, { action: "close" }>; issues: FoundIssue[] };
 
 export function IssueBulkBar({
   selected,
@@ -60,13 +72,15 @@ export function IssueBulkBar({
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [text, setText] = useState("");
   const [reason, setReason] = useState<CloseReason>("completed");
+  const [closing, setClosing] = useState<Closing | null>(null);
   const slugs = [...new Set(selected.map((issue) => issue.slug))];
   const shared = useSharedIssueOptions(editing === "labels" || editing === "assignees" ? slugs : []);
 
   // the panel of a selection that was cleared does not come back with the next one
-  if (selected.length === 0 && editing !== null) {
+  if (selected.length === 0 && (editing !== null || closing !== null)) {
     setEditing(null);
     setChosen(new Set());
+    setClosing(null);
   }
 
   const write = useMutation({
@@ -115,6 +129,8 @@ export function IssueBulkBar({
   const closed = selected.filter((issue) => issue.state === "closed");
   const busy = write.isPending;
   const run = (change: BulkChange, issues = selected) => write.mutate({ change, issues, all: selected });
+  /** Closing cannot be taken back in one go, so it asks first. */
+  const askClose = (change: Closing["change"]) => setClosing({ change, issues: open });
   const startEditing = (panel: Panel, toggle = true) => {
     setEditing(editing === panel && toggle ? null : panel);
     setMode("add");
@@ -128,7 +144,7 @@ export function IssueBulkBar({
   useShortcut(
     "tickedClose",
     withTicked(() => {
-      if (open.length > 0) run({ action: "close", reason: "completed" }, open);
+      if (open.length > 0) askClose({ action: "close", reason: "completed" });
       else showToast("info", "None of the selected issues is open");
     }),
   );
@@ -175,7 +191,7 @@ export function IssueBulkBar({
               size="xs"
               disabled={busy}
               title={`Close as completed${hint("tickedClose")}`}
-              onClick={() => run({ action: "close", reason: "completed" }, open)}
+              onClick={() => askClose({ action: "close", reason: "completed" })}
             >
               <CircleCheck className="text-merged" /> Close {open.length < selected.length && open.length} as completed
             </Button>
@@ -183,7 +199,7 @@ export function IssueBulkBar({
               variant="outline"
               size="xs"
               disabled={busy}
-              onClick={() => run({ action: "close", reason: "not_planned" }, open)}
+              onClick={() => askClose({ action: "close", reason: "not_planned" })}
             >
               <CircleSlash /> Close as not planned
             </Button>
@@ -257,7 +273,7 @@ export function IssueBulkBar({
                   variant="outline"
                   size="xs"
                   disabled={busy || !hasText}
-                  onClick={() => run({ action: "close", reason, body: text }, open)}
+                  onClick={() => askClose({ action: "close", reason, body: text })}
                 >
                   {reason === "not_planned" ? <CircleSlash /> : <CircleCheck className="text-merged" />}
                   Close {count(open.length)} with comment
@@ -335,6 +351,21 @@ export function IssueBulkBar({
           </div>
           <ErrorText error={shared.error} />
         </div>
+      )}
+      {closing && (
+        <ConfirmDialog
+          open
+          title={`Close ${count(closing.issues.length)} as ${closing.change.reason === "not_planned" ? "not planned" : "completed"}?`}
+          description={`${issueRefs(closing.issues)} ${closing.issues.length === 1 ? "is" : "are"} closed${closing.change.body ? ", then your comment is posted on each" : ""}.`}
+          confirmLabel={`Close ${count(closing.issues.length)}${closing.change.body ? " with comment" : ""}`}
+          destructive
+          disabled={busy}
+          onCancel={() => setClosing(null)}
+          onConfirm={() => {
+            setClosing(null);
+            run(closing.change, closing.issues);
+          }}
+        />
       )}
     </section>
   );

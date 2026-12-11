@@ -116,7 +116,7 @@ const local: LocalRepo[] = names.map((name, i) => {
     path,
     name,
     slug: `${owner}/${name}`,
-    origin: `https://github.com/${owner}/${name}.git`,
+    origin: true,
     worktrees,
     lastCommit: {
       subject:

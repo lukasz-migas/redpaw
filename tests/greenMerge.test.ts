@@ -3,7 +3,13 @@ import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
-import { decide, type GreenMergeGitHub, GreenMerger, type PullRead } from "../src/server/greenMerge.ts";
+import {
+  decide,
+  type GreenMergeGitHub,
+  GreenMerger,
+  NO_CHECKS_GRACE_MS,
+  type PullRead,
+} from "../src/server/greenMerge.ts";
 import { ActionHistory, Refusal } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { GreenMerge, MergeMethod } from "../src/shared/types.ts";
@@ -35,7 +41,8 @@ describe("decide", () => {
   it("merges only a clean or hooked pull request at the head it was set at, with its checks passed", () => {
     expect(decide(merge, read())).toEqual({ kind: "merge" });
     expect(decide(merge, read({ mergeState: "HAS_HOOKS" }))).toEqual({ kind: "merge" });
-    expect(decide(merge, read({ checks: null }))).toEqual({ kind: "merge" }); // a repo without checks
+    // no checks once the merger trusts that there are none (see the grace test below)
+    expect(decide(merge, read({ checks: null }))).toEqual({ kind: "merge" });
   });
 
   it("waits for checks, a rerun, reviews and branch protection, never going past it", () => {
@@ -131,6 +138,50 @@ describe("GreenMerger", () => {
     expect(history.list({}).entries.map((entry) => [entry.type, entry.summary, entry.status])).toEqual([
       ["pull.merge", "Merged #7 (squash) once its checks passed", "ok"],
     ]);
+  });
+
+  it("merges a head with no checks only once it stayed without any for the grace period", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { board } = fakeBoard();
+      const { github, writes } = fakeGitHub(read({ checks: null }));
+      const merger = new GreenMerger(board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+      await merger.set("Org/App", 7, HEAD, null);
+      await merger.checkSoon();
+      expect(merger.list()).toMatchObject([{ state: "waiting", note: "Waiting for its checks" }]);
+      vi.setSystemTime(Date.now() + NO_CHECKS_GRACE_MS - 1000);
+      await merger.checkSoon();
+      expect(writes).toEqual([]);
+
+      vi.setSystemTime(Date.now() + 1000);
+      await merger.checkSoon();
+      expect(writes).toEqual([{ kind: "merge", method: "squash", headSha: HEAD }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the grace period again when checks showed up in between", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { board } = fakeBoard();
+      const { github, writes } = fakeGitHub(
+        read({ checks: null }), // set
+        read({ checks: null }), // first seen without checks
+        read({ checks: "PENDING", mergeState: "UNSTABLE" }),
+        read({ checks: null }),
+      );
+      const merger = new GreenMerger(board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+      await merger.set("Org/App", 7, HEAD, null);
+      await merger.checkSoon();
+      vi.setSystemTime(Date.now() + NO_CHECKS_GRACE_MS);
+      await merger.checkSoon();
+      await merger.checkSoon();
+      expect(writes).toEqual([]);
+      expect(merger.list()).toMatchObject([{ state: "waiting" }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuses before keeping one that moved, is a draft, has GitHub's auto-merge on or cannot be merged", async () => {

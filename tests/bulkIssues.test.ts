@@ -26,9 +26,9 @@ describe("bulk issue writes", () => {
     } as unknown as Board;
     const history = new ActionHistory(":memory:");
     const app = createApp(board, new Cache(":memory:"), {} as CiProvider, new Remote(4318, null), () => null, history);
-    const post = (body: unknown) =>
+    const post = (body: unknown, path = "/api/issues/bulk") =>
       app.request(
-        "/api/issues/bulk",
+        path,
         {
           method: "POST",
           headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
@@ -75,7 +75,7 @@ describe("bulk issue writes", () => {
     expect(bulkOutcome("close", results)).toMatch(/^Closed 2 of 3 issues\. Not changed: Org\/App#2: .*Not Found/);
   });
 
-  it("comments on each issue, and closes with the comment first", async () => {
+  it("comments on each issue, and closes before posting the comment", async () => {
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       sent.push(`${init.method ?? "GET"} ${new URL(url).pathname} ${init.body ?? ""}`);
@@ -90,14 +90,48 @@ describe("bulk issue writes", () => {
     expect(sent).toEqual([
       'POST /repos/Org/App/issues/5/comments {"body":"Fixed in #9"}',
       'POST /repos/Org/App/issues/6/comments {"body":"Fixed in #9"}',
-      'POST /repos/Org/App/issues/5/comments {"body":"Fixed in #9"}',
       expect.stringMatching(/^PATCH \/repos\/Org\/App\/issues\/5 .*"state":"closed"/),
+      'POST /repos/Org/App/issues/5/comments {"body":"Fixed in #9"}',
     ]);
     expect(history.list({}).entries.map((entry) => entry.batchLabel)).toEqual([
       "Close issues",
       "Comment on issues",
       "Comment on issues",
     ]);
+  });
+
+  it("closes a pull request with the comment from its page, the comment after the state", async () => {
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      sent.push(`${init.method ?? "GET"} ${new URL(url).pathname} ${init.body ?? ""}`);
+      return new Response("{}");
+    });
+    const { post } = setup();
+
+    const answer = await post({ slug: "org/app", number: 8, body: "Superseded by #9" }, "/api/pull/close");
+
+    expect(answer.status).toBe(200);
+    expect(sent).toEqual([
+      'PATCH /repos/Org/App/pulls/8 {"state":"closed"}',
+      'POST /repos/Org/App/issues/8/comments {"body":"Superseded by #9"}',
+    ]);
+  });
+
+  it("says an issue was closed when only its comment failed, and reads the board", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/comments")
+        ? new Response(JSON.stringify({ message: "Validation Failed" }), { status: 422 })
+        : new Response("{}"),
+    );
+    const { post, refreshed } = setup();
+
+    const answer = await post({ slug: "org/app", number: 3, reason: "completed", body: "Done" }, "/api/issue/close");
+
+    expect(answer.status).toBe(502);
+    expect((await answer.json()).error).toBe(
+      "Closed #3, but the comment was not posted: Validation Failed. Post it again as a comment.",
+    );
+    expect(refreshed).toEqual([["Org/App"]]);
   });
 
   it("sends only the label changes asked for", async () => {

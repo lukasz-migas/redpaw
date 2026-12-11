@@ -450,7 +450,7 @@ describe("releaseTrain in real repos", () => {
     writeFileSync(path.join(dir, "pyproject.toml"), pyproject);
     run(dir, "add", ".");
     run(dir, "commit", "-qm", "First");
-    return { path: dir, name, origin: null, slug: `org/${name}`, worktrees: [], lastCommit: null };
+    return { path: dir, name, origin: false, slug: `org/${name}`, worktrees: [], lastCommit: null };
   };
 
   /** Stand in for a GitHub poll that saw green checks on the clone's current commit. */

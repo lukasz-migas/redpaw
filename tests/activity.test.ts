@@ -6,10 +6,12 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  byDate,
   myCommits,
   myGitHubActivity,
   recentGitHubActivity,
   SEARCH_REUSE_MS,
+  searchBound,
   standupMaterial,
   validRange,
 } from "../src/server/activity.ts";
@@ -88,6 +90,29 @@ describe("activity ranges and grouping", () => {
     );
     expect(standupMaterial(items, "2026-03-03", "2026-03-04")).toContain("2026-03-04 pull-opened org/web #5: Add page");
   });
+
+  it("orders by the moment each happened, whatever offset it was written with", () => {
+    const items = [
+      item({ title: "older, written ahead of UTC", date: "2026-12-10T01:00:00+02:00" }),
+      item({ title: "newer, in UTC", date: "2026-12-09T23:30:00Z" }),
+    ];
+    expect(byDate(items).map((entry) => entry.title)).toEqual(["newer, in UTC", "older, written ahead of UTC"]);
+  });
+
+  it("dates standup lines by the local day, as the timeline groups them", () => {
+    const late = new Date(2026, 2, 4, 23, 30); // local time, whatever the zone
+    const items = [item({ kind: "pull-opened", number: 5, date: late.toISOString() })];
+    expect(standupMaterial(items, "2026-03-04", "2026-03-04")).toContain("2026-03-04 pull-opened org/app #5");
+    expect(groupActivity(items).map((day) => day.day)).toEqual(["2026-03-04"]);
+  });
+
+  it("bounds GitHub searches by local days, with this machine's offset", () => {
+    const start = searchBound("2026-03-04", "00:00:00");
+    const end = searchBound("2026-03-04", "23:59:59");
+    expect(start).toMatch(/^2026-03-04T00:00:00[+-]\d{2}:\d{2}$/);
+    expect(Date.parse(start)).toBe(new Date(2026, 2, 4).getTime());
+    expect(Date.parse(end)).toBe(new Date(2026, 2, 4, 23, 59, 59).getTime());
+  });
 });
 
 describe("myCommits", () => {
@@ -105,7 +130,7 @@ describe("myCommits", () => {
   const repo = (): LocalRepo => ({
     path: root,
     name: "app",
-    origin: null,
+    origin: false,
     slug: null,
     worktrees: [],
     lastCommit: null,
@@ -297,8 +322,9 @@ describe("myGitHubActivity", () => {
     });
     const items = await myGitHubActivity(new Cache(":memory:"), "me", "2026-03-02", "2026-03-04");
     vi.unstubAllGlobals();
-    expect(queries).toContain("is:pr author:me merged:2026-03-02..2026-03-04");
-    expect(queries).toContain("is:pr reviewed-by:me -author:me updated:2026-03-02..2026-03-04");
+    const range = `${searchBound("2026-03-02", "00:00:00")}..${searchBound("2026-03-04", "23:59:59")}`;
+    expect(queries).toContain(`is:pr author:me merged:${range}`);
+    expect(queries).toContain(`is:pr reviewed-by:me -author:me updated:${range}`);
     expect(items).toEqual([
       {
         kind: "pull-merged",

@@ -190,16 +190,55 @@ export async function commentOnIssue(slug: string, number: number, body: string)
   await restSend("POST", `/repos/${slug}/issues/${number}/comments`, { body });
 }
 
-/** Close an issue as completed or not planned, after posting `comment` first when there is one. */
-export async function closeIssue(slug: string, number: number, reason: CloseReason, comment = ""): Promise<void> {
-  if (comment.trim()) await commentOnIssue(slug, number, comment);
-  await restSend("PATCH", `/repos/${slug}/issues/${number}`, { state: "closed", state_reason: reason });
+/**
+ * The state of an issue or pull request changed, but the comment meant to go with it was not
+ * posted. The change stays; only the comment is missing.
+ */
+export class CommentNotPosted extends Error {}
+
+/**
+ * Change the state of an issue or pull request (`change`), then post `comment` when there is one.
+ * The state goes first, and setting a state it already has is no error to GitHub, so trying again
+ * after a failure never posts the comment twice. `done` says what happened, such as "Closed #12",
+ * for the error when only the comment failed.
+ */
+export async function changeStateWithComment(
+  slug: string,
+  number: number,
+  change: () => Promise<unknown>,
+  comment: string,
+  done: string,
+): Promise<void> {
+  await change();
+  if (!comment.trim()) return;
+  try {
+    await commentOnIssue(slug, number, comment);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new CommentNotPosted(`${done}, but the comment was not posted: ${reason}. Post it again as a comment.`);
+  }
 }
 
-/** Reopen a closed issue, after posting `comment` first when there is one. */
+/** Close an issue as completed or not planned, then post `comment` when there is one. */
+export async function closeIssue(slug: string, number: number, reason: CloseReason, comment = ""): Promise<void> {
+  await changeStateWithComment(
+    slug,
+    number,
+    () => restSend("PATCH", `/repos/${slug}/issues/${number}`, { state: "closed", state_reason: reason }),
+    comment,
+    `Closed #${number}`,
+  );
+}
+
+/** Reopen a closed issue, then post `comment` when there is one. */
 export async function reopenIssue(slug: string, number: number, comment = ""): Promise<void> {
-  if (comment.trim()) await commentOnIssue(slug, number, comment);
-  await restSend("PATCH", `/repos/${slug}/issues/${number}`, { state: "open" });
+  await changeStateWithComment(
+    slug,
+    number,
+    () => restSend("PATCH", `/repos/${slug}/issues/${number}`, { state: "open" }),
+    comment,
+    `Reopened #${number}`,
+  );
 }
 
 /**

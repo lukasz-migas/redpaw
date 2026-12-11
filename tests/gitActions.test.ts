@@ -119,11 +119,13 @@ describe("checkoutPull", () => {
     // a stand-in for gh, first on the PATH, so that nothing is asked of GitHub
     const bin = path.join(dir, ".git", "fake-bin");
     mkdirSync(bin);
-    writeFileSync(path.join(bin, "gh"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho "$@" > "${path.join(bin, "args")}"\nexit 0\n`);
     chmodSync(path.join(bin, "gh"), 0o755);
     vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
     try {
-      await expect(checkoutPull(dir, 1)).resolves.toBeUndefined();
+      await expect(checkoutPull(dir, 1, "Org/App")).resolves.toBeUndefined();
+      // the repo is named, so gh does not pick another remote's
+      expect(readFileSync(path.join(bin, "args"), "utf8").trim()).toBe("pr checkout 1 --repo Org/App");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -131,7 +133,7 @@ describe("checkoutPull", () => {
 
   it("refuses while tracked files have changes, which would follow to the other branch", async () => {
     writeFileSync(path.join(dir, "a.txt"), "two\n");
-    await expect(checkoutPull(dir, 1)).rejects.toThrow("uncommitted changes");
+    await expect(checkoutPull(dir, 1, "Org/App")).rejects.toThrow("uncommitted changes");
     expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   });
 });

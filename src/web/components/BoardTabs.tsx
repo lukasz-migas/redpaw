@@ -81,6 +81,7 @@ import { currentRowUrl } from "../rowNav.ts";
 import { searchesChanged } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { IssueBulkBar } from "./IssueBulkBar.tsx";
@@ -1352,6 +1353,7 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
  */
 function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; merge: GreenMerge | undefined }) {
   const act = useGreenMergeAction();
+  const [confirming, setConfirming] = useState(false);
   if (pull.autoMerge) {
     return (
       <Badge variant="outline" className="shrink-0 text-merged" title="GitHub merges it once its checks pass">
@@ -1384,21 +1386,37 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
   }
   // merged by redpaw, before the board's next read of the repo says so
   if (merge?.state === "merged" || pull.isDraft || pull.mergeable === "CONFLICTING" || !pull.headSha) return null;
+  const headSha = pull.headSha;
   return (
-    <Button
-      variant="outline"
-      size="xs"
-      className="shrink-0"
-      disabled={act.isPending}
-      title={
-        merge?.state === "stopped"
-          ? `Stopped: ${merge.note ?? ""}. Set it again to merge once its checks pass`
-          : "Merge it once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a page is open"
-      }
-      onClick={() => act.mutate({ slug, number: pull.number, headSha: pull.headSha })}
-    >
-      <Timer /> Auto-merge
-    </Button>
+    <>
+      <Button
+        variant="outline"
+        size="xs"
+        className="shrink-0"
+        disabled={act.isPending}
+        title={
+          merge?.state === "stopped"
+            ? `Stopped: ${merge.note ?? ""}. Set it again to merge once its checks pass`
+            : "Merge it once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a page is open"
+        }
+        onClick={() => setConfirming(true)}
+      >
+        <Timer /> Auto-merge
+      </Button>
+      {/* the head shown when asked is the one set to merge, so a newer push is not merged unseen */}
+      <ConfirmDialog
+        open={confirming}
+        title={`Merge pull request #${pull.number} once its checks pass?`}
+        description={`"${pull.title}" (${pull.headRef} into ${pull.baseRef} in ${slug}) is merged with no further question once its checks pass: by GitHub's auto-merge where branch protection waits for them, otherwise by redpaw while a redpaw page is open. You can turn it off until then.`}
+        confirmLabel="Turn on auto-merge"
+        disabled={act.isPending}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          act.mutate({ slug, number: pull.number, headSha });
+        }}
+      />
+    </>
   );
 }
 

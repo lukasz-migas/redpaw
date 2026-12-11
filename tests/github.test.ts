@@ -18,6 +18,7 @@ import {
   searchPulls,
 } from "../src/server/github.ts";
 import {
+  CommentNotPosted,
   changeAssignees,
   changeLabels,
   closeIssue,
@@ -43,6 +44,7 @@ import {
   pullChanges,
   reviewersOf,
   reviewPull,
+  setPullState,
   turnOnBranchDeletion,
 } from "../src/server/pulls.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
@@ -401,7 +403,7 @@ describe("issue writes", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("comments, closes with a reason and reopens, posting a comment first when there is one", async () => {
+  it("comments, closes with a reason and reopens, changing the state before posting a comment", async () => {
     await commentOnIssue("o/r", 3, "Seen");
     await closeIssue("o/r", 3, "not_planned", "Won't fix");
     await closeIssue("o/r", 3, "completed", "  ");
@@ -409,12 +411,44 @@ describe("issue writes", () => {
     await reopenIssue("o/r", 3, "Back");
     expect(calls).toEqual([
       { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Seen" } },
-      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Won't fix" } },
       { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "closed", state_reason: "not_planned" } },
+      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Won't fix" } },
       { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "closed", state_reason: "completed" } },
       { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "open" } },
-      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Back" } },
       { method: "PATCH", url: "/repos/o/r/issues/3", body: { state: "open" } },
+      { method: "POST", url: "/repos/o/r/issues/3/comments", body: { body: "Back" } },
+    ]);
+  });
+
+  it("posts no comment when the state change fails, and says the issue is closed when only the comment fails", async () => {
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      calls.push({ method: init.method ?? "GET", url: url.replace("https://api.github.com", ""), body: undefined });
+      const failing = url.includes("/issues/4") ? init.method === "PATCH" : url.endsWith("/comments");
+      return failing
+        ? new Response(JSON.stringify({ message: "Server Error" }), { status: 500 })
+        : new Response("{}", { status: 200 });
+    });
+    await expect(closeIssue("o/r", 4, "completed", "Done")).rejects.toThrow("Server Error");
+    expect(calls.map((call) => call.method)).toEqual(["PATCH"]);
+
+    calls = [];
+    const failed = closeIssue("o/r", 5, "completed", "Done");
+    await expect(failed).rejects.toBeInstanceOf(CommentNotPosted);
+    await expect(failed).rejects.toThrow(/^Closed #5, but the comment was not posted: .*Server Error/);
+    // a retry closes again, which GitHub takes for an issue already closed, and posts the comment once
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+      "PATCH /repos/o/r/issues/5",
+      "POST /repos/o/r/issues/5/comments",
+    ]);
+  });
+
+  it("closes a pull request before posting its comment, and posts none without text", async () => {
+    await setPullState("o/r", 7, "closed", "Superseded by #8");
+    await setPullState("o/r", 7, "open");
+    expect(calls).toEqual([
+      { method: "PATCH", url: "/repos/o/r/pulls/7", body: { state: "closed" } },
+      { method: "POST", url: "/repos/o/r/issues/7/comments", body: { body: "Superseded by #8" } },
+      { method: "PATCH", url: "/repos/o/r/pulls/7", body: { state: "open" } },
     ]);
   });
 
@@ -1126,7 +1160,7 @@ describe("GitHub Actions reads", () => {
         head_branch: "main",
         run_attempt: 2,
       },
-      "/actions/runs/42/jobs?per_page=100": {
+      "/actions/runs/42/jobs?per_page=100&page=1": {
         jobs: [{ id: 7, name: "tests", status: "completed", conclusion: "failure", html_url: "j", steps }],
       },
     });
@@ -1187,6 +1221,22 @@ describe("GitHub Actions reads", () => {
     expect(jobs).toHaveLength(103);
     expect(jobs.at(-1)).toMatchObject({ id: 103, ranIn: 1 });
     expect(urls).toHaveLength(2);
+  });
+
+  it("reads every page of the jobs of a run, so failures past the first hundred show", async () => {
+    const page = (from: number, count: number) => ({
+      jobs: Array.from({ length: count }, (_, index) => ({ id: from + index, name: `job ${from + index}`, steps: [] })),
+    });
+    const urls = serve({
+      "/actions/runs/42": { id: 42, name: "CI" },
+      "/runs/42/jobs?per_page=100&page=1": page(1, 100),
+      "/runs/42/jobs?per_page=100&page=2": page(101, 100),
+      "/runs/42/jobs?per_page=100&page=3": page(201, 1),
+    });
+    const run = await ci.getRun("o/r", 42);
+    expect(run.jobs).toHaveLength(201);
+    expect(run.jobs.at(-1)).toMatchObject({ id: 201 });
+    expect(urls.filter((url) => url.includes("/jobs?"))).toHaveLength(3);
   });
 
   it("reads a job's log and its annotations", async () => {

@@ -58,6 +58,14 @@ export function pathRange(paths: string[], from: string | null, to: string): str
 }
 
 /**
+ * The paths that will be committed but were not in the list when it was last looked over (`known`):
+ * a file a tool wrote while the form was open. None before the list was first read.
+ */
+export function addedSince(known: Set<string> | null, chosen: string[]): string[] {
+  return known ? chosen.filter((path) => !known.has(path)) : [];
+}
+
+/**
  * Check or uncheck `paths` together: when every one is included they are all left out, otherwise
  * they are all included. Returns the new set of left out paths.
  */
@@ -322,6 +330,8 @@ export function WorktreeChanges({
   const changes = useChanges(worktree.path, stamp);
   const focusCount = useFocusCount();
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  /** The files of the list as the user last saw it: on its first read, and after a notice is dismissed. */
+  const [known, setKnown] = useState<Set<string> | null>(null);
   const [filter, setFilter] = useState("");
   const [focused, setFocused] = useState<string | null>(null);
   /** Files picked in the list with Shift or Cmd/Ctrl, which Space and Enter check or uncheck together. */
@@ -348,6 +358,14 @@ export function WorktreeChanges({
   const needle = filter.trim().toLowerCase();
   const visible = files.filter((file) => !needle || file.path.toLowerCase().includes(needle));
   const chosen = files.filter((file) => !excluded.has(file.path));
+  // a file that turned up while the form was open is included like any other, so it is pointed out
+  const added = addedSince(
+    known,
+    chosen.map((file) => file.path),
+  );
+  useEffect(() => {
+    if (!known && changes.data) setKnown(new Set(changes.data.map((file) => file.path)));
+  }, [known, changes.data]);
   const open = files.find((file) => file.path === focused) ?? visible[0] ?? null;
   const conflicted = files.some((file) => file.kind === "conflicted");
   const allVisibleChosen = visible.length > 0 && visible.every((file) => !excluded.has(file.path));
@@ -383,6 +401,7 @@ export function WorktreeChanges({
       setTitle("");
       setBody("");
       setExcluded(new Set());
+      setKnown(null); // the next read of the list starts over
       setFocused(null);
       setSelected(new Set());
       setAnchor(null);
@@ -571,6 +590,30 @@ export function WorktreeChanges({
         <div className="mt-auto space-y-2 border-t p-2">
           {conflicted && (
             <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
+          )}
+          {added.length > 0 && (
+            <p className="text-xs text-warn" role="status">
+              {added.length === 1 ? "1 file was" : `${added.length} files were`} added since you opened this list and{" "}
+              {added.length === 1 ? "is" : "are"} included: {added.slice(0, 3).join(", ")}
+              {added.length > 3 && ` and ${added.length - 3} more`}.{" "}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => setKnown(new Set(files.map((file) => file.path)))}
+              >
+                OK
+              </button>{" "}
+              <button
+                type="button"
+                className="underline"
+                onClick={() => {
+                  setExcluded((old) => new Set([...old, ...added]));
+                  setKnown(new Set(files.map((file) => file.path)));
+                }}
+              >
+                Leave out
+              </button>
+            </p>
           )}
           <RestoredDraft
             restored={titleRestored ?? bodyRestored}

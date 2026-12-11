@@ -309,10 +309,18 @@ export function failureText(outcome: Outcome, command: string, timeoutMs: number
   return `${command} was stopped by ${outcome.signal}`;
 }
 
+/**
+ * The start of a remote URL that points at github.com itself: scp-like `git@github.com:`, or an
+ * ssh, git or https URL whose host is github.com (https may carry a user and password). A lookalike
+ * host, a path that merely contains "github.com", or an ssh host alias does not match.
+ */
+const GITHUB_REMOTE =
+  /^(?:git@(?:www\.)?github\.com:\/?|(?:ssh:\/\/(?:git@)?|git:\/\/|https:\/\/(?:[^@/\s]+@)?)(?:www\.)?github\.com(?::\d+)?\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i;
+
 /** Extract "owner/name" from a github.com remote URL, or null for anything else. */
 export function parseSlug(url: string | null): string | null {
   if (!url) return null;
-  const match = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(url.trim());
+  const match = GITHUB_REMOTE.exec(url.trim());
   return match ? `${match[1]}/${match[2]}` : null;
 }
 
@@ -597,13 +605,7 @@ interface CloneState {
 /** The repo with `idleDefault` set from its worktrees as they are now, or left out. */
 async function withIdleDefault(repo: LocalRepo, clone: Pick<CloneState, "originHead" | "held">): Promise<LocalRepo> {
   const { idleDefault: _old, ...rest } = repo;
-  const idleDefault = await readIdleDefault(
-    repo.path,
-    clone.originHead,
-    repo.origin !== null,
-    repo.worktrees,
-    clone.held,
-  );
+  const idleDefault = await readIdleDefault(repo.path, clone.originHead, repo.origin, repo.worktrees, clone.held);
   return idleDefault ? { ...rest, idleDefault } : rest;
 }
 
@@ -627,7 +629,7 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
     {
       path: mainPath,
       name: path.basename(mainPath),
-      origin,
+      origin: origin !== null,
       slug: parseSlug(origin),
       worktrees: reads.map((read) => read.state),
       lastCommit: last.lastCommit,
@@ -650,7 +652,7 @@ function failedClone(candidate: string, error: unknown): CloneState {
     repo: {
       path: candidate,
       name: path.basename(candidate),
-      origin: null,
+      origin: false,
       slug: null,
       worktrees: [],
       lastCommit: null,
@@ -835,7 +837,7 @@ export class LocalScanner {
     }
     const targets = repo.worktrees.filter((worktree) => scope !== "worktree" || only.has(worktree.path));
     const [reads, last] = await Promise.all([
-      Promise.all(targets.map((worktree) => readWorktree(worktree.path, worktree.isMain, repo.origin !== null))),
+      Promise.all(targets.map((worktree) => readWorktree(worktree.path, worktree.isMain, repo.origin))),
       // a bare main clone has no status to follow its HEAD by, so its last commit is read each time,
       // also for one worktree: a commit there moves the branch the bare HEAD names, when it is that one
       clone.bare ? readLastCommit(repo.path) : null,

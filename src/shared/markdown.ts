@@ -24,6 +24,27 @@ export function isAttachmentUrl(url: unknown): url is string {
   return typeof url === "string" && ATTACHMENT.test(url);
 }
 
+/**
+ * True for a picture in markdown written by other people that the page may load by itself: an
+ * upload (fetched through `/api/image`) or an https address on github.com or a githubusercontent.com
+ * host. These match `img-src` of the app's Content-Security-Policy (src/server/webApp.ts). Any other
+ * address, relative ones included, is shown as a link, so its host does not learn who read the text
+ * and when, and the text cannot make the page send requests to its own server.
+ */
+export function isAllowedImageUrl(url: string): boolean {
+  if (isAttachmentUrl(url)) return true;
+  let parsed: URL;
+  try {
+    // the base only gives relative and protocol-relative addresses something to resolve against
+    parsed = new URL(url, "http://relative.invalid/");
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.port !== "" || parsed.username || parsed.password) return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === "github.com" || host.endsWith(".githubusercontent.com");
+}
+
 // "@name", or "#12" with an optional "owner/repo" in front. A mention followed by a slash is left
 // alone: it is far more often an npm scope ("@types/node") than a team.
 const REFERENCE = /(?<![\w/.-])@([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?)(?![\w/-])|(?<![\w/])([\w.-]+\/[\w.-]+)?#(\d+)\b/gi;

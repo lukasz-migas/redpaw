@@ -1,8 +1,11 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { normaliseConfig } from "../src/server/config.ts";
 import { extractPath, loginShellPath, mergePaths } from "../src/server/loginPath.ts";
-import { assetHandler } from "../src/server/webApp.ts";
+import { assetHandler, CONTENT_SECURITY_POLICY, webApp, withPolicy } from "../src/server/webApp.ts";
 
 function bytes(text: string): ArrayBuffer {
   return new TextEncoder().encode(text).buffer as ArrayBuffer;
@@ -45,6 +48,68 @@ describe("assetHandler", () => {
     const head = await app.request("/", { method: "HEAD" });
     expect(head.status).toBe(200);
     expect(await head.text()).toBe("");
+  });
+});
+
+describe("Content-Security-Policy of the web app", () => {
+  it("allows only the app's own scripts and GitHub's image hosts", () => {
+    const directives = Object.fromEntries(
+      CONTENT_SECURITY_POLICY.split("; ").map((directive) => {
+        const [name, ...sources] = directive.split(" ");
+        return [name, sources];
+      }),
+    );
+    expect(directives["script-src"]).toEqual(["'self'"]);
+    expect(directives["default-src"]).toEqual(["'self'"]);
+    expect(directives["img-src"]).toEqual([
+      "'self'",
+      "data:",
+      "blob:",
+      "https://github.com",
+      "https://*.githubusercontent.com",
+    ]);
+    expect(directives["object-src"]).toEqual(["'none'"]);
+    expect(directives["frame-ancestors"]).toEqual(["'none'"]);
+  });
+
+  it("is sent with the embedded files, and not with what the API answers", async () => {
+    const app = new Hono();
+    app.use(
+      "*",
+      withPolicy(
+        assetHandler(["dist/index.html"], () => new TextEncoder().encode("<html></html>").buffer as ArrayBuffer),
+      ),
+    );
+    app.get("/api/ping", (c) => c.text("pong"));
+    expect((await app.request("/")).headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+    expect((await app.request("/", { method: "HEAD" })).headers.get("content-security-policy")).toBe(
+      CONTENT_SECURITY_POLICY,
+    );
+    const api = await app.request("/api/ping");
+    expect(await api.text()).toBe("pong");
+    expect(api.headers.get("content-security-policy")).toBeNull();
+  });
+
+  it("is sent with the files of a dist folder on disk", async () => {
+    const dist = mkdtempSync(path.join(tmpdir(), "redpaw-dist-"));
+    try {
+      writeFileSync(path.join(dist, "index.html"), "<html></html>");
+      writeFileSync(path.join(dist, "theme-init.js"), "// theme");
+      const handler = webApp(dist);
+      if (!handler) throw new Error("No handler for the dist folder");
+      const app = new Hono();
+      app.use("*", handler);
+      app.get("/api/ping", (c) => c.text("pong"));
+      const index = await app.request("/");
+      expect(await index.text()).toBe("<html></html>");
+      expect(index.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+      const script = await app.request("/theme-init.js");
+      expect(script.headers.get("content-type")).toMatch(/javascript/);
+      expect(script.headers.get("content-security-policy")).toBe(CONTENT_SECURITY_POLICY);
+      expect((await app.request("/api/ping")).headers.get("content-security-policy")).toBeNull();
+    } finally {
+      rmSync(dist, { recursive: true, force: true });
+    }
   });
 });
 

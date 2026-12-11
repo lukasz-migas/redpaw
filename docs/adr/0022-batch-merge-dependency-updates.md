@@ -41,7 +41,9 @@ Only the bots' pull requests: the server checks the author on GitHub (a `Bot` na
 one after another:
 
 1. read again: refused when it is no longer open, has commits past the head the tab showed, is a
-   draft, or its checks are not green (none counts as above);
+   draft, or its checks are not green (none counts as above, and a head with none is refused
+   as "not registered yet" while its commit is under 2 minutes old, as checks run only on pull
+   requests give no earlier hint; the bots write a new commit on each push);
 2. its `mergeable_state` read: refused, before any approval, unless GitHub reports it `clean` or
    `has_hooks`, or `blocked` without the viewer's approval (which the approval may lift). So one
    with conflicts, behind its base or with checks not green is not approved;

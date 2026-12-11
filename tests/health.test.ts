@@ -350,7 +350,7 @@ describe("repoHealth in real repos", () => {
     }
     run(dir, "add", ".");
     run(dir, "commit", "-qm", "First");
-    return { path: dir, name, origin: null, slug: `org/${name}`, worktrees: [], lastCommit: null };
+    return { path: dir, name, origin: false, slug: `org/${name}`, worktrees: [], lastCommit: null };
   };
 
   beforeAll(() => {

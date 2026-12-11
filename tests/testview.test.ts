@@ -7,7 +7,7 @@ import { parseTests } from "../src/server/parsers/index.ts";
 import { parseJunit } from "../src/server/parsers/junit.ts";
 import { compareAttempts, compareTests, jobReport, runReports } from "../src/server/testview.ts";
 import { unzip } from "../src/server/zip.ts";
-import type { JobReport, JobSummary, StepSummary, TestChange, TestReport } from "../src/shared/types.ts";
+import type { JobReport, JobSummary, RunDetail, StepSummary, TestChange, TestReport } from "../src/shared/types.ts";
 
 // real job logs, see tests/fixtures/logs/README.md
 const fixture = (name: string): string => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -396,19 +396,41 @@ describe("job and run reports", () => {
     expect(gone.calls.filter((name) => name === "getJob")).toHaveLength(2); // a failed read is tried again
   });
 
-  it("reads report files once per attempt of a run", async () => {
+  /** A run at its second attempt, as `getRun` answers. */
+  const runAt = (status: "completed" | "in_progress"): RunDetail =>
+    ({
+      slug: "o/r",
+      workflowName: "CI",
+      branch: "main",
+      attempt: 2,
+      run: { status },
+      jobs: [],
+    }) as unknown as RunDetail;
+
+  it("reads report files once per finished attempt of a run", async () => {
+    let status: "completed" | "in_progress" = "in_progress";
     const { ci, calls } = stub({
+      getRun: async () => runAt(status),
       reportFiles: async () => [
         { name: "results/pytest.xml", text: fixture("junit/pytest.xml") },
         { name: "results/coverage.xml", text: "<coverage/>" },
       ],
     });
     const cache = new Cache(":memory:");
-    const reports = await runReports(ci, cache, "o/r", 1, 1);
+    const reads = () => calls.filter((name) => name === "reportFiles").length;
+    // a run that is still going is read again: it has not stored all its files yet
+    const reports = await runReports(ci, cache, "o/r", 1, 2);
     expect(reports).toMatchObject([{ source: "results/pytest.xml", failed: 3 }]);
-    expect(await runReports(ci, cache, "o/r", 1, 1)).toEqual(reports);
     await runReports(ci, cache, "o/r", 1, 2);
-    expect(calls).toEqual(["reportFiles", "reportFiles"]);
+    expect(reads()).toBe(2);
+    status = "completed";
+    // the files GitHub lists are the newest attempt's, so they are not kept as an earlier one's
+    await runReports(ci, cache, "o/r", 1, 1);
+    await runReports(ci, cache, "o/r", 1, 1);
+    expect(reads()).toBe(4);
+    expect(await runReports(ci, cache, "o/r", 1, 2)).toEqual(reports);
+    expect(await runReports(ci, cache, "o/r", 1, 2)).toEqual(reports);
+    expect(reads()).toBe(5);
   });
 });
 
