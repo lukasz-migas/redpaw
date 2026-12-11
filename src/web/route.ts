@@ -42,6 +42,8 @@ export interface RepoParams {
   nolabel?: string;
   /** "1" when the issues or pull requests tab shows only issues without an assignee. */
   noassignee?: string;
+  /** "1" when the search text of the issues or pull requests tab was sent to GitHub search. */
+  gh?: string;
 }
 
 const REPO_PARAMS = [
@@ -61,6 +63,7 @@ const REPO_PARAMS = [
   "author",
   "nolabel",
   "noassignee",
+  "gh",
 ] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */

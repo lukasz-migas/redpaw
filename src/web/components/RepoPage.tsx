@@ -39,8 +39,8 @@ export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" |
 const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
   worktrees: ["filter", "sort", "hideClean"],
   commits: ["q", "commit", "worktree", "ref", "branchOnly"],
-  issues: ["q", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
-  pulls: ["q", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
+  issues: ["q", "gh", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
+  pulls: ["q", "gh", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
 };
 
 /** What each tab of each repo page had in its address last, by repo key and tab. */

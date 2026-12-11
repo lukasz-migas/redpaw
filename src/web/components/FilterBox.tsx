@@ -10,16 +10,18 @@ import { ShortcutKey } from "./ShortcutKey.tsx";
 
 /**
  * A search box that the "filter" shortcut focuses. Escape empties it, or leaves it when it is
- * already empty, so the single-key shortcuts work again.
+ * already empty, so the single-key shortcuts work again; Enter calls `onEnter` when given.
  */
 export function FilterBox({
   value,
   onChange,
+  onEnter,
   label,
   className,
 }: {
   value: string;
   onChange: (value: string) => void;
+  onEnter?: () => void;
   /** Placeholder and accessible name, such as "Filter repositories". */
   label: string;
   className?: string;
@@ -38,6 +40,12 @@ export function FilterBox({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
+          // the Enter that ends an input method's composition only confirms the text
+          if (event.key === "Enter" && onEnter && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            onEnter();
+            return;
+          }
           if (event.key !== "Escape") return;
           event.preventDefault();
           if (value) onChange("");
