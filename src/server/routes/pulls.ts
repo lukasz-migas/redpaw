@@ -8,6 +8,7 @@ import { stream } from "hono/streaming";
 import { atPullHead } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
 import { type BulkEvent, type DepTarget, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
+import { afterMergeInBackground } from "../afterMerge.ts";
 import type { AppEnv } from "../app.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
@@ -65,7 +66,7 @@ const MAX_DEP_BATCH = 100;
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger, history }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
@@ -409,6 +410,9 @@ export function pullRoutes(
       let note: unknown;
       try {
         note = await record(c, fields, planned.run);
+        if (name === "merge" && typeof body.headSha === "string") {
+          afterMergeInBackground(board, history, { ...target, headSha: body.headSha }, c.get("device")?.name ?? null);
+        }
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
@@ -574,6 +578,7 @@ export function pullRoutes(
               known.summary = result;
               return result;
             });
+            if (action === "merge") afterMergeInBackground(board, history, target, c.get("device")?.name ?? null);
             await send({ result: { path: name, name, ok: true, message: done } });
           } catch (error) {
             await send({ result: { path: name, name, ok: false, message: message(error) } });

@@ -476,7 +476,7 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
       </Group>
       <Group
         title="Pull requests"
-        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that other open pull requests use is kept. Auto-merge and merge when green happen later, so only the repo's own setting deletes their branch."
+        help="A merge from redpaw, one at a time or a batch of dependency updates, can delete the merged branch on GitHub. The merge dialog has a checkbox for each merge; this sets where it starts. A branch in a fork, with commits that were not merged, or that other open pull requests use is kept. Auto-merge and merge when green happen later, so only the repo's own setting deletes their branch. After a merge made here, the branch it merged into (usually the default) is also pulled in the repo's local clones, unless it has uncommitted changes, in which case it is only fetched. This runs in the background and shows in the action history. The second option removes the merged branch from local clones, with its worktree, only while the branch is still at the merged commit and the worktree has no changes."
       >
         <label className="flex items-center gap-2 text-sm">
           <input
@@ -485,6 +485,22 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
             onChange={(event) => onSave({ ...config, deleteBranchAfterMerge: event.target.checked })}
           />
           Delete the branch after merging
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.pullDefaultAfterMerge}
+            onChange={(event) => onSave({ ...config, pullDefaultAfterMerge: event.target.checked })}
+          />
+          Pull the base branch after merging
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.pruneAfterMerge}
+            onChange={(event) => onSave({ ...config, pruneAfterMerge: event.target.checked })}
+          />
+          Remove the merged local branch and its worktree
         </label>
       </Group>
       <Group

@@ -598,6 +598,10 @@ export interface Config {
    * where branch protection waits for checks, otherwise by redpaw while a page is open.
    */
   mergeWhenGreen: boolean;
+  /** Whether a merge from redpaw then fast-forwards the default branch of the repo's local clones. On by default. */
+  pullDefaultAfterMerge: boolean;
+  /** Whether a merge from redpaw then removes the merged local branch and its worktree. Off by default. */
+  pruneAfterMerge: boolean;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }

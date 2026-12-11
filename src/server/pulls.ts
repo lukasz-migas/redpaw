@@ -817,6 +817,27 @@ export async function mergeCheckedPull(
   await mergePull(slug, number, method, headSha);
 }
 
+/** What a merged pull request says about its branches, for the local clean-up after a merge. */
+export interface MergedPullBranches {
+  headRef: string;
+  baseRef: string;
+  /** The head is a branch of a fork. */
+  crossRepository: boolean;
+}
+
+/** The head and base branch names of a pull request, or null when they cannot be read. Never throws. */
+export async function readPullBranches(slug: string, number: number): Promise<MergedPullBranches | null> {
+  try {
+    const pull = await restGet(null, `/repos/${slug}/pulls/${number}`);
+    const headRef = pull.head?.ref;
+    const baseRef = pull.base?.ref;
+    if (typeof headRef !== "string" || typeof baseRef !== "string") return null;
+    return { headRef, baseRef, crossRepository: pull.head?.repo?.full_name?.toLowerCase() !== slug.toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
 /** Merge bases already asked for, by "slug base...head"; they never change for the same two commits. */
 const mergeBases = new Map<string, string>();
 const MAX_MERGE_BASES = 200;
