@@ -10,6 +10,7 @@ import type { MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/
 import {
   commitCandidates,
   draftTargets,
+  effectiveMessage,
   multiCommitItems,
   multiCommitSteps,
   outcomeText,
@@ -84,6 +85,35 @@ describe("committing in several repos", () => {
       ["org/app (feature)", "feature", true, { target: "org/app", base: "main" }],
       ["notes", "notes", false, null],
     ]);
+  });
+
+  it("lets an own or shared message beat the hint, and flags a step with no message at all", () => {
+    const choices = {
+      "/code/main": { files: ["a.txt"], message: "Own", hint: "Update a.txt" },
+      "/code/feature": { files: ["a.txt", "b.txt"], message: "", hint: null },
+    };
+    const shared = multiCommitSteps(candidates, choices, "Shared", { push: false, pull: false });
+    expect(shared.map((step) => step.message)).toEqual(["Own", "Shared"]);
+    const none = multiCommitSteps(candidates, choices, "", { push: false, pull: false });
+    expect(none.map((step) => step.message)).toEqual(["Own", ""]);
+  });
+
+  it("names the effective message: own, then shared, then the hint", () => {
+    const choice = { files: ["a.txt"], message: " Own ", hint: "Update a.txt" };
+    expect(effectiveMessage(choice, "Shared")).toBe("Own");
+    expect(effectiveMessage({ ...choice, message: "" }, "Shared")).toBe("Shared");
+    expect(effectiveMessage({ ...choice, message: "" }, " ")).toBe("Update a.txt");
+    expect(effectiveMessage({ ...choice, message: "", hint: null }, "")).toBe("");
+  });
+
+  it("falls back to the single-file hint when there is no own or shared message", () => {
+    const steps = multiCommitSteps(
+      candidates,
+      { "/code/main": { files: ["a.txt"], message: "", hint: "Update a.txt" } },
+      "",
+      { push: false, pull: false },
+    );
+    expect(steps.map((step) => step.message)).toEqual(["Update a.txt"]);
   });
 
   it("uses each repo's own message or the shared one, and pushes or opens pull requests only where it can", () => {

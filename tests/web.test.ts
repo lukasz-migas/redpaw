@@ -1914,11 +1914,28 @@ describe("suggestedTitle", () => {
     expect(one("renamed", "src/b.ts", "src/a.ts")).toBe("Rename a.ts to b.ts");
   });
 
-  it("suggests nothing for several files, none, or a conflict", () => {
+  it("names up to three files, with one verb when they changed alike and Update otherwise", () => {
+    const file = (path: string, kind: FileChange["kind"]): FileChange => ({ path, kind, staged: false });
+    expect(suggestedTitle([file("a.ts", "modified"), file("src/b.ts", "modified")])).toBe("Update a.ts, b.ts");
+    expect(suggestedTitle([file("a.ts", "added"), file("b.ts", "untracked")])).toBe("Add a.ts, b.ts");
+    expect(suggestedTitle([file("a.ts", "deleted"), file("b.ts", "deleted")])).toBe("Remove a.ts, b.ts");
+    expect(suggestedTitle([file("a.ts", "added"), file("b.ts", "deleted"), file("c.ts", "modified")])).toBe(
+      "Update a.ts, b.ts, c.ts",
+    );
+  });
+
+  it("suggests nothing for several files with a rename or a repeated name", () => {
+    const file = (path: string, kind: FileChange["kind"]): FileChange => ({ path, kind, staged: false });
+    expect(suggestedTitle([file("a/index.ts", "modified"), file("b/index.ts", "modified")])).toBeNull();
+    expect(suggestedTitle([file("b.ts", "renamed"), file("c.ts", "modified")])).toBeNull();
+  });
+
+  it("suggests nothing for none, more than three files, or a conflict", () => {
     expect(suggestedTitle([])).toBeNull();
     expect(one("conflicted", "a.ts")).toBeNull();
     const file: FileChange = { path: "a.ts", kind: "modified", staged: false };
-    expect(suggestedTitle([file, { ...file, path: "b.ts" }])).toBeNull();
+    expect(suggestedTitle([file, { ...file, kind: "conflicted", path: "b.ts" }])).toBeNull();
+    expect(suggestedTitle(["a", "b", "c", "d"].map((path) => ({ ...file, path })))).toBeNull();
   });
 });
 

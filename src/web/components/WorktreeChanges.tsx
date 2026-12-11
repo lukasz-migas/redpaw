@@ -84,13 +84,27 @@ function baseName(path: string): string {
   return path.replace(/\/+$/, "").split("/").pop() ?? path;
 }
 
+/** The most files a suggested title names. */
+const MAX_TITLE_FILES = 3;
+
 /**
- * The title suggested when exactly one file is committed, like "Update README.md", used when the
- * title is left empty. Null for several files or a conflicted one.
+ * The title suggested when one to three files are committed, like "Update README.md" or
+ * "Add a.ts, b.ts", used when the title is left empty. Files that changed in different ways are all
+ * "Update"d. Null for none, more than three, a conflicted one, and, among several, a rename or two
+ * files with the same name.
  */
 export function suggestedTitle(files: FileChange[]): string | null {
   const [file] = files;
-  if (files.length !== 1 || !file) return null;
+  if (!file || files.length > MAX_TITLE_FILES || files.some((each) => each.kind === "conflicted")) return null;
+  if (files.length > 1) {
+    const names = files.map((each) => baseName(each.path));
+    if (files.some((each) => each.kind === "renamed") || new Set(names).size !== names.length) return null;
+    const verb = (kind: FileChange["kind"]) =>
+      kind === "added" || kind === "untracked" ? "Add" : kind === "deleted" ? "Remove" : "Update";
+    const first = verb(file.kind);
+    const same = files.every((each) => verb(each.kind) === first);
+    return `${same ? first : "Update"} ${names.join(", ")}`;
+  }
   const name = baseName(file.path);
   switch (file.kind) {
     case "modified":
