@@ -27,7 +27,7 @@ export type FoundPatch = Partial<FoundPull> & { slug: string; number: number };
 
 const KINDS: SearchKind[] = ["issues", "pulls"];
 /** Text the server reads as an issue number rather than search for, as `ISSUE_NUMBER` in github.ts. */
-const ISSUE_NUMBER = /^#?(\d{1,9})$/;
+export const ISSUE_NUMBER = /^#?(\d{1,9})$/;
 /** The read each query client has waiting, if any. */
 const pending = new WeakMap<QueryClient, ReturnType<typeof setTimeout>>();
 

@@ -20,6 +20,7 @@ import {
   Inbox,
   type LucideIcon,
   RefreshCw,
+  Search,
   Timer,
   UserCheck,
   UserRoundPlus,
@@ -66,6 +67,7 @@ import {
   useSaveConfig,
   useViewer,
 } from "../api.ts";
+import { localResults } from "../localSearch.ts";
 import {
   issueHref,
   lastTabHref,
@@ -78,7 +80,7 @@ import {
   useHashQuery,
 } from "../route.ts";
 import { currentRowUrl } from "../rowNav.ts";
-import { searchesChanged } from "../searchCache.ts";
+import { ISSUE_NUMBER, searchesChanged } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -789,8 +791,19 @@ function chosenRepo(repo: string | null, rows: RepoRow[]): string | null {
 }
 
 /**
+ * The slugs among `slugs` that `text` names in full, ignoring case: the repo name, or the whole
+ * slug when `text` has a "/". Any other text, such as a word that is only part of a name, names none.
+ */
+export function reposNamed(text: string, slugs: string[]): string[] {
+  const needle = text.trim().toLowerCase();
+  const named = (slug: string) => (needle.includes("/") ? slug : slug.slice(slug.indexOf("/") + 1));
+  return slugs.filter((slug) => named(slug).toLowerCase() === needle);
+}
+
+/**
  * The search GitHub runs for a browser: the repo `repo` when it is on the board, otherwise
- * every repo of `rows` that is on GitHub.
+ * every repo of `rows` that is on GitHub. GitHub search does not look at repo names, so without a
+ * chosen repo, text that is the name of some repos searches all their items instead.
  */
 export function searchFilters<State extends string>(
   fields: SearchFields<State>,
@@ -798,7 +811,10 @@ export function searchFilters<State extends string>(
   rows: RepoRow[],
 ): SearchFilters<State> {
   const chosen = chosenRepo(repo, rows);
-  return { ...fields, repos: chosen ? [chosen] : rows.flatMap((row) => (row.remote ? [row.remote.slug] : [])) };
+  if (chosen) return { ...fields, repos: [chosen] };
+  const slugs = rows.flatMap((row) => (row.remote ? [row.remote.slug] : []));
+  const named = reposNamed(fields.text, slugs);
+  return named.length > 0 ? { ...fields, text: "", repos: named } : { ...fields, repos: slugs };
 }
 
 /** Why the filters cannot be searched as typed, or null when they can. */
@@ -835,6 +851,15 @@ export function IssuesTab({
   /** Controls at the end of the filter row, such as "New issue". */
   aside?: ReactNode;
 }) {
+  const open = useMemo(
+    () =>
+      rows.flatMap((row) =>
+        (row.remote?.issues ?? []).map(
+          (issue): FoundIssue => ({ ...issue, slug: row.remote?.slug ?? "", state: "open" }),
+        ),
+      ),
+    [rows],
+  );
   return (
     <SearchBrowser
       tab="issues"
@@ -847,15 +872,8 @@ export function IssuesTab({
       aside={aside}
       list={(issues, ticks) => <IssueList issues={issues} now={now} ticks={ticks} />}
       bulk={(selected, clear, done) => <IssueBulkBar selected={selected} onClear={clear} onDone={done} />}
-      fallback={
-        repo
-          ? rows.flatMap((row) =>
-              (row.remote?.issues ?? []).map(
-                (issue): FoundIssue => ({ ...issue, slug: row.remote?.slug ?? "", state: "open" }),
-              ),
-            )
-          : undefined
-      }
+      board={open}
+      fallback={repo ? open : undefined}
     />
   );
 }
@@ -883,6 +901,15 @@ export function PullsTab({
   aside?: ReactNode;
 }) {
   const board = useMemo(() => boardPulls(rows), [rows]);
+  const open = useMemo(
+    () =>
+      rows.flatMap((row) =>
+        (row.remote?.pulls ?? []).map(
+          (pull): FoundPull => ({ ...pull, slug: row.remote?.slug ?? "", state: "open", assignees: [], labels: [] }),
+        ),
+      ),
+    [rows],
+  );
   return (
     <SearchBrowser
       tab="pulls"
@@ -894,21 +921,8 @@ export function PullsTab({
       fixedRepo={repo}
       aside={aside}
       list={(pulls) => <PullList pulls={pulls} now={now} board={board} />}
-      fallback={
-        repo
-          ? rows.flatMap((row) =>
-              (row.remote?.pulls ?? []).map(
-                (pull): FoundPull => ({
-                  ...pull,
-                  slug: row.remote?.slug ?? "",
-                  state: "open",
-                  assignees: [],
-                  labels: [],
-                }),
-              ),
-            )
-          : undefined
-      }
+      board={open}
+      fallback={repo ? open : undefined}
     />
   );
 }
@@ -928,9 +942,10 @@ type SearchResult<Item> = UseInfiniteQueryResult<InfiniteData<SearchPage<Item>>>
 /**
  * The issue or pull request browser of the board, or of one repo when `fixedRepo` names it;
  * `useSearch` must be the same hook on every render. With `bulk`, items can be ticked and `bulk`
- * draws what can be done to them.
+ * draws what can be done to them. Typed text filters what the app holds (localSearch.ts), and is
+ * searched for on GitHub only on Enter, which the address keeps as `gh=1`.
  */
-function SearchBrowser<State extends string, Item extends { url: string }>({
+function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull>({
   tab,
   noun: [one, many],
   states,
@@ -941,6 +956,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   aside,
   list,
   bulk,
+  board,
   fallback,
 }: {
   tab: SearchTab;
@@ -953,6 +969,8 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   aside?: ReactNode;
   list: (items: Item[], ticks: Ticks | undefined) => ReactNode;
   bulk?: (selected: Item[], clear: () => void, done: (keep: Set<string>) => void) => ReactNode;
+  /** The open items the board last read, of every repo. */
+  board: Item[];
   /** What to list when GitHub search cannot be asked (signed out): the open items the board last read. */
   fallback?: Item[];
 }) {
@@ -963,19 +981,34 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   // every field is in the address, so back, reload and the "Board" link return to the same search
   const query = useHashQuery();
   const fields = searchFieldsOfQuery(query, states);
+  // typed text is matched against what the app holds; GitHub searches it only once sent there, or
+  // at once for a number, which reads that item of each repo rather than search
+  const text = fields.text.trim();
+  const toGitHub = text !== "" && (query.get("gh") === "1" || ISSUE_NUMBER.test(text));
+  const plainFields = { ...fields, text: "" };
+  const githubFields = toGitHub ? fields : plainFields;
   // what is searched while the fields have a problem: the address's own fields only when they have none
   const [first] = useState(() =>
-    searchFieldsProblem(fields) ? searchFieldsOfQuery(new URLSearchParams(), states) : fields,
+    searchFieldsProblem(githubFields) ? searchFieldsOfQuery(new URLSearchParams(), states) : githubFields,
   );
   const repo = chosenRepo(fixedRepo ?? query.get("repo"), rows);
-  const problem = searchFieldsProblem(fields);
+  const problem = searchFieldsProblem(githubFields);
+  const viewer = useViewer();
   // a half-typed filter is not searched for; the last search stays up meanwhile
-  const settled = useSettled(problem ? null : JSON.stringify(fields), 300);
-  const filters = useMemo(
-    () => searchFilters(settled ? (JSON.parse(settled) as SearchFields<State>) : first, repo, rows),
-    [settled, first, repo, rows],
-  );
+  const settled = useSettled(problem ? null : JSON.stringify(githubFields), 300);
+  const searched = useMemo(() => (settled ? (JSON.parse(settled) as SearchFields<State>) : first), [settled, first]);
+  const filters = useMemo(() => searchFilters(searched, repo, rows), [searched, repo, rows]);
+  // the text matched repo names, so it was not handed to GitHub search
+  const byRepoName = searched.text.trim() !== "" && filters.text === "";
   const search = useSearch(filters, signedIn);
+  // whether the results held are those of `wanted`, not of an earlier search kept up meanwhile
+  const holds = (wanted: SearchFields<State>) =>
+    !search.isPlaceholderData && JSON.stringify(searched) === JSON.stringify(wanted);
+  // GitHub's results are listed once they are those of the text as typed; until then the text is
+  // matched against what the app holds, from the search without text
+  const showGitHub = !text || (toGitHub && holds(githubFields));
+  const waiting = toGitHub && !showGitHub && !problem;
+  const plainLoaded = holds(plainFields);
   // what is ticked belongs to one search; another one starts with nothing ticked
   const filtersKey = JSON.stringify(filters);
   const [tick, setTick] = useState<{ key: string; urls: Set<string>; last: string | null }>({
@@ -1021,7 +1054,8 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
     setHashQuery({
       ...(change.repo !== undefined && { repo: change.repo }),
       ...(change.state !== undefined && { state: change.state === states[0] ? undefined : change.state }),
-      ...(change.text !== undefined && { q: change.text }),
+      // other text is matched locally again until it is sent to GitHub
+      ...(change.text !== undefined && { q: change.text, gh: undefined }),
       ...(change.label !== undefined && { label: change.label }),
       ...(change.assignee !== undefined && { assignee: change.assignee }),
       // "no label" and a label filter rule each other out, as do "no assignee" and an assignee; a
@@ -1044,9 +1078,25 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
   const pages = search.data?.pages ?? [];
   // an item updated between two pages moves and can come back on the next one
   const seen = new Set<string>();
-  const items = pages.flatMap((page) => page.items).filter((item) => !seen.has(item.url) && seen.add(item.url));
+  const loaded = pages.flatMap((page) => page.items).filter((item) => !seen.has(item.url) && seen.add(item.url));
   const last = pages.at(-1);
   const total = pages[0]?.total ?? 0;
+  const done = plainLoaded && Boolean(last) && !last?.incomplete && !search.hasNextPage && total <= 1000;
+  const local = showGitHub
+    ? null
+    : localResults(
+        tab,
+        searchFilters(plainFields, repo, rows),
+        text,
+        { items: plainLoaded ? loaded : [], done },
+        board,
+        rows,
+        viewer,
+      );
+  const items = local ? local.items : loaded;
+  const sendToGitHub = () => {
+    if (fields.text.trim()) setHashQuery({ gh: "1" });
+  };
   const selected = items.filter((item) => ticked.has(item.url));
   const setTicked = (urls: Set<string>, last: string | null) => setTick({ key: filtersKey, urls, last });
   const ticks: Ticks | undefined = bulk && {
@@ -1084,6 +1134,7 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
           <FilterBox
             value={fields.text}
             onChange={(text) => set({ text })}
+            onEnter={sendToGitHub}
             label={`Search ${many} or #number`}
             className="min-w-0 flex-1 sm:w-64 sm:flex-none"
           />
@@ -1114,6 +1165,11 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
           {problem}
         </p>
       )}
+      {byRepoName && showGitHub && !problem && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {`Showing ${many} of ${filters.repos.length === 1 ? filters.repos[0] : `${filters.repos.length} repositories`}. Put the text in quotes and press Enter to search titles and descriptions instead.`}
+        </p>
+      )}
       {bulk && items.length > 0 && !search.isPending && (
         <TickAll
           count={items.length}
@@ -1126,21 +1182,25 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
         () => setTicked(new Set(), null),
         (keep) => setTicked(keep, null),
       )}
-      {search.isPending ? (
+      {search.isPending && items.length === 0 ? (
         <ListLoading label={`Searching ${many}`} />
       ) : items.length === 0 && !search.error ? (
         <Empty>No {one} matches the search</Empty>
       ) : (
         items.length > 0 && list(items, ticks)
       )}
-      {last && (
+      {local ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <p aria-live="polite">
-            {items.length} of {total} {total === 1 ? one : many}
-            {total > 1000 && ". GitHub search hands out the first 1000; narrow the search to see the others"}
-            {last.incomplete && `. GitHub ran out of time, so some ${many} may be missing`}
+            {waiting
+              ? `Searching GitHub for "${text}"`
+              : `${items.length} ${items.length === 1 ? one : many}${
+                  local.complete
+                    ? ` with the text in the repo, title${tab === "issues" ? ", author or labels" : " or author"}`
+                    : " among those already read; GitHub may hold more"
+                }${local.qualifiers.length > 0 ? `. Press Enter to apply ${local.qualifiers.join(" ")} on GitHub` : ""}`}
           </p>
-          {search.hasNextPage && (
+          {plainLoaded && search.hasNextPage && !waiting && (
             <Button
               type="button"
               variant="outline"
@@ -1153,7 +1213,36 @@ function SearchBrowser<State extends string, Item extends { url: string }>({
                 : `Load ${Math.min(ISSUE_PAGE_SIZE, Math.min(total, 1000) - pages.length * ISSUE_PAGE_SIZE)} more`}
             </Button>
           )}
+          {!waiting && (
+            <Button type="button" variant="outline" size="xs" onClick={sendToGitHub}>
+              <Search /> Search GitHub
+              <span className="text-muted-foreground">Enter</span>
+            </Button>
+          )}
         </div>
+      ) : (
+        last && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <p aria-live="polite">
+              {items.length} of {total} {total === 1 ? one : many}
+              {total > 1000 && ". GitHub search hands out the first 1000; narrow the search to see the others"}
+              {last.incomplete && `. GitHub ran out of time, so some ${many} may be missing`}
+            </p>
+            {search.hasNextPage && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={search.isFetchingNextPage}
+                onClick={() => search.fetchNextPage()}
+              >
+                {search.isFetchingNextPage
+                  ? `Loading ${many}`
+                  : `Load ${Math.min(ISSUE_PAGE_SIZE, Math.min(total, 1000) - pages.length * ISSUE_PAGE_SIZE)} more`}
+              </Button>
+            )}
+          </div>
+        )
       )}
       <ErrorText error={search.error} />
     </section>

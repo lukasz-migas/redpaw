@@ -61,6 +61,7 @@ describe("searchFilters", () => {
     }) as RepoRow;
   const rows = [row("Org", "App"), row("Org", "Lib"), row("me", "local-only", false)];
   const fields = { state: "open", text: "crash", label: "", assignee: "@me", author: "" } as const;
+  const slugsOf = (board: RepoRow[]) => board.flatMap((one) => (one.remote ? [one.remote.slug] : []));
 
   it("searches every repo of the board on GitHub when no repo is chosen", () => {
     expect(searchFilters(fields, null, rows)).toEqual({
@@ -76,6 +77,26 @@ describe("searchFilters", () => {
   it("searches the chosen repo, ignoring case, and every repo when it is not on the board", () => {
     expect(searchFilters(fields, "org/lib", rows).repos).toEqual(["Org/Lib"]);
     expect(searchFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
+  });
+
+  it("searches every item of the repos the text names in full, as GitHub search does not match repo names", () => {
+    const board = [...rows, row("Org", "napari-plot"), row("Other", "napari-plot")];
+    expect(searchFilters({ ...fields, text: " NAPARI-plot " }, null, board)).toMatchObject({
+      repos: ["Org/napari-plot", "Other/napari-plot"],
+      text: "",
+    });
+    expect(searchFilters({ ...fields, text: "org/napari-plot" }, null, board).repos).toEqual(["Org/napari-plot"]);
+  });
+
+  it("hands GitHub any other text: part of a name, a negation, a number, quotes, or text on a chosen repo", () => {
+    const board = [...rows, row("Org", "napari-plot"), row("Org", "pytest-tools")];
+    for (const text of ["test", "-plot", "plot", "org", "org/nap", "12", '"napari-plot"']) {
+      expect(searchFilters({ ...fields, text }, null, board)).toMatchObject({ text, repos: slugsOf(board) });
+    }
+    expect(searchFilters({ ...fields, text: "napari-plot" }, "org/lib", board)).toMatchObject({
+      text: "napari-plot",
+      repos: ["Org/Lib"],
+    });
   });
 
   it("lists the repos of a saved filter that left the board, so they can be unticked", () => {
