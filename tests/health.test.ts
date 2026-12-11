@@ -9,6 +9,7 @@ import {
   boardContext,
   CHECKS,
   type CheckInput,
+  ecosystemsOf,
   type HealthFacts,
   parseUses,
   publishes,
@@ -16,14 +17,17 @@ import {
   repoHealth,
 } from "../src/server/health.ts";
 import {
+  checkApplies,
   compareVersions,
+  ECOSYSTEMS,
+  HEALTH_INFO,
   healthRank,
   healthSummary,
   nodeFloor,
   pinnedFloor,
   pythonFloor,
 } from "../src/shared/health.ts";
-import type { LocalRepo, RepoHealth, Snapshot } from "../src/shared/types.ts";
+import { HEALTH_CHECKS, type LocalRepo, type RepoHealth, type Snapshot } from "../src/shared/types.ts";
 
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 
@@ -122,6 +126,35 @@ describe("board baselines", () => {
     const pinned = boardContext(all, { healthPythonFloor: ">=3.11", healthNodeFloor: "nonsense" });
     expect(pinned.python).toMatchObject({ floor: "3.11", source: "pinned" });
     expect(pinned.node).toBeNull();
+  });
+});
+
+describe("repo types", () => {
+  const node = { name: "n", private: true, engines: null, renovate: false };
+
+  it("recognises a repo from its manifests, and a repo can be of several kinds", () => {
+    expect(ecosystemsOf(facts())).toEqual([]);
+    expect(ecosystemsOf(facts({ python: { name: "p", requiresPython: null } }))).toEqual(["python"]);
+    expect(ecosystemsOf(facts({ node }))).toEqual(["node"]);
+    expect(ecosystemsOf(facts({ node, python: { name: null, requiresPython: ">=3.10" } }))).toEqual(["python", "node"]);
+    // a pyproject.toml with only tool settings is no Python project
+    expect(ecosystemsOf(facts({ python: { name: null, requiresPython: null } }))).toEqual([]);
+  });
+
+  it("runs a language's checks on its repos only, and the others on every repo", () => {
+    expect(checkApplies("license", [])).toBe(true);
+    expect(checkApplies("python", [])).toBe(false);
+    expect(checkApplies("python", ["node"])).toBe(false);
+    expect(checkApplies("python", ["node", "python"])).toBe(true);
+    expect(checkApplies("node", ["node"])).toBe(true);
+  });
+
+  it("declares every check, and every language check names a language that has a floor setting", () => {
+    expect(Object.keys(HEALTH_INFO).sort()).toEqual([...HEALTH_CHECKS].sort());
+    for (const info of Object.values(HEALTH_INFO)) {
+      expect(info.label).not.toBe("");
+      if (info.ecosystem) expect(ECOSYSTEMS[info.ecosystem].floorKey).toMatch(/^health\w+Floor$/);
+    }
   });
 });
 
@@ -310,6 +343,7 @@ describe("health summary", () => {
     key: "o/r",
     sha: "x",
     fromHead: false,
+    ecosystems: [],
     results: statuses.map((status) => ({ id: "license", status, message: status })),
   });
 
@@ -375,14 +409,19 @@ describe("repoHealth in real repos", () => {
       ".github/workflows/ci.yml": workflow.replace("@v4", "@v3"),
       "pyproject.toml": '[project]\nname = "bare"\nrequires-python = ">=3.9"\n',
     });
+    const web = clone("web", {
+      LICENSE: "MIT\n",
+      "README.md": "# web\n",
+      "package.json": '{"name":"web","private":true,"engines":{"node":">=20"}}\n',
+    });
     const hidden = clone("hidden", { "pyproject.toml": '[project]\nname = "hidden"\nrequires-python = ">=3.9"\n' });
     run(good.path, "rm", "-q", "LICENSE");
     run(good.path, "commit", "-qm", "Drop the license, not fetched");
 
-    const snapshot = { local: [good, bare, hidden], remote: {} } as unknown as Snapshot;
+    const snapshot = { local: [good, bare, web, hidden], remote: {} } as unknown as Snapshot;
     const config = normaliseConfig({ hidden: ["org/hidden"], healthPythonFloor: ">=3.10" });
     const health = await repoHealth(snapshot, config, NOW);
-    expect(health.map((repo) => repo.key)).toEqual(["org/bare", "org/good"]);
+    expect(health.map((repo) => repo.key)).toEqual(["org/bare", "org/good", "org/web"]);
     const byKey = new Map(health.map((repo) => [repo.key, repo]));
     const outcome = (key: string) =>
       Object.fromEntries((byKey.get(key)?.results ?? []).map((result) => [result.id, result.status]));
@@ -394,7 +433,6 @@ describe("repoHealth in real repos", () => {
       ci: "pass",
       "deps-bot": "pass",
       python: "pass",
-      node: "n/a",
       "release-workflow": "warn",
       "release-age": "pass",
       actions: "pass",
@@ -410,7 +448,6 @@ describe("repoHealth in real repos", () => {
       ci: "pass",
       "deps-bot": "warn",
       python: "warn",
-      node: "n/a",
       "release-workflow": "warn",
       "release-age": "warn",
       actions: "warn",
@@ -418,6 +455,13 @@ describe("repoHealth in real repos", () => {
     });
     const actions = byKey.get("org/bare")?.results.find((result) => result.id === "actions");
     expect(actions?.message).toBe("actions/checkout@v3 (board uses v4)");
+
+    // a Node repo is not held to a Python floor, nor a Python repo to a Node one
+    expect(byKey.get("org/good")?.ecosystems).toEqual(["python"]);
+    expect(byKey.get("org/web")?.ecosystems).toEqual(["node"]);
+    const webChecks = (byKey.get("org/web")?.results ?? []).map((result) => result.id);
+    expect(webChecks).toContain("node");
+    expect(webChecks).not.toContain("python");
 
     // a failed read throws rather than passing for a commit with no files
     await expect(readFacts(good.path, "refs/remotes/origin/missing")).rejects.toThrow();

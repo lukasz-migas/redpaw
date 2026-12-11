@@ -1,12 +1,20 @@
 /**
  * Repo health checks (ADR 0023): files every repo should have, version floors that agree across
- * the board, releases that are not stale, and actions on the board's newest major. Read with git
- * from each clone's `origin/<default>` as last fetched, like the release train, and from what the
- * board last read of the repo on GitHub; read only.
+ * the board, releases that are not stale, and actions on the board's newest major. A repo is
+ * recognised as Python, Node and so on from its manifests, and a language's checks run on its repos
+ * only. Read with git from each clone's `origin/<default>` as last fetched, like the release train,
+ * and from what the board last read of the repo on GitHub; read only.
  */
 
 import { buildRows, type RepoRow } from "../shared/board.ts";
-import { compareVersions, nodeFloor, pinnedFloor, pythonFloor } from "../shared/health.ts";
+import {
+  checkApplies,
+  compareVersions,
+  ECOSYSTEM_IDS,
+  ECOSYSTEMS,
+  type EcosystemId,
+  pinnedFloor,
+} from "../shared/health.ts";
 import {
   type Config,
   HEALTH_CHECKS,
@@ -59,12 +67,10 @@ export interface Baseline {
 }
 
 /** What the checks compare a repo with: the other repos on the board. */
-export interface BoardContext {
-  python: Baseline | null;
-  node: Baseline | null;
+export type BoardContext = Record<EcosystemId, Baseline | null> & {
   /** The newest major of each action used anywhere on the board. */
   actions: Map<string, number>;
-}
+};
 
 /** Everything one check needs about one repo. */
 export interface CheckInput {
@@ -132,11 +138,31 @@ function pythonProject(facts: HealthFacts): HealthFacts["python"] {
   return facts.python && (facts.python.name || facts.python.requiresPython) ? facts.python : null;
 }
 
-/** The floors the repos declare, for the board context. */
-function declaredFloors(all: HealthFacts[], kind: "python" | "node"): string[] {
+/**
+ * How a repo is recognised as each kind of project, from what was read of its commit. Every
+ * ecosystem needs one; the health checks that name it then run on its repos only.
+ */
+const ECOSYSTEM_DETECTORS: Record<EcosystemId, (facts: HealthFacts) => boolean> = {
+  python: (facts) => pythonProject(facts) !== null,
+  node: (facts) => facts.node !== null,
+};
+
+/** The kinds of project a repo is; empty for a repo with no manifest that is read. */
+export function ecosystemsOf(facts: HealthFacts): EcosystemId[] {
+  return ECOSYSTEM_IDS.filter((id) => ECOSYSTEM_DETECTORS[id](facts));
+}
+
+/** The version range each ecosystem's manifest declares, as written; null when it declares none. */
+const DECLARED_RANGE: Record<EcosystemId, (facts: HealthFacts) => string | null> = {
+  python: (facts) => pythonProject(facts)?.requiresPython ?? null,
+  node: (facts) => facts.node?.engines ?? null,
+};
+
+/** The floors the repos declare for one ecosystem, for the board context. */
+function declaredFloors(all: HealthFacts[], id: EcosystemId): string[] {
   return all.flatMap((facts) => {
-    const spec = kind === "python" ? pythonProject(facts)?.requiresPython : facts.node?.engines;
-    const floor = spec ? (kind === "python" ? pythonFloor(spec) : nodeFloor(spec)) : null;
+    const spec = DECLARED_RANGE[id](facts);
+    const floor = spec ? ECOSYSTEMS[id].parseFloor(spec) : null;
     return floor ? [floor] : [];
   });
 }
@@ -144,19 +170,19 @@ function declaredFloors(all: HealthFacts[], kind: "python" | "node"): string[] {
 /** What every repo is compared with, from the facts of every repo on the board and the settings. */
 export function boardContext(
   all: HealthFacts[],
-  settings: Pick<Config, "healthPythonFloor" | "healthNodeFloor">,
+  settings: Pick<Config, (typeof ECOSYSTEMS)[EcosystemId]["floorKey"]>,
 ): BoardContext {
   const actions = new Map<string, number>();
   for (const use of all.flatMap((facts) => facts.uses)) {
     actions.set(use.action, Math.max(actions.get(use.action) ?? 0, use.major));
   }
-  const pinnedPython = pinnedFloor(settings.healthPythonFloor, "python");
-  const pinnedNode = pinnedFloor(settings.healthNodeFloor, "node");
-  return {
-    python: baseline(declaredFloors(all, "python"), pinnedPython),
-    node: baseline(declaredFloors(all, "node"), pinnedNode),
-    actions,
-  };
+  const floors = Object.fromEntries(
+    ECOSYSTEM_IDS.map((id) => [
+      id,
+      baseline(declaredFloors(all, id), pinnedFloor(settings[ECOSYSTEMS[id].floorKey], id)),
+    ]),
+  ) as Record<EcosystemId, Baseline | null>;
+  return { ...floors, actions };
 }
 
 /** Whether a repo publishes a package: a named Python project, or a package.json that is not private. */
@@ -209,16 +235,9 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
     return { status: "warn", message: "No Dependabot or Renovate config" };
   },
 
-  python: ({ facts, board, link }) => {
-    const project = pythonProject(facts);
-    if (!project) return { status: "n/a", message: "No Python project" };
-    return floorOutcome("requires-python", project.requiresPython, pythonFloor, board.python, link("pyproject.toml"));
-  },
+  python: floorCheck("python"),
 
-  node: ({ facts, board, link }) => {
-    if (!facts.node) return { status: "n/a", message: "No package.json" };
-    return floorOutcome("engines.node", facts.node.engines, nodeFloor, board.node, link("package.json"));
-  },
+  node: floorCheck("node"),
 
   "release-workflow": ({ facts, page }) => {
     if (!publishes(facts)) return { status: "n/a", message: "Publishes no package" };
@@ -276,6 +295,15 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
     };
   },
 };
+
+/** The check that an ecosystem's declared version floor agrees with the board's. */
+function floorCheck(id: EcosystemId): (input: CheckInput) => Outcome {
+  const { label, manifest, floorField, parseFloor } = ECOSYSTEMS[id];
+  return ({ facts, board, link }) => {
+    if (!ECOSYSTEM_DETECTORS[id](facts)) return { status: "n/a", message: `No ${label} project` };
+    return floorOutcome(floorField, DECLARED_RANGE[id](facts), parseFloor, board[id], link(manifest));
+  };
+}
 
 /** How a declared floor (`requires-python`, `engines.node`) compares with the board's. */
 function floorOutcome(
@@ -449,12 +477,13 @@ export async function repoHealth(snapshot: Snapshot, config: Config, now = Date.
   );
   return reads.map((read): RepoHealth => {
     const { row, sha, fromHead, facts, tag, linkRef, error } = read;
-    if (error) return { key: row.key, sha, fromHead, results: [], error };
+    if (error) return { key: row.key, sha, fromHead, ecosystems: [], results: [], error };
     if (!facts) {
       return {
         key: row.key,
         sha,
         fromHead,
+        ecosystems: [],
         results: enabled.map((id) => ({ id, status: "n/a", message: "No commit to read" })),
       };
     }
@@ -471,10 +500,13 @@ export async function repoHealth(snapshot: Snapshot, config: Config, now = Date.
       link: (file) => (base && linkRef ? `${base}/blob/${linkRef}/${file}` : undefined),
       page: (name) => (base ? `${base}/${name}` : undefined),
     };
-    const results = enabled.map((id): HealthResult => {
-      const { url, ...outcome } = CHECKS[id](input);
-      return { id, ...outcome, ...(url ? { url } : {}) };
-    });
-    return { key: row.key, sha, fromHead, results };
+    const ecosystems = ecosystemsOf(facts);
+    const results = enabled
+      .filter((id) => checkApplies(id, ecosystems))
+      .map((id): HealthResult => {
+        const { url, ...outcome } = CHECKS[id](input);
+        return { id, ...outcome, ...(url ? { url } : {}) };
+      });
+    return { key: row.key, sha, fromHead, ecosystems, results };
   });
 }

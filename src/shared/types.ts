@@ -1,5 +1,7 @@
 /** Types shared by the server and the web app. */
 
+import type { EcosystemId } from "./health.ts";
+
 /** Product name; also set in package.json and index.html. */
 export const APP_NAME = "redpaw";
 /** Where the source, issues and license live. */
@@ -842,7 +844,9 @@ export interface RepoHealth {
   sha: string | null;
   /** Read from HEAD, since the clone has no `origin/<default>`. */
   fromHead: boolean;
-  /** One per check that is turned on, in the order of HEALTH_CHECKS; none when `error` is set. */
+  /** The kinds of project the clone is, recognised from its manifests; empty when none is. */
+  ecosystems: EcosystemId[];
+  /** One per check that is turned on and applies to the clone, in the order of HEALTH_CHECKS; none when `error` is set. */
   results: HealthResult[];
   /** Why the commit could not be read; it is read again on the next request. */
   error?: string;

@@ -64,4 +64,4 @@ poll includes `deleteBranchOnMerge`, so a change made on github.com shows up too
 - The "Delete branch" button of a merged or closed pull request (ADR 0010) makes the same check for
   other open pull requests before it deletes, and refuses with the reason.
 - Settings saved before this list the health checks they run, so `branch-cleanup` is off there
-  until it is ticked in Settings, Repositories.
+  until it is ticked in Settings, Health.

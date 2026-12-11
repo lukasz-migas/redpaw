@@ -5,19 +5,120 @@
 
 import type { HealthCheckId, HealthResult, RepoHealth } from "./types.ts";
 
-/** The name of each check, as the health tab and settings list it. */
-export const HEALTH_LABEL: Record<HealthCheckId, string> = {
-  license: "License",
-  readme: "README",
-  ci: "CI workflow",
-  "deps-bot": "Dependency updates",
-  python: "Python version",
-  node: "Node version",
-  "release-workflow": "Release workflow",
-  "release-age": "Recent release",
-  actions: "Action versions",
-  "branch-cleanup": "Deletes merged branches",
+/**
+ * A kind of project a repo can be, recognised from its manifests. A check that names one only runs
+ * on repos of that kind, so a Node repo is never held to a Python floor.
+ *
+ * To add a language: add it here, say how a repo is recognised in `ECOSYSTEM_DETECTORS`
+ * (server/health.ts), and declare its checks in `HEALTH_INFO` and `CHECKS`.
+ */
+export const ECOSYSTEMS = {
+  python: {
+    label: "Python",
+    detects: "a pyproject.toml that names a project or sets requires-python",
+    manifest: "pyproject.toml",
+    floorField: "requires-python",
+    floorKey: "healthPythonFloor",
+    floorPlaceholder: ">=3.10",
+    parseFloor: pythonFloor,
+  },
+  node: {
+    label: "Node",
+    detects: "a package.json",
+    manifest: "package.json",
+    floorField: "engines.node",
+    floorKey: "healthNodeFloor",
+    floorPlaceholder: ">=20",
+    parseFloor: nodeFloor,
+  },
+} as const satisfies Record<string, EcosystemInfo>;
+
+/** One entry of `ECOSYSTEMS`. */
+interface EcosystemInfo {
+  label: string;
+  /** How a repo is recognised as one, to finish "Recognised by ..." in the settings. */
+  detects: string;
+  /** The file the language's version floor is declared in, and the field of it. */
+  manifest: string;
+  floorField: string;
+  /** The setting that pins the floor for the whole board. */
+  floorKey: "healthPythonFloor" | "healthNodeFloor";
+  floorPlaceholder: string;
+  /** The lowest version a declared range allows; null when it sets none. */
+  parseFloor: (spec: string) => string | null;
+}
+
+export type EcosystemId = keyof typeof ECOSYSTEMS;
+
+/** The ecosystems, in the order the settings list them. */
+export const ECOSYSTEM_IDS = Object.keys(ECOSYSTEMS) as EcosystemId[];
+
+/** What the settings and the health tab say of a check. */
+export interface HealthCheckInfo {
+  /** The name of the check. */
+  label: string;
+  /** One line on what it looks for. */
+  help: string;
+  /** The kind of repo it runs on; null for every repo. */
+  ecosystem: EcosystemId | null;
+  /** It compares the version floor of its ecosystem, which the settings can pin. */
+  floor?: true;
+}
+
+/**
+ * Every health check: its name, what it looks for and which repos it runs on. Declaring a check
+ * means an id in `HEALTH_CHECKS` (types.ts), an entry here and its function in `CHECKS`
+ * (server/health.ts); the compiler asks for all three.
+ */
+export const HEALTH_INFO: Record<HealthCheckId, HealthCheckInfo> = {
+  license: { label: "License", help: "A LICENSE, LICENCE or COPYING file at the root.", ecosystem: null },
+  readme: { label: "README", help: "A README at the root.", ecosystem: null },
+  ci: { label: "CI workflow", help: "At least one workflow in .github/workflows.", ecosystem: null },
+  "deps-bot": { label: "Dependency updates", help: "Dependabot or Renovate is set up.", ecosystem: null },
+  actions: {
+    label: "Action versions",
+    help: "Workflow actions are on the newest major used anywhere on the board.",
+    ecosystem: null,
+  },
+  "release-workflow": {
+    label: "Release workflow",
+    help: "A workflow releases or publishes on a pushed tag. Only for repos that publish a package.",
+    ecosystem: null,
+  },
+  "release-age": {
+    label: "Recent release",
+    help: "The newest tag is not stale. Only for repos that publish a package.",
+    ecosystem: null,
+  },
+  "branch-cleanup": {
+    label: "Deletes merged branches",
+    help: "GitHub deletes a pull request's branch once it is merged.",
+    ecosystem: null,
+  },
+  python: {
+    label: "Python version",
+    help: "requires-python has the same lower bound as the rest of the board.",
+    ecosystem: "python",
+    floor: true,
+  },
+  node: {
+    label: "Node version",
+    help: "engines.node has the same lower bound as the rest of the board.",
+    ecosystem: "node",
+    floor: true,
+  },
 };
+
+/** The name of each check, as the health tab and settings list it. */
+export const HEALTH_LABEL = Object.fromEntries(
+  (Object.entries(HEALTH_INFO) as [HealthCheckId, HealthCheckInfo][]).map(([id, info]) => [id, info.label]),
+) as Record<HealthCheckId, string>;
+
+/** Whether a check runs on a repo of these kinds. */
+export function checkApplies(id: HealthCheckId, ecosystems: readonly EcosystemId[]): boolean {
+  const needs = HEALTH_INFO[id].ecosystem;
+  return needs === null || ecosystems.includes(needs);
+}
 
 /** A repo's health at a glance: its worst outcome (null when no check applies) and what is not passing. */
 export interface HealthSummary {
@@ -102,10 +203,10 @@ export function nodeFloor(spec: string): string | null {
  * "^20"), or a bare version ("3.10"), which counts as its own floor. Null when it is empty or
  * sets none.
  */
-export function pinnedFloor(text: string, kind: "python" | "node"): string | null {
+export function pinnedFloor(text: string, kind: EcosystemId): string | null {
   const value = text.trim();
   if (!value) return null;
   const bare = /^v?(\d+(?:\.\d+)*)$/.exec(value)?.[1];
   if (bare) return normaliseVersion(bare);
-  return kind === "python" ? pythonFloor(value) : nodeFloor(value);
+  return ECOSYSTEMS[kind].parseFloor(value);
 }

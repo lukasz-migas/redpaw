@@ -635,7 +635,7 @@ the repo page. Decided in ADR 0023 (issue 108).
       newer than N months for repos that publish a package, actions on the board's newest major
 - [x] pass, warn, fail or n/a per check; the column shows the worst and a count, sortable; the
       tab lists each check with a link to GitHub. Visible clones only; report only
-- [x] Settings, Repositories: a checkbox per check, the stale months, the Python and Node floors
+- [x] Settings, Health: a checkbox per check, the stale months, the Python and Node floors
 - [x] Tests: each check on fixtures, floors and baselines, `uses:` parsing, the summary and sort,
       and the whole read against temporary git repos
 - [x] Look at the column and the tab in a browser, at desktop and phone width (user tested,
