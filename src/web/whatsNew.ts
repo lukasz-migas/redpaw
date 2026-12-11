@@ -31,6 +31,56 @@ export interface WhatsNewRelease {
 /** Newest first. */
 export const WHATS_NEW: WhatsNewRelease[] = [
   {
+    id: "2026-12-11",
+    items: [
+      {
+        title: "Group repositories",
+        pullRequests: [134],
+        text: "Create repository groups in Settings and pick one in the header to narrow the board and its bulk actions. A repository can belong to more than one group.",
+      },
+      {
+        title: "Triage issues together",
+        pullRequests: [138, 142],
+        text: "Select issues on the board or a repository page to comment, close, reopen, change labels or change assignees together. Issue and pull request browsers also have filters and sorting, including issues without a label or assignee.",
+      },
+      {
+        title: "Review pull requests by file and commit",
+        pullRequests: [136, 147],
+        text: "Browse a pull request's commits and files, mark files viewed, hide whitespace changes, and filter to unresolved review threads. See changes since your last review when that commit is still available.",
+      },
+      {
+        title: "Merge when checks pass",
+        pullRequests: [145, 147],
+        text: "Turn on the option to offer auto-merge when checks pass in Settings. GitHub handles eligible requests; otherwise redpaw watches while a board page is open. A new push or a conflict stops a queued merge.",
+      },
+      {
+        title: "Clean up after merging",
+        pullRequests: [146, 154],
+        text: "Choose whether a merge deletes its branch on GitHub. Settings also offer to update the local default branch and prune the merged branch after a merge, subject to safety checks.",
+      },
+      {
+        title: "Commit across worktrees",
+        pullRequests: [149, 151],
+        text: "Choose files and messages for worktrees in the multi-commit dialog. When AI is enabled, ask it to draft individual messages from the selected files; the dialog respects the visible repository group.",
+      },
+      {
+        title: "See your pull requests and default branches",
+        pullRequests: [140, 145],
+        text: "See the age and suggested next steps for your open pull requests. The board also shows idle default branches and can check for updates and fast-forward them.",
+      },
+      {
+        title: "AI calls in action history",
+        pullRequests: [143],
+        text: "Action history records AI requests and their failures or refusals alongside other actions.",
+      },
+      {
+        title: "Find partial issue and pull request matches",
+        pullRequests: [152],
+        text: "Search issue and pull request lists locally as you type, before the GitHub search completes.",
+      },
+    ],
+  },
+  {
     id: "2026-12-09",
     items: [
       {
