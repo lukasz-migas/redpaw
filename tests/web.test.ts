@@ -74,6 +74,7 @@ import {
   withRecentId,
 } from "../src/web/components/CommandPalette.tsx";
 import { ErrorText } from "../src/web/components/form.tsx";
+import { HealthSettings, withCheck } from "../src/web/components/HealthSettings.tsx";
 import { differencePixels, formatBytes } from "../src/web/components/ImageDiff.tsx";
 import { IssuePage } from "../src/web/components/IssuePage.tsx";
 import { Markdown, MarkdownRepo } from "../src/web/components/Markdown.tsx";
@@ -99,6 +100,7 @@ import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
+import { recognised } from "../src/web/components/RepoHealth.tsx";
 import { leaveTabHref } from "../src/web/components/RepoPage.tsx";
 import { queryOfSort, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
@@ -1794,7 +1796,10 @@ describe("repo table sorting", () => {
         warned: [result("warn"), result("pass")],
         failed: [result("fail")],
         twice: [result("warn"), result("warn")],
-      }).map(([name, results]) => [`a/${name}`, { key: `a/${name}`, sha: "x", fromHead: false, results }]),
+      }).map(([name, results]) => [
+        `a/${name}`,
+        { key: `a/${name}`, sha: "x", fromHead: false, ecosystems: [], results },
+      ]),
     );
     expect(names(sortRows(rows, { key: "health", descending: true }, health))).toEqual([
       "failed",
@@ -3426,5 +3431,55 @@ describe("ErrorText", () => {
     // no answer at all, so the server may never have heard of it
     expect(rendered(new TypeError("Failed to fetch"), true)).not.toContain("View in history");
     expect(rendered(null, true)).toBe("");
+  });
+});
+
+describe("health settings", () => {
+  const render = (over: Partial<Config> = {}) =>
+    renderToString(
+      createElement(HealthSettings, { config: normaliseConfig(over), onSave: () => undefined }),
+    ).replaceAll("<!-- -->", "");
+  const input = (html: string, label: string) => html.match(new RegExp(`<input[^>]*aria-label="${label}"[^>]*>`))?.[0];
+
+  it("groups the checks by the kind of repo they run on, every repo first", () => {
+    const html = render();
+    const at = ["Every repository", "Python projects", "Node projects"].map((title) => html.indexOf(title));
+    expect(at.every((index) => index >= 0)).toBe(true);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(html).toContain("8 of 8 on");
+    expect(html.match(/1 of 1 on/g)).toHaveLength(2);
+    // the floors sit with their checks
+    expect(input(html, "Python floor")).toBeDefined();
+    expect(input(html, "Node floor")).toBeDefined();
+  });
+
+  it("disables the threshold of a check that is off, and counts the checks that are on", () => {
+    const html = render({ healthChecks: ["license", "readme", "node"] });
+    expect(html).toContain("2 of 8 on");
+    expect(input(html, "Python floor")).toContain('disabled=""');
+    expect(input(html, "Node floor")).not.toContain('disabled=""');
+    expect(html).toMatch(/<select[^>]*disabled=""/);
+  });
+
+  it("shows a floor pinned in settings, and a number of months set by hand", () => {
+    const html = render({ healthPythonFloor: ">=3.11", healthStaleMonths: 9 });
+    expect(input(html, "Python floor")).toContain('value="&gt;=3.11"');
+    expect(html).toContain("9 months");
+  });
+
+  it("turns a check on or off and keeps the checks in the order they are listed in", () => {
+    const config = normaliseConfig({ healthChecks: ["readme", "node"] });
+    expect(withCheck(config, "license", true).healthChecks).toEqual(["license", "readme", "node"]);
+    expect(withCheck(config, "python", true).healthChecks).toEqual(["readme", "python", "node"]);
+    expect(withCheck(config, "readme", false).healthChecks).toEqual(["node"]);
+    expect(withCheck(config, "readme", true).healthChecks).toEqual(["readme", "node"]);
+    expect(config.healthChecks).toEqual(["readme", "node"]);
+  });
+
+  it("says which kinds of project a repo was recognised as, or that none was", () => {
+    expect(recognised({ ecosystems: ["python", "node"] })).toContain("Recognised as Python and Node");
+    expect(recognised({ ecosystems: [] })).toContain(
+      "No project type recognised (looked for pyproject.toml, package.json)",
+    );
   });
 });

@@ -31,8 +31,17 @@ commit does not have counts as missing.
 | actions | a workflow uses `owner/repo@vN` with N below the highest major of that action anywhere on the board | warn |
 | branch-cleanup | GitHub keeps a pull request's branch after it is merged (ADR 0026); read from the board's GitHub data | warn |
 
-A check that does not apply is `n/a`: no Python project, no `package.json`, no package published,
-no action at a version tag, or no baseline to compare with. A repo publishes a package when its
+Each repo is recognised as one or more kinds of project (ecosystems) from its manifests: Python
+(a `pyproject.toml` that names a project or sets `requires-python`) and Node (a `package.json`).
+A check that names an ecosystem (`python`, `node`) is left out of the results of repos of another
+kind, so a Node repo is never held to a Python floor. The health tab says which kinds it found, or
+that it found none and so skipped the language checks.
+Languages are declared in `ECOSYSTEMS` (`src/shared/health.ts`) with a detector in
+`src/server/health.ts`; checks are declared in `HEALTH_INFO` with the ecosystem they need, and the
+settings page is built from those declarations.
+
+A check that does apply but has nothing to compare is `n/a`: no package published, no action at a
+version tag, or no baseline to compare with. A repo publishes a package when its
 pyproject.toml names a project or its `package.json` has a name and is not private.
 
 Floors are compared by their lower bound only (`>=3.9,<4` is 3.9; `^18.17 || >=20` is 18.17),
@@ -56,9 +65,10 @@ Health tab on the repo page (shortcut `h`) lists every check with its message an
 file or page on GitHub. Report only: nothing is fixed from redpaw, apart from the
 `branch-cleanup` setting (ADR 0026).
 
-Settings, Repositories: a checkbox per check, the months after which a release is stale, and the
-pinned Python and Node floors. A floor can be written as a specifier (`>=3.10`, `^20`) or a bare
-version (`3.10`); one that sets no lower bound is flagged in settings and the board's is used.
+Settings, Health: a checkbox per check, grouped by the kind of repo it runs on, with the months
+after which a release is stale and the pinned Python and Node floors next to their checks. A floor
+can be written as a specifier (`>=3.10`, `^20`) or a bare version (`3.10`); one that sets no lower
+bound is flagged in settings and the board's is used.
 
 ## Consequences
 

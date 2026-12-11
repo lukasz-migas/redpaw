@@ -1,11 +1,13 @@
 /**
- * Settings, in seven categories: where repos come from, which of them the board shows and their
- * health checks, repo groups, which apps open them and forgotten work, keyboard shortcuts, AI summaries, the look of the page, and
- * maintenance (whether git and gh are set up, GitHub rate limits and the response cache).
+ * Settings, in eight categories: which apps open repos and forgotten work, where repos come from and
+ * which of them the board shows, repo groups, repo health checks, keyboard shortcuts, AI summaries,
+ * the look of the page, and maintenance (whether git and gh are set up, GitHub rate limits and the
+ * response cache).
  */
 
 import {
   FolderGit2,
+  HeartPulse,
   Keyboard,
   Layers,
   type LucideIcon,
@@ -26,7 +28,6 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { commitChoice, effectiveEffort, effortsFor } from "../../shared/ai.ts";
 import { type RepoRow, slugFromInput } from "../../shared/board.ts";
-import { HEALTH_LABEL, pinnedFloor } from "../../shared/health.ts";
 import {
   AI_EFFORTS,
   AI_PROVIDERS,
@@ -47,7 +48,6 @@ import {
   type EditorId,
   FORGOTTEN_KINDS,
   type ForgottenKind,
-  HEALTH_CHECKS,
   MAX_INSTRUCTIONS,
   type RootStatus,
   SHORTCUT_ACTIONS,
@@ -82,15 +82,18 @@ import {
 } from "../theme.ts";
 import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
 import { GroupSettings } from "./GroupSettings.tsx";
+import { HealthSettings } from "./HealthSettings.tsx";
 import { formatBytes } from "./ImageDiff.tsx";
 import { rootNote, ToolChecks } from "./SetupPanel.tsx";
 
 type ListKey = "roots" | "repos" | "remoteOnly" | "excluded";
 
+/** In the order the settings list them. */
 const CATEGORIES = {
+  general: { label: "General", icon: Settings2 },
   repositories: { label: "Repositories", icon: FolderGit2 },
   groups: { label: "Groups", icon: Layers },
-  general: { label: "General", icon: Settings2 },
+  health: { label: "Health", icon: HeartPulse },
   shortcuts: { label: "Shortcuts", icon: Keyboard },
   ai: { label: "AI", icon: Sparkles },
   appearance: { label: "Appearance", icon: Palette },
@@ -322,105 +325,7 @@ function RepositorySettings({ config, onSave, rows }: CategoryProps & { rows: Re
           onRemove={remove("excluded")}
         />
       )}
-      <HealthSettings config={config} onSave={onSave} />
     </>
-  );
-}
-
-const STALE_MONTHS: Record<string, string> = {
-  "3": "3 months",
-  "6": "6 months",
-  "12": "a year",
-  "24": "2 years",
-};
-
-/** A version floor, saved when the field loses focus, with a note when it pins none. */
-function FloorInput({
-  kind,
-  label,
-  placeholder,
-  value,
-  onSave,
-}: {
-  kind: "python" | "node";
-  label: string;
-  placeholder: string;
-  value: string;
-  onSave: (value: string) => void;
-}) {
-  const [draft, setDraft] = useState(value);
-  const ignored = value !== "" && pinnedFloor(value, kind) === null;
-  // a change saved elsewhere (another browser) shows up here
-  useEffect(() => setDraft(value), [value]);
-  return (
-    <Field label={label}>
-      <Input
-        value={draft}
-        placeholder={placeholder}
-        maxLength={40}
-        className="font-mono text-xs"
-        autoCapitalize="off"
-        autoCorrect="off"
-        spellCheck={false}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => draft.trim() !== value && onSave(draft.trim())}
-        aria-invalid={ignored}
-      />
-      {ignored && <span className="text-xs text-warn">Sets no lower bound; the board's most common is used</span>}
-    </Field>
-  );
-}
-
-/** Which repo health checks run (ADR 0023), and their thresholds. */
-function HealthSettings({ config, onSave }: CategoryProps) {
-  return (
-    <Group
-      title="Repo health"
-      help="Checks shown in the Health column of the Repositories tab, read from each clone's default branch as last fetched. Version floors left empty use the most common one on the board."
-    >
-      <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {HEALTH_CHECKS.map((check) => (
-          <label key={check} className="flex items-center gap-1.5 text-sm">
-            <input
-              type="checkbox"
-              checked={config.healthChecks.includes(check)}
-              onChange={(event) =>
-                onSave({
-                  ...config,
-                  healthChecks: event.target.checked
-                    ? [...config.healthChecks, check]
-                    : config.healthChecks.filter((other) => other !== check),
-                })
-              }
-            />
-            {HEALTH_LABEL[check]}
-          </label>
-        ))}
-      </div>
-      <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-3">
-        <Choice<string>
-          label="A release is stale after"
-          value={String(config.healthStaleMonths)}
-          // a number set in the config file by hand is offered too
-          choices={{ [String(config.healthStaleMonths)]: `${config.healthStaleMonths} months`, ...STALE_MONTHS }}
-          onChange={(months) => onSave({ ...config, healthStaleMonths: Number(months) })}
-        />
-        <FloorInput
-          kind="python"
-          label="Python floor"
-          placeholder=">=3.10"
-          value={config.healthPythonFloor}
-          onSave={(healthPythonFloor) => onSave({ ...config, healthPythonFloor })}
-        />
-        <FloorInput
-          kind="node"
-          label="Node floor"
-          placeholder=">=20"
-          value={config.healthNodeFloor}
-          onSave={(healthNodeFloor) => onSave({ ...config, healthNodeFloor })}
-        />
-      </div>
-    </Group>
   );
 }
 
@@ -1369,6 +1274,7 @@ export function SettingsDialog({
             {category === "general" && <GeneralSettings config={config} onSave={onSave} />}
             {category === "repositories" && <RepositorySettings config={config} onSave={onSave} rows={rows} />}
             {category === "groups" && <GroupSettings config={config} onSave={onSave} rows={rows} />}
+            {category === "health" && <HealthSettings config={config} onSave={onSave} />}
             {category === "shortcuts" && <ShortcutSettings config={config} onSave={onSave} />}
             {category === "ai" && <AiSettings config={config} onSave={onSave} enabled={open} />}
             {category === "appearance" && <AppearanceSettings />}

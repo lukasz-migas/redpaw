@@ -12,12 +12,21 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { HEALTH_LABEL } from "../../shared/health.ts";
+import { ECOSYSTEM_IDS, ECOSYSTEMS, HEALTH_LABEL } from "../../shared/health.ts";
 import type { HealthResult, RemoteRepo, RepoHealth } from "../../shared/types.ts";
 import { post } from "../api.ts";
 import { tracked } from "../toast.ts";
 import { Section } from "./Section.tsx";
 import { HealthIcon } from "./status.tsx";
+
+/** What was recognised of the repo: its kinds of project, or what was looked for and not found. */
+export function recognised({ ecosystems }: Pick<RepoHealth, "ecosystems">): string {
+  if (ecosystems.length > 0) {
+    return `Recognised as ${ecosystems.map((id) => ECOSYSTEMS[id].label).join(" and ")}. Checks for other languages are skipped.`;
+  }
+  const files = ECOSYSTEM_IDS.map((id) => ECOSYSTEMS[id].manifest).join(", ");
+  return `No project type recognised (looked for ${files}), so the checks for a language are skipped.`;
+}
 
 const STATUS_LABEL = { pass: "passes", warn: "warning", fail: "fails", "n/a": "does not apply" } as const;
 
@@ -44,8 +53,11 @@ export function RepoHealthPanel({
       {health.fromHead && (
         <p className="text-xs text-warn">Read from HEAD: the clone has no copy of origin's default branch.</p>
       )}
+      <p className="text-xs text-muted-foreground">{recognised(health)}</p>
       {health.results.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Every health check is turned off in settings.</p>
+        <p className="text-sm text-muted-foreground">
+          No health check is turned on for this repository. Checks are in Settings, Health.
+        </p>
       ) : (
         <ul className="divide-y rounded-lg border">
           {health.results.map((result) => (
@@ -78,7 +90,7 @@ export function RepoHealthPanel({
       )}
       {health.sha && (
         <p className="text-xs text-muted-foreground">
-          At {health.sha.slice(0, 7)}, as last fetched. Checks and thresholds are in Settings, Repositories.
+          At {health.sha.slice(0, 7)}, as last fetched. Checks and thresholds are in Settings, Health.
         </p>
       )}
     </Section>
