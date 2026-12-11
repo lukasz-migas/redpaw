@@ -1,7 +1,11 @@
 # redpaw
 
+<img src="assets/icon/generated/png/redpaw-128.png" alt="redpaw icon" width="96" align="right">
+
 A local-first dashboard for many git repos at once: local state of every clone and worktree, open
 pull requests and issues, CI status and pinned GitHub Actions workflows, in one view.
+
+![redpaw board showing the Needs attention inbox with sample repositories](site/media/board-light.webp)
 
 It runs on your machine, reads your clones with your own `git`, and talks to GitHub with the token
 from the `gh` CLI. Your browser loads pictures in pull request descriptions and comments only
