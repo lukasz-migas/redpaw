@@ -20,6 +20,12 @@
       </div>
     </details>
     <details>
+      <summary><span>Does redpaw work with monorepos?</span></summary>
+      <div class="detail-body">
+        <p>Yes. A monorepo is one row on the board, and its worktrees, pull requests, issues, and CI work as for any other repo. The <a href="../features/#releases">release train</a> and health checks read only the <code>pyproject.toml</code> and <code>package.json</code> at the repo root, so packages in subfolders are not listed on their own. The release train counts commits since the latest tag that the release workflow runs on, so a workflow that runs on <code>app@*</code> tags is not confused by a nearer <code>lib@*</code> tag.</p>
+      </div>
+    </details>
+    <details>
       <summary><span>What can I clear if the cache grows?</span></summary>
       <div class="detail-body">
         <p><strong>Settings &gt; Maintenance</strong> shows the cache size. Clearing the cache removes cached responses, CI reports, and AI summaries. It keeps your settings and paired devices.</p>

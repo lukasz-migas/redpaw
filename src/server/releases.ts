@@ -8,7 +8,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { buildRows, type RepoRow } from "../shared/board.ts";
-import { nextTag } from "../shared/releases.ts";
+import { matchesTagFilter, nextTag } from "../shared/releases.ts";
 import type {
   CheckState,
   ReleaseLink,
@@ -653,9 +653,27 @@ export async function defaultRef(cwd: string, known: string | null): Promise<{ r
   return { ref: "HEAD", branch };
 }
 
-/** The tag, and the commits since it, of a clone's default branch. */
-export async function sinceTag(cwd: string, ref: string) {
-  const tag = (await git(cwd, ["describe", "--tags", "--abbrev=0", ref]).catch(() => "")).trim() || null;
+/**
+ * The tags on `ref` that a release workflow runs on, by its GitHub tag filters, so the latest
+ * release is not taken from the tag of another package in the same repo, or from a tag no release
+ * starts from. Null when there are no filters, or when every tag passes or none does: the nearest
+ * tag of any kind is then used, as before.
+ */
+async function releaseTags(cwd: string, ref: string, tagFilters: string[][]): Promise<string[] | null> {
+  if (tagFilters.length === 0) return null;
+  const tags = (await git(cwd, ["tag", "--merged", ref])).split("\n").filter(Boolean);
+  const passing = tags.filter((tag) => tagFilters.some((filter) => matchesTagFilter(tag, filter)));
+  return passing.length === 0 || passing.length === tags.length ? null : passing;
+}
+
+/**
+ * The tag, and the commits since it, of a clone's default branch: the nearest tag that a release
+ * workflow with these tag filters runs on (see releaseTags).
+ */
+export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] = []) {
+  // git takes no "*", "?", "[" or "\" in a tag name, so each name matches only itself
+  const only = ((await releaseTags(cwd, ref, tagFilters)) ?? []).flatMap((name) => ["--match", name]);
+  const tag = (await git(cwd, ["describe", "--tags", "--abbrev=0", ...only, ref]).catch(() => "")).trim() || null;
   const range = tag ? `refs/tags/${tag}..${ref}` : ref;
   const [tagDate, log, count] = await Promise.all([
     tag ? git(cwd, ["log", "-1", "--format=%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
@@ -706,7 +724,7 @@ async function readRow(row: RepoRow): Promise<Read | null> {
   ]);
   const read = { row, manifest, branch, sha, drift, fetchedAt, release };
   try {
-    return { ...read, since: await sinceTag(cwd, ref) };
+    return { ...read, since: await sinceTag(cwd, ref, release.tagFilters) };
   } catch (error) {
     return { ...read, since: null, error: error instanceof Error ? error.message : String(error) };
   }
