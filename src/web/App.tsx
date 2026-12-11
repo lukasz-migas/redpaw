@@ -716,7 +716,13 @@ function Board({
                   row={rows.find((row) => row.key === routeKey) ?? null}
                 />
               ) : route.page === "run" ? (
-                <RunPage key={`${routeKey}#${route.runId}`} slug={route.slug} runId={route.runId} now={now} />
+                <RunPage
+                  key={`${routeKey}#${route.runId}`}
+                  slug={route.slug}
+                  runId={route.runId}
+                  now={now}
+                  row={rows.find((row) => row.key === routeKey) ?? null}
+                />
               ) : (
                 <RepoPage
                   key={route.key}

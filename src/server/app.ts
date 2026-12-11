@@ -19,6 +19,7 @@ import type { Cache } from "./config.ts";
 import { ActionHistory } from "./history.ts";
 import { ReleaseRunner } from "./releaseRun.ts";
 import { DEVICE_COOKIE, type Remote } from "./remote.ts";
+import { agentRoutes } from "./routes/agent.ts";
 import { boardRoutes } from "./routes/board.ts";
 import { ciRoutes } from "./routes/ci.ts";
 import { gitRoutes } from "./routes/git.ts";
@@ -137,6 +138,7 @@ export function createApp(
   issueRoutes(app, context);
   pullRoutes(app, context);
   historyRoutes(app, context);
+  agentRoutes(app, context);
 
   return app;
 }

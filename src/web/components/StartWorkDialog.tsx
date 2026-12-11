@@ -1,11 +1,12 @@
 /**
  * Start work on an issue (ADR 0017): a branch named after it, from the default branch of origin
  * after a fetch, checked out in a new worktree next to the clone or in a worktree without changes,
- * then linked to the issue on GitHub and opened in the editor when asked.
+ * then linked to the issue on GitHub and opened in the editor when asked, and handed to a coding
+ * agent when asked (ADR 0027).
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { GitBranchPlus } from "lucide-react";
+import { Bot, GitBranchPlus } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +25,7 @@ import { navigate, repoHref } from "../route.ts";
 import { searchesChanged } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
 import { Field, SELECT } from "./form.tsx";
+import { HandoffDialog } from "./HandoffDialog.tsx";
 
 /** Longest branch name suggested; the user may type a longer one. */
 const MAX_BRANCH = 50;
@@ -59,11 +61,26 @@ const NEW_WORKTREE = "";
 /**
  * The "Start work" dialog of an issue: branch name, where to check it out (a new worktree next to
  * the row's clone, or a worktree of the row without uncommitted changes), linking and editor.
- * Shows the outcome, with any warnings, once the branch exists.
+ * Shows the outcome, with any warnings, once the branch exists; with "hand to agent" ticked and no
+ * warnings, goes straight on to the hand-off dialog.
  */
-export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; row: RepoRow; onClose: () => void }) {
+export function StartWorkDialog({
+  issue,
+  row,
+  handoff = false,
+  onClose,
+}: {
+  issue: IssueDetail;
+  row: RepoRow;
+  /** Whether "Then hand it to a coding agent" starts ticked. */
+  handoff?: boolean;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const config = useConfig();
+  const canHand = config?.agentHandoff === true;
+  const [hand, setHand] = useState(handoff);
+  const [handing, setHanding] = useState(false);
   const editor = config ? EDITORS[config.editor] : "the editor";
   const [branch, setBranch] = useState(() => issueBranchName(issue.number, issue.title));
   const [where, setWhere] = useState(NEW_WORKTREE);
@@ -88,7 +105,8 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
         `Started work on issue #${issue.number} in ${branch.trim()}`,
         { history: true },
       ),
-    onSuccess: () => {
+    onSuccess: (started) => {
+      if (canHand && hand && started.warnings.length === 0) setHanding(true);
       // linking the branch is a write to the issue on GitHub
       if (link) searchesChanged(client);
       return client.invalidateQueries({ queryKey: issueKey(issue.slug, issue.number) });
@@ -100,6 +118,21 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
     event.preventDefault();
     if (branch.trim() && !start.isPending) start.mutate();
   };
+
+  if (done && handing) {
+    // the board may not list the new worktree yet
+    const places = worktrees.map(({ path, branch }) => ({ path, branch }));
+    if (!places.some((place) => place.path === done.path)) places.unshift({ path: done.path, branch: done.branch });
+    return (
+      <HandoffDialog
+        source={{ kind: "issue", slug: issue.slug, id: issue.number }}
+        title={`Hand #${issue.number} to an agent`}
+        places={places}
+        branches={[done.branch]}
+        onClose={onClose}
+      />
+    );
+  }
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -125,6 +158,11 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
               <Button variant="outline" onClick={onClose}>
                 Close
               </Button>
+              {canHand && (
+                <Button variant="outline" onClick={() => setHanding(true)}>
+                  <Bot /> Hand to agent
+                </Button>
+              )}
               <Button onClick={() => navigate(repoHref(row.key, { tab: "worktrees" }))}>Go to the repository</Button>
             </DialogFooter>
           </div>
@@ -164,6 +202,12 @@ export function StartWorkDialog({ issue, row, onClose }: { issue: IssueDetail; r
               <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} />
               Open it in {editor}
             </label>
+            {canHand && (
+              <label className="flex items-center gap-1.5 text-sm">
+                <input type="checkbox" checked={hand} onChange={(event) => setHand(event.target.checked)} />
+                Then hand it to a coding agent
+              </label>
+            )}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={onClose}>
                 Cancel

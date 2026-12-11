@@ -5,6 +5,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  Bot,
   CircleCheck,
   CircleDot,
   CircleSlash,
@@ -25,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { type Segment, Segmented } from "@/components/ui/segmented";
 import type { RepoRow } from "../../shared/board.ts";
 import type { CloseReason, IssueDetail, IssueEvent, IssueLookup } from "../../shared/types.ts";
-import { ago, issueKey, post, useIssue } from "../api.ts";
+import { ago, issueKey, post, useConfig, useIssue } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { navigate, pullHref, type Route, repoHref } from "../route.ts";
 import { foundIssue, searchesChanged, updateSearches } from "../searchCache.ts";
@@ -34,6 +35,7 @@ import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
 import { ErrorText, RestoredDraft } from "./form.tsx";
+import { HandoffDialog } from "./HandoffDialog.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
@@ -364,11 +366,17 @@ function IssuePicker({ issue, kind }: { issue: IssueDetail; kind: "labels" | "as
 /**
  * Branches linked to the issue on GitHub, each with a way to open a pull request when a worktree
  * here has it checked out, and "Start work" while the issue is open and the repo has a clone.
+ * "Hand to agent" (ADR 0027) uses a worktree on a linked branch, or starts work first.
  */
 function Development({ issue, row }: { issue: IssueDetail; row: RepoRow | null }) {
-  const [starting, setStarting] = useState(false);
+  const config = useConfig();
+  // "hand" starts work with the hand-off ticked
+  const [starting, setStarting] = useState<false | "plain" | "hand">(false);
+  const [handing, setHanding] = useState(false);
   const worktrees = row?.local?.worktrees ?? [];
   const canStart = issue.state === "OPEN" && row?.local && row.remote?.defaultBranch;
+  const onLinked = worktrees.some((worktree) => worktree.branch && issue.linkedBranches.includes(worktree.branch));
+  const canHand = config?.agentHandoff === true && issue.state === "OPEN" && (onLinked || canStart);
   return (
     <Section title="Development">
       {issue.linkedBranches.length === 0 ? (
@@ -396,12 +404,38 @@ function Development({ issue, row }: { issue: IssueDetail; row: RepoRow | null }
           })}
         </ul>
       )}
-      {canStart && (
-        <Button size="sm" variant="outline" className="mt-2" onClick={() => setStarting(true)}>
-          <GitBranchPlus /> Start work
-        </Button>
+      {(canStart || canHand) && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {canStart && (
+            <Button size="sm" variant="outline" onClick={() => setStarting("plain")}>
+              <GitBranchPlus /> Start work
+            </Button>
+          )}
+          {canHand && (
+            <Button
+              size="sm"
+              variant="outline"
+              title={onLinked ? undefined : "Starts work on the issue first"}
+              onClick={() => (onLinked ? setHanding(true) : setStarting("hand"))}
+            >
+              <Bot /> Hand to agent
+            </Button>
+          )}
+        </div>
       )}
-      {starting && row && <StartWorkDialog issue={issue} row={row} onClose={() => setStarting(false)} />}
+      {starting && row && (
+        <StartWorkDialog issue={issue} row={row} handoff={starting === "hand"} onClose={() => setStarting(false)} />
+      )}
+      {handing && (
+        <HandoffDialog
+          source={{ kind: "issue", slug: issue.slug, id: issue.number }}
+          title={`Hand #${issue.number} to an agent`}
+          places={worktrees.map(({ path, branch }) => ({ path, branch }))}
+          branches={issue.linkedBranches}
+          mainPath={row?.local?.path ?? null}
+          onClose={() => setHanding(false)}
+        />
+      )}
     </Section>
   );
 }

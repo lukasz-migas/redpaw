@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pinId } from "../shared/board.ts";
 import { isOwnerEntry, MAX_GROUP_NAME } from "../shared/groups.ts";
 import {
+  AGENTS,
   AI_EFFORTS,
   AI_PROVIDERS,
   type AiChoice,
@@ -170,6 +171,10 @@ export function normaliseConfig(input: unknown): Config {
     mergeWhenGreen: raw.mergeWhenGreen === true,
     pullDefaultAfterMerge: raw.pullDefaultAfterMerge !== false,
     pruneAfterMerge: raw.pruneAfterMerge === true,
+    agentHandoff: raw.agentHandoff === true,
+    agent: oneOf(AGENTS, raw.agent, "claude"),
+    agentRunInstructions: instructions(raw.agentRunInstructions),
+    agentIssueInstructions: instructions(raw.agentIssueInstructions),
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };

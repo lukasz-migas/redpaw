@@ -332,7 +332,7 @@ function effortLabel(effort: AiEffort): string {
 }
 
 /** Whether a CLI is installed: it answers `--version`. */
-function hasCli(command: string): Promise<boolean> {
+export function hasCli(command: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     execFile(command, ["--version"], { timeout: 10_000 }, (error) => resolve(!error));
   });

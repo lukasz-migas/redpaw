@@ -6,14 +6,16 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Bot, ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import type { RepoRow } from "../../shared/board.ts";
 import type {
   AttemptJobRef,
+  HandoffTest,
   JobReport,
   JobSummary,
   LogLine,
@@ -25,10 +27,11 @@ import type {
   TestChangeKind,
   TestReport,
 } from "../../shared/types.ts";
-import { ago, useAttemptComparison, useJob, useRun, useRunReports } from "../api.ts";
+import { ago, useAttemptComparison, useConfig, useJob, useRun, useRunReports } from "../api.ts";
 import type { Route } from "../route.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
+import { HandoffDialog, type HandoffSource } from "./HandoffDialog.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { CancelRunButton, runAction } from "./RunButtons.tsx";
 import { Section } from "./Section.tsx";
@@ -38,8 +41,15 @@ import { runLabel, runTone, ToneIcon } from "./status.tsx";
 /** The failures of a report beyond this many are counted, not listed. */
 const MAX_FAILURES = 50;
 
-/** Counts and failed tests of one report, from a job log or from a report file. */
-export function TestResults({ report }: { report: TestReport }) {
+/** Hands one failed test to a coding agent (ADR 0027); null while that is off in the settings. */
+const HandTest = createContext<((test: HandoffTest, job: number | null) => void) | null>(null);
+
+/**
+ * Counts and failed tests of one report, from a job log (`job` its id) or from a report file, each
+ * failed test with "Hand to agent" when that is on.
+ */
+export function TestResults({ report, job = null }: { report: TestReport; job?: number | null }) {
+  const hand = useContext(HandTest);
   const counts = [
     `${report.failed} failed`,
     report.passed !== null && `${report.passed} passed`,
@@ -56,9 +66,22 @@ export function TestResults({ report }: { report: TestReport }) {
         <ul className="divide-y rounded-lg border">
           {report.failures.slice(0, MAX_FAILURES).map((failure, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a test can fail twice in one report (retries), so the name alone is not a key
-            <li key={`${failure.name} ${index}`} className="space-y-0.5 px-3 py-1.5">
-              <p className="break-words font-mono text-xs">{failure.name}</p>
-              {failure.message && <p className="break-words text-xs text-muted-foreground">{failure.message}</p>}
+            <li key={`${failure.name} ${index}`} className="flex items-start gap-2 px-3 py-1.5">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="break-words font-mono text-xs">{failure.name}</p>
+                {failure.message && <p className="break-words text-xs text-muted-foreground">{failure.message}</p>}
+              </div>
+              {hand && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  title="Hand to agent"
+                  aria-label={`Hand ${failure.name} to agent`}
+                  onClick={() => hand({ source: report.source, ...failure }, job)}
+                >
+                  <Bot />
+                </Button>
+              )}
             </li>
           ))}
           {hidden > 0 && <li className="px-3 py-1.5 text-xs text-muted-foreground">and {hidden} more</li>}
@@ -242,7 +265,7 @@ function JobDetails({
   return (
     <>
       {report.tests.map((tests) => (
-        <TestResults key={tests.source} report={tests} />
+        <TestResults key={tests.source} report={tests} job={job.id} />
       ))}
       {report.annotations.length > 0 && (
         <ul className="space-y-1">
@@ -566,7 +589,7 @@ function AttemptChanges({ run }: { run: RunDetail }) {
   );
 }
 
-function RunActions({ run }: { run: RunDetail }) {
+function RunActions({ run, onHand }: { run: RunDetail; onHand: (() => void) | null }) {
   const client = useQueryClient();
   const act = useMutation({
     mutationFn: ({ action, target }: { action: RunAction; target: RunSummary }) => runAction(run.slug, target, action),
@@ -603,14 +626,33 @@ function RunActions({ run }: { run: RunDetail }) {
           >
             <RotateCw /> Rerun all jobs
           </Button>
+          {onHand && (
+            <Button variant="outline" size="sm" onClick={onHand}>
+              <Bot /> Hand to agent
+            </Button>
+          )}
         </>
       )}
     </div>
   );
 }
 
-export function RunPage({ slug, runId, now }: { slug: string; runId: number; now: number }) {
+/** One workflow run: its jobs, logs, test results, summary, and hand-off to a coding agent. */
+export function RunPage({
+  slug,
+  runId,
+  now,
+  row = null,
+}: {
+  slug: string;
+  runId: number;
+  now: number;
+  /** The repo's row on the board, for the worktrees a run can be handed to an agent in. */
+  row?: RepoRow | null;
+}) {
   const { data: run, error, isLoading } = useRun(slug, runId);
+  const config = useConfig();
+  const [handing, setHanding] = useState<HandoffSource | null>(null);
   const route: Route = { page: "run", slug, runId };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -625,6 +667,10 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
 
   const tone = runTone(run.run);
   const hasFailedJob = run.jobs.some((job) => job.conclusion === "failure");
+  const canHand = config?.agentHandoff === true && run.run.status === "completed";
+  const handTest = canHand
+    ? (test: HandoffTest, job: number | null) => setHanding({ kind: "test", slug: run.slug, id: run.run.id, job, test })
+    : null;
   return (
     <article className="space-y-6">
       <header className="space-y-2">
@@ -657,7 +703,10 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
             <ExternalLink className="size-3.5" /> GitHub
           </a>
         </div>
-        <RunActions run={run} />
+        <RunActions
+          run={run}
+          onHand={canHand && hasFailedJob ? () => setHanding({ kind: "run", slug: run.slug, id: run.run.id }) : null}
+        />
       </header>
 
       {run.run.status === "completed" && hasFailedJob && (
@@ -666,14 +715,31 @@ export function RunPage({ slug, runId, now }: { slug: string; runId: number; now
 
       <AttemptChanges run={run} />
 
-      <Reports run={run} />
+      <HandTest.Provider value={handTest}>
+        <Reports run={run} />
 
-      <Section title={`Jobs ${run.jobs.length}`}>
-        {run.jobs.length === 0 && <p className="text-sm text-muted-foreground">No jobs yet.</p>}
-        {run.jobs.map((job) => (
-          <Job key={job.id} slug={run.slug} job={job} now={now} />
-        ))}
-      </Section>
+        <Section title={`Jobs ${run.jobs.length}`}>
+          {run.jobs.length === 0 && <p className="text-sm text-muted-foreground">No jobs yet.</p>}
+          {run.jobs.map((job) => (
+            <Job key={job.id} slug={run.slug} job={job} now={now} />
+          ))}
+        </Section>
+      </HandTest.Provider>
+
+      {handing && (
+        <HandoffDialog
+          source={handing}
+          title={
+            handing.kind === "test"
+              ? `Hand ${handing.test.name} to an agent`
+              : `Hand run #${run.run.runNumber} to an agent`
+          }
+          places={(row?.local?.worktrees ?? []).map(({ path, branch }) => ({ path, branch }))}
+          branches={run.branch ? [run.branch] : []}
+          mainPath={row?.local?.path ?? null}
+          onClose={() => setHanding(null)}
+        />
+      )}
     </article>
   );
 }

@@ -16,6 +16,25 @@ export const TERMINALS = { terminal: "Terminal", iterm: "iTerm", ghostty: "Ghost
 export type EditorId = keyof typeof EDITORS;
 export type TerminalId = keyof typeof TERMINALS;
 
+/** Coding agents "Hand to agent" can start in a terminal (ADR 0027). */
+export const AGENTS = { claude: "Claude Code", codex: "Codex" } as const;
+export type AgentId = keyof typeof AGENTS;
+/** Terminals that cannot be given a command to run, so cannot start an agent. */
+export const AGENT_TERMINAL_BLOCKERS: Partial<Record<TerminalId, string>> = {
+  warp: "cannot be started with a command",
+};
+
+/** What a hand-off prompt is built from (ADR 0027). */
+export type HandoffKind = "run" | "test" | "issue";
+
+/** One failed test handed to an agent, as the run page shows it. */
+export interface HandoffTest {
+  /** The report it was read from, such as "pytest". */
+  source: string;
+  name: string;
+  message: string;
+}
+
 /** Where AI summaries come from (ADR 0011). Off by default: a summary sends code to the provider. */
 export const AI_PROVIDERS = {
   none: "Off",
@@ -604,6 +623,14 @@ export interface Config {
   pullDefaultAfterMerge: boolean;
   /** Whether a merge from redpaw then removes the merged local branch and its worktree. Off by default. */
   pruneAfterMerge: boolean;
+  /** "Hand to agent" on failed runs, failed tests and issues (ADR 0027). Off by default. */
+  agentHandoff: boolean;
+  /** The coding agent the hand-off dialog starts with. */
+  agent: AgentId;
+  /** The user's own instructions, added to those for handing a failed run or test to an agent. */
+  agentRunInstructions: string;
+  /** The user's own instructions, added to those for handing an issue to an agent. */
+  agentIssueInstructions: string;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }
