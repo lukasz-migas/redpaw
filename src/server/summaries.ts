@@ -16,7 +16,7 @@ import type { Cache } from "./config.ts";
 
 /** Roughly 20 thousand tokens: enough for most pull requests, and quick to answer. */
 const DIFF_BUDGET = 70_000;
-const LOG_LINES = 120;
+export const LOG_LINES = 120;
 /** A run is explained from its first failed jobs; more of them rarely add a new cause. */
 export const MAX_FAILED_JOBS = 3;
 /** Characters of a step's log sent to explain it, roughly 6 thousand tokens however long the log is. */

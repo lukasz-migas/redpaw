@@ -81,6 +81,10 @@ describe("normaliseConfig", () => {
       mergeWhenGreen: false,
       pullDefaultAfterMerge: true,
       pruneAfterMerge: false,
+      agentHandoff: false,
+      agent: "claude",
+      agentRunInstructions: "",
+      agentIssueInstructions: "",
     });
     expect(normaliseConfig({ mergeWhenGreen: true }).mergeWhenGreen).toBe(true);
     expect(normaliseConfig({ mergeWhenGreen: "yes" }).mergeWhenGreen).toBe(false);

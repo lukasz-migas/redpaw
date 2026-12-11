@@ -673,6 +673,26 @@ Every open pull request of the viewer with what it waits on, and merging when ch
 - [ ] Later: only the newest 20 open pull requests per repo are polled, so an older one of the
       viewer's lists without the extras
 
+## Step 20 - Hand work to a coding agent
+
+A failed run, a failed test or an issue handed to `claude` or `codex` in a terminal, in a
+worktree, with the prompt written (issue #105). Decided in ADR 0027.
+
+- [x] Setting, off by default, under AI: on/off, default agent, the user's instructions for runs
+      and tests and for issues; an agent that is not installed is greyed out
+- [x] "Hand to agent" on a failed run, on each failed test of the run page, and on the issue page
+      (a worktree on a linked branch, else "Start work" first, with its own "Then hand it to a
+      coding agent" box)
+- [x] Dialog: worktree (the run's branch or a linked one first; a note when another is picked),
+      agent, terminal, and the prompt to read and change
+- [x] Launcher: prompt in a private temp file read by a generated `sh` script, never quoted into a
+      command line; Terminal and iTerm by `open -a`, Ghostty by `-e`, Warp refused, Linux by
+      `x-terminal-emulator -e`
+- [x] Tests: settings, the three prompts and their size limit, the script run end to end with a
+      fake agent and hostile text, terminal commands, the routes and their refusals
+- [ ] Try it for real in Terminal, iTerm and Ghostty, with both `claude -- "<prompt>"` and
+      `codex -- "<prompt>"`, and on Linux
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

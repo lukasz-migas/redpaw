@@ -29,6 +29,8 @@ import { cn } from "@/lib/utils";
 import { commitChoice, effectiveEffort, effortsFor } from "../../shared/ai.ts";
 import { type RepoRow, slugFromInput } from "../../shared/board.ts";
 import {
+  AGENTS,
+  type AgentId,
   AI_EFFORTS,
   AI_PROVIDERS,
   type AiChoice,
@@ -1062,6 +1064,48 @@ function AiSettings({ config, onSave, enabled }: CategoryProps & { enabled: bool
               placeholder="Use Conventional Commits: start the title with feat:, fix: or chore:."
               value={config.commitInstructions}
               onSave={(commitInstructions) => onSave({ ...config, commitInstructions })}
+            />
+          </div>
+        )}
+      </Group>
+      <Group
+        title="Coding agent"
+        help="A Hand to agent button on failed runs, failed tests and issues. It opens your terminal in a worktree with Claude Code or Codex running on a prompt built from the failure or the issue, which you can read and change first. The agent runs with your own setup and asks before it acts as it normally does; the prompt holds text from GitHub that anyone may have written."
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.agentHandoff}
+            onChange={(event) => onSave({ ...config, agentHandoff: event.target.checked })}
+          />
+          Offer to hand failures and issues to a coding agent
+        </label>
+        {config.agentHandoff && (
+          <div className="space-y-2 pt-1">
+            <Field label="Agent">
+              <select
+                className={SELECT}
+                value={config.agent}
+                onChange={(event) => onSave({ ...config, agent: event.target.value as AgentId })}
+              >
+                {(Object.entries(AGENTS) as [AgentId, string][]).map(([id, name]) => (
+                  <option key={id} value={id} disabled={status !== undefined && !status[id]}>
+                    {status !== undefined && !status[id] ? `${name} (not found)` : name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <InstructionsField
+              label="Your instructions for failed runs and tests"
+              placeholder="Run the tests with uv run pytest."
+              value={config.agentRunInstructions}
+              onSave={(agentRunInstructions) => onSave({ ...config, agentRunInstructions })}
+            />
+            <InstructionsField
+              label="Your instructions for issues"
+              placeholder="Write a failing test first."
+              value={config.agentIssueInstructions}
+              onSave={(agentIssueInstructions) => onSave({ ...config, agentIssueInstructions })}
             />
           </div>
         )}
