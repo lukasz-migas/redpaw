@@ -564,6 +564,31 @@ describe("releaseTrain in real repos", () => {
     expect((await releaseTrain(snapshot, []))[0]).toMatchObject({ mode: "ci-release", tagFilters: [["v*"]] });
   });
 
+  it("takes the latest tag a release workflow runs on, not a nearer tag of another package", async () => {
+    const mono = clone("mono", '[project]\nname = "a"\nversion = "1.0.0"\n');
+    mkdirSync(path.join(mono.path, ".github", "workflows"), { recursive: true });
+    writeFileSync(path.join(mono.path, ".github", "workflows", "release.yml"), CI_RELEASE.replace('"v*"', '"a@*"'));
+    run(mono.path, "add", ".");
+    run(mono.path, "commit", "-qm", "ci: release a on tags");
+    run(mono.path, "tag", "a@1.0.0");
+    writeFileSync(path.join(mono.path, "b.txt"), "x\n");
+    run(mono.path, "add", ".");
+    run(mono.path, "commit", "-qm", "feat: something in b");
+    run(mono.path, "tag", "b@2.0.0");
+    fetched(mono);
+    const snapshot = { local: [mono], remote: {} } as unknown as Snapshot;
+    expect((await releaseTrain(snapshot, []))[0]).toMatchObject({
+      tagFilters: [["a@*"]],
+      tag: "a@1.0.0",
+      commitCount: 1,
+      nextTag: "a@1.1.0",
+    });
+
+    // with no tag the workflow runs on, the nearest tag is still used
+    run(mono.path, "tag", "-d", "a@1.0.0");
+    expect((await releaseTrain(snapshot, []))[0]).toMatchObject({ tag: "b@2.0.0", commitCount: 0 });
+  });
+
   it("does not call a repo ready when GitHub could not be read for its CI, and holds back what needs it", async () => {
     const lib = { ...clone("lib", '[project]\nname = "lib"\n'), slug: "o/lib" };
     const user = clone("user", '[project]\nname = "user"\ndependencies = ["lib"]\n');
