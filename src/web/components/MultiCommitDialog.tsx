@@ -1,14 +1,14 @@
 /**
  * The same change in many repos: choose worktrees with uncommitted changes and their files, write
- * one commit message (or one per repo), then commit, push and optionally open a pull request in
- * each, after one confirmation. Uses only the whole-file commit and push of ADR 0007. Each repo
+ * one commit message (or one per repo, which AI can write from each repo's diff), then commit, push
+ * and optionally open a pull request in each, after one confirmation. Uses only the whole-file commit and push of ADR 0007. Each repo
  * reports its steps apart, and a failed one can be retried from the step that failed. The dialog
  * can be closed while it runs; a toast keeps showing the progress and then the outcome.
  */
 
 import { useIsMutating, useMutation } from "@tanstack/react-query";
-import { CircleCheck, CircleHelp, CircleX } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CircleCheck, CircleHelp, CircleX, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,9 +20,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
-import { canOpenPull, type RepoRow } from "../../shared/board.ts";
-import type { MultiCommitItem, MultiCommitOutcome, NewPull } from "../../shared/types.ts";
-import { postLines, useChanges } from "../api.ts";
+import { cn } from "@/lib/utils";
+import { commitChoice } from "../../shared/ai.ts";
+import { canCommit, canOpenPull, commitManyLabel, type RepoRow } from "../../shared/board.ts";
+import {
+  AI_PROVIDERS,
+  type CommitDraft,
+  type MultiCommitItem,
+  type MultiCommitOutcome,
+  type NewPull,
+} from "../../shared/types.ts";
+import { post, postLines, useChanges, useConfig } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
@@ -31,6 +39,8 @@ import { commitMessage, KIND } from "./WorktreeChanges.tsx";
 /** A worktree the dialog can commit in. */
 export interface Candidate {
   path: string;
+  /** The board row (repo) the worktree belongs to. */
+  repo: string;
   label: string;
   branch: string | null;
   /** Counts and HEAD, so the file list is read again when they change. */
@@ -62,9 +72,7 @@ export interface Step {
  */
 export function commitCandidates(rows: RepoRow[]): Candidate[] {
   return rows.flatMap((row) => {
-    const worktrees = (row.local?.worktrees ?? []).filter(
-      (worktree) => !worktree.error && worktree.conflicted === 0 && worktree.changed + worktree.untracked > 0,
-    );
+    const worktrees = (row.local?.worktrees ?? []).filter(canCommit);
     const name = `${row.owner === "local" ? "" : `${row.owner}/`}${row.name}`;
     return worktrees.map((worktree) => {
       const local = row.local as NonNullable<RepoRow["local"]>;
@@ -72,6 +80,7 @@ export function commitCandidates(rows: RepoRow[]): Candidate[] {
       const pullable = canOpenPull(local, worktree, remote) && remote?.defaultBranch;
       return {
         path: worktree.path,
+        repo: row.key,
         label: worktrees.length > 1 ? `${name} (${worktree.branch ?? "detached HEAD"})` : name,
         branch: worktree.branch,
         stamp: `${worktree.changed}:${worktree.untracked}:${worktree.head}`,
@@ -113,6 +122,49 @@ export function multiCommitSteps(
         : null;
     return [{ candidate, files: choice.files, message, push, pull }];
   });
+}
+
+/** How many AI commit messages are written at once; each one runs a local AI CLI. */
+const DRAFTS_AT_ONCE = 3;
+
+/** A worktree whose commit message AI should write, from the diff of these files. */
+export interface DraftTarget {
+  path: string;
+  files: string[];
+}
+
+/**
+ * The chosen worktrees AI can write a message for: those with files chosen. Unless `overwrite`,
+ * a worktree that has its own message keeps it.
+ */
+export function draftTargets(
+  candidates: Candidate[],
+  choices: Record<string, Choice>,
+  { overwrite = false }: { overwrite?: boolean } = {},
+): DraftTarget[] {
+  return candidates.flatMap((candidate) => {
+    const choice = choices[candidate.path];
+    if (!choice?.files || choice.files.length === 0) return [];
+    if (!overwrite && choice.message.trim()) return [];
+    return [{ path: candidate.path, files: choice.files }];
+  });
+}
+
+/** Whether two file lists hold the same paths, in any order. */
+export function sameFiles(a: string[] | null, b: string[]): boolean {
+  return a !== null && a.length === b.length && b.every((path) => a.includes(path));
+}
+
+/** Runs `work` on every item, at most `limit` at once, and resolves when all are done. */
+export async function runLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++] as T;
+      await work(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 const itemOf = (step: Step, commit: string | null): MultiCommitItem => ({
@@ -168,12 +220,21 @@ function Pick({
   candidate,
   choice,
   prefer,
+  drafting,
+  draftError,
+  onDraft,
   onChange,
 }: {
   candidate: Candidate;
   choice: Choice | undefined;
   /** The files to choose when the list arrives, instead of all of them. */
   prefer?: string[];
+  /** Whether AI is writing this worktree's message. */
+  drafting: boolean;
+  /** Why AI could not write the message, if it failed. */
+  draftError?: string;
+  /** Write this worktree's message with AI; absent when AI commit messages are off. */
+  onDraft?: () => void;
   onChange: (choice: Choice | undefined) => void;
 }) {
   const changes = useChanges(choice ? candidate.path : null, candidate.stamp);
@@ -207,6 +268,8 @@ function Pick({
                   <input
                     type="checkbox"
                     checked={choice.files?.includes(file.path) ?? false}
+                    // the message AI is writing describes these files
+                    disabled={drafting}
                     onChange={(event) => {
                       const chosen = choice.files ?? [];
                       onChange({
@@ -223,13 +286,29 @@ function Pick({
               </li>
             ))}
           </ul>
-          <Input
-            aria-label={`Commit message for ${candidate.label}`}
-            placeholder="Own commit message for this repo (optional)"
-            className="h-7 text-xs"
-            value={choice.message}
-            onChange={(event) => onChange({ ...choice, message: event.target.value })}
-          />
+          <div className="flex items-start gap-1">
+            <textarea
+              aria-label={`Commit message for ${candidate.label}`}
+              placeholder="Own commit message for this repo (optional): a title, then a blank line and a description"
+              className={cn(TEXTAREA, "min-h-14 text-xs", drafting && "animate-pulse")}
+              disabled={drafting}
+              value={choice.message}
+              onChange={(event) => onChange({ ...choice, message: event.target.value })}
+            />
+            {onDraft && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                disabled={drafting || !choice.files?.length}
+                aria-label={`Write the commit message for ${candidate.label} with AI`}
+                title="Write this repo's message with AI from the diff of its chosen files"
+                onClick={onDraft}
+              >
+                <Sparkles className={cn(drafting && "animate-pulse")} />
+              </Button>
+            )}
+          </div>
+          {draftError && <p className="text-xs text-bad">{draftError}</p>}
         </div>
       )}
     </li>
@@ -275,6 +354,59 @@ export function MultiCommitDialog({
   const [batch, setBatch] = useState<Step[]>([]);
   const [outcomes, setOutcomes] = useState<Record<string, MultiCommitOutcome>>({});
   const [answered, setAnswered] = useState(0);
+  // worktrees whose message AI is writing, and why a draft failed
+  const [drafting, setDrafting] = useState<ReadonlySet<string>>(new Set());
+  const [draftErrors, setDraftErrors] = useState<Record<string, string>>({});
+  // counts openings and closings, so a draft answered after the dialog closed is dropped
+  const session = useRef(0);
+  // the latest choices, for drafts that answer later
+  const latestChoices = useRef(choices);
+  latestChoices.current = choices;
+  const config = useConfig();
+  const aiProvider = config ? commitChoice(config).provider : "none";
+  // a release run's requirement keeps the message the run chose
+  const aiOn = !preset && aiProvider !== "none";
+  const draftMessages = async (targets: DraftTarget[]) => {
+    const started = session.current;
+    const paths = targets.map((target) => target.path);
+    setDrafting((previous) => new Set([...previous, ...paths]));
+    setDraftErrors((previous) =>
+      Object.fromEntries(Object.entries(previous).filter(([path]) => !paths.includes(path))),
+    );
+    await runLimited(targets, DRAFTS_AT_ONCE, async ({ path, files }) => {
+      let outcome: { message: string } | { error: string };
+      try {
+        const draft = await post<CommitDraft>("/api/git/commit-message", { path, files });
+        outcome = { message: commitMessage(draft.title, draft.body) };
+      } catch (error) {
+        outcome = { error: errorMessage(error) };
+      }
+      if (session.current !== started) return;
+      setDrafting((previous) => {
+        const next = new Set(previous);
+        next.delete(path);
+        return next;
+      });
+      // a worktree unchecked meanwhile stays unchecked, with no message or error
+      const choice = latestChoices.current[path];
+      if (!choice) return;
+      if ("error" in outcome) {
+        setDraftErrors((previous) => ({ ...previous, [path]: outcome.error }));
+      } else if (!sameFiles(choice.files, files)) {
+        // unchecked and checked again, so the files may differ from those the message describes
+        setDraftErrors((previous) => ({
+          ...previous,
+          [path]: "The chosen files changed while AI was writing, so its message was dropped. Write it again.",
+        }));
+      } else {
+        const { message } = outcome;
+        setChoices((previous) => {
+          const current = previous[path];
+          return current ? { ...previous, [path]: { ...current, message } } : previous;
+        });
+      }
+    });
+  };
   const run = useMutation({
     mutationKey: COMMIT_MANY_KEY,
     // goes on after the dialog closes, with its progress in a toast
@@ -312,6 +444,9 @@ export function MultiCommitDialog({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows change on every board refresh; only opening starts over
   useEffect(() => {
+    // drafts still running belong to the opening before
+    session.current++;
+    setDrafting(new Set());
     if (!open) return;
     const all = commitCandidates(rows);
     setCandidates(preset ? all.filter((candidate) => candidate.path === preset.path) : all);
@@ -326,11 +461,18 @@ export function MultiCommitDialog({
     setConfirming(false);
     setBatch([]);
     setOutcomes({});
+    setDraftErrors({});
     run.reset();
   }, [open]);
 
   const steps = multiCommitSteps(candidates, choices, commitMessage(title, body), { push, pull });
   const missing = steps.some((step) => !step.message);
+  const toDraft = draftTargets(candidates, choices).filter((target) => !drafting.has(target.path));
+  // only drafts for worktrees still chosen hold up the review
+  const draftingChosen = candidates.filter(
+    (candidate) => choices[candidate.path] && drafting.has(candidate.path),
+  ).length;
+  const repoCount = new Set(candidates.map((candidate) => candidate.repo)).size;
   const pulls = steps.filter((step) => step.pull).length;
   const started = batch.length > 0;
   const done = started && (run.isSuccess || run.isError);
@@ -343,11 +485,13 @@ export function MultiCommitDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{preset ? "Commit and push the requirement" : "Commit in several repositories"}</DialogTitle>
+          <DialogTitle>
+            {preset ? "Commit and push the requirement" : commitManyLabel(repoCount, candidates.length)}
+          </DialogTitle>
           <DialogDescription>
             {done
               ? `${batch.length - retry.length - unknown} succeeded, ${retry.length} failed${unknown ? `, ${unknown} unknown` : ""}.`
-              : "The same change in many repos: choose the files of each, write one message, commit them all."}
+              : "Choose the files of each worktree, write one message or one for each, then commit them all."}
           </DialogDescription>
         </DialogHeader>
 
@@ -367,6 +511,18 @@ export function MultiCommitDialog({
                     candidate={candidate}
                     choice={choices[candidate.path]}
                     prefer={preset?.path === candidate.path ? preset.files : undefined}
+                    drafting={drafting.has(candidate.path)}
+                    draftError={draftErrors[candidate.path]}
+                    onDraft={
+                      aiOn
+                        ? () => {
+                            const target = draftTargets(candidates, choices, { overwrite: true }).find(
+                              (each) => each.path === candidate.path,
+                            );
+                            if (target) void draftMessages([target]);
+                          }
+                        : undefined
+                    }
                     onChange={(choice) =>
                       setChoices((previous) => {
                         const next = { ...previous };
@@ -386,9 +542,28 @@ export function MultiCommitDialog({
                 setBody("");
               }}
             />
+            {aiOn && candidates.length > 0 && (
+              <div className="flex items-center justify-end gap-2">
+                {draftingChosen > 0 && (
+                  <span className="text-xs text-muted-foreground">
+                    Writing {draftingChosen} message{draftingChosen === 1 ? "" : "s"}
+                  </span>
+                )}
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={toDraft.length === 0}
+                  title={`Write a message with ${AI_PROVIDERS[aiProvider]} for each chosen repo that has no message of its own, from the diff of its chosen files`}
+                  onClick={() => void draftMessages(toDraft)}
+                >
+                  <Sparkles /> Write {toDraft.length > 0 ? `${toDraft.length} ` : ""}message
+                  {toDraft.length === 1 ? "" : "s"} with AI
+                </Button>
+              </div>
+            )}
             <Input
               aria-label="Commit title"
-              placeholder="Commit title"
+              placeholder={aiOn ? "Shared commit title, for repos without their own message" : "Commit title"}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
             />
@@ -429,7 +604,9 @@ export function MultiCommitDialog({
                     {step.pull ? `, pull request into ${step.pull.base}` : ""}
                   </span>
                 </div>
-                <div className="truncate text-xs text-muted-foreground">{step.message.split("\n")[0]}</div>
+                <div className="line-clamp-4 text-xs whitespace-pre-wrap break-words text-muted-foreground">
+                  {step.message}
+                </div>
               </li>
             ))}
           </ul>
@@ -542,7 +719,10 @@ export function MultiCommitDialog({
               <Button variant="outline" onClick={onClose}>
                 Cancel
               </Button>
-              <Button disabled={steps.length === 0 || missing} onClick={() => setConfirming(true)}>
+              <Button
+                disabled={steps.length === 0 || missing || draftingChosen > 0}
+                onClick={() => setConfirming(true)}
+              >
                 Review {steps.length} commit{steps.length === 1 ? "" : "s"}
               </Button>
             </>

@@ -32,7 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
-import { hasLocalWork, isUnseen, pullNudges, scopeAttention } from "../../shared/board.ts";
+import { canCommit, commitManyLabel, hasLocalWork, isUnseen, pullNudges, scopeAttention } from "../../shared/board.ts";
 import {
   type AttentionFilter,
   type FoundIssue,
@@ -635,15 +635,16 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
 /** Repos with work that exists only on this machine, one line per busy worktree. */
 export function LocalTab({ rows, onCommitMany }: { rows: RepoRow[]; onCommitMany?: () => void }) {
   if (rows.length === 0) return <Empty>Everything is committed and pushed</Empty>;
-  const dirty = rows.filter((row) =>
-    row.local?.worktrees.some((worktree) => worktree.changed + worktree.untracked > 0),
-  );
+  // the dialog commits in one worktree as well: AI messages, then commit and push in one go
+  const committable = rows.map((row) => (row.local?.worktrees ?? []).filter(canCommit).length);
+  const repos = committable.filter((count) => count > 0).length;
+  const worktrees = committable.reduce((sum, count) => sum + count, 0);
   return (
     <div className="space-y-2">
-      {onCommitMany && dirty.length > 1 && (
+      {onCommitMany && worktrees > 0 && (
         <div className="flex justify-end">
           <Button variant="outline" size="xs" onClick={onCommitMany}>
-            <GitCommit /> Commit in several repos
+            <GitCommit /> {commitManyLabel(repos, worktrees)}
           </Button>
         </div>
       )}
