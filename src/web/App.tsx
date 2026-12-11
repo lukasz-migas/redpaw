@@ -946,7 +946,8 @@ function Board({
       {pruning && prunePaths?.length !== 0 && <PruneDialog paths={prunePaths} onClose={() => setPruning(false)} />}
       {commitMany && (
         <Suspense fallback={null}>
-          <MultiCommitDialog open rows={groupRows(rows, group)} onClose={() => setCommitMany(false)} />
+          {/* the repos the Uncommitted tab lists: not hidden, and in the group when one is picked */}
+          <MultiCommitDialog open rows={grouped} onClose={() => setCommitMany(false)} />
         </Suspense>
       )}
       {historyLoaded && (
