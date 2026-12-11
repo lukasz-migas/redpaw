@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,6 +24,9 @@ afterEach(() => {
   if (home) rmSync(home, { recursive: true, force: true });
   home = "";
 });
+
+/** Size of the write-ahead log next to a cache file. */
+const walBytes = (file: string) => (existsSync(`${file}-wal`) ? statSync(`${file}-wal`).size : 0);
 
 const entries = (cache: Cache) => Object.fromEntries(cache.stats().kinds.map((kind) => [kind.label, kind.entries]));
 
@@ -177,6 +180,7 @@ describe("Cache retention", () => {
     old.close();
 
     const cache = new Cache(file);
+    expect(walBytes(file)).toBe(0); // the rebuild went into the file, not into a log left behind
     expect(cache.get("job2:o/r:1")).toEqual({ old: true });
     expect(entries(cache)["CI job reports"]).toBe(1);
     cache.prune(Date.now() + 15 * DAY);
@@ -186,6 +190,36 @@ describe("Cache retention", () => {
     const check = new DatabaseSync(file);
     expect(check.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum).toBe(2); // incremental
     check.close();
+  });
+});
+
+describe("the cache file", () => {
+  it("keeps a write-ahead log, so a write appends instead of rewriting a journal", () => {
+    const file = path.join(tempHome(), "cache.db");
+    new Cache(file).set("snapshot", { viewer: "me" });
+    const check = new DatabaseSync(file);
+    expect(check.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+    expect(JSON.parse(String(check.prepare("SELECT value FROM kv WHERE key = 'snapshot'").get()?.value))).toEqual({
+      viewer: "me",
+    });
+    check.close();
+  });
+
+  it("empties the log after a clear and a prune, so the space and the removed rows leave the disk", () => {
+    const file = path.join(tempHome(), "cache.db");
+    const cache = new Cache(file);
+    const fill = () => {
+      for (let i = 0; i < 20; i++) cache.set(`job3:o/r:${i}`, { log: ["x".repeat(100_000)] });
+    };
+    fill();
+    expect(walBytes(file)).toBeGreaterThan(MB);
+    cache.clear();
+    expect(walBytes(file)).toBe(0);
+
+    fill();
+    cache.prune(Date.now() + 15 * DAY);
+    expect(cache.get("job3:o/r:0")).toBeNull();
+    expect(walBytes(file)).toBe(0);
   });
 });
 

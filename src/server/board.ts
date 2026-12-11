@@ -24,6 +24,12 @@ const LOCAL_EVERY_MS = 30_000;
 const LOCAL_FULL_EVERY_MS = 300_000;
 const REMOTE_EVERY_MS = 180_000;
 const PINS_EVERY_MS = 20_000;
+/**
+ * A poll that only moved the times of the GitHub overview saves it at most this often, so the
+ * "updated ... ago" and the read times release runs go by (remoteReadOf) lag this much at most
+ * after a restart, without writing the whole overview to cache.db on every poll.
+ */
+const SNAPSHOT_SAVE_EVERY_MS = 15 * 60_000;
 /** A pin whose last run changed this recently still counts as active, since a follow-up run is likely. */
 const PIN_RECENT_MS = 10 * 60_000;
 /** A pin with no change for this long is quiet and read least often. */
@@ -159,6 +165,8 @@ export class Board {
   private waitingRemote: { slugs: Map<string, string>; inbox: boolean; done: Promise<void> } | null = null;
   /** When refreshRemote last read each repo (lower-cased slug) without a failure. */
   private readonly remoteReadAt = new Map<string, number>();
+  /** When the GitHub overview was last written to cache.db (0: not since the start). */
+  private snapshotSavedAt = 0;
   /** Merge when green (ADR 0025), read on the polling ticks; it sets itself here. */
   greenMerger: { tick(seen: boolean): void } | null = null;
 
@@ -273,7 +281,11 @@ export class Board {
         })
         .catch(logFailure("GitHub data"));
     } else if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
-    if (due("pins", PINS_EVERY_MS)) this.run("pins", true).catch(logFailure("pinned workflows"));
+    // with nothing pinned, one run is enough for the page to stop waiting for pins and to drop pin
+    // states left from pins taken out of config.json; a settings change that adds or removes a pin
+    // refreshes every slice anyway
+    const pinsWanted = this.config.pins.length > 0 || this.snapshot.pins.length > 0 || this.snapshot.pinsAt === null;
+    if (pinsWanted && due("pins", PINS_EVERY_MS)) this.run("pins", true).catch(logFailure("pinned workflows"));
     this.greenMerger?.tick(this.seen);
   }
 
@@ -371,10 +383,14 @@ export class Board {
       const patch = await produce();
       const out = patchFor(this.snapshot, patch);
       Object.assign(this.snapshot, patch);
-      // a pins run that read nothing changes nothing, so the whole GitHub overview is not written again
-      if (slice !== "local" && out) {
+      // the whole GitHub overview is written again when more than its times moved, or when the saved
+      // times are getting old (SNAPSHOT_SAVE_EVERY_MS)
+      const changed = out !== null && Object.keys(out).some((key) => !key.endsWith("At"));
+      const timesOld = out !== null && Date.now() - this.snapshotSavedAt >= SNAPSHOT_SAVE_EVERY_MS;
+      if (slice !== "local" && (changed || timesOld)) {
         const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt } = this.snapshot;
         this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt });
+        this.snapshotSavedAt = Date.now();
       }
       if (out && "inboxSeen" in out) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
       if (out) for (const listener of this.listeners) listener(out);

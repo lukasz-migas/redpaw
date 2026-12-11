@@ -318,6 +318,8 @@ const DAY = 86_400_000;
 const MB = 1024 * 1024;
 /** Writes prune the cache at most this often; opening it prunes too. */
 const PRUNE_EVERY = 3_600_000;
+/** Size the write-ahead log of cache.db is cut back to when SQLite starts it over. */
+const WAL_KEEP_BYTES = 4 * MB;
 
 /** How long one kind of cache entry is kept; null means no limit. */
 interface CacheKind {
@@ -339,7 +341,8 @@ const CACHE_KINDS: CacheKind[] = [
   { prefix: "etag:", label: "GitHub responses", keepDays: 7, maxBytes: 50 * MB },
   // small, and slow or costly to make again
   { prefix: "summary:", label: "AI summaries", keepDays: 90, maxBytes: 20 * MB },
-  // one row, rewritten on every poll, that shows the board at once on start
+  // one row, rewritten when the GitHub overview changes (and at least every few minutes while polling),
+  // that shows the board at once on start
   { prefix: "snapshot", label: "Board snapshot", keepDays: null, maxBytes: null },
   // one small row; losing it would quietly stop merges someone asked for
   { prefix: "greenMerges", label: "Merges waiting for checks", keepDays: null, maxBytes: null },
@@ -367,6 +370,13 @@ export class Cache {
     } catch {
       // a file system without permissions, or a file of another user: left as it is
     }
+    // a write-ahead log appends a write instead of rewriting a rollback journal. Every commit is still
+    // synced (the default FULL), so a merge someone asked for survives a crash of the machine. The log
+    // only grows by itself, so it is cut back to WAL_KEEP_BYTES whenever SQLite starts it over
+    this.tidy("switch the journal of", () => {
+      this.db.exec("PRAGMA journal_mode = WAL");
+      this.db.exec(`PRAGMA journal_size_limit = ${WAL_KEEP_BYTES}`);
+    });
     this.db.exec(
       "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, written_at INTEGER NOT NULL DEFAULT 0)",
     );
@@ -385,7 +395,16 @@ export class Cache {
       // that also drops the space pruned just now
       this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
       this.db.exec("VACUUM");
+      this.emptyLog();
     });
+  }
+
+  /**
+   * Copy the write-ahead log into the database and truncate it, after a large delete or rebuild, so
+   * the space goes back to the file system and the removed rows do not stay on disk in the log.
+   */
+  private emptyLog(): void {
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 
   /** Run a clean-up step, logging a failure instead of throwing it. */
@@ -452,12 +471,14 @@ export class Cache {
       throw error;
     }
     this.db.exec("PRAGMA incremental_vacuum");
+    this.emptyLog();
   }
 
   /** Remove every entry. Settings and paired devices are files of their own and stay as they are. */
   clear(): void {
     this.db.exec("DELETE FROM kv");
     this.db.exec("PRAGMA incremental_vacuum");
+    this.emptyLog();
   }
 
   /** Size of the database file and of each kind of entry in it. */

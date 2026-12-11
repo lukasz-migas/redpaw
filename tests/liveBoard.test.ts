@@ -97,6 +97,36 @@ describe("Board polling", () => {
     stopHidden();
   });
 
+  it("saves the GitHub overview only when more than its timestamp moved, and tells the page either way", async () => {
+    git.scan.mockResolvedValue([]);
+    const app = { slug: "Org/App" } as RemoteRepo;
+    github.fetchRepos.mockResolvedValue({ viewer: "me", repos: { "org/app": app } });
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ remoteOnly: ["Org/App"] }), cache, ci);
+    const patches: SnapshotPatch[] = [];
+    const stop = board.subscribe((patch) => patches.push(patch));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.get<Partial<Snapshot>>("snapshot")?.remote).toEqual({ "org/app": app });
+
+    const set = vi.spyOn(cache, "set");
+    patches.length = 0;
+    await vi.advanceTimersByTimeAsync(180_000); // the next poll finds the same repo
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2);
+    expect(patches.filter((patch) => "remoteAt" in patch)).toEqual([{ remoteAt: board.snapshot.remoteAt }]);
+    expect(set).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(540_000); // polls at 6, 9 and 12 minutes save nothing either
+    expect(set).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(180_000); // 15 minutes on, the saved times are brought up to date
+    expect(set.mock.calls).toEqual([["snapshot", expect.objectContaining({ remoteAt: board.snapshot.remoteAt })]]);
+    set.mockClear();
+
+    const changed = { ...app, pullCount: 1 } as RemoteRepo;
+    github.fetchRepos.mockResolvedValue({ viewer: "me", repos: { "org/app": changed } });
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(set).toHaveBeenCalledWith("snapshot", expect.objectContaining({ remote: { "org/app": changed } }));
+    stop();
+  });
+
   it("logs a failed scan and still fetches GitHub after it", async () => {
     git.scan.mockRejectedValue(new Error("disk gone"));
     const board = new Board(normaliseConfig({ remoteOnly: ["o/r"] }), new Cache(":memory:"), ci);
@@ -464,6 +494,44 @@ describe("pin polling", () => {
       board.setVisible(listener, false);
       await vi.advanceTimersByTimeAsync(170_000);
       expect(listRuns).toHaveBeenCalledTimes(3); // at 0, 60 and 120 seconds
+      stop();
+    });
+
+    it("runs pins once while nothing is pinned, and polls again once a pin is added", async () => {
+      const listRuns = vi.fn(async () => [run("in_progress", 1)]);
+      const cache = new Cache(":memory:");
+      const board = new Board(normaliseConfig({}), cache, { listRuns } as unknown as CiProvider);
+      const runs = vi.spyOn(board, "run");
+      const pinRuns = () => runs.mock.calls.filter(([slice]) => slice === "pins").length;
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      const first = board.snapshot.pinsAt;
+      expect(first).not.toBeNull(); // the page stops waiting for pins
+      const set = vi.spyOn(cache, "set");
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(pinRuns()).toBe(1);
+      expect(board.snapshot.pinsAt).toBe(first);
+      expect(set.mock.calls.filter(([key]) => key === "snapshot")).toEqual([]);
+
+      const pin: Pin = { id: "busy", slug: "o/r", workflowId: 1, workflowName: "busy", branch: "main" };
+      board.setConfig(normaliseConfig({ pins: [pin] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listRuns).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(listRuns).toHaveBeenCalledTimes(2);
+      stop();
+    });
+
+    it("drops pin states saved for pins no longer in the settings", async () => {
+      const pin: Pin = { id: "gone", slug: "o/r", workflowId: 1, workflowName: "gone", branch: "main" };
+      const cache = new Cache(":memory:");
+      cache.set("snapshot", { pins: [{ pin, runs: [] }], pinsAt: "2026-12-01T00:00:00Z" });
+      const board = new Board(normaliseConfig({}), cache, ci); // config.json lost the pin by hand
+      expect(board.snapshot.pins).toHaveLength(1);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(board.snapshot.pins).toEqual([]);
+      expect(cache.get<Partial<Snapshot>>("snapshot")?.pins).toEqual([]);
       stop();
     });
 
