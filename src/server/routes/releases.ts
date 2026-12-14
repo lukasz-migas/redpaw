@@ -28,10 +28,16 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
     const { key } = await readBody(c);
     let clones: RepoRow[];
     try {
-      const train = new Set((await releaseTrain(board.snapshot, board.config.hidden)).map((release) => release.key));
-      clones = buildRows(board.snapshot).filter(
-        (row) => train.has(row.key) && (key === undefined || row.key === key) && row.local?.origin,
+      const keys = new Set(
+        key === undefined
+          ? (await releaseTrain(board.snapshot, board.config.hidden)).map((release) => release.key)
+          : [key],
       );
+      clones = buildRows(board.snapshot).filter(
+        (row) => keys.has(row.key) && row.local?.origin && !board.config.hidden.includes(row.key),
+      );
+      if (key !== undefined && !clones.length)
+        return c.json({ error: "No visible clone with an origin for this repo" }, 400);
     } catch (error) {
       return c.json({ error: message(error) }, 500);
     }

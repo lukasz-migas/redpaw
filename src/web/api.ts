@@ -69,6 +69,7 @@ import type {
   Workflow,
   WorktreeState,
 } from "../shared/types.ts";
+import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
 import { invalidateSearches } from "./searchCache.ts";
 import { errorMessage, finishSteps, showProgress, showToast, tracked } from "./toast.ts";
 
@@ -411,6 +412,40 @@ export function useReleases() {
   });
 }
 
+/** The drift report follows the same board refreshes as the Release train. */
+export function useVersionDrift() {
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+  });
+  return useQuery({
+    queryKey: ["version-drift", version],
+    queryFn: () => json<DriftBoard>("/api/releases/drift"),
+    enabled: version !== undefined,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Start or end the saved downstream bump checklist. */
+export function useBumpAction() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      action:
+        | { start: DriftTarget & { repos: string[] } }
+        | { end: string }
+        | { select: { id: string; key: string; worktree: string } },
+    ) => {
+      if ("start" in action) return post("/api/releases/drift/start", action.start);
+      if ("select" in action) return post("/api/releases/drift/worktree", action.select);
+      return post("/api/releases/drift/end", { id: action.end });
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: ["version-drift"] }),
+  });
+}
+
 /**
  * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
  * the board changes, and after the health settings are saved.
@@ -577,7 +612,14 @@ export function useRunAction() {
  * naming the clones that could not be fetched.
  */
 export function useFetchReleases(toast = false) {
+  const client = useQueryClient();
   return useMutation({
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["releases"] }),
+        client.invalidateQueries({ queryKey: ["version-drift"] }),
+      ]);
+    },
     mutationFn: async (key?: string) => {
       const results: BulkResult[] = [];
       let total: number | null = null;
@@ -1099,6 +1141,7 @@ export function useSaveConfig(): (config: Config) => void {
     onSuccess: (config, changes) => {
       client.setQueryData(["config"], config);
       if (HEALTH_SETTINGS.some((key) => key in changes)) client.invalidateQueries({ queryKey: ["health"] });
+      if ("hidden" in changes) client.invalidateQueries({ queryKey: ["version-drift"] });
       if ("roots" in changes) client.invalidateQueries({ queryKey: ["setup", "roots"] });
     },
     onError: () => client.invalidateQueries({ queryKey: ["config"] }),
