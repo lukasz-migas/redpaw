@@ -27,7 +27,7 @@ import { git } from "./git.ts";
 import { fetchRepo, pushTag } from "./gitActions.ts";
 import { type ActionHistory, newBatch } from "./history.ts";
 import { publishedVersions, type VersionLookup } from "./registry.ts";
-import { fileAt, findRequirement, newTagProblem, releaseTrain, requirementLine } from "./releases.ts";
+import { fileAt, findRequirement, newTagProblem, releaseTrain } from "./releases.ts";
 
 /** How often the run looks at what it waits for; each wait has its own pace on top (see INTERVALS). */
 const TICK_MS = 10_000;
@@ -575,11 +575,11 @@ export class ReleaseRunner {
       const { origin = null, own = null } = texts.get(bump.file) ?? {};
       const found = origin ? findRequirement(origin, bump.ecosystem, bump.package) : null;
       const version = bump.version ?? "";
-      bump.current = found?.requirement ?? null;
-      bump.suggested = found ? raiseRequirement(found.requirement, bump.ecosystem, version) : null;
+      bump.current = found?.current ?? null;
+      bump.suggested = found ? raiseRequirement(found.current, bump.ecosystem, version) : null;
       // the clone's own copy may be edited already
       const mine = own ? findRequirement(own, bump.ecosystem, bump.package) : null;
-      bump.line = own && mine ? requirementLine(own, mine.requirement) : null;
+      bump.line = mine?.line ?? null;
       if (found && asksAtLeast(found.spec, bump.ecosystem, version)) bump.state = "done";
     }
     if (repo.bumps.every((bump) => bump.state === "done" || bump.state === "skipped")) {

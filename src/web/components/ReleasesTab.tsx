@@ -41,6 +41,7 @@ import { ReleaseLoading } from "./PageLoading.tsx";
 import { PlanDialog, RunPanel } from "./ReleaseRun.tsx";
 import { STATE, STATES, StateBadge, StateIcon } from "./releaseState.tsx";
 import { ChecksLink } from "./status.tsx";
+import { VersionDrift } from "./VersionDrift.tsx";
 
 /** How a repo releases, and what happens once its tag is pushed. */
 const MODE: Record<ReleaseMode, { label: string; after: string }> = {
@@ -353,17 +354,23 @@ export function ReleasesTab({
   if (releases.isPending) return <ReleaseLoading />;
   if (releases.data.length === 0) {
     return (
-      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-        No clone on the board has a pyproject.toml or package.json with a package name.
-      </p>
+      <div className="space-y-2">
+        <VersionDrift rows={rows} />
+        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+          No clone on the board has a pyproject.toml or package.json with a package name.
+        </p>
+      </div>
     );
   }
   const train = groupRows(releases.data, group);
   if (train.length === 0) {
     return (
-      <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-        No clone of the group {group?.name} has a pyproject.toml or package.json with a package name.
-      </p>
+      <div className="space-y-2">
+        <VersionDrift rows={rows} />
+        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+          No clone of the group {group?.name} has a pyproject.toml or package.json with a package name.
+        </p>
+      </div>
     );
   }
   const shown = filterReleases(train, state, needle);
@@ -419,6 +426,7 @@ export function ReleasesTab({
         the release on GitHub.
       </p>
       {run && <RunPanel run={run} rows={rows} now={now} />}
+      <VersionDrift rows={rows} />
       <PlanDialog open={planning} train={releases.data} choices={train} onClose={() => setPlanning(false)} />
       {shown.length === 0 ? (
         <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">

@@ -78,10 +78,13 @@ const PEP_CLAUSE = /^\s*(===|~=|==|!=|<=|>=|<|>)\s*(\S+?)\s*$/;
 const PEP_LOWER = new Set(["===", "~=", "==", ">=", ">"]);
 
 /** A PEP 440 version spec as its clauses, such as `>=0.3,<1`; empty parentheses and spaces left out. */
-function pepClauses(spec: string): { op: string; version: string }[] | null {
+export function pepClauses(spec: string): { op: string; version: string }[] | null {
   const text = spec.trim().replace(/^\((.*)\)$/, "$1");
   if (!text) return [];
-  const clauses = text.split(",").map((clause) => PEP_CLAUSE.exec(clause));
+  const clauses = text
+    .split(",")
+    .filter((clause) => clause.trim())
+    .map((clause) => PEP_CLAUSE.exec(clause));
   if (clauses.some((clause) => !clause)) return null;
   return clauses.map((clause) => ({ op: clause?.[1] ?? "", version: clause?.[2] ?? "" }));
 }
