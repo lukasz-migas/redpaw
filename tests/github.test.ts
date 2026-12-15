@@ -8,14 +8,18 @@ import {
   commitInfo,
   createIssue,
   fetchInbox,
+  graphql,
   inboxPaths,
   issueSearchQuery,
   listMentions,
   mapRepository,
   pullSearchQuery,
   restDownload,
+  restGet,
+  restSend,
   searchIssues,
   searchPulls,
+  setWriteSpacing,
 } from "../src/server/github.ts";
 import {
   CommentNotPosted,
@@ -193,6 +197,43 @@ describe("GitHub writes", () => {
     });
     answer = { status: 200, body: { delete_branch_on_merge: false } };
     await expect(turnOnBranchDeletion("o/r")).rejects.toThrow(/did not turn it on/);
+  });
+
+  it("sends writes one at a time and spaced, but not reads (ADR 0028)", async () => {
+    const SPACING = 150;
+    const sent: { what: string; start: number; end: number }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const body = typeof init.body === "string" ? init.body : "";
+      const what = `${init.method ?? "GET"} ${url.replace("https://api.github.com", "")}${body.includes("mutation") ? " mutation" : ""}`;
+      const call = { what, start: Date.now(), end: 0 };
+      sent.push(call);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      call.end = Date.now();
+      return new Response(JSON.stringify({ data: { viewer: { login: "me" } } }), { status: 200 });
+    });
+    setWriteSpacing(SPACING);
+    try {
+      const started = Date.now();
+      await Promise.all([
+        restSend("PUT", "/repos/o/r/pulls/1/merge", {}),
+        restSend("PUT", "/repos/o/r/pulls/2/merge", {}),
+        graphql("mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }"),
+        restGet(null, "/repos/o/r/pulls/3"),
+        graphql("query { viewer { login } }"),
+      ]);
+      const writes = sent.filter((call) => call.what.startsWith("PUT") || call.what.endsWith("mutation"));
+      const reads = sent.filter((call) => !writes.includes(call));
+      expect(writes).toHaveLength(3);
+      for (const [index, write] of writes.slice(1).entries()) {
+        const before = writes[index] as (typeof writes)[number];
+        expect(write.start).toBeGreaterThanOrEqual(before.end);
+        expect(write.start - before.start).toBeGreaterThanOrEqual(SPACING - 5);
+      }
+      // reads are not held up behind the writes
+      for (const read of reads) expect(read.start - started).toBeLessThan(SPACING);
+    } finally {
+      setWriteSpacing(0);
+    }
   });
 
   it("asks again whether a pull request conflicts before merging it from its page", async () => {

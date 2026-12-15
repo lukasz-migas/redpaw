@@ -1283,6 +1283,8 @@ export interface BulkResult {
   name: string;
   ok: boolean;
   message: string;
+  /** Not done but queued to retry after a GitHub rate limit (ADR 0028): when, ISO 8601. */
+  queuedAt?: string;
 }
 
 /**
@@ -1760,8 +1762,20 @@ export interface Snapshot {
   releaseRun?: ReleaseRun | null;
   /** Pull requests set to merge when their checks pass (ADR 0025), and those that finished in the last hour. */
   greenMerges?: GreenMerge[];
-  /** Rate-limited GitHub writes waiting to be sent again (ADR 0028), and those that ended in the last hour. */
+  /** Rate-limited GitHub writes waiting to be sent again (ADR 0028), and those that ended in the last day. */
   retries?: RetryItem[];
+  /** GitHub rate limits that were used up, as last set; each holds back requests until its `until`. */
+  rateLimits?: RateLimitPause[];
+}
+
+/** A GitHub rate limit used up: the requests that count against it wait until `until` (ADR 0028). */
+export interface RateLimitPause {
+  /** GitHub's name of the limit, such as "core" or "graphql"; "all" for a secondary limit. */
+  resource: string;
+  /** "GitHub secondary rate limit reached". */
+  reached: string;
+  /** ISO 8601. */
+  until: string;
 }
 
 /** A GitHub write the retry queue (ADR 0028) sends again once a rate limit resets. */
@@ -1773,9 +1787,12 @@ export type RetryAction = "merge" | "update-branch" | "auto-merge";
  */
 export type RetrySource = "pull" | "deps" | "merge-when-green";
 
+/** The note of a queued write that ended because the user did the same write by hand. */
+export const DONE_BY_HAND = "Done by hand";
+
 /**
  * A rate-limited write in the retry queue. `waiting` and `running` while queued; the other states
- * for an hour after it ended, so open pages can say what happened.
+ * for a day after it ended, so pages can say what happened, also one opened later.
  */
 export interface RetryItem {
   id: string;

@@ -5,7 +5,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, CircleX, ExternalLink, RefreshCw } from "lucide-react";
+import { CircleCheck, CircleX, Clock, ExternalLink, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,7 @@ import type { BulkEvent, BulkResult, DepGroup, DepPull } from "../../shared/type
 import { ago, postLines, useConfig, useDepUpdates } from "../api.ts";
 import { pullHref, runHref, runIdOf } from "../route.ts";
 import { mergedPull, searchesChanged } from "../searchCache.ts";
-import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
+import { errorMessage, finishSteps, showProgress, showToast, timeOfDay } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { type Tone, ToneIcon } from "./status.tsx";
@@ -278,7 +278,9 @@ function BatchDialog({ batch, onClose }: { batch: Batch | null; onClose: () => v
   const shown = run.isPending || run.data ? (run.variables?.batch ?? batch) : batch;
   if (!shown) return null;
   const text = ACTION[shown.action];
-  const failed = results.filter((result) => !result.ok).length;
+  // queued ones wait for a GitHub rate limit to reset (ADR 0028); they have not failed
+  const queued = results.filter((result) => !result.ok && result.queuedAt).length;
+  const failed = results.filter((result) => !result.ok).length - queued;
   const outcome = new Map(results.map((result) => [result.name, result]));
   return (
     <Dialog open={batch !== null} onOpenChange={(open) => !open && onClose()}>
@@ -288,7 +290,9 @@ function BatchDialog({ batch, onClose }: { batch: Batch | null; onClose: () => v
             {text.title}: {groupName(shown.group)}
           </DialogTitle>
           <DialogDescription>
-            {run.data ? `${results.length - failed} succeeded, ${failed} failed.` : text.explain}
+            {run.data
+              ? `${results.length - failed - queued} succeeded, ${queued ? `${queued} queued to retry, ` : ""}${failed} failed.`
+              : text.explain}
           </DialogDescription>
         </DialogHeader>
         {run.isPending && <Progress value={results.length} max={shown.pulls.length} aria-label={text.busy} />}
@@ -301,6 +305,8 @@ function BatchDialog({ batch, onClose }: { batch: Batch | null; onClose: () => v
                 {result &&
                   (result.ok ? (
                     <CircleCheck aria-label="Succeeded" className="mt-0.5 size-4 shrink-0 text-ok" />
+                  ) : result.queuedAt ? (
+                    <Clock aria-label="Queued to retry" className="mt-0.5 size-4 shrink-0 text-warn" />
                   ) : (
                     <CircleX aria-label="Failed" className="mt-0.5 size-4 shrink-0 text-bad" />
                   ))}
@@ -309,7 +315,11 @@ function BatchDialog({ batch, onClose }: { batch: Batch | null; onClose: () => v
                     {pull.slug} <span className="text-muted-foreground">#{pull.number}</span>
                   </span>
                   <span className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
-                    {result ? result.message : `${pull.mergeMethod ?? ""}`}
+                    {result
+                      ? result.queuedAt
+                        ? `${result.message}; queued to retry at ${timeOfDay(result.queuedAt)}`
+                        : result.message
+                      : `${pull.mergeMethod ?? ""}`}
                   </span>
                 </span>
               </li>

@@ -5,7 +5,7 @@
  * on a timer of the server's own, so also while every page is closed.
  */
 
-import { describeRetry, type RetryAction, type RetryItem } from "../shared/types.ts";
+import { DONE_BY_HAND, describeRetry, type RetryAction, type RetryItem } from "../shared/types.ts";
 import { afterMergeInBackground } from "./afterMerge.ts";
 import type { Board } from "./board.ts";
 import { autoMergeDepPull, mergeDepPull } from "./depUpdates.ts";
@@ -22,8 +22,11 @@ export const RETRY_SPACING_MS = 3_000;
 export const MAX_RETRY_ATTEMPTS = 5;
 /** How long an item may wait before it is given up. */
 export const RETRY_EXPIRE_MS = 24 * 3_600_000;
-/** How long an ended item stays in the snapshot, so pages can say what happened. */
-const ENDED_KEEP_MS = 3_600_000;
+/**
+ * How long an ended item is kept, also across a restart, so a page opened later can still say what
+ * happened while none was open.
+ */
+export const ENDED_KEEP_MS = 24 * 3_600_000;
 
 /** What a write asked for, as the queue keeps it. */
 export type RetrySpec = Omit<RetryItem, "id" | "state" | "note" | "attempts" | "nextAt" | "createdAt" | "endedAt">;
@@ -169,15 +172,13 @@ const REAL_TIMERS: RetryTimers = {
 const sameWrite = (item: RetryItem, slug: string, number: number, action: RetryAction): boolean =>
   item.slug.toLowerCase() === slug.toLowerCase() && item.number === number && item.action === action;
 
-const queued = (item: RetryItem): boolean => item.state === "waiting" || item.state === "running";
-
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * The rate-limited writes waiting to be sent again, in the order they were queued, and those that
- * ended in the last hour. Waiting ones are kept in `history.db`, so a restart keeps them.
+ * ended in the last day, all kept in `history.db`, so a restart keeps them.
  */
 export class RetryQueue {
   private readonly history: ActionHistory;
@@ -204,7 +205,9 @@ export class RetryQueue {
     this.timers = timers;
     try {
       // one still running when redpaw stopped never got an answer it could act on: tried again
-      this.items = (history.loadRetries() as RetryItem[]).map((item) => ({ ...item, state: "waiting" }));
+      this.items = (history.loadRetries() as RetryItem[]).map((item) =>
+        item.state === "running" ? { ...item, state: "waiting" } : item,
+      );
     } catch (error) {
       console.error(`Could not read the retry queue: ${message(error)}`);
     }
@@ -214,7 +217,7 @@ export class RetryQueue {
     }
   }
 
-  /** The queued items and those that ended in the last hour, as copies. */
+  /** The queued items and those that ended in the last day, as copies. */
   list(): RetryItem[] {
     return this.items.map((item) => ({ ...item }));
   }
@@ -266,7 +269,7 @@ export class RetryQueue {
   /** The same write was done by hand: a queued one of it ends as done. */
   settle(slug: string, number: number, action: RetryAction): void {
     const waiting = this.items.filter((item) => item.state === "waiting" && sameWrite(item, slug, number, action));
-    for (const item of waiting) this.end(item, "done", "Done by hand");
+    for (const item of waiting) this.end(item, "done", DONE_BY_HAND);
     if (waiting.length > 0) this.changed();
   }
 
@@ -427,12 +430,12 @@ export class RetryQueue {
     item.endedAt = iso(this.timers.now());
   }
 
-  /** Drop what ended over an hour ago, keep the queued ones, tell the pages, and set the timer. */
+  /** Drop what ended over a day ago, keep the rest, tell the pages, and set the timer. */
   private changed(): void {
     const now = this.timers.now();
     this.items = this.items.filter((item) => !item.endedAt || now - Date.parse(item.endedAt) < ENDED_KEEP_MS);
     try {
-      this.history.saveRetries(this.items.filter(queued));
+      this.history.saveRetries(this.items);
     } catch (error) {
       console.error(`Could not save the retry queue: ${message(error)}`);
     }

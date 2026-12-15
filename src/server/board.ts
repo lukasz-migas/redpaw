@@ -6,6 +6,7 @@ import type {
   GreenMerge,
   LocalRepo,
   PinState,
+  RateLimitPause,
   ReleaseRun,
   RemoteRepo,
   RetryItem,
@@ -193,7 +194,14 @@ export class Board {
       releaseRun: null,
       greenMerges: [],
       retries: [],
+      rateLimits: [],
     };
+  }
+
+  /** Put the GitHub rate limits used up (ADR 0028) in the snapshot and send them to every open page. */
+  setRateLimits(rateLimits: RateLimitPause[]): void {
+    this.snapshot.rateLimits = rateLimits;
+    for (const listener of this.listeners) listener({ rateLimits });
   }
 
   /** Put the retry queue (ADR 0028) in the snapshot and send it to every open page. */

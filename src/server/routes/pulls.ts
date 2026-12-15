@@ -668,7 +668,9 @@ export function pullRoutes(
             if (action === "merge") afterMergeInBackground(board, history, target, device);
             await send({ result: { path: name, name, ok: true, message: done } });
           } catch (error) {
-            await send({ result: { path: name, name, ok: false, message: message(error) } });
+            // a queued one says when it is retried, which the page shows in its own time zone
+            const queued = error instanceof Queued ? { message: error.item.note, queuedAt: error.item.nextAt } : null;
+            await send({ result: { path: name, name, ok: false, message: message(error), ...queued } });
           } finally {
             claimed.delete(keyOf(target));
           }

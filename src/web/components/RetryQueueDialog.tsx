@@ -1,13 +1,15 @@
 /**
  * The retry queue (ADR 0028): GitHub writes refused by a rate limit, waiting to be sent again once
- * it resets, and those that ended in the last hour.
+ * it resets, and those that ended in the last day.
  */
 
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { describeRetry, type RetryItem } from "../../shared/types.ts";
-import { retryQueued, useNow, useRetryAction } from "../api.ts";
+import type { RetryItem } from "../../shared/types.ts";
+import { ago, retryQueued, retryTitle, useNow, useRetryAction } from "../api.ts";
 import { pullHref } from "../route.ts";
+import { timeOfDay } from "../toast.ts";
 import { type Tone, ToneIcon } from "./status.tsx";
 
 const STATE: Record<RetryItem["state"], { label: string; tone: Tone }> = {
@@ -21,19 +23,11 @@ const STATE: Record<RetryItem["state"], { label: string; tone: Tone }> = {
 };
 
 /** How long an ended item is listed; the server drops it only when the queue next changes. */
-const ENDED_SHOWN_MS = 3_600_000;
-
-const clock = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
-/** "Merge #42 (squash)": what a queued write is, at the start of a line. */
-export function retryTitle(item: RetryItem): string {
-  const what = describeRetry(item);
-  return `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
-}
+const ENDED_SHOWN_MS = 24 * 3_600_000;
 
 /** When a queued write is tried next, or that it is being sent now. */
 function nextTry(item: RetryItem): string {
-  return item.state === "running" ? "sending it again now" : `retrying at ${clock(item.nextAt)}`;
+  return item.state === "running" ? "sending it again now" : `retrying at ${timeOfDay(item.nextAt)}`;
 }
 
 /** A queued write of a pull request, on its page: when it is tried, and a way to cancel it. */
@@ -58,7 +52,7 @@ export function QueuedRetry({ item, disabled }: { item: RetryItem; disabled?: bo
 }
 
 /** One write in the queue, with Retry now and Cancel while it waits. */
-function RetryRow({ item, onClose }: { item: RetryItem; onClose: () => void }) {
+function RetryRow({ item, now, onClose }: { item: RetryItem; now: number; onClose: () => void }) {
   const act = useRetryAction();
   const state = STATE[item.state];
   const waiting = item.state === "waiting";
@@ -80,7 +74,7 @@ function RetryRow({ item, onClose }: { item: RetryItem; onClose: () => void }) {
         </span>
         <span className="block text-xs text-muted-foreground">
           {item.attempts} {item.attempts === 1 ? "try" : "tries"}
-          {retryQueued(item) ? `, ${nextTry(item)}` : item.endedAt ? `, ended at ${clock(item.endedAt)}` : ""}
+          {retryQueued(item) ? `, ${nextTry(item)}` : item.endedAt ? `, ended ${ago(item.endedAt, now)} ago` : ""}
           {item.device ? `, asked from ${item.device}` : ""}
         </span>
       </span>
@@ -103,7 +97,7 @@ function RetryRow({ item, onClose }: { item: RetryItem; onClose: () => void }) {
   );
 }
 
-/** The retry queue: queued writes first, then those that ended in the last hour, newest first. */
+/** The retry queue: queued writes first, then those that ended in the last day, newest first. */
 export function RetryQueueDialog({
   open,
   retries,
@@ -118,6 +112,15 @@ export function RetryQueueDialog({
   const ended = retries
     .filter((item) => !retryQueued(item) && item.endedAt && now - Date.parse(item.endedAt) < ENDED_SHOWN_MS)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const waiting = queued.filter((item) => item.state === "waiting");
+  const act = useRetryAction();
+  const [cancelling, setCancelling] = useState(false);
+  /** Cancel every waiting one, one request each, so each is in the action history as the user's. */
+  const cancelAll = async () => {
+    setCancelling(true);
+    for (const item of waiting) await act.mutateAsync({ id: item.id, cancel: true }).catch(() => undefined);
+    setCancelling(false);
+  };
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
@@ -134,9 +137,16 @@ export function RetryQueueDialog({
         ) : (
           <ul className="divide-y rounded-lg border">
             {[...queued, ...ended].map((item) => (
-              <RetryRow key={item.id} item={item} onClose={onClose} />
+              <RetryRow key={item.id} item={item} now={now} onClose={onClose} />
             ))}
           </ul>
+        )}
+        {waiting.length > 1 && (
+          <div className="flex justify-end">
+            <Button variant="outline" size="sm" disabled={cancelling} onClick={() => void cancelAll()}>
+              Cancel all {waiting.length}
+            </Button>
+          </div>
         )}
       </DialogContent>
     </Dialog>

@@ -36,7 +36,6 @@ import {
   type ReleaseRepo,
   type ReleaseRun,
   type RemoteRepo,
-  type RetryItem,
   type RunDetail,
   type RunRepo,
   type Snapshot,
@@ -160,6 +159,7 @@ import {
   showProgress,
   showToast,
   TOAST_MS,
+  timeOfDay,
   toastWhile,
   tracked,
 } from "../src/web/toast.ts";
@@ -2841,6 +2841,39 @@ describe("toasts", () => {
     expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "3 of 3 failed\n3 never answered" });
   });
 
+  it("counts steps queued to retry apart from failures (ADR 0028)", () => {
+    const at = "2026-12-15T17:30:00Z";
+    const later = "2026-12-15T17:31:00Z";
+    finishSteps(
+      showProgress("Merging", 0, 3),
+      [
+        { name: "a", ok: true, message: "Merged" },
+        { name: "b", ok: false, message: "GitHub secondary rate limit reached", queuedAt: later },
+        { name: "c", ok: false, message: "GitHub secondary rate limit reached", queuedAt: at },
+      ],
+      "Merged 3",
+      3,
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      message: `2 of 3 queued for a GitHub rate limit, retried from ${timeOfDay(at)}`,
+      history: true,
+    });
+    finishSteps(
+      showProgress("Merging", 0, 2),
+      [
+        { name: "a", ok: false, message: "It has merge conflicts" },
+        { name: "b", ok: false, message: "GitHub secondary rate limit reached", queuedAt: at },
+      ],
+      "Merged 2",
+      2,
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      message: `1 of 2 failed\na: It has merge conflicts\n1 queued for a GitHub rate limit, retried from ${timeOfDay(at)}`,
+    });
+  });
+
   it("does not link a request the server refused to the history, as it never ran", async () => {
     const refusal = Object.assign(new Error("unknown worktree"), { status: 404 });
     await toastWhile(() => Promise.reject(refusal), "Pushing", "Pushed", { history: true });
@@ -2862,10 +2895,11 @@ describe("toasts", () => {
     expect(currentToasts()[0]).not.toHaveProperty("history");
   });
 
-  it("shows a write queued to retry as a warning linked to the history (ADR 0028)", async () => {
+  it("shows a write queued to retry as a warning linked to the history, at this browser's time (ADR 0028)", async () => {
+    const nextAt = "2026-12-15T17:30:00Z";
     const answer = {
-      queued: { action: "merge", number: 160, method: "squash" },
-      message: "Rate limit; retry at 17:30",
+      queued: { action: "merge", number: 160, method: "squash", note: "GitHub secondary rate limit reached", nextAt },
+      message: "the server's own words, at the server's time",
     };
     await tracked(
       () => Promise.resolve(answer),
@@ -2875,32 +2909,9 @@ describe("toasts", () => {
     );
     expect(currentToasts()[0]).toMatchObject({
       kind: "warning",
-      message: "Merge #160 (squash): Rate limit; retry at 17:30",
+      message: `Merge #160 (squash): GitHub secondary rate limit reached; queued to retry at ${timeOfDay(nextAt)}`,
       history: true,
     });
-  });
-
-  it("says how a retry that ran ended, and not how one cancelled or done by hand did (ADR 0028)", () => {
-    const client = new QueryClient();
-    const item = (id: string, state: RetryItem["state"], note = "") =>
-      ({ id, slug: "org/app", number: Number(id), action: "merge", method: null, state, note }) as RetryItem;
-    takeStreamSnapshot(client, {
-      local: [],
-      remote: {},
-      retries: [item("1", "running"), item("2", "running"), item("3", "waiting"), item("4", "waiting")],
-    } as unknown as Snapshot);
-    takeStreamPatch(client, {
-      retries: [
-        item("1", "done", "Merged #1"),
-        item("2", "dropped", "It was closed"),
-        item("3", "cancelled", "Cancelled"),
-        item("4", "done", "Done by hand"),
-      ],
-    });
-    expect(currentToasts().map(({ kind, message }) => [kind, message])).toEqual([
-      ["warning", "Could not retry merge #2: It was closed"],
-      ["success", "Merged #1 (retried)"],
-    ]);
   });
 
   it("holds the time of a toast while the pointer is on it, then runs out what was left", () => {

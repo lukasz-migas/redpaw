@@ -73,7 +73,7 @@ import type {
 import { describeRetry } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
 import { invalidateSearches, mergedPull, searchesChanged } from "./searchCache.ts";
-import { errorMessage, finishSteps, type Outcome, showProgress, showToast, tracked } from "./toast.ts";
+import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
 export class RequestError extends Error {
@@ -555,10 +555,21 @@ export function isQueued(answer: unknown): answer is Queued {
   return typeof answer === "object" && answer !== null && "queued" in answer;
 }
 
-/** The toast of a write queued to retry: a warning that links to the action history. */
-export function queuedOutcome({ queued, message }: Queued): Outcome {
-  const what = describeRetry(queued);
-  return { kind: "warning", message: `${what.charAt(0).toUpperCase()}${what.slice(1)}: ${message}` };
+/** "Merge #42 (squash)": what a queued write is, at the start of a line. */
+export function retryTitle(item: Pick<RetryItem, "action" | "number" | "method">): string {
+  const what = describeRetry(item);
+  return `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+}
+
+/**
+ * The toast of a write queued to retry: a warning that links to the action history. The time is
+ * this browser's, which may differ from the server's for a paired device.
+ */
+export function queuedOutcome({ queued }: Queued): Outcome {
+  return {
+    kind: "warning",
+    message: `${retryTitle(queued)}: ${queued.note}; queued to retry at ${timeOfDay(queued.nextAt)}`,
+  };
 }
 
 /** Whether a retry is still queued, not ended. */
@@ -1146,8 +1157,8 @@ function takeMergedPulls(client: QueryClient, previous: Snapshot | undefined, sn
 }
 
 /**
- * Apply retries that ended since the last snapshot to the open pages, and say how a retry that ran
- * or gave up ended. Cancelled ones and those done by hand need no toast: the user just did that.
+ * Apply retries that ended since the last snapshot to the open pages and search results. How each
+ * ended is an alert (alerts.ts), also for one that ended while no page was open.
  */
 function takeEndedRetries(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
   const before = new Map((previous?.retries ?? []).map((item) => [item.id, item.state]));
@@ -1156,12 +1167,6 @@ function takeEndedRetries(client: QueryClient, previous: Snapshot | undefined, s
     if ((was !== "waiting" && was !== "running") || retryQueued(item)) continue;
     if (item.state === "done" && item.action === "merge") mergedPull(client, item.slug, item.number);
     void client.invalidateQueries({ queryKey: ["pull", item.slug.toLowerCase(), item.number] });
-    const ran = was === "running" || item.state === "expired";
-    if (!ran || item.state === "cancelled") continue;
-    const what = describeRetry(item);
-    if (item.state === "done") showToast("success", `${item.note} (retried)`);
-    else if (item.state === "not-needed") showToast("info", `Did not retry ${what}: ${item.note.toLowerCase()}`);
-    else showToast("warning", `Could not retry ${what}: ${item.note}`, undefined, { history: true });
   }
 }
 

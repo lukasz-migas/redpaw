@@ -15,6 +15,7 @@ import type { CiProvider } from "../ci.ts";
 import { MissingFile } from "../commits.ts";
 import type { Cache } from "../config.ts";
 import { isSlug } from "../config.ts";
+import { onRateLimitPause } from "../github.ts";
 import { GreenMerger } from "../greenMerge.ts";
 import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
@@ -87,6 +88,8 @@ export function routeContext(
 
   const greenMerger = new GreenMerger(board, cache, history);
   const retries = new RetryQueue(history, board, retryGitHub(board, history, greenMerger));
+  // pages say while a limit holds GitHub requests back, before a write is refused for it
+  onRateLimitPause((pauses) => board.setRateLimits(pauses));
 
   return {
     board,

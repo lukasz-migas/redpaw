@@ -7,6 +7,7 @@ import { RateLimitError } from "../src/server/github.ts";
 import { type ActionFields, ActionHistory, Refusal } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
 import {
+  ENDED_KEEP_MS,
   judge,
   MAX_RETRY_ATTEMPTS,
   Queued,
@@ -19,7 +20,7 @@ import {
   type RetrySpec,
   type RetryTimers,
 } from "../src/server/retryQueue.ts";
-import type { RetryItem } from "../src/shared/types.ts";
+import type { RateLimitPause, RetryItem } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -315,11 +316,15 @@ describe("RetryQueue", () => {
       fakeGitHub(read()).github,
       fakeTimers().timers,
     );
-    expect(again.list()).toMatchObject([{ number: 160, state: "waiting" }]);
+    // an ended one is kept too, so a page opened later can say how it ended
+    expect(again.list()).toMatchObject([
+      { number: 160, state: "waiting" },
+      { number: 161, state: "cancelled" },
+    ]);
     expect(published).toHaveLength(1);
     // clearing the history leaves the queue
     history.clear();
-    expect(history.loadRetries()).toHaveLength(1);
+    expect(history.loadRetries()).toHaveLength(2);
     expect(clock.now).toBe(START);
   });
 
@@ -359,7 +364,7 @@ describe("RetryQueue", () => {
     expect(sent.map((item) => item.number)).toEqual([168]);
   });
 
-  it("gives up on one that waited over a day, and drops ended items after an hour", async () => {
+  it("gives up on one that waited over a day, and drops ended items after another day", async () => {
     const { queue, clock, sent, history } = setup();
     await queueWrite(queue, START + 60_000);
     clock.now = START + RETRY_EXPIRE_MS;
@@ -369,9 +374,12 @@ describe("RetryQueue", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(history.list({}).entries[0]).toMatchObject({ status: "failed", summary: "Gave up on merge #160 (merge)" });
 
-    clock.now += 3_600_000;
+    clock.now += ENDED_KEEP_MS - 1;
     await queueWrite(queue, clock.now + 60_000, { number: 161 });
-    expect(queue.list().map((item) => item.number)).toEqual([161]);
+    expect(queue.list().map((item) => item.number)).toEqual([160, 161]);
+    clock.now += 1;
+    await queueWrite(queue, clock.now + 60_000, { number: 162 });
+    expect(queue.list().map((item) => item.number)).toEqual([161, 162]);
   });
 });
 
@@ -381,12 +389,14 @@ describe("retry queue routes", () => {
   /** An app on a board with one repo, GitHub refusing every request for its secondary rate limit. */
   function limitedApp() {
     const published: RetryItem[][] = [];
+    const limits: RateLimitPause[][] = [];
     const board = {
       snapshot: { local: [], remote: { "org/app": { slug: "Org/App" } } },
       config: { hidden: [] },
       run: async () => undefined,
       setGreenMerges: () => undefined,
       setRetries: (items: RetryItem[]) => published.push(items),
+      setRateLimits: (pauses: RateLimitPause[]) => limits.push(pauses),
       refreshRemote: async () => undefined,
     } as unknown as Board;
     const sent: string[] = [];
@@ -409,11 +419,11 @@ describe("retry queue routes", () => {
         },
         { local: true },
       );
-    return { history, post, published, sent };
+    return { history, post, published, sent, limits };
   }
 
   it("answers a rate-limited merge with the queued item, records it as failed and queued, then cancels it", async () => {
-    const { history, post, published, sent } = limitedApp();
+    const { history, post, published, sent, limits } = limitedApp();
     const response = await post("/api/pull/merge", {
       slug: "org/app",
       number: 160,
@@ -435,6 +445,10 @@ describe("retry queue routes", () => {
     });
     // the merge itself was never sent
     expect(sent.some((line) => line.startsWith("PUT"))).toBe(false);
+    // and pages are told that the limit holds requests back, and until when
+    expect(limits.at(-1)).toEqual([
+      { resource: "all", reached: "GitHub secondary rate limit reached", until: expect.any(String) },
+    ]);
     expect(published.at(-1)).toMatchObject([{ id: answer.queued.id, state: "waiting" }]);
     expect(history.list({}).entries[0]).toMatchObject({
       type: "pull.merge",
@@ -460,6 +474,29 @@ describe("retry queue routes", () => {
       retryId: again.queued.id,
     });
     expect((await post("/api/retries/run", { id: again.queued.id })).status).toBe(400);
+  });
+
+  it("reports a rate-limited pull request of a dependency batch as queued, with when, not as failed", async () => {
+    const { post, published } = limitedApp();
+    const response = await post("/api/deps/merge", {
+      action: "merge",
+      pulls: [{ slug: "org/app", number: 170, headSha: HEAD }],
+    });
+    const lines = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const item = published.at(-1)?.[0];
+    expect(item).toMatchObject({ number: 170, source: "deps", state: "waiting" });
+    expect(lines[1]).toEqual({
+      result: {
+        path: "Org/App#170",
+        name: "Org/App#170",
+        ok: false,
+        message: "GitHub secondary rate limit reached",
+        queuedAt: item?.nextAt,
+      },
+    });
   });
 
   it("queues a rate-limited update-branch and merge when green, but not one with a rerun", async () => {

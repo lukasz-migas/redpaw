@@ -6,6 +6,7 @@ import {
   CloudDownload,
   Eye,
   EyeOff,
+  Gauge,
   GitBranchMinus,
   History,
   ListRestart,
@@ -121,7 +122,7 @@ import {
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
-import { onOpenFailedHistory, showToast } from "./toast.ts";
+import { onOpenFailedHistory, showToast, timeOfDay } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
@@ -283,6 +284,13 @@ function Board({
   // rate-limited GitHub writes waiting to be sent again (ADR 0028)
   const retries = useRetries();
   const retryCount = retries.filter(retryQueued).length;
+  // a GitHub rate limit in force now, the one that lasts longest; its requests wait or are refused
+  const limit = (snapshot?.rateLimits ?? [])
+    .filter((pause) => Date.parse(pause.until) > now)
+    .sort((a, b) => b.until.localeCompare(a.until))[0];
+  const limitText = limit
+    ? `${limit.reached}: GitHub requests wait until ${timeOfDay(limit.until)}. Merges, branch updates and auto-merges asked for meanwhile are queued to retry.`
+    : "";
   // counts the openings from the toast of a failed action since the dialog last closed, each
   // showing failures only; 0 when opened otherwise
   const [historyFailed, setHistoryFailed] = useState(0);
@@ -383,6 +391,7 @@ function Board({
     reviews: snapshot?.remoteAt && snapshot.viewer ? allAttention.reviewRequested : null,
     run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
     merges: snapshot ? (snapshot.greenMerges ?? []) : null,
+    retries: snapshot ? (snapshot.retries ?? null) : null,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -655,6 +664,20 @@ function Board({
             >
               <History />
             </Button>
+            {limit && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={limitText}
+                title={limitText}
+                onClick={() => {
+                  setSettingsCategory("maintenance");
+                  setSettingsOpen(true);
+                }}
+              >
+                <Gauge className="text-warn" />
+              </Button>
+            )}
             {retryCount > 0 && (
               <Button
                 variant="ghost"

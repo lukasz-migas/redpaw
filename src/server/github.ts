@@ -20,6 +20,7 @@ import type {
   PullFilters,
   PullSearchPage,
   PullSummary,
+  RateLimitPause,
   RateLimitRefusal,
   RateLimitStatus,
   RemoteRepo,
@@ -97,6 +98,9 @@ function shared<T>(key: string, load: () => Promise<T>): Promise<T> {
   return promise;
 }
 
+/** "GitHub secondary rate limit reached": which limit of `resource` was used up. */
+const reachedOf = (resource: string): string => `GitHub ${LIMIT_NAMES[resource] ?? resource} rate limit reached`;
+
 /** How a rate limit resource is named in messages. "all" is a secondary limit. */
 const LIMIT_NAMES: Record<string, string> = {
   core: "REST",
@@ -117,7 +121,7 @@ export class RateLimitError extends Error {
   readonly reached: string;
   constructor(until: number, resource: string) {
     const time = new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const reached = `GitHub ${LIMIT_NAMES[resource] ?? resource} rate limit reached`;
+    const reached = reachedOf(resource);
     super(`${reached}; trying again after ${time}`);
     this.until = until;
     this.resource = resource;
@@ -274,9 +278,26 @@ function pausedFor(url: string): RateLimitError | null {
   return null;
 }
 
+const pauseListeners = new Set<(pauses: RateLimitPause[]) => void>();
+
+/** The rate limits used up now, each with when it resets. */
+export function rateLimitPauses(now = Date.now()): RateLimitPause[] {
+  return [...pausedUntil]
+    .filter(([, until]) => until > now)
+    .map(([resource, until]) => ({ resource, reached: reachedOf(resource), until: new Date(until).toISOString() }));
+}
+
+/** Call `listener` with the rate limits used up each time one is set or moved later. Returns how to stop. */
+export function onRateLimitPause(listener: (pauses: RateLimitPause[]) => void): () => void {
+  pauseListeners.add(listener);
+  return () => pauseListeners.delete(listener);
+}
+
 function pause(resource: string, until: number): number {
   const capped = Math.min(until, Date.now() + MAX_PAUSE_MS);
-  pausedUntil.set(resource, Math.max(pausedUntil.get(resource) ?? 0, capped));
+  const before = pausedUntil.get(resource) ?? 0;
+  pausedUntil.set(resource, Math.max(before, capped));
+  if (capped > before) for (const listener of pauseListeners) listener(rateLimitPauses());
   return capped;
 }
 
@@ -348,6 +369,35 @@ export function oneSearchAtATime<T>(send: () => Promise<T>): Promise<T> {
 }
 
 /**
+ * The least time between the starts of two writes. GitHub asks for writes to be sent one at a time,
+ * at least a second apart, and answers a burst of them with a secondary rate limit (ADR 0028).
+ */
+let writeSpacingMs =
+  Number(process.env.REDPAW_WRITE_SPACING_MS) >= 0 ? Number(process.env.REDPAW_WRITE_SPACING_MS) : 1_000;
+let lastWrite: Promise<unknown> = Promise.resolve();
+let lastWriteAt = 0;
+
+/** Set the spacing of writes. The tests run with none (REDPAW_WRITE_SPACING_MS=0, vite.config.ts) but this one's own. */
+export function setWriteSpacing(ms: number): void {
+  writeSpacingMs = ms;
+}
+
+/** Send a write once the one before it has been answered, and at least `writeSpacingMs` after it started. */
+function oneWriteAtATime<T>(send: () => Promise<T>): Promise<T> {
+  const next = lastWrite.then(async () => {
+    const wait = lastWriteAt + writeSpacingMs - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    lastWriteAt = Date.now();
+    return send();
+  });
+  lastWrite = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+/**
  * A fetch that never got an answer fails with just "fetch failed"; the reason (the name lookup,
  * the connection, the certificate) is in its `cause`. Put that reason in the message, so the
  * board's "GitHub data is not updating" line says why. Other errors are returned as they are.
@@ -361,12 +411,18 @@ function withCause(error: unknown): unknown {
 }
 
 /**
- * Send a request to GitHub, at most MAX_REQUESTS at once and one search at a time. While a rate
- * limit is used up, requests that count against it fail at once with a RateLimitError instead of
- * reaching GitHub. `onSlot` runs once the request may go, so a caller timing it leaves out the
- * wait for a free slot.
+ * Send a request to GitHub, at most MAX_REQUESTS at once, one search at a time, and one write at a
+ * time, spaced. While a rate limit is used up, requests that count against it fail at once with a
+ * RateLimitError instead of reaching GitHub. `onSlot` runs once the request may go, so a caller
+ * timing it leaves out the wait for a free slot. `write` is true for a change: a REST request
+ * other than GET, or a GraphQL mutation.
  */
-async function request(url: string, init: RequestInit = {}, onSlot?: () => void): Promise<Response> {
+async function request(
+  url: string,
+  init: RequestInit = {},
+  onSlot?: () => void,
+  write = !["GET", "HEAD"].includes(init.method ?? "GET") && url !== `${API}/graphql`,
+): Promise<Response> {
   const resource = url.startsWith(`${API}/`) ? resourceOf(url) : null;
   const send = () =>
     limited(async () => {
@@ -398,8 +454,9 @@ async function request(url: string, init: RequestInit = {}, onSlot?: () => void)
       }
       return response;
     });
-  // a search waits for the one before it outside the request slots, so it holds none while waiting
-  return resource === "search" || resource === "code_search" ? oneSearchAtATime(send) : send();
+  // a search or a write waits for the one before it outside the request slots, so it holds none while waiting
+  if (resource === "search" || resource === "code_search") return oneSearchAtATime(send);
+  return write && resource !== null ? oneWriteAtATime(send) : send();
 }
 
 /**
@@ -517,6 +574,7 @@ export async function graphql(query: string, variables: Record<string, unknown> 
       `${API}/graphql`,
       { method: "POST", body: JSON.stringify({ query: sent, variables }) },
       onSlot,
+      mutation,
     );
     const record = recordOf.get(response);
     if (record) record.kind = `graphql ${name}`;
