@@ -4,6 +4,7 @@ import {
   fetchRepos,
   githubUsage,
   graphql,
+  onRateLimitPause,
   RateLimitError,
   requestKind,
   restGet,
@@ -203,6 +204,28 @@ describe("GitHub rate limits", () => {
     vi.setSystemTime(clock + 30_000);
     await restGet(null, "/repos/o/r");
     expect(calls).toHaveLength(2);
+  });
+
+  it("still refuses for the rate limit when a listener of it fails, and tells the others (ADR 0028)", async () => {
+    const told: unknown[] = [];
+    const stops = [
+      onRateLimitPause(() => {
+        throw new Error("page gone");
+      }),
+      onRateLimitPause((pauses) => told.push(pauses)),
+    ];
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      handler = () => ({ status: 429, headers: { "retry-after": "30" } });
+      await expect(restSend("PUT", "/repos/o/r/pulls/1/merge", {})).rejects.toThrow(RateLimitError);
+      expect(told).toEqual([
+        [expect.objectContaining({ resource: "all", until: new Date(clock + 30_000).toISOString() })],
+      ]);
+      expect(logged).toHaveBeenCalledWith("Could not report a GitHub rate limit:", expect.any(Error));
+    } finally {
+      for (const stop of stops) stop();
+      logged.mockRestore();
+    }
   });
 
   it("waits a minute after a secondary limit that names no time", async () => {

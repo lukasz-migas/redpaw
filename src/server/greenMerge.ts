@@ -9,7 +9,7 @@ import type { CheckState, GreenMerge, MergeMethod } from "../shared/types.ts";
 import { afterMergeInBackground } from "./afterMerge.ts";
 import type { Board } from "./board.ts";
 import type { Cache } from "./config.ts";
-import { checkState, graphql, type Json } from "./github.ts";
+import { checkState, graphql, type Json, RateLimitError } from "./github.ts";
 import { type ActionHistory, Refusal } from "./history.ts";
 import { enablePullAutoMerge, mergeMethodsOf, mergePull } from "./pulls.ts";
 
@@ -174,6 +174,11 @@ export class GreenMerger {
   private again = false;
   /** By `slug#number`, the head last read with no checks and when it was first read so; memory only. */
   private readonly noChecksSince = new Map<string, { headSha: string; at: number }>();
+  /**
+   * By `slug#number`, until when (ms since epoch) a rate limit refused its merge (ADR 0028), so it
+   * is not tried, and recorded as failed, on each read before then; memory only.
+   */
+  private readonly limitedUntil = new Map<string, number>();
 
   constructor(board: Board, cache: Cache, history: ActionHistory, github: GreenMergeGitHub = GITHUB) {
     this.board = board;
@@ -258,6 +263,7 @@ export class GreenMerger {
     if (merge?.state !== "waiting") return false;
     this.merges.delete(keyOf(slug, number));
     this.noChecksSince.delete(keyOf(slug, number));
+    this.limitedUntil.delete(keyOf(slug, number));
     this.save();
     this.publish();
     return true;
@@ -323,6 +329,8 @@ export class GreenMerger {
       if (verdict.kind === "wait") merge.note = verdict.note;
       else if (verdict.kind === "stop") this.end(merge, "stopped", verdict.note);
       else if (verdict.kind === "merged") this.end(merge, "merged", verdict.note);
+      // its note already says that a rate limit holds it back
+      else if ((this.limitedUntil.get(keyOf(merge.slug, merge.number)) ?? 0) > Date.now()) continue;
       else if (await this.mergeNow(merge)) merged.push(merge.slug);
     }
     this.save();
@@ -346,24 +354,34 @@ export class GreenMerger {
     return now - since >= NO_CHECKS_GRACE_MS ? read : { ...read, checks: "EXPECTED" };
   }
 
-  /** Merge a waiting one, recorded in the action history; one GitHub refuses stops with GitHub's reason. */
+  /**
+   * Merge a waiting one, recorded in the action history; one GitHub refuses stops with GitHub's
+   * reason. A rate limit only makes it wait (ADR 0028): GitHub changed nothing, and the next read
+   * tries it again.
+   */
   private async mergeNow(merge: GreenMerge): Promise<boolean> {
     try {
       await this.history.record(
         {
           type: "pull.merge",
-          summary: `Merged #${merge.number} (${merge.method}) once its checks passed`,
+          summary: `Merge #${merge.number} (${merge.method}) once its checks passed`,
           repo: merge.slug,
           target: `#${merge.number}`,
           link: { page: "pull", slug: merge.slug, number: merge.number },
         },
-        () => this.github.merge(merge.slug, merge.number, merge.method, merge.headSha),
+        async (fields) => {
+          await this.github.merge(merge.slug, merge.number, merge.method, merge.headSha);
+          fields.summary = `Merged #${merge.number} (${merge.method}) once its checks passed`;
+        },
       );
       afterMergeInBackground(this.board, this.history, merge);
       this.end(merge, "merged", `Merged (${merge.method}) once its checks passed`);
       return true;
     } catch (error) {
-      this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
+      if (error instanceof RateLimitError) {
+        merge.note = `${error.message}; it stays waiting`;
+        this.limitedUntil.set(keyOf(merge.slug, merge.number), error.until);
+      } else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;
     }
   }
@@ -373,6 +391,7 @@ export class GreenMerger {
     merge.note = note;
     merge.endedAt = new Date().toISOString();
     this.noChecksSince.delete(keyOf(merge.slug, merge.number));
+    this.limitedUntil.delete(keyOf(merge.slug, merge.number));
   }
 
   /** Drop those that ended over ENDED_KEEP_MS ago; true when any went. */

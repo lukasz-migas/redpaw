@@ -1,7 +1,9 @@
 /**
  * Alerts: what changed on the board while the page was open (ADR 0012), the steps of a release
  * run that need the user (ADR 0021), and pull requests merged or stopped by merge when green (ADR 0025). They are worked out in the browser from two looks at the
- * board, so nothing is sent while the page is closed.
+ * board, so nothing is sent while the page is closed. Retries of rate-limited writes (ADR 0028) are
+ * the exception: they run with every page closed, so those that ended since this browser last
+ * looked alert when a page opens.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,9 +11,12 @@ import type { Attention } from "../shared/board.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
+  DONE_BY_HAND,
+  describeRetry,
   type GreenMerge,
   type PinState,
   type ReleaseRun,
+  type RetryItem,
   type RunRepo,
   type RunSummary,
 } from "../shared/types.ts";
@@ -44,6 +49,8 @@ export interface Watched {
   run?: ReleaseRun | null;
   /** Pull requests set to merge when green; null or left out while the board has not loaded. */
   merges?: GreenMerge[] | null;
+  /** The retry queue (ADR 0028); null or left out while the board has not loaded. */
+  retries?: RetryItem[] | null;
 }
 
 /** What a repo of a run waits for the user to do, so the same wait alerts only once. */
@@ -164,6 +171,69 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
   return alerts;
 }
 
+/**
+ * Retries (ADR 0028) that ended by themselves and are not in `seen`: how each went. One the user
+ * cancelled or did by hand gives none, as the user did that.
+ */
+export function retryAlerts(retries: RetryItem[], seen: ReadonlySet<string>): Alert[] {
+  const alerts: Alert[] = [];
+  for (const item of retries) {
+    if (!item.endedAt || seen.has(item.id) || item.state === "cancelled" || item.note === DONE_BY_HAND) continue;
+    const what = describeRetry(item);
+    const title =
+      item.state === "done"
+        ? `Retried ${what}`
+        : item.state === "not-needed"
+          ? `Did not retry ${what}`
+          : `Could not retry ${what}`;
+    alerts.push({
+      id: `retry:${item.id}:${item.state}`,
+      mark: item.state === "done" ? "ok" : item.state === "not-needed" ? "off" : "bad",
+      title,
+      body: `${item.slug}: ${item.note}`,
+      href: pullHref(item.slug, item.number),
+    });
+  }
+  return alerts;
+}
+
+/**
+ * The alerts of retries that ended since the page's previous look at the queue (`before`). On the
+ * page's first look (`before` null), those that ended since this browser last looked, also while no
+ * page was open: all but the ids in `stored`, the list the browser keeps, which is not a list on the
+ * browser's very first look, so that one only remembers. Later looks leave `stored` out, as another
+ * open page of the browser may have stored the same ones already, and each open page alerts.
+ */
+export function endedRetryAlerts(
+  before: RetryItem[] | null | undefined,
+  retries: RetryItem[],
+  stored: unknown,
+): Alert[] {
+  if (before) return retryAlerts(retries, new Set(before.filter((item) => item.endedAt).map((item) => item.id)));
+  return Array.isArray(stored) ? retryAlerts(retries, new Set(stored.map(String))) : [];
+}
+
+const RETRIES_SEEN_KEY = `${APP_NAME}.retriesSeen`;
+
+/** The alerts of retries that ended since `before` (endedRetryAlerts); they are then remembered as seen. */
+function unseenRetryAlerts(before: RetryItem[] | null | undefined, retries: RetryItem[]): Alert[] {
+  let stored: unknown = null;
+  try {
+    if (!before) stored = JSON.parse(localStorage.getItem(RETRIES_SEEN_KEY) ?? "null");
+  } catch {
+    // not readable: as on a first look
+  }
+  const alerts = endedRetryAlerts(before, retries, stored);
+  const ended = retries.filter((item) => item.endedAt);
+  try {
+    // only those the server still keeps, so the list stays short
+    localStorage.setItem(RETRIES_SEEN_KEY, JSON.stringify(ended.map((item) => item.id)));
+  } catch {
+    // private browsing: they alert again in the next page
+  }
+  return alerts;
+}
+
 const NOTIFY_KEY = `${APP_NAME}.notify`;
 
 /** Whether this browser can show notifications from a page at all. Phones mostly cannot. */
@@ -211,7 +281,7 @@ export function useAlerts(watched: Watched): {
   const [notify, setNotifyState] = useState(wantsNotifications);
   const previous = useRef<Watched>({ pins: null, reviews: null, run: undefined, merges: null });
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const { pins, reviews, run, merges } = watched;
+  const { pins, reviews, run, merges, retries } = watched;
 
   const dismissToast = useCallback((id: string) => {
     clearTimeout(timers.current.get(id));
@@ -220,8 +290,11 @@ export function useAlerts(watched: Watched): {
   }, []);
 
   useEffect(() => {
-    const fresh = diffAlerts(previous.current, { pins, reviews, run, merges });
-    previous.current = { pins, reviews, run, merges };
+    const fresh = [
+      ...diffAlerts(previous.current, { pins, reviews, run, merges }),
+      ...(retries && retries !== previous.current.retries ? unseenRetryAlerts(previous.current.retries, retries) : []),
+    ];
+    previous.current = { pins, reviews, run, merges, retries };
     if (fresh.length === 0) return;
     setAlerts((old) => [...fresh, ...old].slice(0, 50));
     setToasts((old) =>
@@ -235,7 +308,7 @@ export function useAlerts(watched: Watched): {
       );
     }
     if (notify) fresh.forEach(show);
-  }, [pins, reviews, run, merges, notify, dismissToast]);
+  }, [pins, reviews, run, merges, retries, notify, dismissToast]);
 
   useEffect(() => {
     const pending = timers.current;

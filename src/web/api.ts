@@ -56,6 +56,7 @@ import type {
   RepoHealth,
   RepoRefs,
   RepoRun,
+  RetryItem,
   RootStatus,
   RunDetail,
   SearchFilters,
@@ -69,9 +70,10 @@ import type {
   Workflow,
   WorktreeState,
 } from "../shared/types.ts";
+import { describeRetry } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
 import { invalidateSearches, mergedPull, searchesChanged } from "./searchCache.ts";
-import { errorMessage, finishSteps, showProgress, showToast, tracked } from "./toast.ts";
+import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
 export class RequestError extends Error {
@@ -542,6 +544,57 @@ export function usePullsBehind(
   return data ?? {};
 }
 
+/** What the server answers (202) when a GitHub write hit a rate limit and waits in the retry queue (ADR 0028). */
+export interface Queued {
+  queued: RetryItem;
+  message: string;
+}
+
+/** Whether a write's answer says it was queued to retry. */
+export function isQueued(answer: unknown): answer is Queued {
+  return typeof answer === "object" && answer !== null && "queued" in answer;
+}
+
+/** "Merge #42 (squash)": what a queued write is, at the start of a line. */
+export function retryTitle(item: Pick<RetryItem, "action" | "number" | "method">): string {
+  const what = describeRetry(item);
+  return `${what.charAt(0).toUpperCase()}${what.slice(1)}`;
+}
+
+/**
+ * The toast of a write queued to retry: a warning that links to the action history. The time is
+ * this browser's, which may differ from the server's for a paired device.
+ */
+export function queuedOutcome({ queued }: Queued): Outcome {
+  return {
+    kind: "warning",
+    message: `${retryTitle(queued)}: ${queued.note}; queued to retry at ${timeOfDay(queued.nextAt)}`,
+  };
+}
+
+/** Whether a retry is still queued, not ended. */
+export const retryQueued = (item: RetryItem): boolean => item.state === "waiting" || item.state === "running";
+
+/** Rate-limited GitHub writes waiting to be sent again (ADR 0028), and those that ended in the last hour. */
+export function useRetries(): RetryItem[] {
+  const { data } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: (snapshot) => snapshot.retries,
+  });
+  return data ?? [];
+}
+
+/** Send a queued write now, or cancel it; the queue itself comes with the board. */
+export function useRetryAction() {
+  return useMutation({
+    mutationFn: ({ id, cancel = false }: { id: string; cancel?: boolean }) =>
+      post(`/api/retries/${cancel ? "cancel" : "run"}`, { id }),
+    onError: (error) => showToast("error", errorMessage(error)),
+  });
+}
+
 /** What the server answers when a pull request is set to merge when green. */
 interface GreenMergeSet {
   via: "github" | "redpaw";
@@ -578,12 +631,21 @@ export function useGreenMergeAction() {
             { history: true },
           )
         : tracked(
-            () => post<GreenMergeSet>("/api/pull/merge-when-green", { slug, number, headSha, method, rerunFailed }),
+            () =>
+              post<GreenMergeSet | Queued>("/api/pull/merge-when-green", {
+                slug,
+                number,
+                headSha,
+                method,
+                rerunFailed,
+              }),
             `Setting #${number} to merge when green`,
             (set) =>
-              set.via === "github"
-                ? `GitHub merges #${number} once its checks pass`
-                : `redpaw merges #${number} once its checks pass, while a page is open`,
+              isQueued(set)
+                ? queuedOutcome(set)
+                : set.via === "github"
+                  ? `GitHub merges #${number} once its checks pass`
+                  : `redpaw merges #${number} once its checks pass, while a page is open`,
             { history: true },
           ),
     onSuccess: (_data, { slug, number }) =>
@@ -1044,6 +1106,7 @@ export function takeStreamSnapshot(client: QueryClient, snapshot: Snapshot): voi
   client.setQueryData(["snapshot"], snapshot);
   refreshChangedPulls(client, previous, snapshot);
   takeMergedPulls(client, previous, snapshot);
+  takeEndedRetries(client, previous, snapshot);
 }
 
 /** Apply a patch the event stream sent to the snapshot in the cache. */
@@ -1054,6 +1117,7 @@ export function takeStreamPatch(client: QueryClient, patch: SnapshotPatch): void
   const snapshot = client.getQueryData<Snapshot>(["snapshot"]);
   if (snapshot && patch.remoteChanges) refreshChangedPulls(client, previous, snapshot);
   if (snapshot && patch.greenMerges) takeMergedPulls(client, previous, snapshot);
+  if (snapshot && patch.retries) takeEndedRetries(client, previous, snapshot);
 }
 
 /** Refresh cached searches when a GitHub poll finds that a repo's open pull requests changed. */
@@ -1089,6 +1153,20 @@ function takeMergedPulls(client: QueryClient, previous: Snapshot | undefined, sn
       continue;
     mergedPull(client, merge.slug, merge.number);
     void client.invalidateQueries({ queryKey: ["pull", merge.slug.toLowerCase(), merge.number] });
+  }
+}
+
+/**
+ * Apply retries that ended since the last snapshot to the open pages and search results. How each
+ * ended is an alert (alerts.ts), also for one that ended while no page was open.
+ */
+function takeEndedRetries(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
+  const before = new Map((previous?.retries ?? []).map((item) => [item.id, item.state]));
+  for (const item of snapshot.retries ?? []) {
+    const was = before.get(item.id);
+    if ((was !== "waiting" && was !== "running") || retryQueued(item)) continue;
+    if (item.state === "done" && item.action === "merge") mergedPull(client, item.slug, item.number);
+    void client.invalidateQueries({ queryKey: ["pull", item.slug.toLowerCase(), item.number] });
   }
 }
 

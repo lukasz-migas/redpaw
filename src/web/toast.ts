@@ -182,9 +182,19 @@ export function currentToasts(): Toast[] {
   return toasts;
 }
 
+/** The time of day of an ISO time, in this browser's time zone: "17:30". */
+export const timeOfDay = (iso: string): string =>
+  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
 /** The message of anything thrown. */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A toast other than a plain success for how work ended, such as a write queued to retry. */
+export interface Outcome {
+  kind: ToastKind;
+  message: string;
 }
 
 /**
@@ -194,13 +204,15 @@ export function errorMessage(error: unknown): string {
 export async function tracked<T>(
   work: () => Promise<T>,
   loading: string,
-  success: string | ((value: T) => string),
+  success: string | ((value: T) => string | Outcome),
   options: ToastOptions = {},
 ): Promise<T> {
   const id = showToast("loading", loading);
   try {
     const value = await work();
-    showToast("success", typeof success === "function" ? success(value) : success, id);
+    const outcome = typeof success === "function" ? success(value) : success;
+    if (typeof outcome === "string") showToast("success", outcome, id);
+    else showToast(outcome.kind, outcome.message, id, options);
     return value;
   } catch (error) {
     showToast("error", errorMessage(error), id, refused(error) ? {} : options);
@@ -246,19 +258,28 @@ export async function toastWhile<T>(
 /**
  * End the toast `id` of work done in steps: `done` when every step worked, else how many failed,
  * with the first few failures by name and the first line of their message. Steps of `total` that
- * never answered, as when the stream broke off, count as failed. Some failed is a warning, all of
- * them an error; both link to the action history, which records every step.
+ * never answered, as when the stream broke off, count as failed. Steps queued to retry after a
+ * GitHub rate limit (`queuedAt`, ADR 0028) are counted apart, as they did not fail. Some failed or
+ * queued is a warning, all failed an error; both link to the action history, which records every step.
  */
 export function finishSteps(
   id: number,
-  results: { name: string; ok: boolean; message: string }[],
+  results: { name: string; ok: boolean; message: string; queuedAt?: string }[],
   done: string,
   total: number | null = null,
 ): void {
-  const failed = results.filter((result) => !result.ok);
+  const failed = results.filter((result) => !result.ok && !result.queuedAt);
+  const queued = results.flatMap((result) => (!result.ok && result.queuedAt ? [result.queuedAt] : [])).sort();
   const missing = total === null ? 0 : Math.max(0, total - results.length);
-  if (failed.length === 0 && missing === 0) {
+  if (failed.length === 0 && missing === 0 && queued.length === 0) {
     showToast("success", done, id);
+    return;
+  }
+  const all = results.length + missing;
+  const retried = queued[0] ? `queued for a GitHub rate limit, retried from ${timeOfDay(queued[0])}` : "";
+  const count = failed.length + missing;
+  if (count === 0) {
+    showToast("warning", `${queued.length} of ${all} ${retried}`, id, { history: true });
     return;
   }
   const lines = failed
@@ -266,8 +287,7 @@ export function finishSteps(
     .map((result) => `${result.name}: ${result.message.split("\n")[0] ?? ""}`);
   if (failed.length > LISTED_FAILURES) lines.push(`and ${failed.length - LISTED_FAILURES} more`);
   if (missing > 0) lines.push(`${missing} never answered`);
-  const count = failed.length + missing;
-  const all = results.length + missing;
+  if (queued.length > 0) lines.push(`${queued.length} ${retried}`);
   const kind = count < all ? "warning" : "error";
   showToast(kind, [`${count} of ${all} failed`, ...lines].join("\n"), id, { history: true });
 }

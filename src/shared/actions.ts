@@ -42,6 +42,7 @@ export const ACTION_TYPES = [
   "pull.delete-branch",
   "pull.auto-delete-branches",
   "pull.disable-auto-merge",
+  "pull.cancel-retry",
   "pull.reviewers",
   "pull.re-request-review",
   "pull.update-branch",
@@ -145,6 +146,8 @@ export interface ActionEntry {
   batchId: string | null;
   /** What the batch was, such as "Pull all". */
   batchLabel: string | null;
+  /** Shared by a write the retry queue took (ADR 0028) and each of its retries. */
+  retryId: string | null;
 }
 
 /** An entry with what the list leaves out: the full error and the commands that ran. */

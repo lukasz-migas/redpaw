@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
-import type { Pin, PinState, PullSummary, ReleaseRun, RunBump, RunRepo, RunSummary } from "../src/shared/types.ts";
-import { diffAlerts } from "../src/web/alerts.ts";
+import type {
+  Pin,
+  PinState,
+  PullSummary,
+  ReleaseRun,
+  RetryItem,
+  RunBump,
+  RunRepo,
+  RunSummary,
+} from "../src/shared/types.ts";
+import { diffAlerts, endedRetryAlerts, retryAlerts } from "../src/web/alerts.ts";
 import { bumpMessage } from "../src/web/components/ReleaseRun.tsx";
 
 const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
@@ -128,5 +137,69 @@ describe("release run alerts", () => {
     expect(bumpMessage([bump as RunBump, { ...bump, package: "util", version: "2.1" } as RunBump])).toBe(
       "build: require core>=0.4.0, util>=2.1",
     );
+  });
+});
+
+describe("retry alerts (ADR 0028)", () => {
+  const item = (id: string, state: RetryItem["state"], note: string, endedAt: string | null = "2026-12-15T18:00:00Z") =>
+    ({ id, slug: "org/app", number: Number(id), action: "merge", method: "squash", state, note, endedAt }) as RetryItem;
+
+  it("says how each retry that ended by itself went, once", () => {
+    const retries = [
+      item("1", "done", "Merged #1 (squash)"),
+      item("2", "dropped", "It was closed"),
+      item("3", "not-needed", "It was merged"),
+      item("4", "expired", "Gave up: it waited over 24 hours"),
+      item("5", "waiting", "GitHub secondary rate limit reached", null),
+      item("6", "done", "Merged #6 (squash)"),
+    ];
+    expect(retryAlerts(retries, new Set(["6"]))).toEqual([
+      {
+        id: "retry:1:done",
+        mark: "ok",
+        title: "Retried merge #1 (squash)",
+        body: "org/app: Merged #1 (squash)",
+        href: "#/pull/org/app/1",
+      },
+      {
+        id: "retry:2:dropped",
+        mark: "bad",
+        title: "Could not retry merge #2 (squash)",
+        body: "org/app: It was closed",
+        href: "#/pull/org/app/2",
+      },
+      {
+        id: "retry:3:not-needed",
+        mark: "off",
+        title: "Did not retry merge #3 (squash)",
+        body: "org/app: It was merged",
+        href: "#/pull/org/app/3",
+      },
+      {
+        id: "retry:4:expired",
+        mark: "bad",
+        title: "Could not retry merge #4 (squash)",
+        body: "org/app: Gave up: it waited over 24 hours",
+        href: "#/pull/org/app/4",
+      },
+    ]);
+  });
+
+  it("gives none for one the user cancelled or did by hand", () => {
+    expect(retryAlerts([item("1", "cancelled", "Cancelled"), item("2", "done", "Done by hand")], new Set())).toEqual(
+      [],
+    );
+  });
+
+  it("alerts on a page's first look what ended since the browser last looked, then what ended since the page's last look", () => {
+    const ids = (alerts: { id: string }[]) => alerts.map((alert) => alert.id);
+    const ended = [item("1", "done", "Merged #1 (squash)"), item("2", "done", "Merged #2 (squash)")];
+    // the browser's very first look only remembers
+    expect(endedRetryAlerts(null, ended, null)).toEqual([]);
+    // a page's first look: all but those the browser stored as seen
+    expect(ids(endedRetryAlerts(undefined, ended, ["1"]))).toEqual(["retry:2:done"]);
+    // a later look alerts what ended since, also when another open page stored it as seen already
+    const before = [item("1", "done", "Merged #1 (squash)"), item("2", "waiting", "Rate limit", null)];
+    expect(ids(endedRetryAlerts(before, ended, ["1", "2"]))).toEqual(["retry:2:done"]);
   });
 });

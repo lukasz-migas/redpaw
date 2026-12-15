@@ -3,7 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PullSummary } from "../../shared/types.ts";
-import { post, RequestError } from "../api.ts";
+import { isQueued, post, queuedOutcome, RequestError } from "../api.ts";
 import { searchesChanged } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -39,12 +39,13 @@ export function UpdatePullBranch({
     mutationKey,
     mutationFn: () =>
       tracked(
-        () => post("/api/pull/update-branch", { slug, number, headSha, baseRef }),
+        () => post<unknown>("/api/pull/update-branch", { slug, number, headSha, baseRef }),
         `Updating the branch of #${number}`,
-        `Requested a branch update for #${number}`,
+        (answer) => (isQueued(answer) ? queuedOutcome(answer) : `Requested a branch update for #${number}`),
         { history: true },
       ),
-    onSuccess: async () => {
+    onSuccess: async (answer) => {
+      if (isQueued(answer)) return;
       searchesChanged(client);
       await new Promise<void>((resolve) => setTimeout(resolve, UPDATE_REFRESH_MS));
       await refresh();

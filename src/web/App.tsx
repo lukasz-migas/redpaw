@@ -6,8 +6,10 @@ import {
   CloudDownload,
   Eye,
   EyeOff,
+  Gauge,
   GitBranchMinus,
   History,
+  ListRestart,
   RefreshCw,
   Search,
   Settings,
@@ -53,7 +55,17 @@ import {
   TERMINALS,
 } from "../shared/types.ts";
 import { useAlerts } from "./alerts.ts";
-import { ago, useConfig, useNow, useRefresh, useSaveConfig, useSession, useSnapshot } from "./api.ts";
+import {
+  ago,
+  retryQueued,
+  useConfig,
+  useNow,
+  useRefresh,
+  useRetries,
+  useSaveConfig,
+  useSession,
+  useSnapshot,
+} from "./api.ts";
 import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
 import {
@@ -85,6 +97,7 @@ import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
+import { RetryQueueDialog } from "./components/RetryQueueDialog.tsx";
 import type { Category as SettingsCategory } from "./components/SettingsDialog.tsx";
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
@@ -109,7 +122,7 @@ import {
 import { moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
-import { onOpenFailedHistory, showToast } from "./toast.ts";
+import { onOpenFailedHistory, showToast, timeOfDay } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
@@ -267,6 +280,17 @@ function Board({
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [retriesOpen, setRetriesOpen] = useState(false);
+  // rate-limited GitHub writes waiting to be sent again (ADR 0028)
+  const retries = useRetries();
+  const retryCount = retries.filter(retryQueued).length;
+  // a GitHub rate limit in force now, the one that lasts longest; its requests wait or are refused
+  const limit = (snapshot?.rateLimits ?? [])
+    .filter((pause) => Date.parse(pause.until) > now)
+    .sort((a, b) => b.until.localeCompare(a.until))[0];
+  const limitText = limit
+    ? `${limit.reached}: GitHub requests wait until ${timeOfDay(limit.until)}. Merges, branch updates and auto-merges asked for meanwhile are queued to retry.`
+    : "";
   // counts the openings from the toast of a failed action since the dialog last closed, each
   // showing failures only; 0 when opened otherwise
   const [historyFailed, setHistoryFailed] = useState(0);
@@ -367,6 +391,7 @@ function Board({
     reviews: snapshot?.remoteAt && snapshot.viewer ? allAttention.reviewRequested : null,
     run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
     merges: snapshot ? (snapshot.greenMerges ?? []) : null,
+    retries: snapshot ? (snapshot.retries ?? null) : null,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -433,6 +458,7 @@ function Board({
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
       else if (action === "actionHistory") setHistoryOpen(true);
+      else if (action === "retryQueue") setRetriesOpen(true);
       else if (action === "toggleTheme") {
         // a named theme such as Dracula is light or dark by itself; switching would throw it away
         if (document.documentElement.dataset.theme)
@@ -638,6 +664,35 @@ function Board({
             >
               <History />
             </Button>
+            {limit && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={limitText}
+                title={limitText}
+                onClick={() => {
+                  setSettingsCategory("maintenance");
+                  setSettingsOpen(true);
+                }}
+              >
+                <Gauge className="text-warn" />
+              </Button>
+            )}
+            {retryCount > 0 && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="relative"
+                aria-label={`Retry queue, ${retryCount} waiting`}
+                title="Retry queue: GitHub writes waiting for a rate limit to reset"
+                onClick={() => setRetriesOpen(true)}
+              >
+                <ListRestart />
+                <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
+                  {retryCount}
+                </span>
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="icon-sm"
@@ -965,6 +1020,7 @@ function Board({
           />
         </Suspense>
       )}
+      <RetryQueueDialog open={retriesOpen} retries={retries} onClose={() => setRetriesOpen(false)} />
       <AlertsDialog
         open={alertsOpen}
         alerts={alerts}

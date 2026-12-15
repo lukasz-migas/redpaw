@@ -47,7 +47,10 @@ import {
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import {
   configChanges,
+  isQueued,
   pullRefetchMs,
+  type Queued,
+  queuedOutcome,
   RequestError,
   readClock,
   readSnapshot,
@@ -156,6 +159,7 @@ import {
   showProgress,
   showToast,
   TOAST_MS,
+  timeOfDay,
   toastWhile,
   tracked,
 } from "../src/web/toast.ts";
@@ -2837,6 +2841,39 @@ describe("toasts", () => {
     expect(currentToasts()[0]).toMatchObject({ kind: "error", message: "3 of 3 failed\n3 never answered" });
   });
 
+  it("counts steps queued to retry apart from failures (ADR 0028)", () => {
+    const at = "2026-12-15T17:30:00Z";
+    const later = "2026-12-15T17:31:00Z";
+    finishSteps(
+      showProgress("Merging", 0, 3),
+      [
+        { name: "a", ok: true, message: "Merged" },
+        { name: "b", ok: false, message: "GitHub secondary rate limit reached", queuedAt: later },
+        { name: "c", ok: false, message: "GitHub secondary rate limit reached", queuedAt: at },
+      ],
+      "Merged 3",
+      3,
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      message: `2 of 3 queued for a GitHub rate limit, retried from ${timeOfDay(at)}`,
+      history: true,
+    });
+    finishSteps(
+      showProgress("Merging", 0, 2),
+      [
+        { name: "a", ok: false, message: "It has merge conflicts" },
+        { name: "b", ok: false, message: "GitHub secondary rate limit reached", queuedAt: at },
+      ],
+      "Merged 2",
+      2,
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      message: `1 of 2 failed\na: It has merge conflicts\n1 queued for a GitHub rate limit, retried from ${timeOfDay(at)}`,
+    });
+  });
+
   it("does not link a request the server refused to the history, as it never ran", async () => {
     const refusal = Object.assign(new Error("unknown worktree"), { status: 404 });
     await toastWhile(() => Promise.reject(refusal), "Pushing", "Pushed", { history: true });
@@ -2856,6 +2893,25 @@ describe("toasts", () => {
     expect(currentToasts()[0]).toEqual({ id: expect.any(Number), kind: "success", message: "Pulled" });
     showToast("info", "nothing to do", undefined, { history: true });
     expect(currentToasts()[0]).not.toHaveProperty("history");
+  });
+
+  it("shows a write queued to retry as a warning linked to the history, at this browser's time (ADR 0028)", async () => {
+    const nextAt = "2026-12-15T17:30:00Z";
+    const answer = {
+      queued: { action: "merge", number: 160, method: "squash", note: "GitHub secondary rate limit reached", nextAt },
+      message: "the server's own words, at the server's time",
+    };
+    await tracked(
+      () => Promise.resolve(answer),
+      "Merging",
+      (value) => (isQueued(value) ? queuedOutcome(value as Queued) : "Merged"),
+      { history: true },
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      message: `Merge #160 (squash): GitHub secondary rate limit reached; queued to retry at ${timeOfDay(nextAt)}`,
+      history: true,
+    });
   });
 
   it("holds the time of a toast while the pointer is on it, then runs out what was left", () => {
@@ -3299,6 +3355,7 @@ describe("action history", () => {
     device: null,
     batchId: null,
     batchLabel: null,
+    retryId: null,
     ...fields,
   });
   const now = new Date(2026, 11, 8, 15);

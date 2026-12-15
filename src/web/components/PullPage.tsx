@@ -55,13 +55,18 @@ import type {
 import {
   ago,
   greenMergeKey,
+  isQueued,
   post,
+  type Queued,
+  queuedOutcome,
+  retryQueued,
   useConfig,
   useGreenMergeAction,
   useGreenMerges,
   usePull,
   usePullConflicts,
   usePullsBehind,
+  useRetries,
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
@@ -76,6 +81,7 @@ import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { commitsSinceReview, type DiffScope, PullFiles } from "./PullFiles.tsx";
+import { QueuedRetry } from "./RetryQueueDialog.tsx";
 import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -227,7 +233,7 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       const name = `pull request #${pull.number}`;
       return tracked(
         () =>
-          post<{ note?: string }>(`/api/pull/${action}`, {
+          post<{ note?: string } | Queued>(`/api/pull/${action}`, {
             slug: pull.slug,
             number: pull.number,
             headSha: pull.headSha,
@@ -235,14 +241,16 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
             ...fields,
           }),
         `${ACTION_TEXT[action].busy} ${name}`,
-        // a merge that deleted, or kept, the branch says so
-        ({ note }) =>
-          `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}${note ? `; ${note}` : ""}`,
+        // a merge that deleted, or kept, the branch says so; a rate-limited one waits in the retry queue
+        (answer) =>
+          isQueued(answer)
+            ? queuedOutcome(answer)
+            : `${ACTION_TEXT[action].done} ${name}${action === "checkout" ? ` in ${clonePath}` : ""}${answer.note ? `; ${answer.note}` : ""}`,
         { history: true },
       );
     },
-    onSuccess: async (_data, { action }) => {
-      if (action === "checkout") return;
+    onSuccess: async (answer, { action }) => {
+      if (action === "checkout" || isQueued(answer)) return;
       if (action === "merge") mergedPull(client, pull.slug, pull.number);
       if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
       await reloadAfterWrite(client, pull);
@@ -763,6 +771,10 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const green = useGreenMerges().get(greenMergeKey(pull.slug, pull.number));
   const waiting = green?.state === "waiting" ? green : null;
   const greenAct = useGreenMergeAction();
+  // rate-limited writes of this pull request waiting in the retry queue (ADR 0028)
+  const retries = useRetries().filter(
+    (item) => retryQueued(item) && item.slug.toLowerCase() === pull.slug.toLowerCase() && item.number === pull.number,
+  );
   const run = (action: PullAction) =>
     act.mutate(
       { action, body: text, method, ...(action === "merge" && offerDelete ? { deleteBranch } : {}) },
@@ -885,17 +897,22 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             onChange={setMethod}
           />
         )}
-        <Button
-          size="sm"
-          disabled={busy || blocked !== null}
-          onClick={() => {
-            setDeleteBranch(deleteByDefault);
-            setConfirming(true);
-            void client.invalidateQueries({ queryKey: pullKey });
-          }}
-        >
-          <GitMerge /> Merge
-        </Button>
+        {!retries.some((item) => item.action === "merge") && (
+          <Button
+            size="sm"
+            disabled={busy || blocked !== null}
+            onClick={() => {
+              setDeleteBranch(deleteByDefault);
+              setConfirming(true);
+              void client.invalidateQueries({ queryKey: pullKey });
+            }}
+          >
+            <GitMerge /> Merge
+          </Button>
+        )}
+        {retries.map((item) => (
+          <QueuedRetry key={item.id} item={item} disabled={busy} />
+        ))}
         {canMergeWhenGreen && (
           <Button
             variant="outline"
