@@ -706,13 +706,15 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
   });
 }
 
-/** Recently updated issues and pull requests of a repo, for the "#" list; asked for only when `enabled`. */
-export function useMentions(slug: string | null, enabled: boolean) {
-  return useQuery({
-    queryKey: ["mentions", slug],
-    queryFn: () => json<Mention[]>(`/api/mentions?slug=${encodeURIComponent(slug ?? "")}`),
-    enabled: slug !== null && enabled,
-    staleTime: 60_000,
+/** Recently updated issues and pull requests, queried and cached separately for each repo. */
+export function useMentions(slugs: readonly string[], enabled: boolean) {
+  return useQueries({
+    queries: slugs.map((slug) => ({
+      queryKey: ["mentions", slug],
+      queryFn: () => json<Mention[]>(`/api/mentions?slug=${encodeURIComponent(slug)}`),
+      enabled,
+      staleTime: 60_000,
+    })),
   });
 }
 

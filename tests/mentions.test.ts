@@ -6,10 +6,10 @@ describe("mentionAt", () => {
   const at = (text: string) => mentionAt(text, text.length);
 
   it("finds a # at the start, after a space and after an opening bracket", () => {
-    expect(at("#")).toEqual({ start: 0, query: "" });
-    expect(at("Fixes #12")).toEqual({ start: 6, query: "12" });
-    expect(at("see (#cra")).toEqual({ start: 5, query: "cra" });
-    expect(at("line\n#par")).toEqual({ start: 5, query: "par" });
+    expect(at("#")).toEqual({ start: 0, end: 1, query: "" });
+    expect(at("Fixes #12")).toEqual({ start: 6, end: 9, query: "12" });
+    expect(at("see (#cra")).toEqual({ start: 5, end: 9, query: "cra" });
+    expect(at("line\n#par")).toEqual({ start: 5, end: 9, query: "par" });
   });
 
   it("ignores a # inside a word, a heading after its space and a second #", () => {
@@ -20,8 +20,11 @@ describe("mentionAt", () => {
     expect(at("#12 done")).toBeNull();
   });
 
-  it("reads only up to the caret", () => {
-    expect(mentionAt("see #12 later", 7)).toEqual({ start: 4, query: "12" });
+  it("ends the query at the caret and the replacement at the end of the reference", () => {
+    expect(mentionAt("see #12 later", 7)).toEqual({ start: 4, end: 7, query: "12" });
+    expect(mentionAt("Fix #123 today", 6)).toEqual({ start: 4, end: 8, query: "1" });
+    expect(mentionAt("Fix (#123), then #456", 6)).toEqual({ start: 5, end: 9, query: "" });
+    expect(mentionAt("Fix #café, too", 7)).toEqual({ start: 4, end: 9, query: "ca" });
     expect(mentionAt("see #12 later", 3)).toBeNull();
   });
 });

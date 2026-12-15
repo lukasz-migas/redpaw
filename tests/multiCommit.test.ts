@@ -2,12 +2,15 @@ import * as childProcess from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Cache } from "../src/server/config.ts";
 import { commitPushPull } from "../src/server/multiCommit.ts";
 import { canCommit, commitManyLabel, type RepoRow } from "../src/shared/board.ts";
 import type { MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/shared/types.ts";
 import {
+  CommitMessagePreview,
   commitCandidates,
   draftTargets,
   effectiveMessage,
@@ -85,6 +88,25 @@ describe("committing in several repos", () => {
       ["org/app (feature)", "feature", true, { target: "org/app", base: "main" }],
       ["notes", "notes", false, null],
     ]);
+  });
+
+  it("uses the GitHub repo for references independently of whether it can open a pull request", () => {
+    expect(candidates.map(({ slug, mentionSlug }) => [slug, mentionSlug])).toEqual([
+      ["org/app", "org/app"],
+      ["org/app", "org/app"],
+      [null, null],
+    ]);
+  });
+
+  it("resolves bare references in each repo and keeps shared qualified references fixed", () => {
+    const message = "Fix #42\n\nSee org/app#42";
+    const preview = (slug: string | null) =>
+      renderToStaticMarkup(createElement(CommitMessagePreview, { message, slug }));
+    expect(preview("org/app").match(/href="https:\/\/github\.com\/org\/app\/issues\/42"/g)).toHaveLength(2);
+    expect(preview("org/lib")).toContain('href="https://github.com/org/lib/issues/42"');
+    expect(preview("org/lib")).toContain('href="https://github.com/org/app/issues/42"');
+    expect(preview(null)).toContain("Fix #42");
+    expect(preview(null)).toContain('href="https://github.com/org/app/issues/42"');
   });
 
   it("lets an own or shared message beat the hint, and flags a step with no message at all", () => {

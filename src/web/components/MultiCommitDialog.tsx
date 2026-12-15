@@ -18,11 +18,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
 import { canCommit, canOpenPull, commitManyLabel, type RepoRow } from "../../shared/board.ts";
+import { issueReferences } from "../../shared/markdown.ts";
 import {
   AI_PROVIDERS,
   type CommitDraft,
@@ -34,6 +34,7 @@ import { post, postLines, useChanges, useConfig } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
+import { MentionTextarea } from "./MentionTextarea.tsx";
 import { commitMessage, KIND, suggestedTitle } from "./WorktreeChanges.tsx";
 
 /** A worktree the dialog can commit in. */
@@ -41,6 +42,10 @@ export interface Candidate {
   path: string;
   /** The board row (repo) the worktree belongs to. */
   repo: string;
+  /** GitHub context for bare references, including clones with no GitHub data on the board yet. */
+  slug: string | null;
+  /** The repo the mentions API can search, once its GitHub data is on the board. */
+  mentionSlug: string | null;
   label: string;
   branch: string | null;
   /** Counts and HEAD, so the file list is read again when they change. */
@@ -88,6 +93,8 @@ export function commitCandidates(rows: RepoRow[]): Candidate[] {
       return {
         path: worktree.path,
         repo: row.key,
+        slug: remote?.slug ?? local.slug ?? null,
+        mentionSlug: remote?.slug ?? null,
         label: worktrees.length > 1 ? `${name} (${worktree.branch ?? "detached HEAD"})` : name,
         branch: worktree.branch,
         stamp: `${worktree.changed}:${worktree.untracked}:${worktree.head}`,
@@ -96,6 +103,35 @@ export function commitCandidates(rows: RepoRow[]): Candidate[] {
       };
     });
   });
+}
+
+/** Show the commit message verbatim with links to its GitHub issues and pull requests. */
+export function CommitMessagePreview({ message, slug }: { message: string; slug: string | null }) {
+  let end = 0;
+  const parts = issueReferences(message, slug).flatMap(({ label, repo, number, index }) => {
+    const before = message.slice(end, index);
+    end = index + label.length;
+    return [
+      before,
+      <a
+        key={index}
+        href={`https://github.com/${repo}/issues/${number}`}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={`${repo}#${number}`}
+        title={`${repo}#${number}`}
+        className="underline underline-offset-2 hover:text-foreground"
+      >
+        {label}
+      </a>,
+    ];
+  });
+  return (
+    <div className="text-xs whitespace-pre-wrap break-words text-muted-foreground">
+      {parts}
+      {message.slice(end)}
+    </div>
+  );
 }
 
 /**
@@ -314,7 +350,9 @@ function Pick({
             ))}
           </ul>
           <div className="flex items-start gap-1">
-            <textarea
+            <MentionTextarea
+              slug={candidate.mentionSlug}
+              inline
               aria-label={`Commit message for ${candidate.label}`}
               placeholder={
                 shared.trim()
@@ -325,7 +363,7 @@ function Pick({
               className={cn(TEXTAREA, "min-h-14 text-xs", drafting && "animate-pulse")}
               disabled={drafting}
               value={choice.message}
-              onChange={(event) => onChange({ ...choice, message: event.target.value })}
+              onChange={(message) => onChange({ ...choice, message })}
             />
             {onDraft && (
               <Button
@@ -501,6 +539,9 @@ export function MultiCommitDialog({
   }, [open]);
 
   const steps = multiCommitSteps(candidates, choices, commitMessage(title, body), { push, pull });
+  const mentionSlugs = [
+    ...new Set(candidates.flatMap(({ path, mentionSlug }) => (choices[path] && mentionSlug ? [mentionSlug] : []))),
+  ];
   const missing = steps.some((step) => !step.message);
   const toDraft = draftTargets(candidates, choices).filter((target) => !drafting.has(target.path));
   // only drafts for worktrees still chosen hold up the review
@@ -603,18 +644,23 @@ export function MultiCommitDialog({
                 </Button>
               </div>
             )}
-            <Input
+            <MentionTextarea
+              slugs={mentionSlugs}
+              singleLine
+              inline
               aria-label="Commit title"
               placeholder={aiOn ? "Shared commit title, for repos without their own message" : "Commit title"}
               value={title}
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={setTitle}
             />
-            <textarea
+            <MentionTextarea
+              slugs={mentionSlugs}
+              inline
               aria-label="Commit description"
               placeholder="Description (optional)"
               className={TEXTAREA}
               value={body}
-              onChange={(event) => setBody(event.target.value)}
+              onChange={setBody}
             />
             <div className="flex flex-wrap gap-4 text-sm">
               <label className="flex items-center gap-1.5">
@@ -646,9 +692,7 @@ export function MultiCommitDialog({
                     {step.pull ? `, pull request into ${step.pull.base}` : ""}
                   </span>
                 </div>
-                <div className="line-clamp-4 text-xs whitespace-pre-wrap break-words text-muted-foreground">
-                  {step.message}
-                </div>
+                <CommitMessagePreview message={step.message} slug={step.candidate.slug} />
               </li>
             ))}
           </ul>
