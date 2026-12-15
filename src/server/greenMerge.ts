@@ -199,7 +199,13 @@ export class GreenMerger {
    * that moved, is not open, is a draft, already has auto-merge, that the viewer cannot merge, or that
    * redpaw would stop at once (conflicts, or behind a base it must be up to date with).
    */
-  async set(slug: string, number: number, headSha: string, asked: MergeMethod | null): Promise<SetResult> {
+  async set(
+    slug: string,
+    number: number,
+    headSha: string,
+    asked: MergeMethod | null,
+    beforeSet?: () => Promise<void>,
+  ): Promise<SetResult> {
     const now = await this.github.read(slug, number);
     if (!now) throw new Refusal("Pull request not found");
     if (now.state !== "OPEN") throw new Refusal(`It is already ${now.state.toLowerCase()}`);
@@ -209,15 +215,24 @@ export class GreenMerger {
     if (!now.canMerge) throw new Refusal("You cannot merge pull requests in this repository");
     const method = asked && now.methods.includes(asked) ? asked : now.methods[0];
     if (!method) throw new Refusal("The repository allows no merge method");
-    if (now.autoMergeAllowed && now.mergeState === "BLOCKED") {
+    const useGitHub = now.autoMergeAllowed && now.mergeState === "BLOCKED";
+    if (!useGitHub && !this.board.config.mergeWhenGreen) {
+      throw new Refusal("GitHub cannot wait for its checks here; turn on merge when green in the settings");
+    }
+    if (!useGitHub) {
+      const verdict = decide({ headSha }, now);
+      if (verdict.kind === "stop") throw new Refusal(verdict.note);
+    }
+    if (beforeSet) {
+      if (now.checks !== "FAILURE")
+        throw new Refusal("The checks are not failing; refresh the pull request before rerunning");
+      await beforeSet();
+    }
+    if (useGitHub) {
       await this.github.autoMerge(slug, number, method, headSha);
       return { via: "github", method, summary: `Turned on auto-merge for #${number} (${method})` };
     }
-    if (!this.board.config.mergeWhenGreen) {
-      throw new Refusal("GitHub cannot wait for its checks here; turn on merge when green in the settings");
-    }
     const verdict = decide({ headSha }, now);
-    if (verdict.kind === "stop") throw new Refusal(verdict.note);
     const key = keyOf(slug, number);
     this.merges.delete(key); // one that ended before goes to the end, as a new one
     this.merges.set(key, {
