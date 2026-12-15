@@ -10,6 +10,7 @@ import { isAttachmentUrl } from "../../shared/markdown.ts";
 import { type BulkEvent, type DepTarget, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import { afterMergeInBackground } from "../afterMerge.ts";
 import type { AppEnv } from "../app.ts";
+import { rerunFailedAtHead } from "../ci.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
@@ -453,8 +454,29 @@ export function pullRoutes(
     // one that cannot be set as it is (moved, a draft, behind...) is a Refusal: 400, and not recorded
     return attempt(c, 502, async () => {
       const result = await record(c, fields, async (known) => {
-        const set = await greenMerger.set(target.slug, target.number, headSha, method);
-        known.summary = set.summary;
+        let rerunCount = 0;
+        const set = await greenMerger
+          .set(
+            target.slug,
+            target.number,
+            headSha,
+            method,
+            body.rerunFailed === true
+              ? async () => {
+                  rerunCount = await rerunFailedAtHead(target.slug, headSha);
+                  known.summary = `Reran ${rerunCount} failed workflow(s); did not set #${target.number} to merge`;
+                }
+              : undefined,
+          )
+          .catch((error: unknown) => {
+            if (rerunCount) {
+              throw new Error(
+                `Started ${rerunCount} workflow rerun(s), but auto-merge was not enabled: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+            throw error;
+          });
+        known.summary = `${set.summary}${rerunCount ? `; reran ${rerunCount} failed workflow(s)` : ""}`;
         return set;
       });
       if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);

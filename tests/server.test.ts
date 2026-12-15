@@ -79,6 +79,7 @@ describe("normaliseConfig", () => {
       worktreeFarBehind: 25,
       worktreeStaleDays: 30,
       mergeWhenGreen: false,
+      rerunFailedOnAutoMerge: false,
       pullDefaultAfterMerge: true,
       pruneAfterMerge: false,
       agentHandoff: false,
@@ -88,6 +89,8 @@ describe("normaliseConfig", () => {
     });
     expect(normaliseConfig({ mergeWhenGreen: true }).mergeWhenGreen).toBe(true);
     expect(normaliseConfig({ mergeWhenGreen: "yes" }).mergeWhenGreen).toBe(false);
+    expect(normaliseConfig({ rerunFailedOnAutoMerge: true }).rerunFailedOnAutoMerge).toBe(true);
+    expect(normaliseConfig({ rerunFailedOnAutoMerge: "yes" }).rerunFailedOnAutoMerge).toBe(false);
     expect(normaliseConfig({ pullDefaultAfterMerge: false }).pullDefaultAfterMerge).toBe(false);
     expect(normaliseConfig({ pullDefaultAfterMerge: "no" }).pullDefaultAfterMerge).toBe(true);
     expect(normaliseConfig({ pruneAfterMerge: true }).pruneAfterMerge).toBe(true);
