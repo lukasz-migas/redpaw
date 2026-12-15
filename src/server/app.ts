@@ -32,6 +32,7 @@ import { releaseRoutes } from "./routes/releases.ts";
 import { remoteRoutes } from "./routes/remote.ts";
 import { routeContext } from "./routes/shared.ts";
 import { summaryRoutes } from "./routes/summaries.ts";
+import { driftRoutes } from "./routes/versionDrift.ts";
 
 /**
  * `local` is set by the listener on loopback and by nothing else, so a request is trusted because
@@ -68,6 +69,7 @@ function hostOf(origin: string): string | null {
  * web pages cannot call in. `ai` picks the summary provider for the current settings; tests pass
  * their own. `history` keeps the actions the routes take; without one, they are kept in memory.
  * `runner` is the release run (ADR 0021); without one, a run is kept in memory only.
+ * `bumpFile` saves the Version drift bump run across restarts when set.
  */
 export function createApp(
   board: Board,
@@ -77,6 +79,7 @@ export function createApp(
   ai: (choice: AiChoice) => AiProvider | null = aiProvider,
   history: ActionHistory = new ActionHistory(":memory:"),
   runner: ReleaseRunner = new ReleaseRunner({ board, ci, history, file: null }),
+  bumpFile: string | null = null,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
 
@@ -132,6 +135,7 @@ export function createApp(
   gitRoutes(app, context);
   overviewRoutes(app, context);
   releaseRoutes(app, context);
+  driftRoutes(app, context, bumpFile);
   healthRoutes(app, context);
   ciRoutes(app, context);
   summaryRoutes(app, context);

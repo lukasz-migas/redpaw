@@ -90,17 +90,61 @@ describe("my pull requests against GitHub", () => {
       const operation = /^\s*(?:query|mutation)\s*(\w+)?/.exec(body?.query ?? "")?.[1] ?? "mutation";
       let answer = answers[url.endsWith("/graphql") ? `graphql ${operation}` : `${method} ${path}`] ?? {};
       if (Array.isArray(answer)) answer = answer.length > 1 ? answer.shift() : answer[0];
-      return new Response(JSON.stringify(answer), { status: 200 });
+      return Response.json(answer, { status: path.endsWith("/update-branch") ? 202 : 200 });
     });
   });
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("updates the branch at the head shown", async () => {
-    await updatePullBranch("o/a", 7, HEAD);
+  it("requests a branch update at the head shown after checking the base", async () => {
+    answers["GET /repos/o/a/pulls/7"] = { base: { ref: "main" } };
+    await updatePullBranch("o/a", 7, HEAD, "main");
     expect(calls).toEqual([
+      { method: "GET", url: "/repos/o/a/pulls/7", body: undefined },
       { method: "PUT", url: "/repos/o/a/pulls/7/update-branch", body: { expected_head_sha: HEAD } },
     ]);
+  });
+
+  it("requires the confirmed base and records GitHub's acceptance as a request", async () => {
+    const board = {
+      snapshot: { local: [], remote: { "o/a": { slug: "o/a" } } },
+      config: { hidden: [] },
+      refreshRemote: async () => undefined,
+    } as unknown as Board;
+    const history = new ActionHistory(":memory:");
+    const app = createApp(board, new Cache(":memory:"), {} as CiProvider, new Remote(4318, null), () => null, history);
+    const send = (baseRef?: string) =>
+      app.request(
+        "/api/pull/update-branch",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify({ slug: "o/a", number: 7, headSha: HEAD, baseRef }),
+        },
+        { local: true },
+      );
+    expect((await send()).status).toBe(400);
+    expect(calls).toEqual([]);
+
+    answers["GET /repos/o/a/pulls/7"] = { base: { ref: "release" }, head: { sha: HEAD } };
+    const retargeted = await send("main");
+    expect(retargeted.status).toBe(409);
+    expect(await retargeted.json()).toMatchObject({ error: expect.stringContaining("base branch changed") });
+    expect(calls).toEqual([{ method: "GET", url: "/repos/o/a/pulls/7", body: undefined }]);
+
+    expect((await send("release")).status).toBe(200);
+    expect(calls.at(-1)).toEqual({
+      method: "PUT",
+      url: "/repos/o/a/pulls/7/update-branch",
+      body: { expected_head_sha: HEAD },
+    });
+    expect(history.list({}).entries).toContainEqual(
+      expect.objectContaining({
+        type: "pull.update-branch",
+        status: "ok",
+        summary: "Requested a branch update for #7",
+      }),
+    );
   });
 
   it("asks again those who requested changes or commented, not bots, the author or those already asked", async () => {

@@ -52,7 +52,7 @@ runner
   .catch((error) =>
     console.error(`Could not resume the release run: ${error instanceof Error ? error.message : String(error)}`),
   );
-const app = createApp(board, cache, ci, remote, aiProvider, history, runner);
+const app = createApp(board, cache, ci, remote, aiProvider, history, runner, path.join(homeDir(), "bump-run.json"));
 
 const web = webApp(dist);
 if (web) app.use("*", web);

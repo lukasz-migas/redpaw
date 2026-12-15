@@ -19,11 +19,13 @@ import type {
   RemoteRepo,
   Snapshot,
 } from "../shared/types.ts";
+import { isRecord } from "./config.ts";
 import { git } from "./git.ts";
 
 /** Commits since a tag listed per repo, at most. */
 export const MAX_RELEASE_COMMITS = 100;
-const MAX_MANIFEST_BYTES = 256 * 1024;
+/** Maximum size of a manifest read from Git or a worktree. */
+export const MAX_MANIFEST_BYTES = 256 * 1024;
 
 type Ecosystem = ReleasePackage["ecosystem"];
 
@@ -80,10 +82,12 @@ function arrayClosed(value: string): boolean {
 }
 
 /** The strings of a TOML value: one for a string, each item for an array of strings. */
-function tomlStrings(value: string): string[] {
-  return [...value.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((match) =>
-    match[1] !== undefined ? match[1].replace(/\\(.)/g, "$1") : (match[2] ?? ""),
-  );
+function tomlStrings(value: string, onString?: (text: string, offset: number) => void): string[] {
+  return [...value.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map((match) => {
+    const text = match[1] !== undefined ? match[1].replace(/\\(.)/g, "$1") : (match[2] ?? "");
+    onString?.(text, match.index);
+    return text;
+  });
 }
 
 /**
@@ -92,7 +96,10 @@ function tomlStrings(value: string): string[] {
  * need, so not a full TOML parser: keys of `[project]` and `[project.optional-dependencies]`,
  * with string and array-of-string values.
  */
-export function parsePyproject(text: string): {
+export function parsePyproject(
+  text: string,
+  onDependency?: (requirement: string, optional: boolean, line: number) => void,
+): {
   name: string | null;
   version: string | null;
   requiresPython: string | null;
@@ -118,6 +125,7 @@ export function parsePyproject(text: string): {
     const pair = /^(["']?)([\w.-]+)\1\s*=\s*(.*)$/.exec(line);
     if (!pair) continue;
     const key = pair[2] ?? "";
+    const firstLine = index + 1;
     let value = pair[3] ?? "";
     if (value.startsWith("[")) {
       while (!arrayClosed(value) && index + 1 < lines.length) value += `\n${stripComment(lines[++index] ?? "")}`;
@@ -126,9 +134,18 @@ export function parsePyproject(text: string): {
       if (key === "name") result.name = tomlStrings(value)[0] ?? null;
       else if (key === "version") result.version = tomlStrings(value)[0] ?? null;
       else if (key === "requires-python") result.requiresPython = tomlStrings(value)[0] ?? null;
-      else if (key === "dependencies") result.dependencies.push(...tomlStrings(value));
+      else if (key === "dependencies")
+        result.dependencies.push(
+          ...tomlStrings(value, (requirement, offset) =>
+            onDependency?.(requirement, false, firstLine + value.slice(0, offset).split("\n").length - 1),
+          ),
+        );
     } else if (table === "project.optional-dependencies") {
-      result.optional.push(...tomlStrings(value));
+      result.optional.push(
+        ...tomlStrings(value, (requirement, offset) =>
+          onDependency?.(requirement, true, firstLine + value.slice(0, offset).split("\n").length - 1),
+        ),
+      );
     }
   }
   return result;
@@ -145,103 +162,130 @@ export function parseRequirement(requirement: string): { name: string; spec: str
   return { name: match[1], spec };
 }
 
-/**
- * A required dependency of a manifest as written, for a bump of a release run (ADR 0021): for a
- * pyproject.toml the PEP 508 string from `[project].dependencies`, for a package.json the
- * `"name": "spec"` entry of `dependencies` or `peerDependencies`; with its version spec. Null
- * when the manifest does not require the package.
- */
-export function findRequirement(
-  text: string,
-  ecosystem: Ecosystem,
-  name: string,
-): { requirement: string; spec: string } | null {
+/** The first required declaration of a package, for the guided release run. */
+export function findRequirement(text: string, ecosystem: Ecosystem, name: string): ManifestDeclaration | null {
   const wanted = normaliseName(name, ecosystem);
-  if (ecosystem === "python") {
-    for (const dependency of parsePyproject(text).dependencies) {
-      const parsed = parseRequirement(dependency);
-      if (parsed && normaliseName(parsed.name, "python") === wanted) {
-        return { requirement: dependency, spec: parsed.spec };
-      }
-    }
-    return null;
+  return (
+    manifestFile(text, ecosystem)?.declarations.find(
+      (entry) => !entry.optional && entry.name === wanted && (ecosystem === "python" || entry.registry),
+    ) ?? null
+  );
+}
+
+const NPM_DEPENDENCY_FIELDS = ["dependencies", "peerDependencies", "optionalDependencies"] as const;
+
+export interface ManifestDeclaration extends Requirement {
+  id: string;
+  current: string;
+  line: number | null;
+  registry: boolean;
+}
+
+export interface ManifestFile {
+  name: string | null;
+  version: string | null;
+  declarations: ManifestDeclaration[];
+}
+
+/** Property locations inside the top-level npm dependency objects. The JSON is already parsed. */
+function npmDependencyLines(text: string): Map<string, number> {
+  const lines = new Map<string, number>();
+  let field = "";
+  let depth = 0;
+  let line = 1;
+  let offset = 0;
+  for (const token of text.matchAll(/("(?:[^"\\]|\\.)*")(?:\s*(:))?|[{}[\]]/g)) {
+    const [value, key, colon] = token;
+    line += text.slice(offset, token.index).split("\n").length - 1;
+    offset = token.index;
+    if (value === "{" || value === "[") depth++;
+    else if (value === "}" || value === "]") depth--;
+    else if (key && colon && depth === 1) field = JSON.parse(key);
+    else if (key && colon && depth === 2) lines.set(`${field}:${JSON.parse(key)}`, line);
   }
-  let json: Record<string, unknown>;
+  return lines;
+}
+
+/** Read one manifest's package and dependency declarations with their source locations. */
+export function manifestFile(text: string, ecosystem: Ecosystem): ManifestFile | null {
+  const declarations: ManifestDeclaration[] = [];
+  if (ecosystem === "python") {
+    const occurrences = new Map<string, number>();
+    const project = parsePyproject(text, (current, optional, line) => {
+      const parsed = parseRequirement(current);
+      if (!parsed) return;
+      const name = normaliseName(parsed.name, ecosystem);
+      const [requirement, ...marker] = current.split(";");
+      const extras = /\[[^\]]*\]/.exec(requirement ?? "")?.[0] ?? "";
+      const key = `${optional}:${name}${extras}:${marker.join(";").trim()}`;
+      const occurrence = occurrences.get(key) ?? 0;
+      occurrences.set(key, occurrence + 1);
+      declarations.push({
+        ecosystem,
+        name,
+        optional,
+        current,
+        line,
+        spec: parsed.spec,
+        id: `${key}:${occurrence}`,
+        registry: !requirement?.includes("@"),
+      });
+    });
+    if (!/^\s*\[project\]\s*(?:#.*)?$/m.test(text)) return null;
+    return { name: project.name, version: project.version, declarations };
+  }
+
+  let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
     return null;
   }
-  for (const field of ["dependencies", "peerDependencies"]) {
-    const dependencies = json?.[field];
-    if (!dependencies || typeof dependencies !== "object") continue;
-    for (const [key, spec] of Object.entries(dependencies)) {
-      if (normaliseName(key, "npm") === wanted && typeof spec === "string") {
-        return { requirement: `"${key}": "${spec}"`, spec };
-      }
+  if (!isRecord(json)) return null;
+  const lines = npmDependencyLines(text);
+  const peerMeta = isRecord(json.peerDependenciesMeta) ? json.peerDependenciesMeta : {};
+  const optionalDeps = isRecord(json.optionalDependencies) ? json.optionalDependencies : {};
+  for (const field of NPM_DEPENDENCY_FIELDS) {
+    const entries = json[field];
+    if (!isRecord(entries)) continue;
+    for (const [name, value] of Object.entries(entries)) {
+      if (field === "dependencies" && Object.hasOwn(optionalDeps, name)) continue;
+      const meta = peerMeta[name];
+      const id = `${field}:${name}`;
+      declarations.push({
+        ecosystem,
+        name: normaliseName(name, ecosystem),
+        spec: String(value),
+        optional:
+          field === "optionalDependencies" ||
+          (field === "peerDependencies" && isRecord(meta) && meta.optional === true),
+        id,
+        current: `${JSON.stringify(name)}: ${JSON.stringify(value)}`,
+        line: lines.get(id) ?? null,
+        registry: typeof value === "string",
+      });
     }
   }
-  return null;
-}
-
-/**
- * The line, from 1, of a requirement as findRequirement gives it in the text of its manifest, or
- * null when it is not there as written.
- */
-export function requirementLine(text: string, requirement: string): number | null {
-  const lines = text.split(/\r?\n/);
-  const npm = /^"([^"]+)"\s*:/.exec(requirement);
-  const index = npm
-    ? lines.findIndex((line) => new RegExp(`^\\s*"${npm[1]?.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}"\\s*:`).test(line))
-    : lines.findIndex((line) => line.includes(`"${requirement}"`) || line.includes(`'${requirement}'`));
-  return index === -1 ? null : index + 1;
+  return {
+    name: typeof json.name === "string" ? json.name : null,
+    version: typeof json.version === "string" ? json.version : null,
+    declarations,
+  };
 }
 
 /** What a pyproject.toml and a package.json (either may be missing) publish and ask for. */
 export function readManifest(key: string, pyproject: string | null, packageJson: string | null): Manifest {
   const manifest: Manifest = { key, packages: [], requires: [] };
-  if (pyproject) {
-    const project = parsePyproject(pyproject);
-    if (project.name) manifest.packages.push({ ecosystem: "python", name: project.name, version: project.version });
-    const add = (dependency: string, optional: boolean) => {
-      const parsed = parseRequirement(dependency);
-      if (parsed) {
-        const name = normaliseName(parsed.name, "python");
-        manifest.requires.push({ ecosystem: "python", name, spec: parsed.spec, optional });
-      }
-    };
-    for (const dependency of project.dependencies) add(dependency, false);
-    for (const dependency of project.optional) add(dependency, true);
-  }
-  if (packageJson) {
-    let json: Record<string, unknown> | null = null;
-    try {
-      json = JSON.parse(packageJson);
-    } catch {
-      // not a manifest the train can read
-    }
-    if (json && typeof json.name === "string") {
-      manifest.packages.push({
-        ecosystem: "npm",
-        name: json.name,
-        version: typeof json.version === "string" ? json.version : null,
-      });
-    }
-    // development dependencies do not hold back a release
-    const peerMeta = json?.peerDependenciesMeta as Record<string, { optional?: unknown } | undefined> | undefined;
-    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"]) {
-      const dependencies = json?.[field];
-      if (!dependencies || typeof dependencies !== "object") continue;
-      for (const [name, spec] of Object.entries(dependencies)) {
-        manifest.requires.push({
-          ecosystem: "npm",
-          name: normaliseName(name, "npm"),
-          spec: String(spec),
-          optional:
-            field === "optionalDependencies" || (field === "peerDependencies" && peerMeta?.[name]?.optional === true),
-        });
-      }
-    }
+  for (const [ecosystem, text] of [
+    ["python", pyproject],
+    ["npm", packageJson],
+  ] as const) {
+    const file = text ? manifestFile(text, ecosystem) : null;
+    if (!file) continue;
+    if (file.name) manifest.packages.push({ ecosystem, name: file.name, version: file.version });
+    manifest.requires.push(
+      ...file.declarations.map(({ name, spec, optional }) => ({ ecosystem, name, spec, optional })),
+    );
   }
   return manifest;
 }
@@ -662,8 +706,24 @@ export async function defaultRef(cwd: string, known: string | null): Promise<{ r
 async function releaseTags(cwd: string, ref: string, tagFilters: string[][]): Promise<string[] | null> {
   if (tagFilters.length === 0) return null;
   const tags = (await git(cwd, ["tag", "--merged", ref])).split("\n").filter(Boolean);
+  return matchingReleaseTags(tags, tagFilters);
+}
+
+function matchingReleaseTags(tags: string[], tagFilters: string[][]): string[] | null {
   const passing = tags.filter((tag) => tagFilters.some((filter) => matchesTagFilter(tag, filter)));
   return passing.length === 0 || passing.length === tags.length ? null : passing;
+}
+
+/** Tags reachable from this fetched commit, applying the train's release workflow filters. */
+export async function driftReleaseTags(cwd: string, sha: string): Promise<{ tag: string; matchesWorkflow: boolean }[]> {
+  const { tagFilters } = await releaseModeAt(cwd, sha, sha);
+  const tags = (await git(cwd, ["tag", "--merged", sha])).split("\n").filter(Boolean);
+  const tagged = tags.map((tag) => ({
+    tag,
+    matchesWorkflow: tagFilters.some((filter) => matchesTagFilter(tag, filter)),
+  }));
+  const matching = tagged.filter(({ matchesWorkflow }) => matchesWorkflow);
+  return matching.length ? matching : tagged;
 }
 
 /**
