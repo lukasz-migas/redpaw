@@ -50,7 +50,8 @@ export function withPolicy(handler: MiddlewareHandler): MiddlewareHandler {
 
 /**
  * Serve files from a set of embedded assets, keyed `dist/<path>`. `/` is `index.html`; anything
- * that is not a file goes on to the next handler, as `serveStatic` does.
+ * that is not a file goes on to the next handler, as `serveStatic` does. A single byte range is
+ * answered with its part (206), which Safari needs to play a video.
  */
 export function assetHandler(keys: string[], read: (key: string) => ArrayBuffer): MiddlewareHandler {
   const files = new Set(keys.filter((key) => key.startsWith(ASSET_PREFIX)));
@@ -60,9 +61,39 @@ export function assetHandler(keys: string[], read: (key: string) => ArrayBuffer)
     const key = `${ASSET_PREFIX}${file.slice(1)}`;
     if (!files.has(key)) return next();
     c.header("Content-Type", getMimeType(file) ?? "application/octet-stream");
+    c.header("Accept-Ranges", "bytes");
     if (c.req.method === "HEAD") return c.body(null);
-    return c.body(read(key));
+    const body = read(key);
+    const range = byteRange(c.req.header("Range"), body.byteLength);
+    if (range === undefined) return c.body(body);
+    if (range === null) {
+      c.header("Content-Range", `bytes */${body.byteLength}`);
+      return c.body(null, 416);
+    }
+    const [start, end] = range;
+    c.header("Content-Range", `bytes ${start}-${end}/${body.byteLength}`);
+    return c.body(body.slice(start, end + 1), 206);
   };
+}
+
+/**
+ * The first and last byte of a `Range: bytes=a-b`, `bytes=a-` or `bytes=-n` header in a file of
+ * `size` bytes; null when it starts past the end; undefined when there is no single range to
+ * answer, so the whole file is sent.
+ */
+function byteRange(header: string | undefined, size: number): [number, number] | null | undefined {
+  const match = header?.match(/^bytes=(\d*)-(\d*)$/);
+  if (!match) return undefined;
+  const [, from = "", to = ""] = match;
+  if (from === "" && to === "") return undefined;
+  if (from === "") {
+    const suffix = Number(to);
+    return suffix === 0 || size === 0 ? null : [Math.max(0, size - suffix), size - 1];
+  }
+  const start = Number(from);
+  if (start >= size) return null;
+  const end = to === "" ? size - 1 : Math.min(Number(to), size - 1);
+  return end < start ? undefined : [start, end];
 }
 
 /** The handler for the web app, or null when there is no build to serve. */

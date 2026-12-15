@@ -47,7 +47,24 @@ describe("assetHandler", () => {
   it("answers HEAD without a body", async () => {
     const head = await app.request("/", { method: "HEAD" });
     expect(head.status).toBe(200);
+    expect(head.headers.get("accept-ranges")).toBe("bytes");
     expect(await head.text()).toBe("");
+  });
+
+  it("answers a single byte range with its part, as a video needs", async () => {
+    const part = async (range: string) => {
+      const response = await app.request("/assets/app-1a2b.js", { headers: { range } });
+      return [response.status, response.headers.get("content-range"), await response.text()];
+    };
+    // "console.log(1)" is 14 bytes
+    expect(await part("bytes=0-6")).toEqual([206, "bytes 0-6/14", "console"]);
+    expect(await part("bytes=8-")).toEqual([206, "bytes 8-13/14", "log(1)"]);
+    expect(await part("bytes=-3")).toEqual([206, "bytes 11-13/14", "(1)"]);
+    expect(await part("bytes=8-99")).toEqual([206, "bytes 8-13/14", "log(1)"]);
+    expect(await part("bytes=14-")).toEqual([416, "bytes */14", ""]);
+    // several ranges, or one that is not valid, get the whole file
+    expect(await part("bytes=0-1,4-5")).toEqual([200, null, "console.log(1)"]);
+    expect(await part("bytes=5-2")).toEqual([200, null, "console.log(1)"]);
   });
 });
 

@@ -276,6 +276,7 @@ function Board({
   const [tourOpen, setTourOpen] = useState(() => !onboardingSeen() && !parseRoute(window.location.hash));
   // what changed since the last visit opens the same way, unless the tour does: a new user has
   // nothing to compare with, and closing the tour marks every change as seen
+  // it holds the releases not seen yet, marked new in the dialog; [] when opened by hand
   const [whatsNew, setWhatsNew] = useState<WhatsNewRelease[] | null>(() => {
     if (!onboardingSeen() || parseRoute(window.location.hash)) return null;
     const unseen = unseenReleases(WHATS_NEW, whatsNewSeen());
@@ -870,11 +871,7 @@ function Board({
             Welcome tour
           </button>
           {WHATS_NEW.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setWhatsNew(WHATS_NEW)}
-              className="hover:text-foreground hover:underline"
-            >
+            <button type="button" onClick={() => setWhatsNew([])} className="hover:text-foreground hover:underline">
               What's new
             </button>
           )}
@@ -908,7 +905,7 @@ function Board({
         shortcuts={config.shortcuts}
         apps={openApps}
         onClose={() => setPaletteOpen(false)}
-        onDialog={(id) => (id === "tour" ? setTourOpen(true) : id === "groups" ? editGroups() : setWhatsNew(WHATS_NEW))}
+        onDialog={(id) => (id === "tour" ? setTourOpen(true) : id === "groups" ? editGroups() : setWhatsNew([]))}
         onShortcut={runShortcut}
         onBulk={setBulk}
         groups={config.groups}
@@ -986,7 +983,8 @@ function Board({
       />
       <WhatsNewDialog
         open={whatsNew !== null}
-        releases={whatsNew ?? []}
+        releases={WHATS_NEW}
+        fresh={whatsNew ?? []}
         dark={dark}
         onClose={() => {
           setWhatsNew(null);
