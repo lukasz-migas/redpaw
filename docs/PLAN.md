@@ -427,13 +427,13 @@ going to the terminal. Decided in ADR 0017.
 
 The bell covers pinned workflows and review requests. Add the issue events that need the user.
 
-- [ ] Alert when an issue is assigned to the user, and when the user is mentioned in an issue or
+- [x] Alert when an issue is assigned to the user, and when the user is mentioned in an issue or
       one of its comments, in a repo on the board
-- [ ] From the notifications API (`/notifications`, reasons `assign` and `mention`), polled with
+- [x] From the notifications API (`/notifications`, reasons `assign` and `mention`), polled with
       the rest of the GitHub data; read state stays on GitHub
-- [ ] Each alert opens the issue page; browser notifications as for the existing alerts
-- [ ] A setting to turn each kind off
-- [ ] Tests: mapping notifications to alerts, repos not on the board left out, no repeat alerts
+- [x] Each alert opens the issue page; browser notifications as for the existing alerts
+- [x] A setting to turn each kind off
+- [x] Tests: mapping notifications to alerts, repos not on the board left out, no repeat alerts
 
 ## Step 12 - Installable app
 

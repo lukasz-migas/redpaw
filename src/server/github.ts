@@ -11,6 +11,7 @@ import type {
   InboxItem,
   InboxReason,
   IssueFilters,
+  IssueNotification,
   IssueOptions,
   IssueSearchPage,
   IssueSummary,
@@ -1281,6 +1282,74 @@ export async function fetchInbox(cache: Cache, slugs: string[]): Promise<{ items
     .map((item) => ({ ...item, reasons: item.reasons.sort((a, b) => order.indexOf(a) - order.indexOf(b)) }))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   return { items, leftOut };
+}
+
+/** The last complete notifications read, for Last-Modified revalidation and GitHub's poll interval. */
+let notificationPoll: { token: string; modified: string | null; nextAt: number; issues: IssueNotification[] } | null =
+  null;
+
+/** Issue targeted by an unread assignment or mention. The subject points to the issue even for comment mentions. */
+function issueNotification(thread: Json): IssueNotification | null {
+  const reason = thread?.reason;
+  const subject = thread?.subject;
+  if (thread?.unread !== true || (reason !== "assign" && reason !== "mention") || subject?.type !== "Issue")
+    return null;
+  const slug = thread.repository?.full_name;
+  const match =
+    typeof subject.url === "string" &&
+    /^https:\/\/api\.github\.com\/repos\/([^/]+\/[^/]+)\/issues\/([1-9]\d*)$/i.exec(subject.url);
+  if (!isSlug(slug) || !match || match[1]?.toLowerCase() !== slug.toLowerCase()) return null;
+  const number = Number(match[2]);
+  if (!Number.isSafeInteger(number) || typeof thread.id !== "string" || !thread.id || typeof subject.title !== "string")
+    return null;
+  return {
+    threadId: thread.id,
+    reason,
+    lastReadAt: typeof thread.last_read_at === "string" ? thread.last_read_at : null,
+    slug,
+    number,
+    title: subject.title,
+  };
+}
+
+/** Read the complete unread notifications feed into memory, following GitHub's pagination and polling headers. */
+async function readIssueNotifications(): Promise<IssueNotification[]> {
+  const auth = await token();
+  const previous = notificationPoll?.token === auth ? notificationPoll : null;
+  if (previous && Date.now() < previous.nextAt) return previous.issues;
+  const path = `${API}/notifications?is_done=false&per_page=50`;
+  let response = await request(`${path}&page=1`, {
+    headers: previous?.modified ? { "If-Modified-Since": previous.modified } : {},
+  });
+  const nextAt = Date.now() + (Number(response.headers.get("x-poll-interval")) || 0) * 1000;
+  if (response.status === 304 && previous) {
+    previous.nextAt = nextAt;
+    return previous.issues;
+  }
+  const modified = response.headers.get("last-modified");
+  const issues: IssueNotification[] = [];
+  for (let page = 1; ; page += 1) {
+    if (!response.ok)
+      throw new GitHubError(response.status, `GitHub responded ${response.status} ${response.statusText}`);
+    const threads: unknown = await response.json();
+    if (!Array.isArray(threads)) throw new Error("GitHub returned an invalid notifications list");
+    for (const thread of threads) {
+      const issue = issueNotification(thread);
+      if (issue) issues.push(issue);
+    }
+    if (!response.headers.get("link")?.includes('rel="next"')) break;
+    response = await request(`${path}&page=${page + 1}`);
+  }
+  notificationPoll = { token: auth, modified, nextAt, issues };
+  return issues;
+}
+
+/** Unread issue assignments and mentions for the authenticated user, limited to the requested board repos. */
+export async function fetchIssueNotifications(slugs: string[]): Promise<IssueNotification[]> {
+  const asked = new Set(slugs.filter(isSlug).map((slug) => slug.toLowerCase()));
+  if (asked.size === 0) return [];
+  const issues = await shared("issue notifications", readIssueNotifications);
+  return issues.filter((item) => asked.has(item.slug.toLowerCase()));
 }
 
 /** Pages of 100 issues and pull requests read for "#" mentions: the newest 300 at most. */

@@ -432,6 +432,17 @@ export interface InboxItem {
   reasons: InboxReason[];
 }
 
+/** An unread GitHub issue notification for an assignment or @mention. */
+export interface IssueNotification {
+  threadId: string;
+  reason: "assign" | "mention";
+  /** Changes when the thread has been read on GitHub, before becoming unread again. */
+  lastReadAt: string | null;
+  slug: string;
+  number: number;
+  title: string;
+}
+
 /** A saved filter of the attention tab: repos and inbox reasons to show. */
 export interface AttentionFilter {
   name: string;
@@ -1753,6 +1764,10 @@ export interface Snapshot {
   inboxError: string | null;
   /** Inbox items the viewer has seen, by url: the item's `updatedAt` when it was seen. */
   inboxSeen: Record<string, string>;
+  /** Unread issue notifications in board repos. Absent until the first successful read. */
+  issueNotifications?: IssueNotification[];
+  /** Set when issue notifications could not be refreshed. */
+  issueNotificationsError?: string | null;
   /** Set when GitHub cannot be reached at all (for example gh is not logged in). */
   githubError: string | null;
   localAt: string | null;

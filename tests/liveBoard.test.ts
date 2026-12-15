@@ -6,10 +6,22 @@ import { Board, patchFor, pinInterval, sameValue } from "../src/server/board.ts"
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
 import { applyPatch, type SnapshotPatch } from "../src/shared/snapshotPatch.ts";
-import type { InboxItem, LocalRepo, Pin, RemoteRepo, RunSummary, Snapshot } from "../src/shared/types.ts";
+import type {
+  InboxItem,
+  IssueNotification,
+  LocalRepo,
+  Pin,
+  RemoteRepo,
+  RunSummary,
+  Snapshot,
+} from "../src/shared/types.ts";
 
 const git = vi.hoisted(() => ({ scan: vi.fn(), refresh: vi.fn() }));
-const github = vi.hoisted(() => ({ fetchRepos: vi.fn(), fetchInbox: vi.fn() }));
+const github = vi.hoisted(() => ({
+  fetchRepos: vi.fn(),
+  fetchInbox: vi.fn(),
+  fetchIssueNotifications: vi.fn().mockResolvedValue([]),
+}));
 vi.mock("../src/server/git.ts", () => ({
   LocalScanner: class {
     scan = git.scan;
@@ -46,6 +58,7 @@ describe("Board polling", () => {
     git.refresh.mockReset();
     github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
     github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
+    github.fetchIssueNotifications.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -95,6 +108,43 @@ describe("Board polling", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(github.fetchRepos).toHaveBeenCalledTimes(4);
     stopHidden();
+  });
+
+  it("pushes issue notifications with the overview and keeps the last read on failure", async () => {
+    const cache = new Cache(":memory:");
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(
+      normaliseConfig({ remoteOnly: ["org/remote", "org/hidden"], hidden: ["org/hidden"] }),
+      cache,
+      ci,
+    );
+    const mention: IssueNotification = {
+      threadId: "1",
+      reason: "mention",
+      slug: "Org/App",
+      number: 2,
+      title: "Issue 2",
+      lastReadAt: null,
+    };
+    const patches: SnapshotPatch[] = [];
+    github.fetchIssueNotifications.mockResolvedValueOnce([mention]);
+    const stop = board.subscribe((patch) => patches.push(patch));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(github.fetchIssueNotifications.mock.calls).toEqual([[["Org/App", "org/remote"]]]);
+    expect(patches).toContainEqual(expect.objectContaining({ issueNotifications: [mention] }));
+    expect(cache.get<Partial<Snapshot>>("snapshot")?.issueNotifications).toBeUndefined();
+
+    github.fetchIssueNotifications.mockRejectedValueOnce(new Error("notifications unavailable"));
+    await board.run("remote");
+    expect(patches.at(-1)).toMatchObject({
+      issueNotificationsError: "notifications unavailable",
+      remoteAt: board.snapshot.remoteAt,
+    });
+    expect(board.snapshot.issueNotifications).toEqual([mention]);
+
+    await board.run("remote");
+    expect(patches.at(-1)).toMatchObject({ issueNotifications: [], issueNotificationsError: null });
+    stop();
   });
 
   it("saves the GitHub overview only when more than its timestamp moved, and tells the page either way", async () => {

@@ -386,12 +386,15 @@ function Board({
     clear,
     notify,
     setNotify,
+    issueAlertPreferences,
+    setIssueAlert,
   } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? allAttention.reviewRequested : null,
     run: snapshot ? (snapshot.releaseRun ?? null) : undefined,
     merges: snapshot ? (snapshot.greenMerges ?? []) : null,
     retries: snapshot ? (snapshot.retries ?? null) : null,
+    issueNotifications: snapshot?.issueNotifications,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -1026,6 +1029,9 @@ function Board({
         alerts={alerts}
         notify={notify}
         onNotify={setNotify}
+        issueAlertPreferences={issueAlertPreferences}
+        onIssueAlert={setIssueAlert}
+        issueNotificationsError={snapshot.issueNotificationsError}
         onClear={clear}
         onClose={() => setAlertsOpen(false)}
       />

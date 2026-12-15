@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type {
+  IssueNotification,
   Pin,
   PinState,
   PullSummary,
@@ -10,7 +11,7 @@ import type {
   RunRepo,
   RunSummary,
 } from "../src/shared/types.ts";
-import { diffAlerts, endedRetryAlerts, retryAlerts } from "../src/web/alerts.ts";
+import { diffAlerts, endedRetryAlerts, issueAlerts, retryAlerts } from "../src/web/alerts.ts";
 import { bumpMessage } from "../src/web/components/ReleaseRun.tsx";
 
 const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
@@ -94,6 +95,52 @@ describe("diffAlerts", () => {
       },
     ]);
     expect(diffAlerts(before, { pins: null, reviews: [] })).toEqual([]);
+  });
+});
+
+describe("issue alerts", () => {
+  const assignment: IssueNotification = {
+    threadId: "1",
+    reason: "assign",
+    lastReadAt: null,
+    slug: "Org/App",
+    number: 42,
+    title: "Fix the issue",
+  };
+  const mention = { ...assignment, reason: "mention" } as const;
+  const enabled = { assign: true, mention: true };
+
+  it("stays quiet on the first read and opens the issue page for either reason", () => {
+    expect(issueAlerts([assignment], null, enabled).alerts).toEqual([]);
+    const { seen } = issueAlerts([], null, enabled);
+    expect(issueAlerts([assignment, mention], seen, enabled).alerts).toMatchObject([
+      {
+        mark: "assign",
+        title: "Issue assigned to you",
+        body: "Org/App #42: Fix the issue",
+        href: "#/issue/Org/App/42",
+      },
+      { mark: "mention", title: "You were mentioned in an issue", href: "#/issue/Org/App/42" },
+    ]);
+  });
+
+  it("shows a thread and reason once per unread cycle, even if a poll omits it", () => {
+    const seen = new Set<string>();
+    expect(issueAlerts([mention, mention], seen, enabled).alerts).toHaveLength(1);
+    expect(issueAlerts([], seen, enabled).alerts).toEqual([]);
+    expect(issueAlerts([{ ...mention, title: "New title" }], seen, enabled).alerts).toEqual([]);
+    expect(issueAlerts([{ ...mention, lastReadAt: "2026-12-01T10:00:00Z" }], seen, enabled).alerts).toHaveLength(1);
+  });
+
+  it("mutes each kind separately and remembers muted alerts", () => {
+    const seen = new Set<string>();
+    expect(issueAlerts([assignment, mention], seen, { ...enabled, assign: false }).alerts).toMatchObject([
+      { mark: "mention" },
+    ]);
+    expect(issueAlerts([assignment, mention], seen, enabled).alerts).toEqual([]);
+    expect(issueAlerts([assignment, mention], new Set(), { ...enabled, mention: false }).alerts).toMatchObject([
+      { mark: "assign" },
+    ]);
   });
 });
 

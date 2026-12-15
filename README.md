@@ -49,8 +49,9 @@ you ask for help.
   180 days.
 - Ask AI to summarize a pull request or CI failure, explain a commit, draft a commit message or pull
   request description, or write a standup from **My activity**.
-- Get alerts when a pinned workflow starts or finishes or when a review is requested. The bell
-  shows the count, and an open tab can show browser notifications.
+- Get alerts when a pinned workflow starts or finishes, a review is requested, an issue is assigned
+  to you, or you're mentioned in an issue or comment. Open the bell to turn issue assignments and
+  mentions on or off separately or enable browser notifications.
 
 See [docs/PLAN.md](docs/PLAN.md) for what comes next and [docs/adr](docs/adr) for why it is built
 this way.

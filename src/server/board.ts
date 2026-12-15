@@ -17,7 +17,7 @@ import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
 import { LocalScanner, type LocalScope } from "./git.ts";
-import { fetchInbox, fetchRepos } from "./github.ts";
+import { fetchInbox, fetchIssueNotifications, fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
 /** Status of every known worktree; the clone layout is reused unless something shows it changed. */
@@ -425,16 +425,21 @@ export class Board {
   }
 
   private async remote(): Promise<Partial<Snapshot>> {
-    const slugs = this.boardSlugs();
-    const inbox = this.inbox([...slugs.values()]);
-    try {
-      // repos of a query that fails keep their last good data, marked stale
-      const { viewer, repos } = await fetchRepos([...slugs.values()], this.snapshot.remote);
-      const fresh = { viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() };
-      return this.withSeen({ ...fresh, ...(await inbox) });
-    } catch (error) {
-      return this.withSeen({ githubError: message(error), ...(await inbox) }); // keep showing the last good data
-    }
+    const slugs = [...this.boardSlugs().values()];
+    const hidden = new Set(this.config.hidden);
+    const [remote, inbox, notifications] = await Promise.all([
+      fetchRepos(slugs, this.snapshot.remote).then(
+        // repos of a query that fails keep their last good data, marked stale
+        ({ viewer, repos }) => ({ viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() }),
+        (error: unknown) => ({ githubError: message(error) }),
+      ),
+      this.inbox(slugs),
+      fetchIssueNotifications(slugs.filter((slug) => !hidden.has(slug.toLowerCase()))).then(
+        (issueNotifications) => ({ issueNotifications, issueNotificationsError: null }),
+        (error: unknown) => ({ issueNotificationsError: message(error) }),
+      ),
+    ]);
+    return this.withSeen({ ...remote, ...inbox, ...notifications });
   }
 
   /** The inbox read again. Never throws: when the search fails, the last inbox stays with the reason. */
