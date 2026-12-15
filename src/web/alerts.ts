@@ -197,21 +197,34 @@ export function retryAlerts(retries: RetryItem[], seen: ReadonlySet<string>): Al
   return alerts;
 }
 
+/**
+ * The alerts of retries that ended since the page's previous look at the queue (`before`). On the
+ * page's first look (`before` null), those that ended since this browser last looked, also while no
+ * page was open: all but the ids in `stored`, the list the browser keeps, which is not a list on the
+ * browser's very first look, so that one only remembers. Later looks leave `stored` out, as another
+ * open page of the browser may have stored the same ones already, and each open page alerts.
+ */
+export function endedRetryAlerts(
+  before: RetryItem[] | null | undefined,
+  retries: RetryItem[],
+  stored: unknown,
+): Alert[] {
+  if (before) return retryAlerts(retries, new Set(before.filter((item) => item.endedAt).map((item) => item.id)));
+  return Array.isArray(stored) ? retryAlerts(retries, new Set(stored.map(String))) : [];
+}
+
 const RETRIES_SEEN_KEY = `${APP_NAME}.retriesSeen`;
 
-/**
- * The alerts of retries that ended since this browser last looked, also while no page was open;
- * they are then remembered as seen. The first look in a browser only remembers them.
- */
-function unseenRetryAlerts(retries: RetryItem[]): Alert[] {
-  let seen: unknown = null;
+/** The alerts of retries that ended since `before` (endedRetryAlerts); they are then remembered as seen. */
+function unseenRetryAlerts(before: RetryItem[] | null | undefined, retries: RetryItem[]): Alert[] {
+  let stored: unknown = null;
   try {
-    seen = JSON.parse(localStorage.getItem(RETRIES_SEEN_KEY) ?? "null");
+    if (!before) stored = JSON.parse(localStorage.getItem(RETRIES_SEEN_KEY) ?? "null");
   } catch {
     // not readable: as on a first look
   }
+  const alerts = endedRetryAlerts(before, retries, stored);
   const ended = retries.filter((item) => item.endedAt);
-  const alerts = Array.isArray(seen) ? retryAlerts(ended, new Set(seen.map(String))) : [];
   try {
     // only those the server still keeps, so the list stays short
     localStorage.setItem(RETRIES_SEEN_KEY, JSON.stringify(ended.map((item) => item.id)));
@@ -279,7 +292,7 @@ export function useAlerts(watched: Watched): {
   useEffect(() => {
     const fresh = [
       ...diffAlerts(previous.current, { pins, reviews, run, merges }),
-      ...(retries && retries !== previous.current.retries ? unseenRetryAlerts(retries) : []),
+      ...(retries && retries !== previous.current.retries ? unseenRetryAlerts(previous.current.retries, retries) : []),
     ];
     previous.current = { pins, reviews, run, merges, retries };
     if (fresh.length === 0) return;

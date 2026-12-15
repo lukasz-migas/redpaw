@@ -297,7 +297,16 @@ function pause(resource: string, until: number): number {
   const capped = Math.min(until, Date.now() + MAX_PAUSE_MS);
   const before = pausedUntil.get(resource) ?? 0;
   pausedUntil.set(resource, Math.max(before, capped));
-  if (capped > before) for (const listener of pauseListeners) listener(rateLimitPauses());
+  if (capped > before) {
+    for (const listener of pauseListeners) {
+      // a listener that fails must not turn the request's rate-limit refusal into its own error
+      try {
+        listener(rateLimitPauses());
+      } catch (error) {
+        console.error("Could not report a GitHub rate limit:", error);
+      }
+    }
+  }
   return capped;
 }
 
