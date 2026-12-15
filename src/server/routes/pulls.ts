@@ -27,6 +27,7 @@ import {
   fetchBehind,
   fetchPull,
   mergeCheckedPull,
+  PullBaseChanged,
   pullBlob,
   pullChanges,
   reRequestReviews,
@@ -312,10 +313,12 @@ export function pullRoutes(
     },
     "update-branch": (slug, number, body) => {
       const headSha = body.headSha;
-      if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error("headSha is missing");
+      const baseRef = body.baseRef;
+      if (typeof headSha !== "string" || !FULL_SHA.test(headSha)) throw new Error("headSha is missing");
+      if (typeof baseRef !== "string" || !baseRef) throw new Error("baseRef is missing");
       return {
-        summary: `Updated the branch of #${number} with its base`,
-        run: () => updatePullBranch(slug, number, headSha),
+        summary: `Requested a branch update for #${number}`,
+        run: () => updatePullBranch(slug, number, headSha, baseRef),
       };
     },
     "re-request-review": (slug, number) => ({
@@ -419,12 +422,11 @@ export function pullRoutes(
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
         else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } catch (error) {
-        // the pull request was closed and only its comment failed: the board shows it closed
-        if (error instanceof CommentNotPosted) {
+        if (error instanceof CommentNotPosted || error instanceof PullBaseChanged) {
           void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
         }
-        // an edit refused because GitHub holds newer text is a conflict, not a failure of GitHub
-        return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
+        const conflict = error instanceof EditConflict || error instanceof PullBaseChanged;
+        return c.json({ error: message(error) }, conflict ? 409 : 502);
       }
       return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });
     });

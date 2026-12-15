@@ -19,7 +19,6 @@ import {
   GitPullRequestDraft,
   Inbox,
   type LucideIcon,
-  RefreshCw,
   Search,
   Timer,
   UserCheck,
@@ -101,6 +100,7 @@ import {
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
+import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
 const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
@@ -1365,15 +1365,11 @@ function PullStateIcon({ pull }: { pull: FoundPull }) {
 /** What a row's own buttons do to one of the viewer's pull requests, with their toasts. */
 const MY_PULL_ACTIONS = {
   ready: { busy: "Marking ready for review:", done: "Marked ready for review:" },
-  "update-branch": { busy: "Updating the branch of", done: "Updated the branch of" },
   "re-request-review": { busy: "Asking again for a review of", done: "Asked again for a review of" },
 } as const;
 
 /**
- * The buttons of one of the viewer's open pull requests (issue #106), each only when it applies:
- * mark a draft ready, update a branch behind its base (not one with conflicts, which GitHub cannot
- * update), and ask reviewers who requested changes to look again. One that worked stays hidden at
- * that head, since GitHub updates a branch later and the board learns of the change on its next poll.
+ * The buttons of one of the viewer's open pull requests (issue #106), each only when it applies.
  */
 function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary; behind: number | null }) {
   const client = useQueryClient();
@@ -1411,18 +1407,14 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
       {pull.isDraft &&
         open("ready") &&
         button("ready", <GitPullRequest />, "Ready for review", "Mark it ready for review")}
-      {!pull.isDraft &&
-        behind !== null &&
-        behind > 0 &&
-        pull.mergeable !== "CONFLICTING" &&
-        pull.headSha &&
-        open("update-branch") &&
-        button(
-          "update-branch",
-          <RefreshCw />,
-          "Update branch",
-          `Merge ${pull.baseRef} into its branch on GitHub, as GitHub's own button does`,
-        )}
+      <UpdatePullBranch
+        key={`${pull.baseRef}:${pull.headSha}`}
+        slug={slug}
+        pull={pull}
+        behind={behind}
+        disabled={act.isPending}
+        size="xs"
+      />
       {/* GitHub keeps the decision until a new review; once a review is asked for again, there is nobody left to ask */}
       {pull.reviewDecision === "CHANGES_REQUESTED" &&
         pull.reviewRequested.length === 0 &&
@@ -1536,7 +1528,7 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
   const behind = usePullsBehind(
     pulls.flatMap((pull) => {
       const polled = polledOf(pull);
-      return isMine(polled) ? [{ slug: pull.slug, number: pull.number, headSha: polled.headSha }] : [];
+      return isMine(polled) ? [{ ...polled, slug: pull.slug }] : [];
     }),
   );
   return (

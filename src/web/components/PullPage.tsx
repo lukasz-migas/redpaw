@@ -61,6 +61,7 @@ import {
   useGreenMerges,
   usePull,
   usePullConflicts,
+  usePullsBehind,
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
@@ -79,6 +80,7 @@ import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
+import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
 type PullAction =
   | "comment"
@@ -773,6 +775,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
       },
     );
   const busy = act.isPending || greenAct.isPending;
+  const canUpdateBranch = pull.viewerIsAuthor || (!pull.crossRepository && pull.can.push);
+  const behind = usePullsBehind(canUpdateBranch && !pull.isDraft && pull.mergeable === "MERGEABLE" ? [pull] : []);
   const blocked = pull.isDraft
     ? "Draft pull requests cannot be merged."
     : pull.mergeable === "CONFLICTING"
@@ -862,6 +866,16 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
           <Button size="sm" disabled={busy} onClick={() => run("ready")}>
             <GitPullRequest /> Ready for review
           </Button>
+        )}
+        {canUpdateBranch && (
+          <UpdatePullBranch
+            key={pull.baseRef}
+            slug={pull.slug}
+            pull={pull}
+            behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
+            disabled={busy}
+            size="sm"
+          />
         )}
         {pull.mergeMethods.length > 1 && (
           <Segmented
