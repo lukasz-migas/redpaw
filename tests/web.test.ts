@@ -194,6 +194,46 @@ describe("readSnapshot", () => {
   });
 });
 
+describe("GitHub pull request changes", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("refreshes cached searches and the PR page when an open PR disappears from a GitHub poll", () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const repo = { slug: "org/app", pulls: [{ number: 7 }], pullCount: 1 } as RemoteRepo;
+    const snapshot = { remote: { "org/app": repo } } as unknown as Snapshot;
+    const searchKey = ["pulls-search", { state: "all" }];
+    const pullKey = ["pull", "org/app", 7];
+    client.setQueryData(searchKey, { pages: [], pageParams: [] });
+    client.setQueryData(pullKey, { state: "OPEN" });
+    takeStreamSnapshot(client, snapshot);
+    takeStreamPatch(client, {
+      remoteChanges: { changed: { "org/app": { ...repo, pulls: [], pullCount: 0 } }, removed: [] },
+    });
+    // A disappearance can also be a close or a capped-list change; only GitHub can tell which.
+    expect(client.getQueryState(pullKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(pullKey)).toEqual({ state: "OPEN" });
+    expect(client.getQueryState(searchKey)?.isInvalidated).toBe(false);
+    vi.advanceTimersByTime(10_000);
+    expect(client.getQueryState(searchKey)?.isInvalidated).toBe(true);
+    client.clear();
+  });
+
+  it("refreshes searches when the open count changes outside the capped list, including after recovery", () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const repo = { slug: "org/app", pulls: [{ number: 7 }], pullCount: 20, stale: "offline" } as RemoteRepo;
+    client.setQueryData(["pulls-search", {}], { pages: [], pageParams: [] });
+    takeStreamSnapshot(client, { remote: { "org/app": repo } } as unknown as Snapshot);
+    takeStreamSnapshot(client, {
+      remote: { "org/app": { ...repo, stale: undefined, pullCount: 19 } },
+    } as unknown as Snapshot);
+    vi.advanceTimersByTime(10_000);
+    expect(client.getQueryState(["pulls-search", {}])?.isInvalidated).toBe(true);
+    client.clear();
+  });
+});
+
 describe("configChanges", () => {
   it("names only the settings that differ, so saving leaves the rest to the server", () => {
     const known = normaliseConfig({ remoteOnly: ["o/r"], editor: "zed" });

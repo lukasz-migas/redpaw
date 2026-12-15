@@ -64,7 +64,7 @@ import {
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
-import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
+import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
@@ -241,6 +241,7 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
     },
     onSuccess: async (_data, { action }) => {
       if (action === "checkout") return;
+      if (action === "merge") mergedPull(client, pull.slug, pull.number);
       if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
       await reloadAfterWrite(client, pull);
     },

@@ -23,7 +23,7 @@ import { autoMergeable, type DepState, depState, mergeable } from "../../shared/
 import type { BulkEvent, BulkResult, DepGroup, DepPull } from "../../shared/types.ts";
 import { ago, postLines, useConfig, useDepUpdates } from "../api.ts";
 import { pullHref, runHref, runIdOf } from "../route.ts";
-import { searchesChanged, updateSearches } from "../searchCache.ts";
+import { mergedPull, searchesChanged } from "../searchCache.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
 import { ListLoading } from "./PageLoading.tsx";
@@ -256,14 +256,7 @@ function BatchDialog({ batch, onClose }: { batch: Batch | null; onClose: () => v
         // the pull request browser shows the merged ones at once, as GitHub search sees them only later
         for (const { slug, number } of pulls) {
           const merged = action === "merge" && done.some((result) => result.ok && result.name === `${slug}#${number}`);
-          if (merged)
-            updateSearches(client, "pulls", {
-              slug,
-              number,
-              state: "merged",
-              mergeable: undefined,
-              updatedAt: new Date().toISOString(),
-            });
+          if (merged) mergedPull(client, slug, number);
         }
         searchesChanged(client);
       }
