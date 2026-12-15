@@ -422,6 +422,18 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
           />
           Offer to merge pull requests when their checks pass
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.rerunFailedOnAutoMerge}
+            onChange={(event) => onSave({ ...config, rerunFailedOnAutoMerge: event.target.checked })}
+          />
+          Select rerunning failed workflows by default when enabling auto-merge
+        </label>
+        <p className="text-xs text-muted-foreground">
+          When selected, auto-merge requires failing checks and a failed GitHub Actions workflow for the commit. You can
+          change the choice in each confirmation dialog.
+        </p>
       </Group>
       <Group
         title="Forgotten work"

@@ -289,7 +289,7 @@ function JobDetails({
       )}
       {failedStep && step !== null && (
         <SummaryPanel
-          key={step}
+          key={`summary-${step}`}
           kind="step"
           slug={slug}
           id={job.id}

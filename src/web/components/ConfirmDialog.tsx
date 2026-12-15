@@ -30,6 +30,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  children,
   confirmLabel,
   destructive = false,
   disabled = false,
@@ -41,6 +42,7 @@ export function ConfirmDialog({
   title: ReactNode;
   /** What will happen, in a sentence or two. */
   description: ReactNode;
+  children?: ReactNode;
   /** The confirm button's words, the action itself ("Close pull request"), never just "OK". */
   confirmLabel: ReactNode;
   destructive?: boolean;
@@ -67,6 +69,7 @@ export function ConfirmDialog({
           <DialogTitle className="break-words leading-snug">{title}</DialogTitle>
           <DialogDescription className="break-words">{description}</DialogDescription>
         </DialogHeader>
+        {children}
         <DialogFooter>
           <Button variant="outline" onClick={onCancel}>
             Cancel
