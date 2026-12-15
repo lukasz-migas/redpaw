@@ -190,6 +190,8 @@ describe("pullConflicts", () => {
     git(root, "init", "--bare", "-q", "-b", "main", "upstream.git");
     git(root, "clone", "-q", "upstream.git", "app");
     dir = path.join(root, "app");
+    git(dir, "config", "user.name", "t");
+    git(dir, "config", "user.email", "t@example.com");
     write(dir, "a.txt", "one\n");
     write(dir, "b.txt", "one\n");
     write(dir, "c.txt", "one\n");

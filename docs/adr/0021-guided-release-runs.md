@@ -161,3 +161,23 @@ rather than pushing.
   index other than these waits on its workflow alone.
 - A run can take an hour or more, and needs redpaw running for the waits, as nothing is hosted
   (ADR 0002). Closing the tray app pauses it.
+
+## Version drift and bump runs
+
+The Release train also reports direct, required Python and npm dependencies that exclude an upstream
+package's latest stable release tag. The report uses the board's primary clone for each repository
+and reads both sides from the fetched default branch. The tag must be reachable from that branch.
+The same workflow tag filters used by the train apply. Requirements that reference Git, a path,
+or an unsupported range are left out of the count.
+
+Bump everywhere creates a separate checklist for one package and version. The user chooses the
+downstream repositories and can pick an editable worktree for each. The server saves the chosen
+repos, worktrees, and target in `bump-run.json`. Opening a file and suggesting a lockfile command
+use the editable worktree. Check again fetches the primary clone, which is also the source of the
+drift report and completion checks. The user edits the requirement and can use the existing commit,
+push, and optional pull request flow. Those Git and GitHub actions use their existing history entries.
+
+A repo is verified once every remaining required declaration on the fetched default branch allows
+the selected version, or the required dependency is gone. An open PR or a change to an unverifiable
+reference remains pending. Later releases can change the report while the saved run keeps its
+original target. Ending the checklist removes its saved plan.

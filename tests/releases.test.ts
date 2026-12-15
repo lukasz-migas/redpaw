@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AppEnv } from "../src/server/app.ts";
 import {
   linkRepos,
   type Manifest,
@@ -17,6 +19,10 @@ import {
   releaseState,
   releaseTrain,
 } from "../src/server/releases.ts";
+import { releaseRoutes } from "../src/server/routes/releases.ts";
+import type { RouteContext } from "../src/server/routes/shared.ts";
+import { driftRoutes } from "../src/server/routes/versionDrift.ts";
+import { versionDrift } from "../src/server/versionDrift.ts";
 import {
   changelog,
   matchesTagFilter,
@@ -26,7 +32,8 @@ import {
   tagRefusal,
   tagRunsUrl,
 } from "../src/shared/releases.ts";
-import type { LocalRepo, ReleaseRepo, RemoteRepo, Snapshot } from "../src/shared/types.ts";
+import type { LocalRepo, ReleaseRepo, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
+import { admitsRelease, type DriftBoard, stableTagVersion } from "../src/shared/versionDrift.ts";
 
 const PYPROJECT = `
 [build-system]
@@ -435,6 +442,42 @@ describe("how a repo releases", () => {
   });
 });
 
+describe("version drift ranges", () => {
+  it("only uses a package-scoped tag for that package", () => {
+    expect(stableTagVersion("@org/core@2.0.0", "npm", "@org/core", true)).toBe("2.0.0");
+    expect(stableTagVersion("@org/other@2.0.0", "npm", "@org/core", true)).toBeNull();
+    expect(stableTagVersion("v2.0.0+build_no", "npm")).toBeNull();
+  });
+
+  it.each([
+    ["python", ">=0.3", "0.9", true],
+    ["python", ">=0.3,<0.9", "0.9", false],
+    ["python", "!=0.9", "0.9", false],
+    ["python", "==0.9.*", "0.9", true],
+    ["python", "~=0.8.1", "0.9", false],
+    ["python", "~=0.8", "0.9", true],
+    ["python", ">0.9", "0.9.post1", false],
+    ["python", ">=0.9.post2", "0.9.post10", true],
+    ["python", ">=1!0.3", "0.9", null],
+    ["python", ">=1,", "0.9", false],
+    ["npm", "^0.8.1", "0.9.0", false],
+    ["npm", "^0.8.1 || ~0.9", "0.9.0", true],
+    ["npm", ">=0.8 <0.9", "0.9.0", false],
+    ["npm", "0.8 - 0.9", "0.9.4", true],
+    ["npm", "0.9.x", "0.9.4", true],
+    ["npm", "^0.0.2", "0.0.3", false],
+    ["npm", "<=1.x", "1.9.0", true],
+    ["npm", ">=1.0.0-rc.1", "1.0.0", true],
+    ["npm", "workspace:*", "0.9.0", null],
+    ["npm", "~>1.2", "2.0.0", false],
+    ["npm", "~>1.2", "1.2.3", true],
+    ["npm", "1.2.3-beta_0", "2.0.0", null],
+    ["npm", "1.2.3-00", "2.0.0", null],
+  ] as const)("checks %s range %s against %s", (ecosystem, spec, target, expected) => {
+    expect(admitsRelease(spec, ecosystem, target)).toBe(expected);
+  });
+});
+
 describe("releaseTrain in real repos", () => {
   let root: string;
   const run = (cwd: string, ...args: string[]) =>
@@ -479,6 +522,211 @@ describe("releaseTrain in real repos", () => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-releases-")));
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("reports all blocking declarations and resumes verification against the selected tag", async () => {
+    const core = clone("drift-core", '[project]\nname = "Drift_Core"\n');
+    const app = clone(
+      "drift-app",
+      `[project]
+name = "drift-app"
+dependencies = [
+  "drift-core==0.8; python_version < '3.12'",
+  "drift-core>=0.4,<0.9; python_version >= '3.12'",
+  "drift-core>=0.4",
+]
+[project.optional-dependencies]
+gui = ["drift-core<0.7"]
+`,
+    );
+    const direct = clone(
+      "drift-direct",
+      '[project]\nname = "direct"\ndependencies = ["drift-core @ git+https://example.test/lib"]\n',
+    );
+    const alternate = clone(
+      "drift-alternate",
+      [
+        "# Edited copy",
+        "[project]",
+        'name = "drift-app"',
+        "dependencies = [",
+        "  \"drift-core==0.8; python_version < '3.12'\",",
+        "  \"drift-core>=0.4,<0.9; python_version >= '3.12'\",",
+        "]",
+      ].join("\n"),
+    );
+    alternate.slug = app.slug;
+    alternate.worktrees = [{ path: alternate.path, branch: "bump-core" } as WorktreeState];
+    app.worktrees = [{ path: app.path, branch: "main" } as WorktreeState];
+    writeFileSync(path.join(alternate.path, "uv.lock"), "");
+
+    mkdirSync(path.join(core.path, ".github", "workflows"), { recursive: true });
+    writeFileSync(path.join(core.path, ".github", "workflows", "release.yml"), CI_RELEASE.replace('"v*"', '"core-v*"'));
+    run(core.path, "add", ".");
+    run(core.path, "commit", "-qm", "Release only package tags");
+    for (const repo of [core, app, direct, alternate]) {
+      fetched(repo);
+      run(repo.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    }
+    run(core.path, "tag", "core-v0.9");
+    run(core.path, "tag", "core-v1.1rc1");
+    run(core.path, "tag", "v99.0");
+    run(core.path, "commit", "--allow-empty", "-qm", "Unfetched work");
+    run(core.path, "tag", "core-v1.2");
+    const appOrigin = path.join(root, "drift-app-origin.git");
+    run(app.path, "clone", "--bare", app.path, appOrigin);
+    run(app.path, "remote", "add", "origin", appOrigin);
+    app.origin = true;
+    const snapshot = { local: [app, alternate, core, direct], remote: {} } as unknown as Snapshot;
+    const file = path.join(root, "bump-run.json");
+    const server = () => {
+      const api = new Hono<AppEnv>();
+      const context = {
+        board: { snapshot, config: { hidden: [] }, refreshLocal: async () => {}, refreshRemote: async () => {} },
+        record: (_c, fields, action) => action(fields),
+      } satisfies Pick<RouteContext, "record"> & { board: unknown };
+      driftRoutes(api, context as unknown as RouteContext, file);
+      releaseRoutes(api, context as unknown as RouteContext);
+      return api;
+    };
+    let api = server();
+    const read = async (): Promise<DriftBoard> => (await api.request("/api/releases/drift")).json();
+    const write = (route: string, body: unknown) =>
+      api.request(`/api/releases/drift/${route}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const report = await read();
+    expect(report.groups).toHaveLength(1);
+    const group = report.groups[0];
+    expect(group).toMatchObject({
+      package: "Drift_Core",
+      tag: "core-v0.9",
+      repos: [
+        {
+          key: "org/drift-app",
+          requirements: [
+            { file: "pyproject.toml", line: 4, suggested: "drift-core==0.9; python_version < '3.12'" },
+            { file: "pyproject.toml", line: 5, suggested: null },
+          ],
+        },
+      ],
+    });
+    const selections = { ...group, repos: ["org/drift-app"] };
+    const starts = await Promise.all([write("start", selections), write("start", selections)]);
+    expect(starts.map((response) => response.status).sort()).toEqual([200, 409]);
+
+    const active = (await read()).run;
+    expect((await write("worktree", { id: active?.id, key: "org/drift-app", worktree: core.path })).status).toBe(400);
+    expect((await write("worktree", { id: active?.id, key: "org/drift-app", worktree: alternate.path })).status).toBe(
+      200,
+    );
+    api = server();
+    const resumed = (await read()).run;
+    expect(resumed).toMatchObject({
+      target: { version: "0.9" },
+      repos: [
+        {
+          status: "blocked",
+          worktree: alternate.path,
+          lockFiles: ["uv.lock"],
+          requirements: [
+            { line: 4, editorLine: 5 },
+            { line: 5, editorLine: 6 },
+          ],
+        },
+      ],
+    });
+    writeFileSync(
+      path.join(app.path, "pyproject.toml"),
+      '[project]\nname = "drift-app"\ndependencies = ["drift-core>=0.9,<1"]\n',
+    );
+    run(app.path, "commit", "-qam", "Allow 0.9");
+    expect((await read()).run?.repos[0]?.status).toBe("blocked");
+
+    run(appOrigin, "fetch", app.path, "main:refs/heads/main");
+    const check = await api.request("/api/releases/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: "org/drift-app" }),
+    });
+    expect(check.status).toBe(200);
+    const results = (await check.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(results).toContainEqual({ result: { path: app.path, name: app.name, ok: true, message: "Fetched" } });
+    expect((await read()).run?.repos[0]?.status).toBe("done");
+
+    writeFileSync(
+      path.join(app.path, "pyproject.toml"),
+      '[project]\nname = "drift-app"\ndependencies = ["drift-core @ git+https://example.test/lib"]\n',
+    );
+    run(app.path, "commit", "-qam", "Switch to a direct reference");
+    fetched(app);
+    expect((await read()).run?.repos[0]?.status).toBe("unknown");
+    run(app.path, "revert", "--no-edit", "HEAD");
+    fetched(app);
+    fetched(core);
+    const refreshed = await read();
+    expect(refreshed.groups[0]?.version).toBe("1.2");
+    expect(refreshed.run?.repos[0]?.status).toBe("done");
+
+    expect((await write("end", { id: "another-run" })).status).toBe(409);
+    expect((await write("end", { id: resumed?.id })).status).toBe(200);
+    expect((await read()).run).toBeNull();
+  }, 15_000);
+
+  it("checks npm dependencies and required peers, ignoring optional and development declarations", async () => {
+    const core = clone("npm-core", "");
+    const app = clone("npm-app", "");
+    for (const [repo, manifest] of [
+      [core, { name: "@org/core", version: "2.0.0" }],
+      [
+        app,
+        {
+          name: "@org/app",
+          dependencies: { "@org/core": "^1.0.0" },
+          peerDependencies: { "@org/core": ">=1.0.0 <2" },
+          devDependencies: { "@org/core": "^1.0.0" },
+        },
+      ],
+    ] as const) {
+      writeFileSync(path.join(repo.path, "package.json"), JSON.stringify(manifest, null, 2));
+      run(repo.path, "add", "package.json");
+      run(repo.path, "commit", "-qm", "Write package.json");
+      fetched(repo);
+      run(repo.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    }
+    run(core.path, "tag", "@org/core@2.0.0");
+    const snapshot = { local: [app, core], remote: {} } as unknown as Snapshot;
+    expect((await versionDrift(snapshot, [], null)).groups[0]).toMatchObject({
+      package: "@org/core",
+      version: "2.0.0",
+      repos: [
+        {
+          requirements: [
+            { file: "package.json", line: 4, suggested: '"@org/core": "^2.0.0"' },
+            { file: "package.json", line: 7, suggested: null },
+          ],
+        },
+      ],
+    });
+    writeFileSync(
+      path.join(app.path, "package.json"),
+      JSON.stringify({
+        name: "@org/app",
+        dependencies: { "@org/core": "^1.0.0" },
+        optionalDependencies: { "@org/core": "^1.0.0" },
+        peerDependencies: { "@org/core": "^1.0.0" },
+        peerDependenciesMeta: { "@org/core": { optional: true } },
+      }),
+    );
+    run(app.path, "commit", "-qam", "Make core optional");
+    fetched(app);
+    expect((await versionDrift(snapshot, [], null)).groups).toEqual([]);
+  });
 
   it("reads each clone's tag and the commits since it, and orders the train", async () => {
     const core = clone("core", '[project]\nname = "core"\nversion = "1.0.0"\n');

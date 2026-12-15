@@ -4,6 +4,7 @@ import type { FoundIssue, IssueFilters, SearchPage } from "../src/shared/types.t
 import {
   bulkPatch,
   invalidateSearches,
+  mergedPull,
   placeItem,
   SEARCH_INDEX_DELAY_MS,
   searchesChanged,
@@ -106,6 +107,54 @@ describe("placeItem", () => {
     expect(placeItem(start, { ...filters, text: "crash" }, issue(9), null, true)).toBe(start);
     expect(placeItem(start, { ...filters, state: "closed" }, issue(9), null, true)).toBe(start);
   });
+});
+
+it("updates the PR browser and removes the board's stale open entry after a confirmed merge", () => {
+  const client = new QueryClient();
+  const all = { ...filters, state: "all" };
+  const pull = { ...issue(1), url: "https://github.com/org/app/pull/1", isDraft: false };
+  client.setQueryData(["pulls-search", all], search([pull]));
+  client.setQueryData(["snapshot"], {
+    remote: { "org/app": { slug: "org/app", pulls: [pull], pullCount: 1 } },
+  });
+  client.setQueryData(["pull", "org/app", 1], { state: "OPEN", can: { close: true, reopen: false } });
+
+  mergedPull(client, "Org/App", 1);
+
+  expect(client.getQueryData(["pulls-search", all])).toMatchObject({ pages: [{ items: [{ state: "merged" }] }] });
+  expect(client.getQueryData(["snapshot"])).toMatchObject({ remote: { "org/app": { pulls: [], pullCount: 0 } } });
+  expect(client.getQueryData(["pull", "org/app", 1])).toMatchObject({ state: "MERGED", can: { close: false } });
+  invalidateSearches(client);
+  client.clear();
+});
+
+it("does not let a search started before a merge overwrite the confirmed state", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new QueryClient();
+    const all = { ...filters, state: "all" };
+    const key = ["pulls-search", all];
+    const pull = { ...issue(1), url: "https://github.com/org/app/pull/1", isDraft: false };
+    const old = search([pull]);
+    client.setQueryData(key, old);
+    let answer!: (data: typeof old) => void;
+    const reading = client.fetchQuery({
+      queryKey: key,
+      queryFn: () => new Promise<typeof old>((resolve) => (answer = resolve)),
+    });
+    const finished = reading.catch(() => undefined);
+
+    mergedPull(client, "org/app", 1);
+    answer(old);
+    await finished;
+    vi.advanceTimersByTime(SEARCH_INDEX_DELAY_MS);
+
+    expect(client.getQueryData(key)).toMatchObject({ pages: [{ items: [{ state: "merged" }] }] });
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    client.clear();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe("searchMatch for triage", () => {

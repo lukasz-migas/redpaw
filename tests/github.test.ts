@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { githubActions } from "../src/server/ci.ts";
+import { githubActions, rerunFailedAtHead } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import {
   attachmentLocation,
@@ -82,6 +82,30 @@ describe("GitHub writes", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it("reruns only the latest failed workflow for the exact commit", async () => {
+    const sha = "a".repeat(40);
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      requests.push(`${init.method ?? "GET"} ${url}`);
+      const body =
+        init.method === "POST"
+          ? {}
+          : {
+              workflow_runs: [
+                { id: 1, workflow_id: 1, head_sha: sha, status: "completed", conclusion: "failure" },
+                { id: 2, workflow_id: 1, head_sha: sha, status: "completed", conclusion: "failure" },
+                { id: 3, workflow_id: 2, head_sha: sha, status: "completed", conclusion: "success" },
+                { id: 4, workflow_id: 3, head_sha: "b".repeat(40), status: "completed", conclusion: "failure" },
+              ],
+            };
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    expect(await rerunFailedAtHead("o/r", sha)).toBe(1);
+    expect(requests.filter((request) => request.startsWith("POST"))).toEqual([
+      "POST https://api.github.com/repos/o/r/actions/runs/1/rerun-failed-jobs",
+    ]);
+  });
 
   it("asks about valid shas only and leaves out commits GitHub does not know", async () => {
     const [known, bare, unknown] = ["a".repeat(40), "c".repeat(40), "b".repeat(40)];

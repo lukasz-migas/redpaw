@@ -10,7 +10,7 @@ import { Cache } from "../src/server/config.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { publishedVersions } from "../src/server/registry.ts";
 import { REGISTRY_GRACE_MS, ReleaseRunner, type RunnerOptions } from "../src/server/releaseRun.ts";
-import { findRequirement, requirementLine } from "../src/server/releases.ts";
+import { findRequirement } from "../src/server/releases.ts";
 import { Remote } from "../src/server/remote.ts";
 import {
   asksAtLeast,
@@ -125,8 +125,7 @@ describe("suggested requirements", () => {
   it("finds a requirement in a manifest and its line in the file", () => {
     const pyproject = '[project]\nname = "app"\ndependencies = [\n  "numpy",\n  "Core_Lib[x]>=0.1",  # ours\n]\n';
     const found = findRequirement(pyproject, "python", "core-lib");
-    expect(found).toEqual({ requirement: "Core_Lib[x]>=0.1", spec: ">=0.1" });
-    expect(requirementLine(pyproject, found?.requirement ?? "")).toBe(5);
+    expect(found).toMatchObject({ current: "Core_Lib[x]>=0.1", spec: ">=0.1", line: 5 });
     expect(
       findRequirement(
         '[project]\noptional-dependencies = {}\n[project.optional-dependencies]\nqt = ["core"]\n',
@@ -136,8 +135,7 @@ describe("suggested requirements", () => {
     ).toBeNull();
     const json = '{\n  "name": "app",\n  "dependencies": {\n    "@o/core": "^0.3.0"\n  }\n}\n';
     const npm = findRequirement(json, "npm", "@o/core");
-    expect(npm).toEqual({ requirement: '"@o/core": "^0.3.0"', spec: "^0.3.0" });
-    expect(requirementLine(json, npm?.requirement ?? "")).toBe(4);
+    expect(npm).toMatchObject({ current: '"@o/core": "^0.3.0"', spec: "^0.3.0", line: 4 });
   });
 });
 

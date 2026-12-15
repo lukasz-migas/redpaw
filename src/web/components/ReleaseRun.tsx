@@ -37,8 +37,8 @@ import type { RepoRow } from "../../shared/board.ts";
 import { isDone, isSlow, needsYou, planWarnings, runRefusal, tagVersion } from "../../shared/releaseRun.ts";
 import { newReleaseUrl, tagRunsUrl } from "../../shared/releases.ts";
 import type { ReleaseRepo, ReleaseRun, RunBump, RunPhase, RunRepo } from "../../shared/types.ts";
-import { ago, openAtLine, useRunAction } from "../api.ts";
-import { CopyButton } from "./ActivityTab.tsx";
+import { ago, useRunAction } from "../api.ts";
+import { BumpEdit, BumpLockNotes } from "./BumpGuidance.tsx";
 import { type CommitPreset, MultiCommitDialog } from "./MultiCommitDialog.tsx";
 import { STATES, StateBadge } from "./releaseState.tsx";
 
@@ -70,9 +70,6 @@ export function bumpMessage(bumps: RunBump[]): string {
   return `build: require ${bumps.map((bump) => `${bump.package}>=${bump.version}`).join(", ")}`;
 }
 
-/** What to run after editing the manifest, for the lock files the clone has. */
-const LOCK_COMMAND: Record<string, string> = { "uv.lock": "uv lock", "package-lock.json": "npm install" };
-
 /** The bumps a repo still has to make: what to change where, and the buttons that help. */
 function BumpSteps({
   repo,
@@ -91,45 +88,36 @@ function BumpSteps({
   return (
     <div className="space-y-1.5 rounded-md border bg-muted/30 px-2.5 py-2 text-xs">
       {todo.map((bump) => (
-        <div key={bump.upstream} className="space-y-1">
-          <div>
-            Open <span className="font-mono">{bump.file}</span>
-            {bump.line !== null && <span className="font-mono">:{bump.line}</span>} and ask for {bump.package}{" "}
-            {bump.version} or later.
-          </div>
-          {bump.suggested ? (
-            <div className="flex flex-wrap items-center gap-1.5 font-mono">
-              <span className="text-muted-foreground line-through">{bump.current}</span>
-              <span aria-hidden>{"->"}</span>
-              <span>{bump.suggested}</span>
-            </div>
-          ) : (
-            <div className="text-muted-foreground">
+        <BumpEdit
+          key={bump.upstream}
+          path={repo.path}
+          file={bump.file}
+          line={bump.line}
+          current={bump.suggested ? bump.current : null}
+          suggested={bump.suggested}
+          instruction={
+            <>
+              ask for {bump.package} {bump.version} or later.
+            </>
+          }
+          missing={
+            <>
               {bump.package} was not found in {bump.file} on origin, so add it yourself.
-            </div>
-          )}
-          <div className="flex flex-wrap gap-1.5">
-            {bump.suggested && <CopyButton text={bump.suggested} label="Copy" />}
-            <Button variant="outline" size="xs" onClick={() => void openAtLine(repo.path, bump.file, bump.line ?? 1)}>
-              <ExternalLink /> Open in editor
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={action.isPending}
-              title={`${repo.name} does not need the new ${bump.package}`}
-              onClick={() => action.mutate({ path: "/skip", body: { key: repo.key, upstream: bump.upstream } })}
-            >
-              Skip this bump
-            </Button>
-          </div>
-        </div>
+            </>
+          }
+        >
+          <Button
+            variant="ghost"
+            size="xs"
+            disabled={action.isPending}
+            title={`${repo.name} does not need the new ${bump.package}`}
+            onClick={() => action.mutate({ path: "/skip", body: { key: repo.key, upstream: bump.upstream } })}
+          >
+            Skip this bump
+          </Button>
+        </BumpEdit>
       ))}
-      {repo.lockFiles.map((file) => (
-        <div key={file}>
-          Then run <span className="font-mono">{LOCK_COMMAND[file] ?? file}</span> to update {file}.
-        </div>
-      ))}
+      <BumpLockNotes files={repo.lockFiles} />
       {repo.staticVersion && (
         <div>
           Its version is set in the manifest; set it to <span className="font-mono">{tagVersion(repo.tag)}</span> as
