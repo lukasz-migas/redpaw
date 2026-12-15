@@ -521,16 +521,16 @@ export function useViewer(): string | null {
 
 /**
  * How many commits pull requests are behind their base (issue #106), by greenMergeKey; read for
- * the viewer's own open pull requests a list shows, again every 3 minutes, after a write and when a
- * head moves (so a branch just updated is not shown behind from before).
+ * open pull requests with update controls, again every 3 minutes, after a write and when the head
+ * moves or the pull request is retargeted.
  */
 export function usePullsBehind(
-  pulls: { slug: string; number: number; headSha: string }[],
+  pulls: { slug: string; number: number; headSha: string; baseRef: string }[],
 ): Record<string, number | null> {
-  const keys = [...new Set(pulls.map((pull) => `${pull.slug}#${pull.number}`))].sort().slice(0, 50);
-  const heads = pulls.map((pull) => pull.headSha).sort();
+  const refs = new Map(pulls.map(({ slug, number, headSha, baseRef }) => [`${slug}#${number}`, [headSha, baseRef]]));
+  const keys = [...refs.keys()].sort().slice(0, 50);
   const { data } = useQuery({
-    queryKey: ["behind", keys, heads],
+    queryKey: ["behind", keys.map((key) => [key, refs.get(key)])],
     queryFn: () =>
       json<Record<string, number | null>>(
         `/api/pulls/behind?${keys.map((key) => `pull=${encodeURIComponent(key)}`).join("&")}`,
@@ -538,7 +538,6 @@ export function usePullsBehind(
     enabled: keys.length > 0,
     staleTime: 60_000,
     refetchInterval: 180_000,
-    placeholderData: keepPreviousData,
   });
   return data ?? {};
 }

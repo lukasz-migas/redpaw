@@ -28,6 +28,7 @@ import {
   type LocalRepo,
   type Mergeable,
   type PruneCandidate,
+  PULL_STATES,
   type PullDetail,
   type PullFile,
   type PullPlan,
@@ -56,6 +57,7 @@ import {
 } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
+import { PullsTab, searchFieldsOfQuery, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import {
   allItems,
   appCommands,
@@ -1187,9 +1189,14 @@ describe("PullPage", () => {
     ],
   };
 
-  const render = (data?: PullDetail, repo: LocalRepo | null = local): string => {
+  const render = (data?: PullDetail, repo: LocalRepo | null = local, behind?: number): string => {
     const client = new QueryClient();
     if (data) client.setQueryData(["pull", "org/app", 5], data);
+    if (data && behind !== undefined) {
+      client.setQueryData(["behind", [[`${data.slug}#${data.number}`, [data.headSha, data.baseRef]]]], {
+        "org/app#5": behind,
+      });
+    }
     return renderToString(
       createElement(
         QueryClientProvider,
@@ -1517,6 +1524,66 @@ describe("PullPage", () => {
     const on = render({ ...pull, autoMergeAllowed: true, autoMerge: { method: "squash", by: "cy" } });
     expect(on).toContain("Auto-merge is on (squash and merge, by cy)");
     expect(on).toContain("Turn off");
+  });
+
+  it("offers to update an open PR branch when it is behind its base and can merge cleanly", () => {
+    const branch = { ...pull, baseRef: "master" };
+    const behind = render(branch, null, 2);
+    expect(behind).toContain("Update PR branch");
+    expect(behind).toContain('title="Merge master into thing on GitHub"');
+    expect(render(branch, null, 0)).not.toContain("Update PR branch");
+    expect(render(branch, null)).not.toContain("Update PR branch");
+    expect(render({ ...branch, mergeable: "CONFLICTING" }, null, 2)).not.toContain("Update PR branch");
+    expect(render({ ...branch, mergeable: "UNKNOWN" }, null, 2)).not.toContain("Update PR branch");
+    expect(render({ ...branch, state: "CLOSED" }, null, 2)).not.toContain("Update PR branch");
+    expect(render({ ...branch, can: { ...branch.can, push: false } }, null, 2)).not.toContain("Update PR branch");
+  });
+
+  it("offers the same branch update on the viewer's PR in the list", () => {
+    const listed = {
+      ...pull,
+      state: "open" as const,
+      autoMerge: false,
+      reviewRequested: [],
+    };
+    const rows: RepoRow[] = [
+      {
+        key: "org/app",
+        name: "App",
+        owner: "Org",
+        local: null,
+        remote: {
+          slug: pull.slug,
+          url: "https://github.com/Org/App",
+          isPrivate: false,
+          isArchived: false,
+          defaultBranch: "main",
+          defaultBranchSha: null,
+          defaultBranchChecks: null,
+          pulls: [listed],
+          pullCount: 1,
+          issues: [],
+          issueCount: 0,
+        },
+      },
+    ];
+    const client = new QueryClient();
+    const filters = searchFilters(searchFieldsOfQuery(new URLSearchParams(), PULL_STATES), null, rows);
+    client.setQueryData(["pulls-search", filters], {
+      pages: [{ items: [listed], total: 1, hasMore: false, incomplete: false }],
+      pageParams: [1],
+    });
+    client.setQueryData(["snapshot"], { viewer: listed.author, greenMerges: [] });
+    client.setQueryData(["behind", [["Org/App#5", [pull.headSha, pull.baseRef]]]], { "org/app#5": 2 });
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(PullsTab, { rows, now: Date.parse(pull.updatedAt), signedIn: true }),
+      ),
+    );
+    expect(html).toContain("Update PR branch");
+    expect(html).toContain('title="Merge main into thing on GitHub"');
   });
 
   it("offers to delete the branch of a finished pull request and to reopen a closed one", () => {
