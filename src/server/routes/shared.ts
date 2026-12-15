@@ -19,6 +19,7 @@ import { GreenMerger } from "../greenMerge.ts";
 import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
+import { Queued, RetryQueue, retryGitHub } from "../retryQueue.ts";
 
 /** The services and board lookups every route module receives. */
 export interface RouteContext {
@@ -40,6 +41,8 @@ export interface RouteContext {
   runner: ReleaseRunner;
   /** Pull requests set to merge when their checks pass (ADR 0025). */
   greenMerger: GreenMerger;
+  /** Rate-limited GitHub writes waiting to be sent again (ADR 0028). */
+  retries: RetryQueue;
   /** Run the work of one action and keep it in the action history, with the paired device that asked. */
   record: <T>(c: Context<AppEnv>, fields: ActionFields, work: (fields: ActionFields) => Promise<T>) => Promise<T>;
 }
@@ -83,6 +86,7 @@ export function routeContext(
     history.record({ ...fields, device: c.get("device")?.name ?? null }, work);
 
   const greenMerger = new GreenMerger(board, cache, history);
+  const retries = new RetryQueue(history, board, retryGitHub(board, history, greenMerger));
 
   return {
     board,
@@ -97,6 +101,7 @@ export function routeContext(
     history,
     runner,
     greenMerger,
+    retries,
     record,
   };
 }
@@ -157,12 +162,13 @@ export const unknownNumbered = (c: Context) =>
 
 /**
  * Answer with the action's result, or with its error under the given status; a `Refusal` under
- * 400, as the request never ran.
+ * 400, as the request never ran. A write the retry queue took (ADR 0028) answers 202 with the item.
  */
 export const attempt = async (c: Context, status: 500 | 502, action: () => Promise<unknown>) => {
   try {
     return c.json((await action()) ?? { ok: true });
   } catch (error) {
+    if (error instanceof Queued) return c.json({ queued: error.item, message: error.message }, 202);
     return c.json({ error: message(error) }, error instanceof Refusal ? 400 : status);
   }
 };

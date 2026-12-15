@@ -187,6 +187,12 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A toast other than a plain success for how work ended, such as a write queued to retry. */
+export interface Outcome {
+  kind: ToastKind;
+  message: string;
+}
+
 /**
  * Show `loading` while `work` runs, then `success` (or what it makes of the work's value) or the
  * error's message. Resolves or rejects as the work does, so it fits inside a mutation.
@@ -194,13 +200,15 @@ export function errorMessage(error: unknown): string {
 export async function tracked<T>(
   work: () => Promise<T>,
   loading: string,
-  success: string | ((value: T) => string),
+  success: string | ((value: T) => string | Outcome),
   options: ToastOptions = {},
 ): Promise<T> {
   const id = showToast("loading", loading);
   try {
     const value = await work();
-    showToast("success", typeof success === "function" ? success(value) : success, id);
+    const outcome = typeof success === "function" ? success(value) : success;
+    if (typeof outcome === "string") showToast("success", outcome, id);
+    else showToast(outcome.kind, outcome.message, id, options);
     return value;
   } catch (error) {
     showToast("error", errorMessage(error), id, refused(error) ? {} : options);

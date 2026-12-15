@@ -7,13 +7,14 @@ import type { Context, Hono } from "hono";
 import { stream } from "hono/streaming";
 import { atPullHead } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
-import { type BulkEvent, type DepTarget, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
+import { type BulkEvent, type DepTarget, describeRetry, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import { afterMergeInBackground } from "../afterMerge.ts";
 import type { AppEnv } from "../app.ts";
 import { rerunFailedAtHead } from "../ci.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
+import type { SetResult } from "../greenMerge.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
 import { CommentNotPosted, changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
@@ -37,6 +38,7 @@ import {
   setPullState,
   updatePullBranch,
 } from "../pulls.ts";
+import { Queued, type RetrySpec } from "../retryQueue.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import {
   attempt,
@@ -68,7 +70,7 @@ const MAX_DEP_BATCH = 100;
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger, history }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger, history, retries }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
@@ -264,9 +266,14 @@ export function pullRoutes(
   /**
    * What an action will do: its summary and the work, built only from checked input. Throws on
    * input it refuses, before anything is recorded or sent. The work may answer with a note (a
-   * string) for the user, which it also adds to the recorded summary.
+   * string) for the user, which it also adds to the recorded summary. `retry` is how the retry
+   * queue repeats it when GitHub's rate limit refuses it (ADR 0028).
    */
-  type Planned = { summary: string; run: (known: { summary: string }) => Promise<unknown> };
+  type Planned = {
+    summary: string;
+    run: (known: { summary: string }) => Promise<unknown>;
+    retry?: Pick<RetrySpec, "action" | "headSha" | "method" | "deleteBranch" | "baseRef">;
+  };
   const pullActions: Record<string, (slug: string, number: number, body: PullBody) => Planned> = {
     comment: (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
@@ -290,15 +297,19 @@ export function pullRoutes(
       if (!method) throw new Error("method must be merge, squash or rebase");
       const headSha = body.headSha;
       if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
+      const deleteBranch = body.deleteBranch === true;
       return {
-        summary: `Merged #${number} (${method})`,
+        // says "Merged" only once it went through
+        summary: `Merge #${number} (${method})`,
         run: async (known) => {
           await mergeCheckedPull(slug, number, method, headSha);
-          if (body.deleteBranch !== true) return;
+          known.summary = `Merged #${number} (${method})`;
+          if (!deleteBranch) return;
           const note = await deleteMergedBranch(slug, number, headSha);
           known.summary += `; ${note}`;
           return note;
         },
+        retry: { action: "merge", headSha, method, deleteBranch, baseRef: null },
       };
     },
     "auto-merge": (slug, number, body) => {
@@ -307,8 +318,12 @@ export function pullRoutes(
       const headSha = body.headSha;
       if (typeof headSha !== "string" || !headSha) throw new Error("headSha is missing");
       return {
-        summary: `Turned on auto-merge for #${number} (${method})`,
-        run: () => enablePullAutoMerge(slug, number, method, headSha),
+        summary: `Turn on auto-merge for #${number} (${method})`,
+        run: async (known) => {
+          await enablePullAutoMerge(slug, number, method, headSha);
+          known.summary = `Turned on auto-merge for #${number} (${method})`;
+        },
+        retry: { action: "auto-merge", headSha, method, deleteBranch: false, baseRef: null },
       };
     },
     "update-branch": (slug, number, body) => {
@@ -317,8 +332,12 @@ export function pullRoutes(
       if (typeof headSha !== "string" || !FULL_SHA.test(headSha)) throw new Error("headSha is missing");
       if (typeof baseRef !== "string" || !baseRef) throw new Error("baseRef is missing");
       return {
-        summary: `Requested a branch update for #${number}`,
-        run: () => updatePullBranch(slug, number, headSha, baseRef),
+        summary: `Request a branch update for #${number}`,
+        run: async (known) => {
+          await updatePullBranch(slug, number, headSha, baseRef);
+          known.summary = `Requested a branch update for #${number}`;
+        },
+        retry: { action: "update-branch", headSha, method: null, deleteBranch: false, baseRef },
       };
     },
     "re-request-review": (slug, number) => ({
@@ -411,17 +430,26 @@ export function pullRoutes(
         target: `#${target.number}`,
         link: { page: "pull" as const, slug: target.slug, number: target.number },
       };
+      const device = c.get("device")?.name ?? null;
+      const retry = planned.retry;
       let note: unknown;
       try {
-        note = await record(c, fields, planned.run);
+        note = await record(c, fields, (known) => {
+          if (!retry) return planned.run(known);
+          const spec = { ...retry, ...target, source: "pull" as const, device, batchId: null, batchLabel: null };
+          return retries.guard(spec, known, () => planned.run(known));
+        });
+        if (retry) retries.settle(target.slug, target.number, retry.action);
         if (name === "merge" && typeof body.headSha === "string") {
-          afterMergeInBackground(board, history, { ...target, headSha: body.headSha }, c.get("device")?.name ?? null);
+          afterMergeInBackground(board, history, { ...target, headSha: body.headSha }, device);
         }
         // after the action, so the board's own reads are not recorded as part of it
         const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
         else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } catch (error) {
+        // not sent: the page says when it is tried again
+        if (error instanceof Queued) return c.json({ queued: error.item, message: error.message }, 202);
         if (error instanceof CommentNotPosted || error instanceof PullBaseChanged) {
           void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
         }
@@ -453,12 +481,29 @@ export function pullRoutes(
       target: `#${target.number}`,
       link: { page: "pull" as const, slug: target.slug, number: target.number },
     };
+    // queued when rate-limited (ADR 0028), unless failed workflows are rerun with it: a rerun that
+    // went through would be lost, and one that did not would run again unasked
+    const spec: RetrySpec | null =
+      body.rerunFailed === true
+        ? null
+        : {
+            ...target,
+            action: "auto-merge",
+            source: "merge-when-green",
+            headSha,
+            method,
+            deleteBranch: false,
+            baseRef: null,
+            device: c.get("device")?.name ?? null,
+            batchId: null,
+            batchLabel: null,
+          };
     // one that cannot be set as it is (moved, a draft, behind...) is a Refusal: 400, and not recorded
     return attempt(c, 502, async () => {
       const result = await record(c, fields, async (known) => {
         let rerunCount = 0;
-        const set = await greenMerger
-          .set(
+        const setIt = (): Promise<SetResult> =>
+          greenMerger.set(
             target.slug,
             target.number,
             headSha,
@@ -469,18 +514,19 @@ export function pullRoutes(
                   known.summary = `Reran ${rerunCount} failed workflow(s); did not set #${target.number} to merge`;
                 }
               : undefined,
-          )
-          .catch((error: unknown) => {
-            if (rerunCount) {
-              throw new Error(
-                `Started ${rerunCount} workflow rerun(s), but auto-merge was not enabled: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-            throw error;
-          });
+          );
+        const set = await (spec ? retries.guard(spec, known, setIt) : setIt()).catch((error: unknown) => {
+          if (rerunCount) {
+            throw new Error(
+              `Started ${rerunCount} workflow rerun(s), but auto-merge was not enabled: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+          throw error;
+        });
         known.summary = `${set.summary}${rerunCount ? `; reran ${rerunCount} failed workflow(s)` : ""}`;
         return set;
       });
+      retries.settle(target.slug, target.number, "auto-merge");
       if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
       return result;
     });
@@ -571,6 +617,7 @@ export function pullRoutes(
     const busy = new Set(targets.filter((target) => claimed.has(keyOf(target))).map(keyOf));
     const mine = targets.filter((target) => !busy.has(keyOf(target)));
     for (const target of mine) claimed.add(keyOf(target));
+    const device = c.get("device")?.name ?? null;
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
@@ -595,14 +642,30 @@ export function pullRoutes(
             link: { page: "pull" as const, slug: target.slug, number: target.number },
             batch,
           };
+          // a rate-limited one goes into the retry queue (ADR 0028); the claim below is let go, as the
+          // queue keeps one item per pull request and checks it again before each retry
+          const spec: RetrySpec = {
+            ...target,
+            action,
+            source: "deps",
+            method: null,
+            deleteBranch,
+            baseRef: null,
+            device,
+            batchId: batch.id,
+            batchLabel: batch.label,
+          };
           try {
-            const done = await record(c, fields, async (known) => {
-              let result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
-              if (deleteBranch) result += `; ${await deleteMergedBranch(target.slug, target.number, target.headSha)}`;
-              known.summary = result;
-              return result;
-            });
-            if (action === "merge") afterMergeInBackground(board, history, target, c.get("device")?.name ?? null);
+            const done = await record(c, fields, (known) =>
+              retries.guard(spec, known, async () => {
+                let result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+                if (deleteBranch) result += `; ${await deleteMergedBranch(target.slug, target.number, target.headSha)}`;
+                known.summary = result;
+                return result;
+              }),
+            );
+            retries.settle(target.slug, target.number, action);
+            if (action === "merge") afterMergeInBackground(board, history, target, device);
             await send({ result: { path: name, name, ok: true, message: done } });
           } catch (error) {
             await send({ result: { path: name, name, ok: false, message: message(error) } });
@@ -621,6 +684,42 @@ export function pullRoutes(
         // also when the stream broke off before every one was reached
         for (const target of mine) claimed.delete(keyOf(target));
       }
+    });
+  });
+
+  // ---- retry queue (ADR 0028) ----
+
+  /** The waiting item a request names, or the answer that refuses it. */
+  const waitingRetry = (c: Context, id: unknown) => {
+    const item = typeof id === "string" ? retries.get(id) : null;
+    return item?.state === "waiting" ? item : c.json({ error: "It is not waiting in the retry queue" }, 400);
+  };
+
+  /** Try a waiting write again now, rather than when the rate limit resets. The retry itself is recorded. */
+  app.post("/api/retries/run", async (c) => {
+    const item = waitingRetry(c, (await readBody(c)).id);
+    if (item instanceof Response) return item;
+    retries.runNow(item.id);
+    return c.json({ ok: true });
+  });
+
+  /** Take a waiting write out of the queue, so it is never sent. Nothing is sent to GitHub. */
+  app.post("/api/retries/cancel", async (c) => {
+    const item = waitingRetry(c, (await readBody(c)).id);
+    if (item instanceof Response) return item;
+    const fields = {
+      type: "pull.cancel-retry" as const,
+      summary: `Cancelled the queued ${describeRetry(item)}`,
+      repo: item.slug,
+      target: `#${item.number}`,
+      link: { page: "pull" as const, slug: item.slug, number: item.number },
+      retry: item.id,
+    };
+    return attempt(c, 500, async () => {
+      await record(c, fields, async () => {
+        if (!retries.cancel(item.id)) throw new Refusal("It is not waiting in the retry queue");
+      });
+      return { ok: true };
     });
   });
 }

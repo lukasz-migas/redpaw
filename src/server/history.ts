@@ -98,6 +98,8 @@ export interface ActionFields {
   link?: ActionLink | null;
   device?: string | null;
   batch?: Batch | null;
+  /** The retry queue item (ADR 0028) the action was queued as, or is a retry of. */
+  retry?: string | null;
   error?: string | null;
 }
 
@@ -152,7 +154,7 @@ export interface ActionFilters {
 }
 
 const LIST_COLUMNS =
-  "id, at, type, summary, repo, branch, path, target, link, status, duration_ms, device, batch_id, batch_label";
+  "id, at, type, summary, repo, branch, path, target, link, status, duration_ms, device, batch_id, batch_label, retry_id";
 
 type Row = Record<string, SQLOutputValue>;
 
@@ -175,6 +177,7 @@ function entryOf(row: Row): ActionEntry {
     device: text(row.device),
     batchId: text(row.batch_id),
     batchLabel: text(row.batch_label),
+    retryId: text(row.retry_id),
   };
 }
 
@@ -248,6 +251,12 @@ export class ActionHistory {
       batch_label TEXT,
       commands TEXT NOT NULL
     )`);
+    // added with the retry queue (ADR 0028); older files get it here
+    const columns = this.db.prepare("PRAGMA table_info(actions)").all();
+    if (!columns.some((column) => column.name === "retry_id"))
+      this.db.exec("ALTER TABLE actions ADD COLUMN retry_id TEXT");
+    // the writes waiting in the retry queue, as JSON; clearing the history leaves them
+    this.db.exec("CREATE TABLE IF NOT EXISTS retries (id TEXT PRIMARY KEY, item TEXT NOT NULL)");
   }
 
   /** The oldest time kept, in milliseconds since the epoch. */
@@ -295,6 +304,7 @@ export class ActionHistory {
           device: fields.device ?? null,
           batchId: fields.batch?.id ?? null,
           batchLabel: fields.batch?.label ?? null,
+          retryId: fields.retry ?? null,
           error,
           commands: action.commands,
         });
@@ -319,8 +329,8 @@ export class ActionHistory {
   add(entry: Omit<ActionDetail, "id">): ActionEntry {
     const { lastInsertRowid } = this.db
       .prepare(
-        `INSERT INTO actions (at, type, summary, repo, branch, path, target, link, status, error, duration_ms, device, batch_id, batch_label, commands)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO actions (at, type, summary, repo, branch, path, target, link, status, error, duration_ms, device, batch_id, batch_label, retry_id, commands)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         entry.at,
@@ -337,6 +347,7 @@ export class ActionHistory {
         entry.device,
         entry.batchId,
         entry.batchLabel,
+        entry.retryId,
         JSON.stringify(entry.commands),
       );
     this.prune();
@@ -352,7 +363,7 @@ export class ActionHistory {
     const where: string[] = ["at >= ?"];
     const values: SQLInputValue[] = [this.cutoff()];
     if (filters.q?.trim()) {
-      const columns = ["summary", "repo", "branch", "target", "device", "batch_label", "error"];
+      const columns = ["summary", "repo", "branch", "target", "device", "batch_label", "error", "retry_id"];
       where.push(`(${columns.map((column) => `${column} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
       values.push(...columns.map(() => containing(filters.q?.trim() ?? "")));
     }
@@ -413,6 +424,28 @@ export class ActionHistory {
   subscribe(listener: (entry: ActionEntry | null) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /** The writes the retry queue (ADR 0028) kept, in the order they were saved. */
+  loadRetries(): unknown[] {
+    return this.db
+      .prepare("SELECT item FROM retries ORDER BY rowid")
+      .all()
+      .map((row) => JSON.parse(String(row.item)) as unknown);
+  }
+
+  /** Keep `items` as the writes waiting in the retry queue, in place of those kept before. */
+  saveRetries(items: { id: string }[]): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec("DELETE FROM retries");
+      const insert = this.db.prepare("INSERT INTO retries (id, item) VALUES (?, ?)");
+      for (const item of items) insert.run(item.id, JSON.stringify(item));
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   /** Close the database file; for tests, and for a server that stops. */

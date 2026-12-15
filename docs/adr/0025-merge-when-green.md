@@ -38,7 +38,8 @@ the board's repos have no protection, so the PR page's Auto-merge button could n
   it, its repo leaving the board, turning the setting off, and a merge GitHub refuses (with
   GitHub's reason). So do conflicts and being behind a base it must be up to date with, since only
   a new head clears them, and it is refused at once when set in either. Failed checks only make it
-  wait: a rerun that passes still merges it.
+  wait: a rerun that passes still merges it. So does a merge refused by a GitHub rate limit, which
+  is tried again on a later read (ADR 0028).
 - Approvals are not given: these are the viewer's or a colleague's pull requests, not bots' ones
   (ADR 0022).
 

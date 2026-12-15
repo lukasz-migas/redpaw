@@ -31,6 +31,7 @@ const entry = (fields: Partial<Stored> = {}): Stored => ({
   device: null,
   batchId: null,
   batchLabel: null,
+  retryId: null,
   error: null,
   commands: [],
   ...fields,

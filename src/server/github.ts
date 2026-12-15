@@ -113,11 +113,15 @@ const LIMIT_NAMES: Record<string, string> = {
 export class RateLimitError extends Error {
   readonly until: number;
   readonly resource: string;
+  /** Which limit was reached, without the time: "GitHub secondary rate limit reached". */
+  readonly reached: string;
   constructor(until: number, resource: string) {
     const time = new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    super(`GitHub ${LIMIT_NAMES[resource] ?? resource} rate limit reached; trying again after ${time}`);
+    const reached = `GitHub ${LIMIT_NAMES[resource] ?? resource} rate limit reached`;
+    super(`${reached}; trying again after ${time}`);
     this.until = until;
     this.resource = resource;
+    this.reached = reached;
   }
 }
 

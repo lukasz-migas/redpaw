@@ -115,6 +115,7 @@ export const SHORTCUT_ACTIONS = {
   settings: "Open settings",
   toggleTheme: "Switch light and dark",
   actionHistory: "Open the action history",
+  retryQueue: "Open the retry queue",
   nextRow: "Move to the next row of a list",
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",
@@ -197,6 +198,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   settings: [],
   toggleTheme: [],
   actionHistory: [],
+  retryQueue: [],
   nextRow: ["j"],
   previousRow: ["k"],
   openRowOnGitHub: ["o"],
@@ -1758,6 +1760,62 @@ export interface Snapshot {
   releaseRun?: ReleaseRun | null;
   /** Pull requests set to merge when their checks pass (ADR 0025), and those that finished in the last hour. */
   greenMerges?: GreenMerge[];
+  /** Rate-limited GitHub writes waiting to be sent again (ADR 0028), and those that ended in the last hour. */
+  retries?: RetryItem[];
+}
+
+/** A GitHub write the retry queue (ADR 0028) sends again once a rate limit resets. */
+export type RetryAction = "merge" | "update-branch" | "auto-merge";
+
+/**
+ * Where the write was asked for, which decides how it is sent again: the PR page, the Dependency
+ * updates tab (ADR 0022), or merge when green (ADR 0025).
+ */
+export type RetrySource = "pull" | "deps" | "merge-when-green";
+
+/**
+ * A rate-limited write in the retry queue. `waiting` and `running` while queued; the other states
+ * for an hour after it ended, so open pages can say what happened.
+ */
+export interface RetryItem {
+  id: string;
+  slug: string;
+  number: number;
+  action: RetryAction;
+  source: RetrySource;
+  /** The head the user saw; a push past it drops the item. */
+  headSha: string;
+  /** The merge method asked for; null for the repo's own (a dependency batch) or none. */
+  method: MergeMethod | null;
+  /** Delete the branch once merged. */
+  deleteBranch: boolean;
+  /** The base branch an update-branch was confirmed against. */
+  baseRef: string | null;
+  /** The paired device that asked; null for this machine. */
+  device: string | null;
+  batchId: string | null;
+  batchLabel: string | null;
+  state: "waiting" | "running" | "done" | "not-needed" | "dropped" | "expired" | "cancelled";
+  /** Why it waits, or how it ended. */
+  note: string;
+  /** Rate-limited tries so far, the first request included. */
+  attempts: number;
+  /** When the next try is due, ISO 8601. */
+  nextAt: string;
+  /** When it was queued, ISO 8601. */
+  createdAt: string;
+  /** When it ended, ISO 8601; null while queued. */
+  endedAt: string | null;
+}
+
+/** "merge #42 (squash)", "the branch update of #42": what a queued write is, inside a sentence. */
+export function describeRetry(item: Pick<RetryItem, "action" | "number" | "method">): string {
+  const words: Record<RetryAction, string> = {
+    merge: `merge #${item.number}${item.method ? ` (${item.method})` : ""}`,
+    "update-branch": `the branch update of #${item.number}`,
+    "auto-merge": `auto-merge for #${item.number}`,
+  };
+  return words[item.action];
 }
 
 /**

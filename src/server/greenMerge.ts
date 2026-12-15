@@ -9,7 +9,7 @@ import type { CheckState, GreenMerge, MergeMethod } from "../shared/types.ts";
 import { afterMergeInBackground } from "./afterMerge.ts";
 import type { Board } from "./board.ts";
 import type { Cache } from "./config.ts";
-import { checkState, graphql, type Json } from "./github.ts";
+import { checkState, graphql, type Json, RateLimitError } from "./github.ts";
 import { type ActionHistory, Refusal } from "./history.ts";
 import { enablePullAutoMerge, mergeMethodsOf, mergePull } from "./pulls.ts";
 
@@ -346,24 +346,32 @@ export class GreenMerger {
     return now - since >= NO_CHECKS_GRACE_MS ? read : { ...read, checks: "EXPECTED" };
   }
 
-  /** Merge a waiting one, recorded in the action history; one GitHub refuses stops with GitHub's reason. */
+  /**
+   * Merge a waiting one, recorded in the action history; one GitHub refuses stops with GitHub's
+   * reason. A rate limit only makes it wait (ADR 0028): GitHub changed nothing, and the next read
+   * tries it again.
+   */
   private async mergeNow(merge: GreenMerge): Promise<boolean> {
     try {
       await this.history.record(
         {
           type: "pull.merge",
-          summary: `Merged #${merge.number} (${merge.method}) once its checks passed`,
+          summary: `Merge #${merge.number} (${merge.method}) once its checks passed`,
           repo: merge.slug,
           target: `#${merge.number}`,
           link: { page: "pull", slug: merge.slug, number: merge.number },
         },
-        () => this.github.merge(merge.slug, merge.number, merge.method, merge.headSha),
+        async (fields) => {
+          await this.github.merge(merge.slug, merge.number, merge.method, merge.headSha);
+          fields.summary = `Merged #${merge.number} (${merge.method}) once its checks passed`;
+        },
       );
       afterMergeInBackground(this.board, this.history, merge);
       this.end(merge, "merged", `Merged (${merge.method}) once its checks passed`);
       return true;
     } catch (error) {
-      this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
+      if (error instanceof RateLimitError) merge.note = `${error.message}; it stays waiting`;
+      else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;
     }
   }

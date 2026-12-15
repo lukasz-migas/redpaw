@@ -8,6 +8,7 @@ import type {
   PinState,
   ReleaseRun,
   RemoteRepo,
+  RetryItem,
   RunSummary,
   Snapshot,
 } from "../shared/types.ts";
@@ -191,7 +192,14 @@ export class Board {
       pinsAt: saved?.pinsAt ?? null,
       releaseRun: null,
       greenMerges: [],
+      retries: [],
     };
+  }
+
+  /** Put the retry queue (ADR 0028) in the snapshot and send it to every open page. */
+  setRetries(retries: RetryItem[]): void {
+    this.snapshot.retries = retries;
+    for (const listener of this.listeners) listener({ retries });
   }
 
   /** Put the pull requests set to merge when green (ADR 0025) in the snapshot and send them to every open page. */

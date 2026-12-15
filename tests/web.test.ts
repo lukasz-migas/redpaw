@@ -36,6 +36,7 @@ import {
   type ReleaseRepo,
   type ReleaseRun,
   type RemoteRepo,
+  type RetryItem,
   type RunDetail,
   type RunRepo,
   type Snapshot,
@@ -47,7 +48,10 @@ import {
 import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import {
   configChanges,
+  isQueued,
   pullRefetchMs,
+  type Queued,
+  queuedOutcome,
   RequestError,
   readClock,
   readSnapshot,
@@ -2858,6 +2862,47 @@ describe("toasts", () => {
     expect(currentToasts()[0]).not.toHaveProperty("history");
   });
 
+  it("shows a write queued to retry as a warning linked to the history (ADR 0028)", async () => {
+    const answer = {
+      queued: { action: "merge", number: 160, method: "squash" },
+      message: "Rate limit; retry at 17:30",
+    };
+    await tracked(
+      () => Promise.resolve(answer),
+      "Merging",
+      (value) => (isQueued(value) ? queuedOutcome(value as Queued) : "Merged"),
+      { history: true },
+    );
+    expect(currentToasts()[0]).toMatchObject({
+      kind: "warning",
+      message: "Merge #160 (squash): Rate limit; retry at 17:30",
+      history: true,
+    });
+  });
+
+  it("says how a retry that ran ended, and not how one cancelled or done by hand did (ADR 0028)", () => {
+    const client = new QueryClient();
+    const item = (id: string, state: RetryItem["state"], note = "") =>
+      ({ id, slug: "org/app", number: Number(id), action: "merge", method: null, state, note }) as RetryItem;
+    takeStreamSnapshot(client, {
+      local: [],
+      remote: {},
+      retries: [item("1", "running"), item("2", "running"), item("3", "waiting"), item("4", "waiting")],
+    } as unknown as Snapshot);
+    takeStreamPatch(client, {
+      retries: [
+        item("1", "done", "Merged #1"),
+        item("2", "dropped", "It was closed"),
+        item("3", "cancelled", "Cancelled"),
+        item("4", "done", "Done by hand"),
+      ],
+    });
+    expect(currentToasts().map(({ kind, message }) => [kind, message])).toEqual([
+      ["warning", "Could not retry merge #2: It was closed"],
+      ["success", "Merged #1 (retried)"],
+    ]);
+  });
+
   it("holds the time of a toast while the pointer is on it, then runs out what was left", () => {
     vi.useFakeTimers();
     const id = showToast("success", "Pushed");
@@ -3299,6 +3344,7 @@ describe("action history", () => {
     device: null,
     batchId: null,
     batchLabel: null,
+    retryId: null,
     ...fields,
   });
   const now = new Date(2026, 11, 8, 15);

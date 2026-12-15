@@ -3,6 +3,7 @@ import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, normaliseConfig } from "../src/server/config.ts";
+import { RateLimitError } from "../src/server/github.ts";
 import {
   decide,
   type GreenMergeGitHub,
@@ -323,6 +324,25 @@ describe("GreenMerger", () => {
     await other.set("Org/App", 7, HEAD, null);
     await other.checkSoon();
     expect(other.list()).toMatchObject([{ state: "stopped", note: /Base branch was modified/ }]);
+  });
+
+  it("keeps waiting, and merges on a later read, when the merge hits a rate limit (ADR 0028)", async () => {
+    const limited = fakeGitHub(read({ checks: "PENDING" }), read());
+    limited.failNext(new RateLimitError(Date.now() + 60_000, "all"));
+    const history = new ActionHistory(":memory:");
+    const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), history, limited.github);
+    await merger.set("Org/App", 7, HEAD, null);
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "waiting", note: /secondary rate limit reached.*stays waiting/ }]);
+    // the failed try does not say it merged
+    expect(history.list({}).entries[0]).toMatchObject({
+      status: "failed",
+      summary: "Merge #7 (squash) once its checks passed",
+    });
+    limited.failNext(null as unknown as Error);
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "merged" }]);
+    expect(limited.writes).toEqual([{ kind: "merge", method: "squash", headSha: HEAD }]);
   });
 
   it("keeps waiting ones across a restart, and forgets one that was stopped", async () => {
