@@ -120,6 +120,36 @@ export function updateSearches(client: QueryClient, kind: SearchKind, patch: Fou
   searchesChanged(client);
 }
 
+/** Reflect a confirmed merge immediately while GitHub's search index and board catch up. */
+export function mergedPull(client: QueryClient, slug: string, number: number): void {
+  const updatedAt = new Date().toISOString();
+  // A search started before the merge can otherwise replace the patched result when it finishes.
+  void client.cancelQueries({
+    queryKey: ["pulls-search"],
+    predicate: (query) => (query.queryKey[1] as SearchFilters<string>).repos.some((repo) => same(repo, slug)),
+  });
+  const key = ["pull", slug.toLowerCase(), number];
+  client.setQueryData<PullDetail>(key, (pull) =>
+    pull ? { ...pull, state: "MERGED", updatedAt, can: { ...pull.can, close: false, reopen: false } } : undefined,
+  );
+  client.setQueryData<Snapshot>(["snapshot"], (snapshot) => {
+    const repo = snapshot?.remote[slug.toLowerCase()];
+    if (!snapshot || !repo?.pulls.some((pull) => pull.number === number)) return snapshot;
+    return {
+      ...snapshot,
+      remote: {
+        ...snapshot.remote,
+        [slug.toLowerCase()]: {
+          ...repo,
+          pulls: repo.pulls.filter((pull) => pull.number !== number),
+          pullCount: Math.max(0, repo.pullCount - 1),
+        },
+      },
+    };
+  });
+  updateSearches(client, "pulls", { slug, number, state: "merged", mergeable: undefined, updatedAt });
+}
+
 /** Read the browsers again from GitHub once its search has caught up with a write; writes close together share one read. */
 export function searchesChanged(client: QueryClient): void {
   clearTimeout(pending.get(client));

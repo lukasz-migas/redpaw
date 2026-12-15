@@ -10,6 +10,7 @@ import { isAttachmentUrl } from "../../shared/markdown.ts";
 import { type BulkEvent, type DepTarget, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import { afterMergeInBackground } from "../afterMerge.ts";
 import type { AppEnv } from "../app.ts";
+import { rerunFailedAtHead } from "../ci.ts";
 import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
@@ -26,6 +27,7 @@ import {
   fetchBehind,
   fetchPull,
   mergeCheckedPull,
+  PullBaseChanged,
   pullBlob,
   pullChanges,
   reRequestReviews,
@@ -311,10 +313,12 @@ export function pullRoutes(
     },
     "update-branch": (slug, number, body) => {
       const headSha = body.headSha;
-      if (typeof headSha !== "string" || !/^[0-9a-f]{40}$/.test(headSha)) throw new Error("headSha is missing");
+      const baseRef = body.baseRef;
+      if (typeof headSha !== "string" || !FULL_SHA.test(headSha)) throw new Error("headSha is missing");
+      if (typeof baseRef !== "string" || !baseRef) throw new Error("baseRef is missing");
       return {
-        summary: `Updated the branch of #${number} with its base`,
-        run: () => updatePullBranch(slug, number, headSha),
+        summary: `Requested a branch update for #${number}`,
+        run: () => updatePullBranch(slug, number, headSha, baseRef),
       };
     },
     "re-request-review": (slug, number) => ({
@@ -418,12 +422,11 @@ export function pullRoutes(
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
         else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } catch (error) {
-        // the pull request was closed and only its comment failed: the board shows it closed
-        if (error instanceof CommentNotPosted) {
+        if (error instanceof CommentNotPosted || error instanceof PullBaseChanged) {
           void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
         }
-        // an edit refused because GitHub holds newer text is a conflict, not a failure of GitHub
-        return c.json({ error: message(error) }, error instanceof EditConflict ? 409 : 502);
+        const conflict = error instanceof EditConflict || error instanceof PullBaseChanged;
+        return c.json({ error: message(error) }, conflict ? 409 : 502);
       }
       return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });
     });
@@ -453,8 +456,29 @@ export function pullRoutes(
     // one that cannot be set as it is (moved, a draft, behind...) is a Refusal: 400, and not recorded
     return attempt(c, 502, async () => {
       const result = await record(c, fields, async (known) => {
-        const set = await greenMerger.set(target.slug, target.number, headSha, method);
-        known.summary = set.summary;
+        let rerunCount = 0;
+        const set = await greenMerger
+          .set(
+            target.slug,
+            target.number,
+            headSha,
+            method,
+            body.rerunFailed === true
+              ? async () => {
+                  rerunCount = await rerunFailedAtHead(target.slug, headSha);
+                  known.summary = `Reran ${rerunCount} failed workflow(s); did not set #${target.number} to merge`;
+                }
+              : undefined,
+          )
+          .catch((error: unknown) => {
+            if (rerunCount) {
+              throw new Error(
+                `Started ${rerunCount} workflow rerun(s), but auto-merge was not enabled: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+            throw error;
+          });
+        known.summary = `${set.summary}${rerunCount ? `; reran ${rerunCount} failed workflow(s)` : ""}`;
         return set;
       });
       if (result.via === "github") void board.refreshRemote([target.slug]).catch(() => undefined);
