@@ -61,10 +61,11 @@ import {
   useGreenMerges,
   usePull,
   usePullConflicts,
+  usePullsBehind,
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
-import { foundPull, searchesChanged, updateSearches } from "../searchCache.ts";
+import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
@@ -79,6 +80,7 @@ import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
+import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
 type PullAction =
   | "comment"
@@ -241,6 +243,7 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
     },
     onSuccess: async (_data, { action }) => {
       if (action === "checkout") return;
+      if (action === "merge") mergedPull(client, pull.slug, pull.number);
       if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
       await reloadAfterWrite(client, pull);
     },
@@ -745,9 +748,11 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const [confirming, setConfirming] = useState(false);
   // the other actions that ask first: closing, and either kind of auto-merge
   const [asking, setAsking] = useState<"close" | "auto-merge" | "merge-when-green" | null>(null);
+  const [rerunFailed, setRerunFailed] = useState(false);
   // set from the settings each time the merge dialog opens
   const [deleteBranch, setDeleteBranch] = useState(false);
   const deleteByDefault = useConfig()?.deleteBranchAfterMerge === true;
+  const rerunByDefault = useConfig()?.rerunFailedOnAutoMerge === true;
   // a fork's branch is never deleted, GitHub deletes it itself where the repo says so, and only
   // someone who may push can delete it
   const offerDelete = !pull.crossRepository && !pull.deleteBranchOnMerge && pull.can.push;
@@ -770,6 +775,8 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
       },
     );
   const busy = act.isPending || greenAct.isPending;
+  const canUpdateBranch = pull.viewerIsAuthor || (!pull.crossRepository && pull.can.push);
+  const behind = usePullsBehind(canUpdateBranch && !pull.isDraft && pull.mergeable === "MERGEABLE" ? [pull] : []);
   const blocked = pull.isDraft
     ? "Draft pull requests cannot be merged."
     : pull.mergeable === "CONFLICTING"
@@ -860,6 +867,16 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             <GitPullRequest /> Ready for review
           </Button>
         )}
+        {canUpdateBranch && (
+          <UpdatePullBranch
+            key={pull.baseRef}
+            slug={pull.slug}
+            pull={pull}
+            behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
+            disabled={busy}
+            size="sm"
+          />
+        )}
         {pull.mergeMethods.length > 1 && (
           <Segmented
             label="Merge method"
@@ -885,7 +902,10 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             size="sm"
             disabled={busy}
             title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
-            onClick={() => setAsking("merge-when-green")}
+            onClick={() => {
+              setRerunFailed(rerunByDefault);
+              setAsking("merge-when-green");
+            }}
           >
             <Timer /> Auto-merge
           </Button>
@@ -914,7 +934,10 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             size="sm"
             disabled={busy}
             title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
-            onClick={() => setAsking("auto-merge")}
+            onClick={() => {
+              setRerunFailed(rerunByDefault);
+              setAsking("auto-merge");
+            }}
           >
             <Timer /> Auto-merge
           </Button>
@@ -957,10 +980,21 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         onConfirm={() => {
           setAsking(null);
           if (canMergeWhenGreen) {
-            greenAct.mutate({ slug: pull.slug, number: pull.number, headSha: pull.headSha, method: canMergeWhenGreen });
+            greenAct.mutate({
+              slug: pull.slug,
+              number: pull.number,
+              headSha: pull.headSha,
+              method: canMergeWhenGreen,
+              rerunFailed,
+            });
           }
         }}
-      />
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={rerunFailed} onChange={(event) => setRerunFailed(event.target.checked)} />
+          Rerun failed GitHub Actions workflows for this commit
+        </label>
+      </ConfirmDialog>
       <ConfirmDialog
         open={asking === "auto-merge"}
         title={`Merge pull request #${pull.number} once it can be merged?`}
@@ -970,9 +1004,24 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
         onCancel={() => setAsking(null)}
         onConfirm={() => {
           setAsking(null);
-          run("auto-merge");
+          if (rerunFailed && canAutoMerge) {
+            greenAct.mutate({
+              slug: pull.slug,
+              number: pull.number,
+              headSha: pull.headSha,
+              method: canAutoMerge,
+              rerunFailed,
+            });
+          } else {
+            run("auto-merge");
+          }
         }}
-      />
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={rerunFailed} onChange={(event) => setRerunFailed(event.target.checked)} />
+          Rerun failed GitHub Actions workflows for this commit
+        </label>
+      </ConfirmDialog>
 
       <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
         <DialogContent className="sm:max-w-md">

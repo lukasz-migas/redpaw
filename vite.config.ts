@@ -16,5 +16,6 @@ export default defineConfig({
   },
   // the Host stays the page's own, which the server compares with the Origin of a request
   server: { proxy: { "/api": { target: apiTarget, changeOrigin: false } } },
-  test: { include: ["tests/**/*.test.ts"] },
+  // Git integration tests create many repositories and compete for processes in parallel.
+  test: { include: ["tests/**/*.test.ts"], maxWorkers: 4, testTimeout: 20_000 },
 });
