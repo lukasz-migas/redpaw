@@ -431,12 +431,17 @@ export async function setPullDraft(slug: string, number: number, draft: boolean)
   );
 }
 
-/**
- * Bring a pull request's branch up to date with its base on GitHub, by merging the base into it
- * (issue #106). `headSha` is the head the user saw; GitHub refuses when the branch moved since.
- */
-export async function updatePullBranch(slug: string, number: number, headSha: string): Promise<void> {
-  await restSend("PUT", `/repos/${slug}/pulls/${number}/update-branch`, { expected_head_sha: headSha });
+/** The pull request was retargeted after the page read it. */
+export class PullBaseChanged extends Error {}
+
+/** Request a branch update after checking the base the user confirmed. GitHub checks the head. */
+export async function updatePullBranch(slug: string, number: number, headSha: string, baseRef: string): Promise<void> {
+  const path = `/repos/${slug}/pulls/${number}`;
+  const pull = await restGet(null, path);
+  if (pull.base?.ref !== baseRef) {
+    throw new PullBaseChanged("The pull request's base branch changed. Review the current base and confirm again.");
+  }
+  await restSend("PUT", `${path}/update-branch`, { expected_head_sha: headSha });
 }
 
 const REVIEWS_QUERY = `
