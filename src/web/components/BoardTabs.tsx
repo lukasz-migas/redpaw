@@ -1443,7 +1443,9 @@ function MyPullActions({ slug, pull, behind }: { slug: string; pull: PullSummary
  */
 function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; merge: GreenMerge | undefined }) {
   const act = useGreenMergeAction();
+  const rerunByDefault = useConfig()?.rerunFailedOnAutoMerge === true;
   const [confirming, setConfirming] = useState(false);
+  const [rerunFailed, setRerunFailed] = useState(false);
   if (pull.autoMerge) {
     return (
       <Badge variant="outline" className="shrink-0 text-merged" title="GitHub merges it once its checks pass">
@@ -1489,7 +1491,10 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
             ? `Stopped: ${merge.note ?? ""}. Set it again to merge once its checks pass`
             : "Merge it once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a page is open"
         }
-        onClick={() => setConfirming(true)}
+        onClick={() => {
+          setRerunFailed(rerunByDefault);
+          setConfirming(true);
+        }}
       >
         <Timer /> Auto-merge
       </Button>
@@ -1503,9 +1508,14 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
         onCancel={() => setConfirming(false)}
         onConfirm={() => {
           setConfirming(false);
-          act.mutate({ slug, number: pull.number, headSha });
+          act.mutate({ slug, number: pull.number, headSha, rerunFailed });
         }}
-      />
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={rerunFailed} onChange={(event) => setRerunFailed(event.target.checked)} />
+          Rerun failed GitHub Actions workflows for this commit
+        </label>
+      </ConfirmDialog>
     </>
   );
 }

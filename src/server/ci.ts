@@ -62,6 +62,34 @@ const MAX_JOB_PAGES = 10;
 /** Runs listed on a repo page. */
 const REPO_RUNS = 20;
 
+/** Rerun the latest failed workflow runs for a commit, before enabling auto-merge. */
+export async function rerunFailedAtHead(slug: string, headSha: string): Promise<number> {
+  const latest = new Map<number, Json>();
+  for (let page = 1; page <= 10; page += 1) {
+    const body = await restGet(null, `/repos/${slug}/actions/runs?head_sha=${headSha}&per_page=100&page=${page}`);
+    const runs: Json[] = body.workflow_runs ?? [];
+    for (const run of runs) {
+      if (run.head_sha === headSha && !latest.has(run.workflow_id)) latest.set(run.workflow_id, run);
+    }
+    if (runs.length < 100) break;
+    if (page === 10) throw new Error("Too many workflow runs to choose which ones to rerun");
+  }
+  const failed = [...latest.values()].filter((run) => run.status === "completed" && run.conclusion === "failure");
+  if (!failed.length) throw new Error("No failed GitHub Actions workflows were found for this commit");
+  let started = 0;
+  for (const run of failed) {
+    try {
+      await restSend("POST", `/repos/${slug}/actions/runs/${run.id}/rerun-failed-jobs`);
+      started += 1;
+    } catch (error) {
+      throw new Error(
+        `Started ${started} of ${failed.length} workflow reruns; auto-merge was not enabled: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return started;
+}
+
 function mapRun(run: Json): RunSummary {
   return {
     id: run.id,

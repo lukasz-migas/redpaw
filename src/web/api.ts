@@ -561,12 +561,14 @@ export function useGreenMergeAction() {
       number,
       headSha,
       method,
+      rerunFailed = false,
       stop = false,
     }: {
       slug: string;
       number: number;
       headSha: string;
       method?: MergeMethod;
+      rerunFailed?: boolean;
       stop?: boolean;
     }) =>
       stop
@@ -577,7 +579,7 @@ export function useGreenMergeAction() {
             { history: true },
           )
         : tracked(
-            () => post<GreenMergeSet>("/api/pull/merge-when-green", { slug, number, headSha, method }),
+            () => post<GreenMergeSet>("/api/pull/merge-when-green", { slug, number, headSha, method, rerunFailed }),
             `Setting #${number} to merge when green`,
             (set) =>
               set.via === "github"
