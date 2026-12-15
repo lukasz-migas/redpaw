@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type {
+  IssueNotification,
   Pin,
   PinState,
   PullSummary,
@@ -10,7 +11,7 @@ import type {
   RunRepo,
   RunSummary,
 } from "../src/shared/types.ts";
-import { diffAlerts, endedRetryAlerts, retryAlerts } from "../src/web/alerts.ts";
+import { diffAlerts, endedRetryAlerts, issueAlerts, retryAlerts } from "../src/web/alerts.ts";
 import { bumpMessage } from "../src/web/components/ReleaseRun.tsx";
 
 const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
@@ -94,6 +95,62 @@ describe("diffAlerts", () => {
       },
     ]);
     expect(diffAlerts(before, { pins: null, reviews: [] })).toEqual([]);
+  });
+});
+
+describe("issue alerts", () => {
+  const assignment: IssueNotification = {
+    threadId: "1",
+    reason: "assign",
+    lastReadAt: null,
+    slug: "Org/App",
+    number: 42,
+    title: "Fix the issue",
+  };
+  const mention = { ...assignment, reason: "mention" } as const;
+  const enabled = { assign: true, mention: true };
+  const repos = ["org/app"];
+
+  it("stays quiet on the first read and opens the issue page for either reason", () => {
+    expect(issueAlerts({ repos, items: [assignment] }, undefined, new Set(), enabled)).toEqual([]);
+    expect(issueAlerts({ repos, items: [assignment, mention] }, repos, new Set(), enabled)).toMatchObject([
+      {
+        mark: "assign",
+        title: "Issue assigned to you",
+        body: "Org/App #42: Fix the issue",
+        href: "#/issue/Org/App/42",
+      },
+      { mark: "mention", title: "You were mentioned in an issue", href: "#/issue/Org/App/42" },
+    ]);
+  });
+
+  it("shows a thread and reason once per unread cycle, even if a poll omits it", () => {
+    const seen = new Set<string>();
+    expect(issueAlerts({ repos, items: [mention, mention] }, repos, seen, enabled)).toHaveLength(1);
+    expect(issueAlerts({ repos, items: [] }, repos, seen, enabled)).toEqual([]);
+    expect(issueAlerts({ repos, items: [{ ...mention, title: "New title" }] }, repos, seen, enabled)).toEqual([]);
+    const unreadAgain = { ...mention, lastReadAt: "2026-12-01T10:00:00Z" };
+    expect(issueAlerts({ repos, items: [unreadAgain] }, repos, seen, enabled)).toHaveLength(1);
+  });
+
+  it("mutes each kind separately and remembers muted alerts", () => {
+    const seen = new Set<string>();
+    const feed = { repos, items: [assignment, mention] };
+    expect(issueAlerts(feed, repos, seen, { ...enabled, assign: false })).toMatchObject([{ mark: "mention" }]);
+    expect(issueAlerts(feed, repos, seen, enabled)).toEqual([]);
+    expect(issueAlerts(feed, repos, new Set(), { ...enabled, mention: false })).toMatchObject([{ mark: "assign" }]);
+  });
+
+  it("baselines unread issues in newly visible repos and still alerts from repos already watched", () => {
+    const seen = new Set<string>();
+    const old = { ...mention, threadId: "2", slug: "Org/New" };
+    const expanded = { repos: ["org/app", "org/new"], items: [old, mention] };
+    expect(issueAlerts(expanded, repos, seen, enabled)).toMatchObject([{ href: "#/issue/Org/App/42" }]);
+    expect(issueAlerts(expanded, expanded.repos, seen, enabled)).toEqual([]);
+    const fresh = { ...old, threadId: "3", number: 43 };
+    expect(issueAlerts({ ...expanded, items: [fresh, old] }, expanded.repos, seen, enabled)).toMatchObject([
+      { href: "#/issue/Org/New/43" },
+    ]);
   });
 });
 

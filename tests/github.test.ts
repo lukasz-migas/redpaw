@@ -8,6 +8,7 @@ import {
   commitInfo,
   createIssue,
   fetchInbox,
+  fetchIssueNotifications,
   graphql,
   inboxPaths,
   issueSearchQuery,
@@ -1679,6 +1680,87 @@ describe("fetchInbox", () => {
       return new Response(JSON.stringify({ total_count: 1, incomplete_results: incomplete, items: [] }));
     });
     await expect(fetchInbox(new Cache(":memory:"), ["o/r"])).rejects.toThrow(/ran out of time/);
+  });
+});
+
+describe("fetchIssueNotifications", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("reads every page of unread issue assignments and mentions for board repos", async () => {
+    const thread = (id: string, reason: string, slug = "Org/App", type = "Issue") => ({
+      id,
+      reason,
+      repository: { full_name: slug },
+      subject: {
+        type,
+        title: `Issue ${id}`,
+        url: `https://api.github.com/repos/${slug}/issues/${id}`,
+        latest_comment_url: `https://api.github.com/repos/${slug}/issues/comments/88`,
+      },
+      unread: true,
+      last_read_at: null,
+    });
+    const pages = [
+      [
+        thread("1", "assign"),
+        thread("3", "mention", "org/elsewhere"),
+        thread("4", "review_requested"),
+        thread("5", "mention", "Org/App", "PullRequest"),
+        { ...thread("6", "mention"), unread: false },
+        { ...thread("7", "mention"), repository: { full_name: "other/repo" } },
+      ],
+      [{ ...thread("2", "mention"), last_read_at: "2026-12-01T10:00:00Z" }],
+    ];
+    const modified = "Tue, 01 Dec 2026 10:00:00 GMT";
+    const headers: (string | undefined)[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      expect(pathname).toBe("/notifications");
+      expect(init?.method).toBeUndefined();
+      const page = Number(searchParams.get("page"));
+      if (page === 1) {
+        const since = (init?.headers as Record<string, string>)["If-Modified-Since"];
+        headers.push(since);
+        if (since) return new Response(null, { status: 304, headers: { "X-Poll-Interval": "60" } });
+        return Response.json(pages[0], {
+          headers: {
+            "Last-Modified": modified,
+            "X-Poll-Interval": "60",
+            Link: '<https://api.github.com/notifications?per_page=50&page=2>; rel="next"',
+          },
+        });
+      }
+      expect(page).toBe(2);
+      return Response.json(pages[1]);
+    });
+    vi.stubGlobal("fetch", fetch);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(modified));
+
+    expect(await fetchIssueNotifications([])).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    const board = ["org/app"];
+    const issues = await fetchIssueNotifications(board);
+    expect(issues).toEqual([
+      { threadId: "1", reason: "assign", lastReadAt: null, slug: "Org/App", number: 1, title: "Issue 1" },
+      {
+        threadId: "2",
+        reason: "mention",
+        lastReadAt: "2026-12-01T10:00:00Z",
+        slug: "Org/App",
+        number: 2,
+        title: "Issue 2",
+      },
+    ]);
+    expect(await fetchIssueNotifications(["org/elsewhere"])).toMatchObject([{ number: 3 }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(60_000);
+    expect(await fetchIssueNotifications(board)).toEqual(issues);
+    expect(headers).toEqual([undefined, modified]);
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 });
 

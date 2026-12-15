@@ -3,11 +3,11 @@
  * New alerts also show for a few seconds as toasts at the top right.
  */
 
-import { GitPullRequest, Rocket, X } from "lucide-react";
+import { AtSign, GitPullRequest, Rocket, UserRoundCheck, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { type Alert, type AlertMark, canNotify } from "../alerts.ts";
+import { type Alert, type AlertMark, canNotify, type IssueAlertPreferences } from "../alerts.ts";
 import { ToneIcon } from "./status.tsx";
 
 const MARK_LABEL: Record<AlertMark, string> = {
@@ -17,6 +17,8 @@ const MARK_LABEL: Record<AlertMark, string> = {
   off: "Finished",
   review: "Review requested",
   release: "Release run",
+  assign: "Issue assignment",
+  mention: "Issue mention",
 };
 
 /** The icon of an alert: the state of its run, or a pull request for a review request. */
@@ -25,6 +27,8 @@ function AlertIcon({ mark }: { mark: AlertMark }) {
     return <GitPullRequest aria-label={MARK_LABEL.review} className="size-4 shrink-0 text-info" />;
   }
   if (mark === "release") return <Rocket aria-label={MARK_LABEL.release} className="size-4 shrink-0 text-warn" />;
+  if (mark === "assign") return <UserRoundCheck aria-label={MARK_LABEL.assign} className="size-4 shrink-0 text-info" />;
+  if (mark === "mention") return <AtSign aria-label={MARK_LABEL.mention} className="size-4 shrink-0 text-info" />;
   return <ToneIcon tone={mark} label={MARK_LABEL[mark]} />;
 }
 
@@ -78,11 +82,15 @@ export function AlertToasts({ toasts, onDismiss }: { toasts: Alert[]; onDismiss:
   );
 }
 
+/** Recent alerts and the switches for issue alerts and browser notifications. */
 export function AlertsDialog({
   open,
   alerts,
   notify,
   onNotify,
+  issueAlertPreferences,
+  onIssueAlert,
+  issueNotificationsError,
   onClear,
   onClose,
 }: {
@@ -92,6 +100,9 @@ export function AlertsDialog({
   notify: boolean;
   /** Turn them on or off; resolves to false when the browser refused. */
   onNotify: (on: boolean) => Promise<boolean>;
+  issueAlertPreferences: IssueAlertPreferences;
+  onIssueAlert: (kind: keyof IssueAlertPreferences, on: boolean) => void;
+  issueNotificationsError?: string | null;
   onClear: () => void;
   onClose: () => void;
 }) {
@@ -101,10 +112,7 @@ export function AlertsDialog({
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>Alerts</DialogTitle>
-          <DialogDescription>
-            Pinned workflows that started or finished, reviews requested from you, and release run steps that need you,
-            since this page was opened.
-          </DialogDescription>
+          <DialogDescription>Activity on your board since this page was opened.</DialogDescription>
         </DialogHeader>
         {alerts.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nothing new.</p>
@@ -122,6 +130,27 @@ export function AlertsDialog({
               </li>
             ))}
           </ul>
+        )}
+        <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
+          <legend className="sr-only">Issue alerts</legend>
+          {(
+            [
+              ["assign", "Issue assignments"],
+              ["mention", "Issue mentions"],
+            ] as const
+          ).map(([kind, label]) => (
+            <label key={kind} className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={issueAlertPreferences[kind]}
+                onChange={(event) => onIssueAlert(kind, event.target.checked)}
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        {issueNotificationsError && (
+          <p className="text-xs text-warn">Issue alerts could not update. {issueNotificationsError}</p>
         )}
         <div className="flex items-center gap-2">
           {canNotify() ? (
