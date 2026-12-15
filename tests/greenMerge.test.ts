@@ -328,7 +328,8 @@ describe("GreenMerger", () => {
 
   it("keeps waiting, and merges on a later read, when the merge hits a rate limit (ADR 0028)", async () => {
     const limited = fakeGitHub(read({ checks: "PENDING" }), read());
-    limited.failNext(new RateLimitError(Date.now() + 60_000, "all"));
+    const until = Date.now() + 60_000;
+    limited.failNext(new RateLimitError(until, "all"));
     const history = new ActionHistory(":memory:");
     const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), history, limited.github);
     await merger.set("Org/App", 7, HEAD, null);
@@ -340,7 +341,13 @@ describe("GreenMerger", () => {
       summary: "Merge #7 (squash) once its checks passed",
     });
     limited.failNext(null as unknown as Error);
+    // a read before the limit resets does not try, nor record, the merge again
     await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "waiting" }]);
+    expect(history.list({}).entries).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ["Date"], now: until + 1 });
+    await merger.checkSoon();
+    vi.useRealTimers();
     expect(merger.list()).toMatchObject([{ state: "merged" }]);
     expect(limited.writes).toEqual([{ kind: "merge", method: "squash", headSha: HEAD }]);
   });

@@ -174,6 +174,11 @@ export class GreenMerger {
   private again = false;
   /** By `slug#number`, the head last read with no checks and when it was first read so; memory only. */
   private readonly noChecksSince = new Map<string, { headSha: string; at: number }>();
+  /**
+   * By `slug#number`, until when (ms since epoch) a rate limit refused its merge (ADR 0028), so it
+   * is not tried, and recorded as failed, on each read before then; memory only.
+   */
+  private readonly limitedUntil = new Map<string, number>();
 
   constructor(board: Board, cache: Cache, history: ActionHistory, github: GreenMergeGitHub = GITHUB) {
     this.board = board;
@@ -258,6 +263,7 @@ export class GreenMerger {
     if (merge?.state !== "waiting") return false;
     this.merges.delete(keyOf(slug, number));
     this.noChecksSince.delete(keyOf(slug, number));
+    this.limitedUntil.delete(keyOf(slug, number));
     this.save();
     this.publish();
     return true;
@@ -323,6 +329,8 @@ export class GreenMerger {
       if (verdict.kind === "wait") merge.note = verdict.note;
       else if (verdict.kind === "stop") this.end(merge, "stopped", verdict.note);
       else if (verdict.kind === "merged") this.end(merge, "merged", verdict.note);
+      // its note already says that a rate limit holds it back
+      else if ((this.limitedUntil.get(keyOf(merge.slug, merge.number)) ?? 0) > Date.now()) continue;
       else if (await this.mergeNow(merge)) merged.push(merge.slug);
     }
     this.save();
@@ -370,8 +378,10 @@ export class GreenMerger {
       this.end(merge, "merged", `Merged (${merge.method}) once its checks passed`);
       return true;
     } catch (error) {
-      if (error instanceof RateLimitError) merge.note = `${error.message}; it stays waiting`;
-      else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
+      if (error instanceof RateLimitError) {
+        merge.note = `${error.message}; it stays waiting`;
+        this.limitedUntil.set(keyOf(merge.slug, merge.number), error.until);
+      } else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;
     }
   }
@@ -381,6 +391,7 @@ export class GreenMerger {
     merge.note = note;
     merge.endedAt = new Date().toISOString();
     this.noChecksSince.delete(keyOf(merge.slug, merge.number));
+    this.limitedUntil.delete(keyOf(merge.slug, merge.number));
   }
 
   /** Drop those that ended over ENDED_KEEP_MS ago; true when any went. */

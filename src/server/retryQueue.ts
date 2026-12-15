@@ -279,12 +279,15 @@ export class RetryQueue {
     return true;
   }
 
-  /** Try a waiting item as soon as the spacing allows, whatever limit held it back; false when it is not waiting. */
+  /**
+   * Try a waiting item first, as soon as the rate limit and the spacing allow; false when it is not
+   * waiting. A limit still in force is waited for: a try before it resets would only be refused
+   * again, and count as one of the item's tries.
+   */
   runNow(id: string): boolean {
     const item = this.items.find((candidate) => candidate.id === id);
     if (item?.state !== "waiting") return false;
     item.nextAt = iso(this.timers.now());
-    this.heldUntil = 0;
     this.changed();
     return true;
   }
@@ -330,7 +333,8 @@ export class RetryQueue {
     }
     const due = this.items
       .filter((item) => item.state === "waiting" && this.dueAt(item) <= now)
-      .sort((a, b) => this.dueAt(a) - this.dueAt(b))[0];
+      // on a tie (a limit holding back all of them), the earliest asked for, such as one asked to run now
+      .sort((a, b) => this.dueAt(a) - this.dueAt(b) || Date.parse(a.nextAt) - Date.parse(b.nextAt))[0];
     if (due) await this.attempt(due);
     else this.changed();
   }

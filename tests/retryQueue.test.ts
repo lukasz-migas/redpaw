@@ -337,10 +337,26 @@ describe("RetryQueue", () => {
     expect(queue.get(update.id)?.state).toBe("cancelled");
 
     expect(queue.runNow(other.id)).toBe(true);
-    expect(clock.timer?.at).toBe(START);
+    expect(clock.timer?.at).toBe(START + 60_000 + RETRY_MARGIN_MS);
+    clock.now = START + 60_000 + RETRY_MARGIN_MS;
     await queue.drain();
     expect(sent.map((item) => item.id)).toEqual([other.id]);
     expect(queue.runNow(other.id)).toBe(false);
+  });
+
+  it("tries one asked for now first, but not before the limit resets, so no try is used up", async () => {
+    const { queue, clock, sent } = setup();
+    await queueWrite(queue, START + 60_000, { number: 160 });
+    const later = await queueWrite(queue, START + 60_000, { number: 168 });
+    for (let click = 0; click < MAX_RETRY_ATTEMPTS; click += 1) {
+      expect(queue.runNow(later.id)).toBe(true);
+      await queue.drain();
+    }
+    expect(sent).toHaveLength(0);
+    expect(queue.get(later.id)).toMatchObject({ state: "waiting", attempts: 1 });
+    clock.now = START + 60_000 + RETRY_MARGIN_MS;
+    await queue.drain();
+    expect(sent.map((item) => item.number)).toEqual([168]);
   });
 
   it("gives up on one that waited over a day, and drops ended items after an hour", async () => {

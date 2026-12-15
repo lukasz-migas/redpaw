@@ -6,7 +6,7 @@
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { describeRetry, type RetryItem } from "../../shared/types.ts";
-import { retryQueued, useRetryAction } from "../api.ts";
+import { retryQueued, useNow, useRetryAction } from "../api.ts";
 import { pullHref } from "../route.ts";
 import { type Tone, ToneIcon } from "./status.tsx";
 
@@ -19,6 +19,9 @@ const STATE: Record<RetryItem["state"], { label: string; tone: Tone }> = {
   expired: { label: "Gave up", tone: "bad" },
   cancelled: { label: "Cancelled", tone: "off" },
 };
+
+/** How long an ended item is listed; the server drops it only when the queue next changes. */
+const ENDED_SHOWN_MS = 3_600_000;
 
 const clock = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -111,7 +114,10 @@ export function RetryQueueDialog({
   onClose: () => void;
 }) {
   const queued = retries.filter(retryQueued).sort((a, b) => a.nextAt.localeCompare(b.nextAt));
-  const ended = retries.filter((item) => !retryQueued(item)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const now = useNow(60_000);
+  const ended = retries
+    .filter((item) => !retryQueued(item) && item.endedAt && now - Date.parse(item.endedAt) < ENDED_SHOWN_MS)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">

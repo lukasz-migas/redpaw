@@ -61,7 +61,8 @@ sent.
   button with their count, shown only while some wait, opens the "Retry queue" dialog, as does the
   command palette and a shortcut with no key by default. Each row shows the action, the pull
   request, why it waits or how it ended, the attempts and the next try, with "Retry now" and
-  "Cancel".
+  "Cancel". "Retry now" puts an item first, but still waits for a limit in force: a try before the
+  reset would only be refused again and use up one of its tries.
 - The page that asked gets a "queued" answer (202) instead of an error and says when the retry is;
   the PR page shows the queued action in place of its Merge button. Open pages show a toast when an
   item ends. A dependency batch's result line says it was queued.
