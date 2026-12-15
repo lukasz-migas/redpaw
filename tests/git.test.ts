@@ -193,6 +193,8 @@ describe("git failures", () => {
         },
       );
     run("init", "-b", "main");
+    run("config", "user.name", "t");
+    run("config", "user.email", "t@example.com");
     writeFileSync(path.join(repo, "a.txt"), "x".repeat(100));
     run("add", ".");
     run("commit", "-m", "first");

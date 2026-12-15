@@ -619,6 +619,8 @@ export interface Config {
    * where branch protection waits for checks, otherwise by redpaw while a page is open.
    */
   mergeWhenGreen: boolean;
+  /** Check the failed workflow rerun option by default when setting auto-merge. */
+  rerunFailedOnAutoMerge: boolean;
   /** Whether a merge from redpaw then fast-forwards the default branch of the repo's local clones. On by default. */
   pullDefaultAfterMerge: boolean;
   /** Whether a merge from redpaw then removes the merged local branch and its worktree. Off by default. */

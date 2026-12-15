@@ -106,6 +106,36 @@ function fakeGitHub(...reads: (PullRead | null)[]) {
 }
 
 describe("GreenMerger", () => {
+  it("starts requested reruns only after validation and before enabling auto-merge", async () => {
+    const { board } = fakeBoard(false);
+    const { github, writes } = fakeGitHub(read({ autoMergeAllowed: true, mergeState: "BLOCKED", checks: "FAILURE" }));
+    const merger = new GreenMerger(board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+    let reran = false;
+    await expect(
+      merger.set("Org/App", 7, OTHER, null, async () => {
+        reran = true;
+      }),
+    ).rejects.toThrow(/new commits/);
+    expect(reran).toBe(false);
+    await merger.set("Org/App", 7, HEAD, null, async () => {
+      expect(writes).toEqual([]);
+      reran = true;
+    });
+    expect(reran).toBe(true);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("does not enable auto-merge when the requested rerun fails", async () => {
+    const { github, writes } = fakeGitHub(read({ autoMergeAllowed: true, mergeState: "BLOCKED", checks: "FAILURE" }));
+    const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+    await expect(
+      merger.set("Org/App", 7, HEAD, null, async () => {
+        throw new Error("rerun failed");
+      }),
+    ).rejects.toThrow("rerun failed");
+    expect(writes).toEqual([]);
+  });
+
   it("asks GitHub to auto-merge where branch protection waits, without keeping it", async () => {
     const { board } = fakeBoard(false);
     const { github, writes } = fakeGitHub(read({ autoMergeAllowed: true, mergeState: "BLOCKED", checks: "PENDING" }));
