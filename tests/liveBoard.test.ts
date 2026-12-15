@@ -77,10 +77,12 @@ describe("Board polling", () => {
 
     await vi.advanceTimersByTimeAsync(20_000); // several ticks while the scan runs
     expect(github.fetchRepos).not.toHaveBeenCalled();
+    expect(github.fetchIssueNotifications).not.toHaveBeenCalled();
 
     scan.resolve([clone]);
     await vi.advanceTimersByTimeAsync(0);
     expect(github.fetchRepos.mock.calls).toEqual([[["Org/App"], {}]]);
+    expect(github.fetchIssueNotifications.mock.calls).toEqual([[["org/app"]]]);
     stop();
   });
 
@@ -107,10 +109,11 @@ describe("Board polling", () => {
     board.setVisible(hidden, true); // more than 3 minutes since the last read: read at the next tick
     await vi.advanceTimersByTimeAsync(5_000);
     expect(github.fetchRepos).toHaveBeenCalledTimes(4);
+    expect(github.fetchIssueNotifications).toHaveBeenCalledTimes(4);
     stopHidden();
   });
 
-  it("pushes issue notifications with the overview and keeps the last read on failure", async () => {
+  it("publishes the overview and finishes manual and targeted refreshes while issue notifications are pending", async () => {
     const cache = new Cache(":memory:");
     git.scan.mockResolvedValue([clone]);
     const board = new Board(
@@ -127,23 +130,58 @@ describe("Board polling", () => {
       lastReadAt: null,
     };
     const patches: SnapshotPatch[] = [];
-    github.fetchIssueNotifications.mockResolvedValueOnce([mention]);
+    const pending = deferred<IssueNotification[]>();
+    github.fetchIssueNotifications.mockReturnValueOnce(pending.promise);
     const stop = board.subscribe((patch) => patches.push(patch));
     await vi.advanceTimersByTimeAsync(0);
-    expect(github.fetchIssueNotifications.mock.calls).toEqual([[["Org/App", "org/remote"]]]);
-    expect(patches).toContainEqual(expect.objectContaining({ issueNotifications: [mention] }));
+    expect(github.fetchIssueNotifications.mock.calls).toEqual([[["org/app", "org/remote"]]]);
+    expect(patches).toContainEqual(expect.objectContaining({ remoteAt: expect.any(String) }));
+    expect(board.snapshot.issueNotifications).toBeUndefined();
+    await board.refreshRemote(["org/app"]);
+    expect(github.fetchRepos).toHaveBeenLastCalledWith(["org/app"], {}, false);
+    github.fetchIssueNotifications.mockResolvedValueOnce([mention]);
+    await board.refresh();
+    expect(board.snapshot.issueNotifications).toBeUndefined();
+
+    pending.resolve([mention]);
+    await vi.advanceTimersByTimeAsync(0);
+    const feed = { repos: ["org/app", "org/remote"], items: [mention] };
+    expect(patches.at(-1)).toEqual({ issueNotifications: feed, issueNotificationsError: null });
     expect(cache.get<Partial<Snapshot>>("snapshot")?.issueNotifications).toBeUndefined();
 
     github.fetchIssueNotifications.mockRejectedValueOnce(new Error("notifications unavailable"));
-    await board.run("remote");
-    expect(patches.at(-1)).toMatchObject({
-      issueNotificationsError: "notifications unavailable",
-      remoteAt: board.snapshot.remoteAt,
-    });
-    expect(board.snapshot.issueNotifications).toEqual([mention]);
+    await board.run("issueNotifications");
+    expect(patches.at(-1)).toEqual({ issueNotificationsError: "notifications unavailable" });
+    expect(board.snapshot.issueNotifications).toEqual(feed);
 
-    await board.run("remote");
-    expect(patches.at(-1)).toMatchObject({ issueNotifications: [], issueNotificationsError: null });
+    await board.run("issueNotifications");
+    expect(patches.at(-1)).toEqual({
+      issueNotifications: { ...feed, items: [] },
+      issueNotificationsError: null,
+    });
+    stop();
+  });
+
+  it("leaves a repo out of an in-flight notification read when the user hides it", async () => {
+    git.scan.mockResolvedValue([]);
+    const board = new Board(normaliseConfig({ remoteOnly: ["org/app"] }), new Cache(":memory:"), ci);
+    const pending = deferred<IssueNotification[]>();
+    github.fetchIssueNotifications.mockReturnValueOnce(pending.promise);
+    const patches: SnapshotPatch[] = [];
+    const stop = board.subscribe((patch) => patches.push(patch));
+    await vi.advanceTimersByTimeAsync(0);
+
+    board.setConfig({ ...board.config, hidden: ["org/app"] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(github.fetchRepos).toHaveBeenCalledTimes(2);
+    pending.resolve([
+      { threadId: "1", reason: "mention", slug: "Org/App", number: 2, title: "Issue 2", lastReadAt: null },
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(patches.filter((patch) => "issueNotifications" in patch)).toEqual([
+      { issueNotifications: { repos: [], items: [] }, issueNotificationsError: null },
+    ]);
     stop();
   });
 

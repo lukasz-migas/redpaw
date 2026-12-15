@@ -443,6 +443,13 @@ export interface IssueNotification {
   title: string;
 }
 
+/** A read of unread issue notifications, including board repos where the read found none. */
+export interface IssueNotificationFeed {
+  /** Repos covered by this read, by lower-cased slug. */
+  repos: string[];
+  items: IssueNotification[];
+}
+
 /** A saved filter of the attention tab: repos and inbox reasons to show. */
 export interface AttentionFilter {
   name: string;
@@ -1765,7 +1772,7 @@ export interface Snapshot {
   /** Inbox items the viewer has seen, by url: the item's `updatedAt` when it was seen. */
   inboxSeen: Record<string, string>;
   /** Unread issue notifications in board repos. Absent until the first successful read. */
-  issueNotifications?: IssueNotification[];
+  issueNotifications?: IssueNotificationFeed;
   /** Set when issue notifications could not be refreshed. */
   issueNotificationsError?: string | null;
   /** Set when GitHub cannot be reached at all (for example gh is not logged in). */

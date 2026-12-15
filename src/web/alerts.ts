@@ -15,6 +15,7 @@ import {
   describeRetry,
   type GreenMerge,
   type IssueNotification,
+  type IssueNotificationFeed,
   type PinState,
   type ReleaseRun,
   type RetryItem,
@@ -56,7 +57,7 @@ export interface Watched {
   /** The retry queue (ADR 0028); null or left out while the board has not loaded. */
   retries?: RetryItem[] | null;
   /** Unread issue notifications, absent until GitHub has answered. */
-  issueNotifications?: IssueNotification[];
+  issueNotifications?: IssueNotificationFeed;
 }
 
 /** What a repo of a run waits for the user to do, so the same wait alerts only once. */
@@ -178,22 +179,23 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
 }
 
 /**
- * Remember every observed issue notification, including muted ones. The first read is a quiet baseline.
+ * Remember every observed issue notification, including muted ones. The first read of each repo is a quiet baseline.
  * GitHub can retain a thread's reason across unrelated updates, so alert again for that reason only
  * after its read marker changes.
  */
 export function issueAlerts(
-  notifications: IssueNotification[],
-  previous: Set<string> | null,
+  feed: IssueNotificationFeed,
+  previousRepos: string[] | undefined,
+  seen: Set<string>,
   enabled: IssueAlertPreferences,
-): { alerts: Alert[]; seen: Set<string> } {
-  const seen = previous ?? new Set<string>();
+): Alert[] {
+  const knownRepos = new Set(previousRepos);
   const alerts: Alert[] = [];
-  for (const { threadId, reason, lastReadAt, slug, number, title } of notifications) {
+  for (const { threadId, reason, lastReadAt, slug, number, title } of feed.items) {
     const id = `issue:${threadId}:${reason}:${lastReadAt ?? ""}`;
     if (seen.has(id)) continue;
     seen.add(id);
-    if (!previous || !enabled[reason]) continue;
+    if (!knownRepos.has(slug.toLowerCase()) || !enabled[reason]) continue;
     alerts.push({
       id,
       mark: reason,
@@ -202,7 +204,7 @@ export function issueAlerts(
       href: issueHref(slug, number),
     });
   }
-  return { alerts, seen };
+  return alerts;
 }
 
 /**
@@ -330,7 +332,7 @@ export function useAlerts(watched: Watched): {
   const [notify, setNotifyState] = useState(wantsNotifications);
   const [issueAlertPreferences, setIssueAlertPreferences] = useState(readIssueAlertPreferences);
   const previous = useRef<Watched>({ pins: null, reviews: null, run: undefined, merges: null });
-  const seenIssues = useRef<Set<string> | null>(null);
+  const seenIssues = useRef(new Set<string>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const { pins, reviews, run, merges, retries, issueNotifications } = watched;
 
@@ -346,9 +348,14 @@ export function useAlerts(watched: Watched): {
       ...(retries && retries !== previous.current.retries ? unseenRetryAlerts(previous.current.retries, retries) : []),
     ];
     if (issueNotifications && issueNotifications !== previous.current.issueNotifications) {
-      const { alerts, seen } = issueAlerts(issueNotifications, seenIssues.current, issueAlertPreferences);
-      seenIssues.current = seen;
-      fresh.push(...alerts);
+      fresh.push(
+        ...issueAlerts(
+          issueNotifications,
+          previous.current.issueNotifications?.repos,
+          seenIssues.current,
+          issueAlertPreferences,
+        ),
+      );
     }
     previous.current = { pins, reviews, run, merges, retries, issueNotifications };
     if (fresh.length === 0) return;
@@ -376,6 +383,21 @@ export function useAlerts(watched: Watched): {
   useEffect(() => {
     document.title = alerts.length > 0 ? `(${alerts.length}) ${APP_NAME}` : APP_NAME;
   }, [alerts.length]);
+
+  useEffect(() => {
+    const sync = (event: StorageEvent): void => {
+      if (
+        event.storageArea === localStorage &&
+        (event.key === null ||
+          event.key === `${ISSUE_ALERTS_KEY}.assign` ||
+          event.key === `${ISSUE_ALERTS_KEY}.mention`)
+      ) {
+        setIssueAlertPreferences(readIssueAlertPreferences());
+      }
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
 
   const setNotify = async (on: boolean): Promise<boolean> => {
     const granted = on && canNotify() && (await Notification.requestPermission()) === "granted";

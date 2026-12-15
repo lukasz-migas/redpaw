@@ -4,6 +4,7 @@ import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snaps
 import type {
   Config,
   GreenMerge,
+  IssueNotificationFeed,
   LocalRepo,
   PinState,
   RateLimitPause,
@@ -63,7 +64,7 @@ export function pinInterval(runs: RunSummary[], now: number): number {
 }
 
 /** The independently refreshed parts of the snapshot. */
-export type Slice = "local" | "remote" | "pins";
+export type Slice = "local" | "remote" | "pins" | "issueNotifications";
 type Listener = (patch: SnapshotPatch) => void;
 
 function message(error: unknown): string {
@@ -146,15 +147,16 @@ export class Board {
   /** Listeners whose page is hidden; see HIDDEN_REMOTE_EVERY_MS. */
   private readonly hidden = new Set<Listener>();
   private readonly busy = new Set<Slice>();
-  private readonly lastRun: Record<Slice, number> = { local: 0, remote: 0, pins: 0 };
+  private readonly lastRun: Record<Slice, number> = { local: 0, remote: 0, pins: 0, issueNotifications: 0 };
   private readonly queue: Record<Slice, Promise<void>> = {
     local: Promise.resolve(),
     remote: Promise.resolve(),
     pins: Promise.resolve(),
+    issueNotifications: Promise.resolve(),
   };
   private timer: NodeJS.Timeout | null = null;
-  /** A remote run is waiting for the local scan in progress to supply the repo list. */
-  private remoteQueued = false;
+  /** GitHub polls are waiting for the local scan in progress to supply the repo list. */
+  private githubQueued = false;
   private readonly scanner = new LocalScanner();
   private lastFullScan = 0;
   /** The next local run reads every clone from scratch. */
@@ -253,12 +255,13 @@ export class Board {
   }
 
   /**
-   * Refresh every slice now, local state first because the GitHub repo list depends on it. Every
-   * slice runs even when an earlier one fails; the first failure is thrown at the end.
+   * Refresh the board now, local state first because the GitHub repo list depends on it. The
+   * overview and pins run even if the local scan fails. Issue alerts refresh in the background.
    */
   async refresh(): Promise<void> {
     this.fullScanDue = true;
     const local = await Promise.allSettled([this.run("local")]);
+    this.run("issueNotifications").catch(logFailure("issue notifications"));
     const rest = await Promise.allSettled([this.run("remote"), this.run("pins")]);
     const failed = [...local, ...rest].find((result) => result.status === "rejected");
     if (failed) throw failed.reason;
@@ -283,20 +286,19 @@ export class Board {
     const now = Date.now();
     const due = (slice: Slice, every: number) => !this.busy.has(slice) && now - this.lastRun[slice] >= every;
     const remoteEvery = this.seen ? REMOTE_EVERY_MS : HIDDEN_REMOTE_EVERY_MS;
-    // remote reads its repo list from the local scan, so it waits while a scan is running or a
-    // remote run is already queued behind one
-    const remoteDue = due("remote", remoteEvery) && !this.busy.has("local") && !this.remoteQueued;
-    if (due("local", LOCAL_EVERY_MS)) {
-      if (remoteDue) this.remoteQueued = true;
-      this.run("local")
-        .catch(logFailure("local repos"))
-        .then(() => {
-          if (!remoteDue) return;
-          this.remoteQueued = false;
-          return this.run("remote");
-        })
-        .catch(logFailure("GitHub data"));
-    } else if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
+    // Both polls need the repo list from the local scan. Once they have it, each publishes as soon as it finishes.
+    const canRead = !this.busy.has("local") && !this.githubQueued;
+    const remoteDue = canRead && due("remote", remoteEvery);
+    const notificationsDue = canRead && due("issueNotifications", remoteEvery);
+    const scan = due("local", LOCAL_EVERY_MS) ? this.run("local").catch(logFailure("local repos")) : Promise.resolve();
+    if (remoteDue || notificationsDue) {
+      this.githubQueued = true;
+      void scan.then(() => {
+        this.githubQueued = false;
+        if (remoteDue) this.run("remote").catch(logFailure("GitHub data"));
+        if (notificationsDue) this.run("issueNotifications").catch(logFailure("issue notifications"));
+      });
+    }
     // with nothing pinned, one run is enough for the page to stop waiting for pins and to drop pin
     // states left from pins taken out of config.json; a settings change that adds or removes a pin
     // refreshes every slice anyway
@@ -403,7 +405,7 @@ export class Board {
       // times are getting old (SNAPSHOT_SAVE_EVERY_MS)
       const changed = out !== null && Object.keys(out).some((key) => !key.endsWith("At"));
       const timesOld = out !== null && Date.now() - this.snapshotSavedAt >= SNAPSHOT_SAVE_EVERY_MS;
-      if (slice !== "local" && (changed || timesOld)) {
+      if ((slice === "remote" || slice === "pins") && (changed || timesOld)) {
         const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt } = this.snapshot;
         this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt });
         this.snapshotSavedAt = Date.now();
@@ -426,20 +428,43 @@ export class Board {
 
   private async remote(): Promise<Partial<Snapshot>> {
     const slugs = [...this.boardSlugs().values()];
-    const hidden = new Set(this.config.hidden);
-    const [remote, inbox, notifications] = await Promise.all([
+    const [remote, inbox] = await Promise.all([
       fetchRepos(slugs, this.snapshot.remote).then(
         // repos of a query that fails keep their last good data, marked stale
         ({ viewer, repos }) => ({ viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() }),
         (error: unknown) => ({ githubError: message(error) }),
       ),
       this.inbox(slugs),
-      fetchIssueNotifications(slugs.filter((slug) => !hidden.has(slug.toLowerCase()))).then(
-        (issueNotifications) => ({ issueNotifications, issueNotificationsError: null }),
-        (error: unknown) => ({ issueNotificationsError: message(error) }),
-      ),
     ]);
-    return this.withSeen({ ...remote, ...inbox, ...notifications });
+    return this.withSeen({ ...remote, ...inbox });
+  }
+
+  /** The board repos eligible for issue alerts. */
+  private issueAlertRepos(): string[] {
+    const hidden = new Set(this.config.hidden);
+    return [...this.boardSlugs().keys()].filter((slug) => !hidden.has(slug));
+  }
+
+  /** Refresh issue alerts on their own queue, keeping the previous read if GitHub is unavailable. */
+  private async issueNotifications(): Promise<Partial<Snapshot>> {
+    const repos = this.issueAlertRepos();
+    let feed: IssueNotificationFeed | undefined = this.snapshot.issueNotifications;
+    let issueNotificationsError: string | null = null;
+    try {
+      feed = { repos, items: await fetchIssueNotifications(repos) };
+    } catch (error) {
+      issueNotificationsError = message(error);
+    }
+    if (!feed) return { issueNotificationsError };
+    // A settings change or local scan can remove repos while GitHub is being read.
+    const visible = new Set(this.issueAlertRepos());
+    return {
+      issueNotifications: {
+        repos: feed.repos.filter((slug) => visible.has(slug)),
+        items: feed.items.filter((item) => visible.has(item.slug.toLowerCase())),
+      },
+      issueNotificationsError,
+    };
   }
 
   /** The inbox read again. Never throws: when the search fails, the last inbox stays with the reason. */
