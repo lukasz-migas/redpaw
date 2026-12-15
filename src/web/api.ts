@@ -70,7 +70,7 @@ import type {
   WorktreeState,
 } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
-import { invalidateSearches } from "./searchCache.ts";
+import { invalidateSearches, mergedPull, searchesChanged } from "./searchCache.ts";
 import { errorMessage, finishSteps, showProgress, showToast, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
@@ -1038,14 +1038,57 @@ export async function readSnapshot({ client }: Pick<QueryFunctionContext, "clien
 
 /** Put the snapshot the event stream sent in the cache. */
 export function takeStreamSnapshot(client: QueryClient, snapshot: Snapshot): void {
+  const previous = client.getQueryData<Snapshot>(["snapshot"]);
   streamRevision++;
   client.setQueryData(["snapshot"], snapshot);
+  refreshChangedPulls(client, previous, snapshot);
+  takeMergedPulls(client, previous, snapshot);
 }
 
 /** Apply a patch the event stream sent to the snapshot in the cache. */
 export function takeStreamPatch(client: QueryClient, patch: SnapshotPatch): void {
+  const previous = client.getQueryData<Snapshot>(["snapshot"]);
   streamRevision++;
   client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? applyPatch(old, patch) : old));
+  const snapshot = client.getQueryData<Snapshot>(["snapshot"]);
+  if (snapshot && patch.remoteChanges) refreshChangedPulls(client, previous, snapshot);
+  if (snapshot && patch.greenMerges) takeMergedPulls(client, previous, snapshot);
+}
+
+/** Refresh cached searches when a GitHub poll finds that a repo's open pull requests changed. */
+function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
+  if (!previous) return;
+  let changed = false;
+  for (const [slug, repo] of Object.entries(snapshot.remote)) {
+    const old = previous.remote[slug];
+    if (!old || old.error || repo.error || repo.stale) continue;
+    const before = new Set(old.pulls.map((pull) => pull.number));
+    const after = new Set(repo.pulls.map((pull) => pull.number));
+    if (old.pullCount !== repo.pullCount || before.size !== after.size || [...before].some((id) => !after.has(id))) {
+      changed = true;
+      // Disappearing from this capped list does not prove a merge: it may have closed or moved out of the list.
+      for (const number of before) {
+        if (!after.has(number)) void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] });
+      }
+    }
+  }
+  if (changed) searchesChanged(client);
+}
+
+/** Apply newly completed background merges to the open pages and search results. */
+function takeMergedPulls(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
+  for (const merge of snapshot.greenMerges ?? []) {
+    if (merge.state !== "merged") continue;
+    if (
+      previous?.greenMerges?.some(
+        (old) =>
+          old.slug.toLowerCase() === merge.slug.toLowerCase() && old.number === merge.number && old.state === "merged",
+      )
+    )
+      continue;
+    mergedPull(client, merge.slug, merge.number);
+    void client.invalidateQueries({ queryKey: ["pull", merge.slug.toLowerCase(), merge.number] });
+  }
 }
 
 /** Wait before opening a new event stream after the server answered with an error. */
