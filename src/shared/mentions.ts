@@ -4,13 +4,15 @@ import type { Mention } from "./types.ts";
 
 /**
  * The "#" reference the caret is in, as GitHub reads one: a "#" at the start or after a space or
- * an opening bracket, followed by anything but spaces. `start` is the index of the "#".
+ * an opening bracket. The query ends at the caret, but the replacement range also includes any
+ * word characters after it, so completing a reference in the middle keeps adjacent punctuation.
  */
-export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+export function mentionAt(text: string, caret: number): { start: number; end: number; query: string } | null {
   const found = /(?:^|[\s([{])#([^\s#]*)$/.exec(text.slice(0, caret));
   if (!found) return null;
   const query = found[1] ?? "";
-  return { start: caret - query.length - 1, query };
+  const suffix = /^[\p{L}\p{M}\p{N}_]+/u.exec(text.slice(caret))?.[0] ?? "";
+  return { start: caret - query.length - 1, end: caret + suffix.length, query };
 }
 
 /**
@@ -47,7 +49,7 @@ export function fuzzyScore(query: string, text: string): number | null {
  * numbers that start with the digits typed, then titles that match. `mentions` are newest first,
  * which breaks ties.
  */
-export function matchMentions(mentions: Mention[], query: string, limit = 8): Mention[] {
+export function matchMentions<T extends Mention>(mentions: T[], query: string, limit = 8): T[] {
   const order = new Map(mentions.map((mention, index) => [mention, index]));
   const open = (mention: Mention) => (mention.state === "open" ? 0 : 1);
   if (!query) {
@@ -62,7 +64,7 @@ export function matchMentions(mentions: Mention[], query: string, limit = 8): Me
   const byTitle = mentions
     .filter((mention) => !numbered.has(mention))
     .map((mention) => ({ mention, score: fuzzyScore(query, mention.title) }))
-    .filter((entry): entry is { mention: Mention; score: number } => entry.score !== null)
+    .filter((entry): entry is { mention: T; score: number } => entry.score !== null)
     .sort(
       (a, b) =>
         b.score - a.score ||

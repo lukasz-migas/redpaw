@@ -4,7 +4,17 @@
  */
 
 import { CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed } from "lucide-react";
-import { type ComponentProps, type Ref, useEffect, useId, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type ComponentProps,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { matchMentions, mentionAt } from "../../shared/mentions.ts";
 import type { Mention } from "../../shared/types.ts";
@@ -12,6 +22,8 @@ import { useMentions } from "../api.ts";
 
 /** Width of the list, also used to keep it inside the box. */
 const LIST_WIDTH = 320;
+type TextBox = HTMLInputElement | HTMLTextAreaElement;
+type ScopedMention = Mention & { repo: string };
 
 /** Styles that decide where text wraps, copied onto the measuring copy of the box. */
 const LAYOUT = [
@@ -76,11 +88,15 @@ function MentionIcon({ mention }: { mention: Mention }) {
 }
 
 /**
- * A textarea that offers "#" references to the issues and pull requests of `slug`. Without a
- * slug it is a plain textarea. `onChange` gets the new text.
+ * A text field that offers "#" references to the issues and pull requests of `slug`. Use `slugs`
+ * for a shared message so the chosen reference includes its repo. Use `inline` inside a scrolling
+ * list to keep suggestions from being clipped at the bottom.
  */
 export function MentionTextarea({
-  slug,
+  slug = null,
+  slugs,
+  inline = false,
+  singleLine = false,
   value,
   onChange,
   onKeyDown,
@@ -89,25 +105,43 @@ export function MentionTextarea({
   ref,
   ...props
 }: Omit<ComponentProps<"textarea">, "value" | "onChange" | "ref"> & {
-  slug: string | null;
+  slug?: string | null;
+  slugs?: readonly string[];
+  inline?: boolean;
+  singleLine?: boolean;
   value: string;
   onChange: (value: string) => void;
   ref?: Ref<HTMLTextAreaElement>;
 }) {
-  const box = useRef<HTMLTextAreaElement | null>(null);
+  const box = useRef<TextBox | null>(null);
   const listId = useId();
   // the "#" being typed, with where the list shows
-  const [typed, setTyped] = useState<{ start: number; caret: number; query: string; top: number; left: number } | null>(
+  const [typed, setTyped] = useState<{ start: number; end: number; query: string; top: number; left: number } | null>(
     null,
   );
   // the "#" whose list was closed with Escape stays closed until another "#" is typed
   const [dismissed, setDismissed] = useState<number | null>(null);
-  const [active, setActive] = useState(0);
-  const open = slug !== null && typed !== null && typed.start !== dismissed;
-  const mentions = useMentions(slug, open);
-  const matches = open && mentions.data ? matchMentions(mentions.data, typed.query) : [];
-  // the list may have shrunk since a row was picked, as when it arrives while typing
-  const current = Math.min(active, Math.max(0, matches.length - 1));
+  const [active, setActive] = useState<string | null>(null);
+  const repos = slugs ?? (slug ? [slug] : []);
+  const open = repos.length > 0 && typed !== null && typed.start !== dismissed;
+  const queries = useMentions(repos, open);
+  const matches = open
+    ? matchMentions(
+        repos.flatMap((repo, index) => queries[index]?.data?.map((mention) => ({ ...mention, repo })) ?? []),
+        typed.query,
+      )
+    : [];
+  const loading = queries.some((query) => query.isLoading);
+  const error = queries.find((query) => query.error)?.error;
+  const optionId = (mention: ScopedMention) => `${listId}-${mention.repo}-${mention.number}`;
+  // Select the first result once per query. Later responses can reorder or remove it.
+  if (active === null && matches[0]) setActive(optionId(matches[0]));
+  const current = matches.findIndex((mention) => optionId(mention) === active);
+  const activeId = matches[current] && optionId(matches[current]);
+
+  useEffect(() => {
+    if (inline && activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+  }, [inline, activeId]);
 
   const setBox = (node: HTMLTextAreaElement | null) => {
     box.current = node;
@@ -116,25 +150,31 @@ export function MentionTextarea({
   };
 
   /** Read the "#" at the caret again, after typing or moving the caret. */
-  const track = (target: HTMLTextAreaElement) => {
+  const track = (target: TextBox) => {
     const caret = target.selectionStart;
-    const found = slug !== null && caret === target.selectionEnd ? mentionAt(target.value, caret) : null;
-    if (!found) {
+    const found =
+      repos.length > 0 && caret !== null && caret === target.selectionEnd ? mentionAt(target.value, caret) : null;
+    if (!found || caret === null) {
       setTyped(null);
       setDismissed(null);
       return;
     }
-    if (found.query !== typed?.query || found.start !== typed?.start) setActive(0);
-    setTyped({ ...found, caret, ...caretPoint(target, found.start) });
+    if (found.query !== typed?.query || found.start !== typed?.start) setActive(null);
+    const point =
+      !inline && target instanceof HTMLTextAreaElement
+        ? caretPoint(target, found.start)
+        : { top: target.offsetHeight, left: 0 };
+    setTyped({ ...found, ...point });
   };
 
-  const insert = (mention: Mention) => {
+  const insert = (mention: ScopedMention) => {
     if (!typed) return;
-    const after = value.slice(typed.caret);
-    const text = `#${mention.number}${/^\s/.test(after) ? "" : " "}`;
+    const after = value.slice(typed.end);
+    const text = `${slugs ? mention.repo : ""}#${mention.number}${after ? "" : " "}`;
     const caret = typed.start + text.length;
     onChange(value.slice(0, typed.start) + text + after);
     setTyped(null);
+    setDismissed(typed.start);
     requestAnimationFrame(() => box.current?.setSelectionRange(caret, caret));
   };
 
@@ -151,67 +191,93 @@ export function MentionTextarea({
     return () => window.removeEventListener("keydown", onEscape, true);
   }, [openAt]);
 
+  const handleKeyDown = (event: ReactKeyboardEvent<TextBox>): boolean => {
+    const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    // a modified key, such as Cmd+Enter to post, goes on to the page
+    if (!open || matches.length === 0 || !plain || event.nativeEvent.isComposing) return false;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      event.stopPropagation();
+      const next =
+        current === -1 ? (step > 0 ? 0 : matches.length - 1) : (current + step + matches.length) % matches.length;
+      const mention = matches[next];
+      if (mention) setActive(optionId(mention));
+      return true;
+    }
+    const chosen = matches[current];
+    if ((event.key === "Enter" || event.key === "Tab") && chosen) {
+      event.preventDefault();
+      event.stopPropagation();
+      insert(chosen);
+      return true;
+    }
+    return false;
+  };
+  const field = {
+    value,
+    role: repos.length ? "combobox" : undefined,
+    "aria-autocomplete": repos.length ? ("list" as const) : undefined,
+    "aria-expanded": repos.length ? open : undefined,
+    "aria-controls": matches.length ? listId : undefined,
+    "aria-activedescendant": activeId,
+    onChange: (event: ChangeEvent<TextBox>) => {
+      onChange(event.currentTarget.value);
+      track(event.currentTarget);
+    },
+  };
+
   return (
-    <div className="relative">
-      <textarea
-        {...props}
-        ref={setBox}
-        value={value}
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={matches[current] ? `${listId}-${matches[current].number}` : undefined}
-        onChange={(event) => {
-          onChange(event.target.value);
-          track(event.target);
-        }}
-        onSelect={(event) => {
-          track(event.currentTarget);
-          onSelect?.(event);
-        }}
-        onBlur={(event) => {
-          setTyped(null);
-          onBlur?.(event);
-        }}
-        onKeyDown={(event) => {
-          const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-          // a modified key, such as Cmd+Enter to post, goes on to the page
-          if (open && matches.length > 0 && plain && !event.nativeEvent.isComposing) {
-            const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-            if (step) {
-              event.preventDefault();
-              event.stopPropagation();
-              setActive((current + step + matches.length) % matches.length);
-              return;
-            }
-            const chosen = matches[current];
-            if ((event.key === "Enter" || event.key === "Tab") && chosen) {
-              event.preventDefault();
-              event.stopPropagation();
-              insert(chosen);
-              return;
-            }
-          }
-          onKeyDown?.(event);
-        }}
-      />
+    <div className={cn("relative", inline && "min-w-0 flex-1")}>
+      {singleLine ? (
+        <Input
+          {...field}
+          aria-label={props["aria-label"]}
+          placeholder={props.placeholder}
+          ref={(node) => {
+            box.current = node;
+          }}
+          onSelect={(event) => track(event.currentTarget)}
+          onBlur={() => setTyped(null)}
+          onKeyDown={handleKeyDown}
+        />
+      ) : (
+        <textarea
+          {...props}
+          {...field}
+          ref={setBox}
+          onSelect={(event) => {
+            track(event.currentTarget);
+            onSelect?.(event);
+          }}
+          onBlur={(event) => {
+            setTyped(null);
+            onBlur?.(event);
+          }}
+          onKeyDown={(event) => {
+            if (!handleKeyDown(event)) onKeyDown?.(event);
+          }}
+        />
+      )}
       {open && (
         <div
-          className="absolute z-50 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
-          style={{ top: typed.top, left: typed.left, width: LIST_WIDTH, maxWidth: "100%" }}
+          className={cn(
+            "rounded-lg border bg-popover p-1 text-popover-foreground shadow-md",
+            inline ? "mt-1" : "absolute z-50",
+          )}
+          style={inline ? undefined : { top: typed.top, left: typed.left, width: LIST_WIDTH, maxWidth: "100%" }}
         >
-          {mentions.isLoading && <p className="px-2 py-1 text-xs text-muted-foreground">Loading issues</p>}
-          {mentions.error && <p className="px-2 py-1 text-xs text-bad">{mentions.error.message}</p>}
-          {mentions.data && matches.length === 0 && (
+          {loading && <p className="px-2 py-1 text-xs text-muted-foreground">Loading issues and pull requests</p>}
+          {error && <p className="px-2 py-1 text-xs text-bad">{error.message}</p>}
+          {!loading && !error && matches.length === 0 && (
             <p className="px-2 py-1 text-xs text-muted-foreground">No issue or pull request matches</p>
           )}
           {matches.length > 0 && (
             <div id={listId} role="listbox" aria-label="Issues and pull requests">
               {matches.map((mention, index) => (
                 <div
-                  key={mention.number}
-                  id={`${listId}-${mention.number}`}
+                  key={optionId(mention)}
+                  id={optionId(mention)}
                   role="option"
                   aria-selected={index === current}
                   tabIndex={-1}
@@ -219,7 +285,7 @@ export function MentionTextarea({
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => insert(mention)}
                   onKeyDown={(event) => event.key === "Enter" && insert(mention)}
-                  onMouseEnter={() => setActive(index)}
+                  onMouseEnter={() => setActive(optionId(mention))}
                   className={cn(
                     "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs pointer-coarse:min-h-11",
                     index === current && "bg-muted ring-1 ring-foreground/50 ring-inset",
@@ -227,7 +293,10 @@ export function MentionTextarea({
                 >
                   <MentionIcon mention={mention} />
                   <span className="shrink-0 tabular-nums text-muted-foreground">#{mention.number}</span>
-                  <span className="truncate">{mention.title}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate">{mention.title}</span>
+                    {slugs && <span className="block truncate text-muted-foreground">{mention.repo}</span>}
+                  </span>
                 </div>
               ))}
             </div>

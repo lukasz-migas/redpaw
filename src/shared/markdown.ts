@@ -49,6 +49,15 @@ export function isAllowedImageUrl(url: string): boolean {
 // alone: it is far more often an npm scope ("@types/node") than a team.
 const REFERENCE = /(?<![\w/.-])@([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?)(?![\w/-])|(?<![\w/])([\w.-]+\/[\w.-]+)?#(\d+)\b/gi;
 
+/** References to issues and PRs in plain text, with bare numbers resolved in the given repo. */
+export function issueReferences(text: string, slug: string | null) {
+  return Array.from(text.matchAll(REFERENCE)).flatMap((match) => {
+    const [label, , repo, number] = match;
+    const target = repo ?? slug;
+    return target && number ? [{ label, repo: target, number, index: match.index }] : [];
+  });
+}
+
 /** Split text into plain pieces and links for the mentions and references in it. */
 function linkText(text: string, slug: string | null): MarkdownNode[] {
   const nodes: MarkdownNode[] = [];
