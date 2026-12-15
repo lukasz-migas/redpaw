@@ -1,5 +1,6 @@
 #!/bin/sh
 # Block commits made directly on main or master. Work on a branch and open a PR.
+# Then fix and check the staged files with Biome, and type-check the project when code is staged.
 set -eu
 
 branch="$(git symbolic-ref --short -q HEAD || true)"
@@ -11,4 +12,54 @@ case "$branch" in
         ;;
 esac
 
-. "$(dirname "$0")/_run-global" pre-commit "$@"
+hooks="$(cd "$(dirname "$0")" && pwd)"
+cd "$(git rev-parse --show-toplevel)"
+biome="node_modules/.bin/biome"
+tsc="node_modules/.bin/tsc"
+if [ ! -x "$biome" ] || [ ! -x "$tsc" ]; then
+    echo "pre-commit: Biome or TypeScript is missing. Run 'npm ci' first." >&2
+    exit 1
+fi
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+unstaged="$(git diff --name-only)"
+# Files staged as a whole can be fixed and staged again. Files with unstaged changes are only
+# checked, so the fix does not pull those changes into the commit.
+if [ -n "$unstaged" ]; then
+    whole="$(printf '%s\n' "$staged" | grep -vxF "$unstaged" || true)"
+    partial="$(printf '%s\n' "$staged" | grep -xF "$unstaged" || true)"
+else
+    whole="$staged"
+    partial=""
+fi
+
+# Usage: run_biome <newline-separated files> [biome options]
+run_biome() {
+    list="$1"
+    shift
+    printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 "$biome" check --no-errors-on-unmatched --files-ignore-unknown=true "$@"
+}
+
+if [ -n "$whole" ]; then
+    # Errors are reported by the check below, so this pass stays quiet.
+    run_biome "$whole" --write >/dev/null 2>&1 || true
+    printf '%s\n' "$whole" | tr '\n' '\0' | xargs -0 git add --
+fi
+
+if [ -n "$staged" ] && ! run_biome "$staged"; then
+    echo "pre-commit: Biome found problems it cannot fix. Fix them and stage the files again." >&2
+    if [ -n "$partial" ]; then
+        echo "These files have unstaged changes and were not fixed automatically; run 'just fmt' and stage them:" >&2
+        printf '%s\n' "$partial" | sed 's/^/  /' >&2
+    fi
+    exit 1
+fi
+
+if printf '%s\n' "$staged" | grep -Eq '\.(ts|tsx|mts|cts)$|(^|/)(tsconfig[^/]*|package(-lock)?)\.json$'; then
+    if ! "$tsc" --noEmit; then
+        echo "pre-commit: type errors found. Fix them before committing." >&2
+        exit 1
+    fi
+fi
+
+. "$hooks/_run-global" pre-commit "$@"

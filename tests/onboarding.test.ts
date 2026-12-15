@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DIALOG_ITEMS, searchItems } from "../src/web/components/CommandPalette.tsx";
 import { onboardingSeen, STEPS } from "../src/web/components/OnboardingDialog.tsx";
-import { releaseDate } from "../src/web/components/WhatsNewDialog.tsx";
+import { releaseDate, whatsNewDays } from "../src/web/components/WhatsNewDialog.tsx";
 import { releaseDay, unseenReleases, WHATS_NEW, type WhatsNewRelease } from "../src/web/whatsNew.ts";
 
 describe("onboarding tour", () => {
@@ -68,6 +68,16 @@ describe("what's new", () => {
       const older = WHATS_NEW[index + 1];
       if (older) expect(unseenReleases([release, older], older.id)).toEqual([release]);
     }
+  });
+
+  it("folds the releases of one day into one timeline entry, new when any of them is", () => {
+    const later = { id: "2027-02-01.2", items: [{ title: "d", text: "d" }] };
+    const days = whatsNewDays([later, ...releases], new Set([later.id]));
+    expect(days.map(({ day, items, fresh }) => [day, items.map((item) => item.title), fresh])).toEqual([
+      ["2027-02-01", ["d", "c"], true],
+      ["2027-01-01", ["b"], false],
+      ["2026-12-01", ["a"], false],
+    ]);
   });
 
   it("writes a release date, or the id when it is not a date", () => {

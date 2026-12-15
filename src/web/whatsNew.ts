@@ -6,9 +6,10 @@
  * A picture is optional: put the file in `public/whats-new/` and give its
  * path from the site root (`/whats-new/<file>.png`); `imageDark` is used instead on a dark page
  * when it is given. Any format a browser shows in <img> works: PNG or WebP for a still, an animated
- * GIF (or animated WebP, which is far smaller) to show a new feature in action. Pictures look best
- * at 16:10, about 1600x1000 for a still and 800x500 for an animation, which plays in a loop; what
- * does not fit is cut off at the bottom.
+ * GIF (or animated WebP, which is far smaller) to show a new feature in action. For a longer clip,
+ * give `video` (MP4 or WebM, a few seconds, no sound), which plays muted in a loop; `image` is then
+ * its poster. Pictures and videos look best at 16:10, about 1600x1000 for a still and 1280x800 for
+ * a video; what does not fit is cut off at the bottom.
  */
 
 export interface WhatsNewItem {
@@ -20,6 +21,10 @@ export interface WhatsNewItem {
   image?: string;
   /** Screenshot or animated GIF for a dark page. */
   imageDark?: string;
+  /** Short muted clip (MP4 or WebM) for a light page, or for both when `videoDark` is missing. */
+  video?: string;
+  /** Short muted clip for a dark page. */
+  videoDark?: string;
 }
 
 export interface WhatsNewRelease {
@@ -119,6 +124,8 @@ export const WHATS_NEW: WhatsNewRelease[] = [
       },
       {
         title: "Activity totals by time and repo",
+        image: "/whats-new/activity-light.webp",
+        imageDark: "/whats-new/activity-dark.webp",
         pullRequests: [77],
         text: "My activity now opens with cards for the range you pick: commits (and how many are pushed), lines added and deleted in your commits, pull requests opened, merged and reviewed, and issues opened and closed. Below them, a plot of the same counts per day (per hour for a single day) and one per repo; hover a bar to see what it holds.",
       },
@@ -134,6 +141,8 @@ export const WHATS_NEW: WhatsNewRelease[] = [
       },
       {
         title: "Compare test failures across reruns",
+        image: "/whats-new/ci-light.webp",
+        imageDark: "/whats-new/ci-dark.webp",
         pullRequests: [67],
         text: "The run page of a rerun sets its failed tests against the attempt before: newly failing, still failing, passed on rerun, and not run or unknown, each linked to its job and step on GitHub. A test whose job was not run again, or whose log has no results, is never counted as passed.",
       },
@@ -194,6 +203,7 @@ export const WHATS_NEW: WhatsNewRelease[] = [
     items: [
       {
         title: "Commands in the search",
+        video: "/whats-new/commands-search.mp4",
         pullRequests: [14],
         text: 'Search (/ or Cmd+K) now runs commands too: type "pull redpaw", "push", "fetch", "failed run" or "open in" followed by a repo name, or the name of any shortcut action. The result shows at the bottom right.',
       },
