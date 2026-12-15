@@ -60,6 +60,17 @@ git config core.hooksPath .githooks
 They block commits made directly on `main` and pushes to `main`. They also run your global hooks
 from `core.hooksPath`, if you have any.
 
+Before each commit, the pre-commit hook:
+
+- runs `biome check --write` on the staged files and stages the fixes again. Files that also have
+  unstaged changes are only checked, so run `just fmt` and stage them yourself if they fail.
+- stops the commit if Biome still reports errors.
+- runs `tsc --noEmit` when TypeScript or `tsconfig`/`package` JSON files are staged, and stops the
+  commit on type errors. It checks the working tree, so unstaged changes count too.
+
+It needs `npm ci` to have been run. Biome only checks the staged files, so older problems elsewhere
+do not block a commit.
+
 ## Branches and pull requests
 
 1. Create a branch: `git switch -c <branch-name>`.
