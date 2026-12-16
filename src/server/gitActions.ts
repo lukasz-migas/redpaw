@@ -9,9 +9,10 @@
  */
 
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
-import path from "node:path";
+import os from "node:os";
+import path, { win32 } from "node:path";
 import { worktreeDir } from "../shared/board.ts";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import {
@@ -21,6 +22,7 @@ import {
   type FileChange,
   type LocalRepo,
   type PullConflicts,
+  TERMINALS,
   type TerminalId,
   type WorktreeState,
 } from "../shared/types.ts";
@@ -578,32 +580,196 @@ const EDITOR_COMMAND: Record<EditorId, string> = {
   pycharm: "pycharm",
 };
 
-/**
- * Open a folder in one of the known editors or terminals, on the machine the server runs on.
- * macOS opens the app by name; Linux runs the editor's command, or the system default terminal.
- */
-export function openIn(dir: string, app: EditorId | TerminalId): Promise<void> {
-  if (process.platform === "darwin") {
-    return new Promise<void>((resolve, reject) => {
-      execFile("open", ["-a", MAC_APP[app], dir], { timeout: 10_000 }, (error, _stdout, stderr) =>
-        error ? reject(new Error(stderr.trim() || error.message)) : resolve(),
-      );
-    });
+const WINDOWS_APP = {
+  vscode: { exe: "Code.exe", install: "Microsoft VS Code/Code.exe" },
+  cursor: { exe: "Cursor.exe", install: "Cursor/Cursor.exe" },
+  zed: { exe: "zed.exe", install: "Zed/bin/zed.exe" },
+  pycharm: { exe: "pycharm64.exe", install: "PyCharm*/bin/pycharm64.exe" },
+  warp: { exe: "warp.exe", install: "Warp/warp.exe" },
+} as const;
+
+/** Use absolute PATH entries so a worktree cannot supply the executable being launched. */
+function windowsPath(): string[] {
+  return (process.env.PATH ?? "")
+    .split(win32.delimiter)
+    .map((dir) => dir.replace(/^"(.*)"$/, "$1"))
+    .filter((dir) => win32.parse(dir).root.length > 1 && win32.isAbsolute(dir));
+}
+
+/** Check the entry itself. Store apps such as Windows Terminal use execution aliases. */
+function windowsExecutableExists(file: string): boolean {
+  try {
+    accessSync(file);
+    return true;
+  } catch {
+    return false;
   }
-  if (process.platform === "win32") {
-    return Promise.reject(new Error("Opening apps is not supported on Windows yet"));
+}
+
+function windowsApp(app: keyof typeof WINDOWS_APP): string {
+  const { exe, install } = WINDOWS_APP[app];
+  const dirs = windowsPath();
+  const candidates = dirs.map((dir) => win32.join(dir, exe));
+  if (app === "vscode") {
+    // VS Code adds its bin directory (which contains code.cmd) to PATH.
+    candidates.push(
+      ...dirs.filter((dir) => win32.basename(dir).toLowerCase() === "bin").map((dir) => win32.join(dir, "..", exe)),
+    );
   }
-  const isEditor = Object.hasOwn(EDITORS, app);
-  const command = isEditor ? EDITOR_COMMAND[app as EditorId] : "x-terminal-emulator";
+  const fromPath = candidates.find(windowsExecutableExists);
+  if (fromPath) return fromPath;
+
+  const local = process.env.LOCALAPPDATA;
+  const programFiles = process.env.ProgramFiles;
+  const roots = [local && win32.join(local, "Programs"), programFiles].filter((dir): dir is string => !!dir);
+  for (const root of roots) {
+    if (app === "pycharm") {
+      // Toolbox installs under Programs. Standalone installs are usually under Program Files/JetBrains.
+      const base = root === programFiles ? win32.join(root, "JetBrains") : root;
+      const match = globSync(install, { cwd: base }).sort().at(-1);
+      if (match) return win32.join(base, match);
+    } else {
+      const candidate = win32.join(root, install);
+      if (windowsExecutableExists(candidate)) return candidate;
+    }
+  }
+  const name = app === "warp" ? TERMINALS.warp : EDITORS[app];
+  throw new Error(`Could not find ${name}. Add the folder containing ${exe} to PATH and restart redpaw.`);
+}
+
+/** Look in PATH and common launcher directories that the tray's environment can miss. */
+function linuxExecutable(...names: string[]): string | undefined {
+  const dirs = [
+    ...(process.env.PATH ?? "/usr/bin:/bin").split(path.delimiter),
+    path.join(os.homedir(), ".local", "bin"),
+    "/snap/bin",
+  ];
+  for (const dir of dirs.filter(path.isAbsolute)) {
+    for (const name of names) {
+      const file = path.join(dir, name);
+      try {
+        if (!statSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+        accessSync(file, constants.X_OK);
+        return file;
+      } catch {
+        // Continue past entries that are inaccessible or cannot be executed.
+      }
+    }
+  }
+}
+
+function editorCommand(app: EditorId): string {
+  if (process.platform === "win32") return windowsApp(app);
+  const command = EDITOR_COMMAND[app];
+  if (process.platform !== "linux") return command;
+  const launchers =
+    app === "pycharm" ? [command, "pycharm.sh", "pycharm-professional", "pycharm-community"] : [command];
+  const executable = linuxExecutable(...launchers);
+  if (executable) return executable;
+  throw new Error(`Could not find ${EDITORS[app]}. Add its launcher to PATH and restart redpaw.`);
+}
+
+function launchDetached(command: string, args: string[], cwd: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    // detached, because a terminal keeps running long after this request is answered
-    const child = spawn(command, isEditor ? [dir] : [], { cwd: dir, detached: true, stdio: "ignore" });
+    const child = spawn(command, args, { cwd, detached: true, stdio: "ignore" });
     child.once("error", (error) => reject(new Error(`Could not start ${command}: ${error.message}`)));
     child.once("spawn", () => {
       child.unref();
       resolve();
     });
   });
+}
+
+function runLauncher(command: string, args: string[], cwd?: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    execFile(command, args, { cwd, timeout: 10_000, windowsHide: true }, (error, _stdout, stderr) =>
+      error ? reject(new Error(stderr.trim() || error.message)) : resolve(),
+    );
+  });
+}
+
+async function openWindowsTerminal(dir: string): Promise<void> {
+  const local = process.env.LOCALAPPDATA;
+  const dirs = windowsPath();
+  if (local) dirs.push(win32.join(local, "Microsoft", "WindowsApps"));
+  const terminal = dirs.map((folder) => win32.join(folder, "wt.exe")).find(windowsExecutableExists);
+  if (terminal) {
+    try {
+      // Terminal resolves "." against the caller's directory. It parses semicolons in arguments.
+      return await launchDetached(terminal, ["new-tab", "--startingDirectory", "."], dir);
+    } catch {
+      // The alias can exist even when Windows cannot start the app.
+    }
+  }
+  const powershell = win32.join(
+    process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  // Start-Process creates a visible console from either the CLI or the windowless tray server.
+  return runLauncher(
+    powershell,
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Start-Process -FilePath (Join-Path $PSHOME powershell.exe) -WorkingDirectory (Get-Location).ProviderPath -ErrorAction Stop",
+    ],
+    dir,
+  );
+}
+
+async function openLinuxTerminal(dir: string, app: TerminalId): Promise<void> {
+  const workingDirectory = `--working-directory=${dir}`;
+  const ghosttyArgs = ["--gtk-single-instance=false", workingDirectory];
+  if (app === "ghostty" || app === "warp") {
+    const executable = linuxExecutable(app === "ghostty" ? "ghostty" : "warp-terminal");
+    if (!executable) throw new Error(`Could not find ${TERMINALS[app]}. Add its launcher to PATH and restart redpaw.`);
+    return launchDetached(executable, app === "ghostty" ? ghosttyArgs : [], dir);
+  }
+
+  const xdg = linuxExecutable("xdg-terminal-exec");
+  if (xdg) {
+    // The launcher can be installed before a compatible desktop entry is available.
+    const configured = await runLauncher(xdg, ["--print-id"], dir).then(
+      () => true,
+      () => false,
+    );
+    if (configured) return launchDetached(xdg, [`--dir=${dir}`], dir);
+  }
+
+  const terminals: [name: string, args: string[]][] = [
+    ["x-terminal-emulator", []],
+    ["ptyxis", ["--new-window", workingDirectory]],
+    ["gnome-terminal", [workingDirectory]],
+    ["kgx", [workingDirectory]],
+    ["konsole", ["--workdir", dir]],
+    ["xfce4-terminal", [workingDirectory]],
+    ["ghostty", ghosttyArgs],
+    ["warp-terminal", []],
+    ["kitty", ["--directory", dir]],
+    ["alacritty", ["--working-directory", dir]],
+    ["xterm", []],
+  ];
+  for (const [name, args] of terminals) {
+    const executable = linuxExecutable(name);
+    if (executable) return launchDetached(executable, args, dir);
+  }
+  throw new Error("Could not find a Linux terminal. Install a terminal emulator or configure xdg-terminal-exec.");
+}
+
+/** Open a worktree in the chosen editor or terminal on the server's machine. */
+export async function openIn(dir: string, app: EditorId | TerminalId): Promise<void> {
+  if (process.platform === "darwin") return runLauncher("open", ["-a", MAC_APP[app], dir]);
+  if (Object.hasOwn(EDITORS, app)) return launchDetached(editorCommand(app as EditorId), [dir], dir);
+  if (process.platform === "linux") return openLinuxTerminal(dir, app as TerminalId);
+  if (process.platform !== "win32") return launchDetached("x-terminal-emulator", [], dir);
+  if (app === "warp") {
+    return launchDetached(windowsApp(app), [`warp://action/new_tab?path=${encodeURIComponent(dir)}`], dir);
+  }
+  return openWindowsTerminal(dir);
 }
 
 /** Open a file at a line in an editor; editors take this as an address on macOS. */
@@ -614,7 +780,7 @@ export function editorUrl(app: EditorId, file: string, line: number): string {
   return `${scheme}://file${encodeURI(file).replaceAll("?", "%3F").replaceAll("#", "%23")}:${line}`;
 }
 
-/** The command line that opens a file at a line, for each editor on Linux. */
+/** The arguments that open a file at a line on Linux and Windows. */
 function editorArgs(app: EditorId, file: string, line: number): string[] {
   if (app === "pycharm") return ["--line", String(line), file];
   if (app === "zed") return [`${file}:${line}`];
@@ -651,32 +817,12 @@ export async function openWithFiles(dir: string, files: string[], app: EditorId)
 }
 
 /** Open a file of a worktree at a line in one of the known editors. The file must be inside the worktree. */
-export function openAtLine(dir: string, file: string, line: number, app: EditorId): Promise<void> {
+export async function openAtLine(dir: string, file: string, line: number, app: EditorId): Promise<void> {
   const full = path.resolve(dir, file);
   const relative = path.relative(dir, full);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    return Promise.reject(new Error(`Not inside the worktree: ${file}`));
+    throw new Error(`Not inside the worktree: ${file}`);
   }
-  if (process.platform === "darwin") {
-    return new Promise<void>((resolve, reject) => {
-      execFile("open", [editorUrl(app, full, line)], { timeout: 10_000 }, (error, _stdout, stderr) =>
-        error ? reject(new Error(stderr.trim() || error.message)) : resolve(),
-      );
-    });
-  }
-  if (process.platform === "win32") {
-    return Promise.reject(new Error("Opening apps is not supported on Windows yet"));
-  }
-  return new Promise<void>((resolve, reject) => {
-    const child = spawn(EDITOR_COMMAND[app], editorArgs(app, full, line), {
-      cwd: dir,
-      detached: true,
-      stdio: "ignore",
-    });
-    child.once("error", (error) => reject(new Error(`Could not start ${EDITOR_COMMAND[app]}: ${error.message}`)));
-    child.once("spawn", () => {
-      child.unref();
-      resolve();
-    });
-  });
+  if (process.platform === "darwin") return runLauncher("open", [editorUrl(app, full, line)]);
+  return launchDetached(editorCommand(app), editorArgs(app, full, line), dir);
 }

@@ -105,6 +105,17 @@ http://localhost:5173.
 | Appearance | **Settings > Appearance**. The default Redpaw palette uses cream, pine and rust. Themes, text size, page widths and diff colours are saved per browser. |
 | GitHub rate limits and cache | **Settings > Maintenance**. See limits, reset times, redpaw's requests in the last hour and recent refusals. Check cache size or clear cached responses, CI reports and AI summaries. |
 
+On Windows, **Terminal** opens in Windows Terminal, with Windows PowerShell as a fallback.
+You can also select Warp. VS Code, Cursor, Zed and PyCharm open from their usual install locations
+or from `PATH`. For a custom install, add the folder containing the editor's `.exe` to `PATH` and
+restart redpaw.
+
+On Linux, **Terminal** uses the desktop's `xdg-terminal-exec` or `x-terminal-emulator` launcher
+when available, then looks for installed terminals such as Ptyxis, GNOME Terminal, Konsole and
+Xfce Terminal. You can also select Ghostty or Warp directly. Editor launchers are found on `PATH`,
+in `~/.local/bin`, or in `/snap/bin`. For a standalone PyCharm install, add its `bin` folder to
+`PATH` so redpaw can find `pycharm.sh`.
+
 The GitHub token is read from `gh auth token` when first needed and kept in memory only. Polling
 runs while a board tab is open, and GitHub polling slows down when all open tabs are hidden.
 

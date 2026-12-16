@@ -60,7 +60,7 @@ import {
   TERMINALS,
   type TerminalId,
 } from "../../shared/types.ts";
-import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage, useSetupRoots } from "../api.ts";
+import { useAiStatus, useCacheStats, useClearCache, useGitHubUsage, useSession, useSetupRoots } from "../api.ts";
 import { comboOf, formatCombo } from "../shortcuts.ts";
 import {
   DIFF_CHANGES,
@@ -218,7 +218,7 @@ function Choice<K extends string>({
 }: {
   label: string;
   value: K;
-  choices: Record<K, string>;
+  choices: Partial<Record<K, string>>;
   onChange: (value: K) => void;
 }) {
   return (
@@ -332,6 +332,7 @@ function RepositorySettings({ config, onSave, rows }: CategoryProps & { rows: Re
 }
 
 function GeneralSettings({ config, onSave }: CategoryProps) {
+  const terminals = useSession()?.terminals ?? { terminal: TERMINALS.terminal };
   return (
     <>
       <Group
@@ -347,8 +348,8 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
           />
           <Choice<TerminalId>
             label="Terminal"
-            value={config.terminal}
-            choices={TERMINALS}
+            value={Object.hasOwn(terminals, config.terminal) ? config.terminal : "terminal"}
+            choices={terminals}
             onChange={(terminal) => onSave({ ...config, terminal })}
           />
         </div>

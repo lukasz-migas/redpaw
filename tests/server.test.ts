@@ -18,7 +18,7 @@ import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
-import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig } from "../src/server/config.ts";
+import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
@@ -32,6 +32,7 @@ import {
   type RunDetail,
   type Snapshot,
   type Summary,
+  TERMINALS,
 } from "../src/shared/types.ts";
 
 describe("normaliseConfig", () => {
@@ -174,14 +175,31 @@ describe("normaliseConfig", () => {
   });
 
   it("accepts only known editors and terminals", () => {
-    expect(normaliseConfig({ editor: "pycharm", terminal: "ghostty" })).toMatchObject({
+    expect(normaliseConfig({ editor: "pycharm", terminal: "terminal" })).toMatchObject({
       editor: "pycharm",
-      terminal: "ghostty",
+      terminal: "terminal",
     });
     expect(normaliseConfig({ editor: "rm -rf ~", terminal: 7 })).toMatchObject({
       editor: "vscode",
       terminal: "terminal",
     });
+  });
+
+  it.each([
+    ["darwin", ["terminal", "iterm", "ghostty", "warp"]],
+    ["linux", ["terminal", "ghostty", "warp"]],
+    ["win32", ["terminal", "warp"]],
+  ])("offers supported terminals on %s and falls back for an unavailable saved choice", (platform, supported) => {
+    const original = process.platform;
+    try {
+      Object.defineProperty(process, "platform", { value: platform });
+      expect(Object.keys(terminalChoices())).toEqual(supported);
+      for (const terminal of Object.keys(TERMINALS)) {
+        expect(normaliseConfig({ terminal }).terminal).toBe(supported.includes(terminal) ? terminal : "terminal");
+      }
+    } finally {
+      Object.defineProperty(process, "platform", { value: original });
+    }
   });
 
   it("resolves paths, drops invalid slugs and pins, derives pin ids", () => {

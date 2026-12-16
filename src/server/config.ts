@@ -45,6 +45,7 @@ import {
   type Shortcuts,
   shortcutsClash,
   TERMINALS,
+  type TerminalId,
 } from "../shared/types.ts";
 
 /** "owner/name"; neither part may be "." or "..", which would change the path of a GitHub request. */
@@ -106,6 +107,15 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string" && item !== "") : [];
 }
 
+/** Terminals the server's platform can launch from the Open in settings. */
+export function terminalChoices(): Partial<Record<TerminalId, string>> {
+  const { terminal, ghostty, warp } = TERMINALS;
+  if (process.platform === "darwin") return TERMINALS;
+  if (process.platform === "linux") return { terminal, ghostty, warp };
+  if (process.platform === "win32") return { terminal, warp };
+  return { terminal };
+}
+
 /** Coerce untrusted input (file contents or a request body) into a valid Config. */
 export function normaliseConfig(input: unknown): Config {
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
@@ -137,7 +147,7 @@ export function normaliseConfig(input: unknown): Config {
       ];
     }),
     editor: oneOf(EDITORS, raw.editor, "vscode"),
-    terminal: oneOf(TERMINALS, raw.terminal, "terminal"),
+    terminal: oneOf(terminalChoices(), raw.terminal, "terminal"),
     // settings saved before commit messages had their own provider kept the summary one at the top level
     summaryAi: aiChoice(isRecord(raw.summaryAi) ? raw.summaryAi : { ...raw, provider: raw.ai }),
     commitAi: aiChoice(raw.commitAi),
@@ -278,7 +288,7 @@ function shortcuts(value: unknown): Shortcuts {
   return result;
 }
 
-function oneOf<K extends string>(choices: Record<K, string>, value: unknown, fallback: K): K {
+function oneOf<K extends string>(choices: Partial<Record<K, string>>, value: unknown, fallback: K): K {
   return typeof value === "string" && Object.hasOwn(choices, value) ? (value as K) : fallback;
 }
 

@@ -1082,6 +1082,8 @@ export interface Session {
   paired: boolean;
   /** The connection is not encrypted (plain HTTP from the network), so the server refuses changes. */
   readOnly: boolean;
+  /** Open in terminal choices for the server OS, sent once the browser can see the board. */
+  terminals?: Partial<Record<TerminalId, string>>;
 }
 
 /** A one-time code a new device trades for its own token. */
