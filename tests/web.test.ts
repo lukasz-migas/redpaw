@@ -2274,6 +2274,64 @@ describe("file list picking", () => {
     client.clear();
   });
 
+  it("keeps the previous file list and its own diff after a failed read at a new stamp", async () => {
+    const path = "/r/app";
+    const worktree = { path, head: "new", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+    const file = (path: string): FileChange => ({ path, kind: "modified", staged: false });
+    const changesKey = ["changes", path, "new:1:0:0"];
+    const diffKey = ["file-diff", path, "a.ts", "new:1:0:0:0"];
+    client.setQueryData(["config"], normaliseConfig({ commitAi: { provider: "codex" } }));
+    client.setQueryData(["changes", path, "old:1:0:0"], [file("a.ts")]);
+    client.setQueryData(["changes", "/r/other", "old:1:0:0"], [file("elsewhere.ts")]);
+    client.setQueryData(["file-diff", path, "a.ts", "old:1:0:0:0"], { patch: "" });
+    client.setQueryData(["file-diff", path, "b.ts", "old:1:0:0:0"], { patch: "" });
+    client.setQueryData(["file-diff", "/r/other", "a.ts", "old:1:0:0:0"], { patch: "" });
+    for (const [queryKey, error] of [
+      [changesKey, "Changes could not be read"],
+      [diffKey, "Diff could not be read"],
+    ] as const) {
+      await expect(client.fetchQuery({ queryKey, queryFn: () => Promise.reject(new Error(error)) })).rejects.toThrow(
+        error,
+      );
+    }
+
+    const render = () =>
+      renderToString(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        ),
+      );
+    const failed = render();
+    expect(failed).toContain('aria-label="Include a.ts"');
+    expect(failed).not.toContain("elsewhere.ts");
+    expect(failed).toContain("Changes could not be read");
+    expect(failed).toContain("Diff could not be read");
+    expect(failed).toContain("Showing cached file list");
+    expect(failed).toContain("Showing cached diff");
+    expect(failed).toContain("No text changes to show");
+    const buttons = [
+      /<button[^>]*aria-label="Review the changes with AI"[^>]*>/,
+      /<button[^>]*aria-label="Write the commit message with AI"[^>]*>/,
+      /<button[^>]*title="Commit \(Cmd\+Enter in the title\)"[^>]*>/,
+    ];
+    for (const button of buttons) expect(failed.match(button)?.[0]).toContain(' disabled=""');
+
+    client.removeQueries({ queryKey: ["file-diff", path, "a.ts", "old:1:0:0:0"], exact: true });
+    expect(render()).not.toContain("Showing cached diff");
+
+    client.setQueryData(changesKey, [file("b.ts")]);
+    client.setQueryData(["file-diff", path, "b.ts", "new:1:0:0:0"], { patch: "" });
+    const recovered = render();
+    expect(recovered).toContain('aria-label="Include b.ts"');
+    expect(recovered).not.toContain("Showing cached");
+    expect(recovered).not.toContain("could not be read");
+    for (const button of buttons) expect(recovered.match(button)?.[0]).not.toContain(' disabled=""');
+    client.clear();
+  });
+
   it("brings back a commit message that was being written in that worktree", () => {
     const worktree = { path: "/r/app", head: "abc1234", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
     const stored = new Map([

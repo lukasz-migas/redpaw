@@ -3,7 +3,7 @@
  * file in focus, and a commit form with title and body. Files are committed whole.
  */
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ScanSearch, Search, Sparkles } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -42,6 +42,24 @@ export const KIND: Record<FileChange["kind"], { letter: string; className: strin
 /** Diffs longer than this wait for a click, so a generated file does not freeze the page. */
 const LARGE_DIFF_LINES = 3000;
 const NO_THREADS: PullThread[] = [];
+
+/** Keep the latest successful read for this identity when its stamped query has no data. */
+function useLastGoodRead<T>(queryKey: string[], current: T | undefined): T | undefined {
+  const client = useQueryClient();
+  const identity = JSON.stringify(queryKey);
+  const [last, setLast] = useState<{ identity: string; data: T }>();
+  let data = current ?? (last?.identity === identity ? last.data : undefined);
+  if (data === undefined) {
+    const previous = client
+      .getQueryCache()
+      .findAll({ queryKey })
+      .filter(({ state }) => state.data !== undefined)
+      .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
+    data = previous?.state.data as T | undefined;
+  }
+  if (data !== undefined && (last?.identity !== identity || last.data !== data)) setLast({ identity, data });
+  return data;
+}
 
 /** The commit message git expects: the title, then a blank line and the body when there is one. */
 export function commitMessage(title: string, body: string): string {
@@ -263,13 +281,15 @@ function TextDiffView({
   line?: number;
 }) {
   const diff = useFileDiff(path, file.path, stamp);
-  if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
+  const shown = useLastGoodRead(["file-diff", path, file.path], diff.data);
+  if (!shown && diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
   return (
     <>
       <ErrorText error={diff.error} className="p-3" />
-      {diff.data && (
+      {shown && (!diff.data || diff.error) && <p className="px-3 py-1 text-xs text-warn">Showing cached diff</p>}
+      {shown && (
         <PatchView
-          patch={diff.data.patch}
+          patch={shown.patch}
           name={file.path}
           diffStyle={diffStyle}
           line={line}
@@ -372,7 +392,9 @@ export function WorktreeChanges({
   /** The line of the focused file a review finding points at. */
   const [line, setLine] = useState<number | undefined>(undefined);
 
-  const files = changes.data ?? [];
+  const currentFiles = changes.isPlaceholderData ? undefined : changes.data;
+  const shownFiles = useLastGoodRead(["changes", worktree.path], currentFiles);
+  const files = shownFiles ?? [];
   const needle = filter.trim().toLowerCase();
   const visible = files.filter((file) => !needle || file.path.toLowerCase().includes(needle));
   const chosen = files.filter((file) => !excluded.has(file.path));
@@ -382,8 +404,8 @@ export function WorktreeChanges({
     chosen.map((file) => file.path),
   );
   useEffect(() => {
-    if (!known && changes.data) setKnown(new Set(changes.data.map((file) => file.path)));
-  }, [known, changes.data]);
+    if (!known && shownFiles) setKnown(new Set(shownFiles.map((file) => file.path)));
+  }, [known, shownFiles]);
   const open = files.find((file) => file.path === focused) ?? visible[0] ?? null;
   const conflicted = files.some((file) => file.kind === "conflicted");
   const allVisibleChosen = visible.length > 0 && visible.every((file) => !excluded.has(file.path));
@@ -493,8 +515,9 @@ export function WorktreeChanges({
     event.preventDefault();
     event.stopPropagation();
   };
-  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending && !changes.error;
-  const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending && !changes.error;
+  const hasFreshFiles = currentFiles !== undefined && !changes.error;
+  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending && hasFreshFiles;
+  const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending && hasFreshFiles;
   // with several worktrees open, the shortcut writes for the one holding the focus, else the first
   useShortcut("writeCommitMessage", () => {
     const forms = [...document.querySelectorAll("[data-commit-form]")];
@@ -515,8 +538,14 @@ export function WorktreeChanges({
       return next;
     });
 
-  if (changes.isLoading) return <p className="text-sm text-muted-foreground">Reading changes</p>;
-  if (files.length === 0) return <ErrorText error={changes.error} />;
+  const readStatus = (
+    <>
+      <ErrorText error={changes.error} />
+      {shownFiles && !hasFreshFiles && <p className="text-xs text-warn">Showing cached file list</p>}
+    </>
+  );
+  if (!shownFiles && changes.isLoading) return <p className="text-sm text-muted-foreground">Reading changes</p>;
+  if (files.length === 0) return readStatus;
 
   return (
     <div
@@ -526,7 +555,7 @@ export function WorktreeChanges({
     >
       <div className="flex min-w-0 flex-col border-b md:border-r md:border-b-0">
         <div className="space-y-2 border-b p-2">
-          <ErrorText error={changes.error} />
+          {readStatus}
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -677,7 +706,7 @@ export function WorktreeChanges({
                 variant="ghost"
                 size="icon-sm"
                 className="-ml-2 mr-auto"
-                disabled={chosen.length === 0 || review.isPending || Boolean(changes.error)}
+                disabled={chosen.length === 0 || review.isPending || !hasFreshFiles}
                 aria-label="Review the changes with AI"
                 title={`Review the selected files with ${AI_PROVIDERS[commitChoice(config).provider]} before committing: likely bugs, secrets, debug output, TODOs. Never blocks the commit`}
                 onClick={() => review.mutate()}

@@ -144,8 +144,7 @@ export function useChanges(path: string | null, stamp = "") {
     queryKey: ["changes", path, stamp],
     queryFn: () => json<FileChange[]>(`/api/git/changes?path=${encodeURIComponent(path ?? "")}`),
     enabled: path !== null,
-    placeholderData: (previous) => previous,
-    gcTime: 0,
+    placeholderData: (previous, query) => (query?.queryKey[1] === path ? previous : undefined),
   });
 }
 
@@ -156,7 +155,6 @@ export function useFileDiff(path: string, file: string | null, stamp = "") {
     queryFn: () =>
       json<{ patch: string }>(`/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file ?? "")}`),
     enabled: file !== null,
-    gcTime: 0,
   });
 }
 
