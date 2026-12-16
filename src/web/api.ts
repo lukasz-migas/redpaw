@@ -72,7 +72,7 @@ import type {
 } from "../shared/types.ts";
 import { describeRetry } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
-import { invalidateSearches, mergedPull, searchesChanged } from "./searchCache.ts";
+import { invalidateSearches, mergedPull, refreshRepoSearches, searchesChanged } from "./searchCache.ts";
 import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
@@ -1102,7 +1102,9 @@ export async function readSnapshot({ client }: Pick<QueryFunctionContext, "clien
   const started = streamRevision;
   const read = await json<Snapshot>("/api/snapshot");
   const held = client.getQueryData<Snapshot>(["snapshot"]);
-  return streamRevision !== started && held ? held : read;
+  if (streamRevision !== started && held) return held;
+  takeRepoSearchRefreshes(client, held, read);
+  return read;
 }
 
 /** Put the snapshot the event stream sent in the cache. */
@@ -1121,14 +1123,27 @@ export function takeStreamPatch(client: QueryClient, patch: SnapshotPatch): void
   streamRevision++;
   client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? applyPatch(old, patch) : old));
   const snapshot = client.getQueryData<Snapshot>(["snapshot"]);
-  if (snapshot && patch.remoteChanges) refreshChangedPulls(client, previous, snapshot);
+  if (snapshot && (patch.remoteChanges || patch.remoteReads)) refreshChangedPulls(client, previous, snapshot);
   if (snapshot && patch.greenMerges) takeMergedPulls(client, previous, snapshot);
   if (snapshot && patch.retries) takeEndedRetries(client, previous, snapshot);
 }
 
-/** Refresh cached searches when a GitHub poll finds that a repo's open pull requests changed. */
+/** Handle focused refreshes even when the repo's overview data is unchanged. */
+function takeRepoSearchRefreshes(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): Set<string> {
+  const slugs = new Set<string>();
+  if (previous) {
+    for (const [slug, read] of Object.entries(snapshot.remoteReads ?? {})) {
+      if (read.searchRefresh && read.searchRefresh !== previous.remoteReads?.[slug]?.searchRefresh) slugs.add(slug);
+    }
+  }
+  if (slugs.size) refreshRepoSearches(client, slugs);
+  return slugs;
+}
+
+/** Refresh cached searches when a GitHub read finds that a repo's open pull requests changed. */
 function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
   if (!previous) return;
+  const focused = takeRepoSearchRefreshes(client, previous, snapshot);
   let changed = false;
   for (const [slug, repo] of Object.entries(snapshot.remote)) {
     const old = previous.remote[slug];
@@ -1136,7 +1151,7 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
     const before = new Set(old.pulls.map((pull) => pull.number));
     const after = new Set(repo.pulls.map((pull) => pull.number));
     if (old.pullCount !== repo.pullCount || before.size !== after.size || [...before].some((id) => !after.has(id))) {
-      changed = true;
+      if (!focused.has(slug)) changed = true;
       // Disappearing from this capped list does not prove a merge: it may have closed or moved out of the list.
       for (const number of before) {
         if (!after.has(number)) void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] });

@@ -426,15 +426,20 @@ describe("Board polling", () => {
     expect(board.snapshot.localReads?.[lib.path]?.at).toBe(before);
     expect(board.snapshot.localReads?.[second.path]?.at).toBe(new Date().toISOString());
     expect(board.snapshot.remote["org/app"]).toMatchObject({ pullCount: 2, stale: "GitHub rate limit reached" });
-    expect(board.snapshot.remoteReads?.["org/app"]).toEqual({ at: before, error: "GitHub rate limit reached" });
+    const failed = board.snapshot.remoteReads?.["org/app"];
+    expect(failed).toEqual({ at: before, error: "GitHub rate limit reached", searchRefresh: expect.any(String) });
     expect(board.snapshot.localReading).toBeNull();
     expect(board.snapshot.remoteReading).toBeNull();
 
     git.refresh.mockResolvedValueOnce([clone, second, lib]);
     await board.refreshRepo("org/app");
     expect(board.snapshot.localReads?.[clone.path]).toEqual({ at: new Date().toISOString() });
-    expect(board.snapshot.remoteReads?.["org/app"]).toEqual({ at: new Date().toISOString() });
+    const reread = board.snapshot.remoteReads?.["org/app"];
+    expect(reread).toEqual({ at: new Date().toISOString(), searchRefresh: expect.any(String) });
+    expect(reread?.searchRefresh).not.toBe(failed?.searchRefresh);
     expect(board.snapshot.remote["org/app"]).toEqual(app);
+    await board.run("remote");
+    expect(board.snapshot.remoteReads?.["org/app"]?.searchRefresh).toBe(reread?.searchRefresh);
   });
 });
 

@@ -803,7 +803,7 @@ export function ciProblem(slug: string | null, remote: RemoteRepo | null | undef
 
 /** The release train of every clone on the board that publishes a package, upstream first. */
 export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promise<ReleaseRepo[]> {
-  const rows = buildRows(snapshot).filter((row) => row.local && !hidden.includes(row.key));
+  const rows = buildRows(snapshot).filter((row) => row.local && !row.local.error && !hidden.includes(row.key));
   const reads = (await Promise.all(rows.map(readRow))).filter((read): read is Read => read !== null);
   const byKey = new Map(reads.map((read) => [read.row.key, read]));
   const needs = linkRepos(reads.map((read) => read.manifest));

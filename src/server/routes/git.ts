@@ -544,6 +544,7 @@ export function gitRoutes(
     const dir = (await readBody(c)).path;
     const repo = board.snapshot.local.find((candidate) => candidate.path === dir);
     if (!repo) return c.json({ error: "path is not a clone on the board" }, 400);
+    if (repo.error) return c.json({ error: "The clone could not be read" }, 409);
     const branch = repo.idleDefault?.name;
     if (!branch) return c.json({ error: "The default branch is checked out or missing" }, 400);
     const fields = {

@@ -282,6 +282,9 @@ export class ReleaseRunner {
   /** Fetch a repo's clone, then look again: "Check again" on a bump. */
   async check(key: string): Promise<void> {
     const repo = this.repoOf(key);
+    if (this.options.board.snapshot.local.some((clone) => clone.path === repo.path && clone.error)) {
+      throw new RunError(409, "The clone could not be read");
+    }
     await this.options.history.record(
       { type: "git.fetch", summary: `Fetched ${repo.name}`, repo: repo.slug, path: repo.path, batch: this.run?.batch },
       () => this.fetchClone(repo.path),

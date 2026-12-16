@@ -3,7 +3,7 @@
  * pull requests, issues, Actions runs, the release draft and the health checks.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CirclePlus, ExternalLink, Eye, EyeOff, GitBranchMinus, Pin, RefreshCw } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { clonePaths, localKey, type RepoRow } from "../../shared/board.ts";
 import { healthSummary } from "../../shared/health.ts";
-import type { Pin as PinEntry, RepoGroup, SearchFilters, ShortcutAction, Snapshot } from "../../shared/types.ts";
+import type { Pin as PinEntry, RepoGroup, ShortcutAction, Snapshot, WorktreeState } from "../../shared/types.ts";
 import { post, repoRunsKey, useConfig, useHealth } from "../api.ts";
 import { closeOverlay, navigate, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
@@ -81,6 +81,31 @@ const TAB_LABEL: Record<RepoTab, string> = {
 };
 
 const WORKTREE_READS = new Set(["changes", "file-diff", "branch-stats", "refs", "commits", "has-commit"]);
+
+/** Refresh one board row and the extra data the open tab reads. GitHub searches follow the snapshot. */
+export async function refreshRepoPage(
+  client: QueryClient,
+  key: string,
+  tab: RepoTab | undefined,
+  worktrees: Pick<WorktreeState, "path">[] = [],
+): Promise<void> {
+  await post("/api/repo/refresh", { key });
+  if (tab === "actions") {
+    await client.refetchQueries({ queryKey: repoRunsKey(key), type: "active", exact: true }, { cancelRefetch: false });
+  } else if (tab === "release" || tab === "health") {
+    await client.refetchQueries({ queryKey: [tab === "release" ? "releases" : "health"], type: "active" });
+  } else if (tab === "worktrees" || tab === "commits") {
+    const paths = new Set(worktrees.map((tree) => tree.path));
+    await client.refetchQueries(
+      {
+        type: "active",
+        predicate: ({ queryKey: [kind, path] }) =>
+          typeof kind === "string" && WORKTREE_READS.has(kind) && typeof path === "string" && paths.has(path),
+      },
+      { cancelRefetch: false },
+    );
+  }
+}
 
 export function RepoPage({
   repoKey,
@@ -163,37 +188,7 @@ export function RepoPage({
   const localReading = snapshot.localReading;
   const githubRead = snapshot.remoteReads?.[repoKey];
   const refresh = useMutation({
-    mutationFn: async () => {
-      await post("/api/repo/refresh", { key: repoKey });
-      if (shown === "actions" && slug) {
-        await queryClient.refetchQueries(
-          { queryKey: repoRunsKey(slug), type: "active", exact: true },
-          { cancelRefetch: false },
-        );
-      } else if (shown === "issues" || shown === "pulls") {
-        await queryClient.refetchQueries(
-          {
-            queryKey: [`${shown}-search`],
-            type: "active",
-            predicate: ({ queryKey: [, filters] }) => {
-              const repos = (filters as SearchFilters<string> | undefined)?.repos;
-              return repos?.length === 1 && repos[0]?.toLowerCase() === repoKey;
-            },
-          },
-          { cancelRefetch: false },
-        );
-      } else if (shown === "worktrees" || shown === "commits") {
-        const paths = new Set(local?.worktrees.map((tree) => tree.path));
-        await queryClient.refetchQueries(
-          {
-            type: "active",
-            predicate: ({ queryKey: [kind, path] }) =>
-              typeof kind === "string" && WORKTREE_READS.has(kind) && typeof path === "string" && paths.has(path),
-          },
-          { cancelRefetch: false },
-        );
-      }
-    },
+    mutationFn: () => refreshRepoPage(queryClient, repoKey, shown, local?.worktrees),
     onSettled: () => {
       if (!connected) return queryClient.invalidateQueries({ queryKey: ["snapshot"], exact: true });
     },
@@ -293,7 +288,7 @@ export function RepoPage({
               </a>
             </Button>
           )}
-          {local?.origin && (
+          {local?.origin && !local.error && (
             <Button
               variant="outline"
               size="sm"
@@ -303,7 +298,7 @@ export function RepoPage({
               <RefreshCw className={cn(fetchRemotes.isPending && "animate-spin")} /> Fetch
             </Button>
           )}
-          {local?.origin && local.worktrees.length > 0 && (
+          {local?.origin && !local.error && local.worktrees.length > 0 && (
             <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
               <GitBranchMinus /> Prune
             </Button>

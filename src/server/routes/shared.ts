@@ -29,7 +29,7 @@ export interface RouteContext {
   ci: CiProvider;
   remote: Remote;
   ai: (choice: AiChoice) => AiProvider | null;
-  /** The worktree a request names, if the board knows it. Requests never reach any other folder. */
+  /** The worktree a request names, if the board last read it successfully. */
   findWorktree: (dir: unknown) => { repo: LocalRepo; worktree: WorktreeState } | null;
   /** A repo's slug as GitHub spells it, if the repo is on the board. Requests never reach any other repo. */
   trackedSlug: (slug: unknown) => string | null;
@@ -60,7 +60,8 @@ export function routeContext(
 ): RouteContext {
   const findWorktree = (dir: unknown): { repo: LocalRepo; worktree: WorktreeState } | null => {
     for (const repo of board.snapshot.local) {
-      const worktree = repo.worktrees.find((candidate) => candidate.path === dir);
+      if (repo.error) continue;
+      const worktree = repo.worktrees.find((candidate) => candidate.path === dir && !candidate.error);
       if (worktree) return { repo, worktree };
     }
     return null;

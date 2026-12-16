@@ -204,7 +204,9 @@ export function pullRoutes(
     }
     const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
     if (!clone) return c.json({ error: "This repository has no clone on this machine" }, 404);
-    const worktree = clone.worktrees.find((candidate) => atPullHead(candidate, branch, head))?.path ?? null;
+    if (clone.error) return c.json({ error: "The clone could not be read" }, 409);
+    const worktree =
+      clone.worktrees.find((candidate) => !candidate.error && atPullHead(candidate, branch, head))?.path ?? null;
     return attempt(c, 502, async () => {
       try {
         return await pullConflicts(clone.path, worktree, target.number, base);
@@ -398,6 +400,7 @@ export function pullRoutes(
     checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
+      if (clone.error) throw new Error("The clone could not be read");
       return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number, slug) };
     },
     edit: (slug, number, body) => {

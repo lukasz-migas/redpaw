@@ -182,6 +182,20 @@ export function invalidateSearches(client: QueryClient): void {
   }
 }
 
+/** Refresh searches that include a repo whose overview was explicitly refreshed. */
+export function refreshRepoSearches(client: QueryClient, slugs: ReadonlySet<string>): void {
+  for (const kind of KINDS) {
+    void client.invalidateQueries(
+      {
+        queryKey: [`${kind}-search`],
+        predicate: ({ queryKey: [, filters] }) =>
+          (filters as SearchFilters<string> | undefined)?.repos?.some((slug) => slugs.has(slug.toLowerCase())) ?? false,
+      },
+      { cancelRefetch: false },
+    );
+  }
+}
+
 /** An issue as the issue browser lists it. */
 export function foundIssue(issue: IssueDetail): FoundIssue {
   const { slug, number, title, url, updatedAt, author, assignees, labels } = issue;

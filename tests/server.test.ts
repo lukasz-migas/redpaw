@@ -459,7 +459,50 @@ it("refreshes a configured repo before it has GitHub data and refuses an unknown
   expect((await refresh({ key: "org/elsewhere" })).status).toBe(400);
   expect((await refresh({ paths: ["/some/path"] })).status).toBe(400);
   expect((await refresh({ key: "org/app" })).status).toBe(200);
-  expect(remoteRead).toHaveBeenCalledExactlyOnceWith(["Org/App"]);
+  expect(remoteRead).toHaveBeenCalledExactlyOnceWith(["Org/App"], { searchRefresh: expect.any(String) });
+});
+
+it("keeps a failed clone's cached worktree visible but refuses Git actions until it is read again", async () => {
+  const repo = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-worktree-read-")));
+  const gitDir = path.join(repo, ".git");
+  const moved = path.join(repo, "git-moved");
+  try {
+    execFileSync("git", ["init", "-q", repo]);
+    writeFileSync(path.join(repo, "changes.txt"), "A local change\n");
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ repos: [repo] }), cache, noCi);
+    const app = createApp(board, cache, noCi, noRemote());
+    const changes = () =>
+      app.request(`/api/git/changes?path=${encodeURIComponent(repo)}`, { headers: { host: "localhost" } }, LOCAL);
+    await board.run("local");
+    expect((await changes()).status).toBe(200);
+    expect(board.snapshot.local[0]?.worktrees[0]?.untracked).toBe(1);
+
+    renameSync(gitDir, moved);
+    await board.refreshRepo(repo);
+    expect(board.snapshot.local[0]?.worktrees[0]).toMatchObject({
+      path: repo,
+      untracked: 1,
+      error: expect.any(String),
+    });
+    const refused = await app.request(
+      "/api/git/push",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify({ path: repo }),
+      },
+      LOCAL,
+    );
+    expect(refused.status).toBe(400);
+
+    renameSync(moved, gitDir);
+    await board.refreshRepo(repo);
+    expect((await changes()).status).toBe(200);
+    expect(board.snapshot.local[0]?.worktrees[0]?.error).toBeUndefined();
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
 
 describe("write routes", () => {

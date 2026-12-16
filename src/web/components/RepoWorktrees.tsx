@@ -315,7 +315,7 @@ function IdleDefaultRow({
             <Button
               variant="outline"
               size="xs"
-              disabled={action.isPending}
+              disabled={action.isPending || Boolean(repo.error)}
               title={`Fetch ${branch.upstream} and fast-forward ${branch.name} to it, without checking it out`}
               onClick={() => action.mutate("pull")}
             >
@@ -331,7 +331,7 @@ function IdleDefaultRow({
             <Button
               variant="ghost"
               size="xs"
-              disabled={action.isPending}
+              disabled={action.isPending || Boolean(repo.error || main.error)}
               title={`Switch the main clone from ${main.branch ?? "a detached HEAD"} to ${branch.name}`}
               onClick={() => action.mutate("switch")}
             >

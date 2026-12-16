@@ -34,7 +34,7 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, hi
           : [key],
       );
       clones = buildRows(board.snapshot).filter(
-        (row) => keys.has(row.key) && row.local?.origin && !board.config.hidden.includes(row.key),
+        (row) => keys.has(row.key) && row.local?.origin && !row.local.error && !board.config.hidden.includes(row.key),
       );
       if (key !== undefined && !clones.length)
         return c.json({ error: "No visible clone with an origin for this repo" }, 400);
@@ -130,6 +130,7 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, hi
     const row = buildRows(board.snapshot).find((candidate) => candidate.key === body.key);
     const local = row?.local;
     if (!row || !local) return c.json({ error: "key is not a clone on the board" }, 400);
+    if (local.error) return c.json({ error: "The clone could not be read" }, 409);
     const tag = typeof body.tag === "string" ? body.tag.trim() : "";
     if (!tag || typeof body.sha !== "string") return c.json({ error: "tag and sha are required" }, 400);
     let release: ReleaseRepo | undefined;

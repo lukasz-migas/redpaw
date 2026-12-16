@@ -1759,6 +1759,8 @@ export interface RepoRead {
   at: string | null;
   cached?: boolean;
   error?: string;
+  /** Latest focused refresh for the repo's GitHub searches. */
+  searchRefresh?: string;
 }
 
 /** Everything the board shows, pushed to the browser whenever a part changes. */

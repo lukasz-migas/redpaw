@@ -1,5 +1,6 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
+import { randomUUID } from "node:crypto";
 import { localKey } from "../shared/board.ts";
 import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
@@ -170,7 +171,12 @@ export class Board {
   /** The next pins run reads every pin, not only those due: someone asked for it. */
   private pinsForced = false;
   /** A refreshRemote run that is queued but not started; later calls add their repos to it. */
-  private waitingRemote: { slugs: Map<string, string>; inbox: boolean; done: Promise<void> } | null = null;
+  private waitingRemote: {
+    slugs: Map<string, string>;
+    searchRefreshes: Map<string, string>;
+    inbox: boolean;
+    done: Promise<void>;
+  } | null = null;
   /** Manual refreshes of the same repo share the in-flight work. */
   private readonly repoRefreshes = new Map<string, Promise<void>>();
   /** When the GitHub overview was last written to cache.db (0: not since the start). */
@@ -367,7 +373,7 @@ export class Board {
     if (!paths.length && !slug) return null;
     const reads = [
       ...(paths.length ? [this.refreshLocal(paths, "layout")] : []),
-      ...(slug ? [this.refreshRemote([slug])] : []),
+      ...(slug ? [this.refreshRemote([slug], { searchRefresh: randomUUID() })] : []),
     ];
     const done = Promise.allSettled(reads)
       .then((results) => {
@@ -388,15 +394,26 @@ export class Board {
    * With `inbox` (after a write of the viewer's, which may settle an inbox item) the inbox is read
    * again too. A read that gets through clears the GitHub error of the last poll.
    */
-  refreshRemote(slugs: string[], { inbox = false }: { inbox?: boolean } = {}): Promise<void> {
+  refreshRemote(
+    slugs: string[],
+    { inbox = false, searchRefresh }: { inbox?: boolean; searchRefresh?: string } = {},
+  ): Promise<void> {
     if (slugs.length === 0) return Promise.resolve();
+    const keys = slugs.map((slug) => [slug.toLowerCase(), slug] as const);
     const waiting = this.waitingRemote;
     if (waiting) {
-      for (const slug of slugs) waiting.slugs.set(slug.toLowerCase(), slug);
+      for (const [key, slug] of keys) {
+        waiting.slugs.set(key, slug);
+        if (searchRefresh) waiting.searchRefreshes.set(key, searchRefresh);
+      }
       waiting.inbox ||= inbox;
       return waiting.done;
     }
-    const pending = { slugs: new Map(slugs.map((slug) => [slug.toLowerCase(), slug])), inbox };
+    const pending = {
+      slugs: new Map(keys),
+      searchRefreshes: new Map(searchRefresh ? keys.map(([key]) => [key, searchRefresh]) : []),
+      inbox,
+    };
     const done = this.enqueue(
       "remote",
       async () => {
@@ -405,7 +422,7 @@ export class Board {
         const onBoard = this.boardSlugs();
         const wanted = [...pending.slugs].filter(([key]) => onBoard.has(key)).map(([, slug]) => slug);
         const items = pending.inbox ? this.inbox([...onBoard.values()]) : null;
-        const patch = wanted.length > 0 ? await this.readRepos(wanted, false) : {};
+        const patch = wanted.length > 0 ? await this.readRepos(wanted, false, pending.searchRefreshes) : {};
         return items ? this.withSeen({ ...patch, ...(await items) }) : patch;
       },
       false,
@@ -472,10 +489,11 @@ export class Board {
       if (out && "inboxSeen" in out) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
     } catch (error) {
       if (slice === "local") {
-        const reads = { ...this.snapshot.localReads };
-        const paths = scope === true ? this.snapshot.local.map((repo) => repo.path) : scope;
-        for (const path of paths) reads[path] = { at: reads[path]?.at ?? null, error: message(error) };
-        this.publish({ localReads: reads });
+        const reason = message(error);
+        const local = this.snapshot.local.map((repo) =>
+          scope === true || scope.includes(repo.path) ? { ...repo, error: reason } : repo,
+        );
+        this.publish(this.localPatch(local, new Set()));
       }
       throw error;
     } finally {
@@ -513,7 +531,13 @@ export class Board {
       else if (!targets || targets.has(repo.path)) localReads[repo.path] = { at };
       else if (last) localReads[repo.path] = last;
       if (!old || !error) return repo;
-      if (repo.error) return { ...old, error: repo.error };
+      if (repo.error) {
+        return {
+          ...old,
+          error: repo.error,
+          worktrees: old.worktrees.map((tree) => ({ ...tree, error: repo.error })),
+        };
+      }
       const oldTrees = new Map(old.worktrees.map((tree) => [tree.path, tree]));
       return {
         ...repo,
@@ -533,7 +557,11 @@ export class Board {
     return this.withSeen({ ...remote, ...inbox });
   }
 
-  private async readRepos(slugs: string[], poll: boolean): Promise<Partial<Snapshot>> {
+  private async readRepos(
+    slugs: string[],
+    poll: boolean,
+    searchRefreshes?: ReadonlyMap<string, string>,
+  ): Promise<Partial<Snapshot>> {
     const previous = this.snapshot.remote;
     const reads = this.snapshot.remoteReads ?? {};
     const result = await (poll ? fetchRepos(slugs, previous) : fetchRepos(slugs, previous, false)).then(
@@ -550,13 +578,15 @@ export class Board {
       const repo = result.repos[key];
       const error = result.failure ?? repo?.error ?? repo?.stale;
       const old = previous[key];
+      const searchRefresh = searchRefreshes?.get(key) ?? reads[key]?.searchRefresh;
+      const search = searchRefresh ? { searchRefresh } : {};
       if (error) {
         if (old && !old.error) remote[key] = { ...old, stale: error };
         else if (repo) remote[key] = repo;
-        remoteReads[key] = { ...reads[key], at: reads[key]?.at ?? null, error };
+        remoteReads[key] = { ...reads[key], at: reads[key]?.at ?? null, error, ...search };
       } else if (repo) {
         remote[key] = repo;
-        remoteReads[key] = { at };
+        remoteReads[key] = { at, ...search };
       }
     }
     return {

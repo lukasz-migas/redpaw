@@ -1,5 +1,5 @@
 import { parsePatchFiles } from "@pierre/diffs";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -106,7 +106,7 @@ import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.t
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { recognised } from "../src/web/components/RepoHealth.tsx";
-import { leaveTabHref } from "../src/web/components/RepoPage.tsx";
+import { leaveTabHref, refreshRepoPage } from "../src/web/components/RepoPage.tsx";
 import { queryOfSort, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
@@ -198,10 +198,33 @@ describe("readSnapshot", () => {
     answer();
     expect((await reading).viewer).toBe("read");
   });
+
+  it("refreshes only affected searches when a focused read arrives by HTTP before the stream reconnects", async () => {
+    const client = new QueryClient();
+    const changed = { local: [], remote: {}, remoteReads: { "org/app": { at: null, searchRefresh: "focused" } } };
+    takeStreamSnapshot(client, { local: [], remote: {} } as unknown as Snapshot);
+    const key = ["issues-search", { repos: ["org/app"] }];
+    const queryFn = vi.fn(async () => ({ items: [], hasMore: false }));
+    const options = { queryKey: key, queryFn, staleTime: Infinity };
+    await client.fetchQuery(options);
+    const stop = new QueryObserver(client, options).subscribe(() => undefined);
+    try {
+      vi.stubGlobal("fetch", async () => Response.json(changed));
+      const current = await client.fetchQuery({ queryKey: ["snapshot"], queryFn: readSnapshot });
+      takeStreamSnapshot(client, current);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
 });
 
 describe("GitHub pull request changes", () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("refreshes cached searches and the PR page when an open PR disappears from a GitHub poll", () => {
     vi.useFakeTimers();
@@ -237,6 +260,79 @@ describe("GitHub pull request changes", () => {
     vi.advanceTimersByTime(10_000);
     expect(client.getQueryState(["pulls-search", {}])?.isInvalidated).toBe(true);
     client.clear();
+  });
+
+  it("reads a focused pull search once and keeps unrelated search pages when the board finds a change", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const repos = ["org/app"];
+    const options = {
+      queryKey: ["pulls-search", { repos }],
+      queryFn: vi.fn(async () => ({ items: [], hasMore: false })),
+      initialPageParam: 1,
+      getNextPageParam: () => undefined,
+      staleTime: Infinity,
+    };
+    const otherKey = ["issues-search", { repos: ["org/other"] }];
+    const other = { pages: [{ items: [] }, { items: [] }], pageParams: [1, 2] };
+    client.setQueryData(otherKey, other);
+    const repo = { slug: "org/app", pulls: [], pullCount: 0 } as unknown as RemoteRepo;
+    takeStreamSnapshot(client, { remote: { "org/app": repo } } as unknown as Snapshot);
+    await client.fetchInfiniteQuery(options);
+    const stop = new InfiniteQueryObserver(client, options).subscribe(() => undefined);
+    try {
+      const patch = {
+        remoteReads: { "org/app": { at: "2026-12-16T12:00:00Z", searchRefresh: "focused" } },
+        remoteChanges: {
+          changed: { "org/app": { ...repo, pullCount: 1, pulls: [{ number: 7 }] } as RemoteRepo },
+          removed: [],
+        },
+      };
+      vi.stubGlobal("fetch", async () => {
+        takeStreamPatch(client, patch);
+        return Response.json({ ok: true });
+      });
+      await refreshRepoPage(client, "org/app", "pulls");
+      takeStreamPatch(client, patch); // the same refresh can appear again on reconnect
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(options.queryFn).toHaveBeenCalledTimes(2);
+      expect(client.getQueryData(otherKey)).toEqual(other);
+      expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+});
+
+describe("focused repo reports", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["health", "health"],
+    ["release", "releases"],
+  ] as const)("rereads the active %s report after the repo refresh finishes", async (tab, query) => {
+    const client = new QueryClient();
+    const order: string[] = [];
+    const options = {
+      queryKey: [query, "same-board-version"],
+      queryFn: async () => order.push("report"),
+      staleTime: Infinity,
+    };
+    vi.stubGlobal("fetch", async (url: string) => {
+      expect(url).toBe("/api/repo/refresh");
+      order.push("repo");
+      return Response.json({ ok: true });
+    });
+    await client.fetchQuery(options);
+    const stop = new QueryObserver(client, options).subscribe(() => undefined);
+    try {
+      await refreshRepoPage(client, "org/app", tab);
+      expect(order).toEqual(["report", "repo", "report"]);
+    } finally {
+      stop();
+      client.clear();
+    }
   });
 });
 

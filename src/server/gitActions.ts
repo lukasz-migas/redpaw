@@ -381,7 +381,9 @@ export function bulkSize(action: "fetch" | "pull", repos: LocalRepo[]): number {
   if (action === "fetch") return covered.length;
   return covered.reduce(
     (sum, repo) =>
-      sum + repo.worktrees.filter((worktree) => worktree.upstream).length + (repo.idleDefault?.upstream ? 1 : 0),
+      sum +
+      repo.worktrees.filter((worktree) => !worktree.error && worktree.upstream).length +
+      (repo.idleDefault?.upstream ? 1 : 0),
     0,
   );
 }
@@ -427,7 +429,7 @@ export async function bulk(
       const results: BulkResult[] = [];
       // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
       for (const worktree of repo.worktrees) {
-        if (!worktree.upstream) continue;
+        if (worktree.error || !worktree.upstream) continue;
         const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
         results.push(await attempt(repo, worktree, name, () => pull(worktree.path)));
       }
