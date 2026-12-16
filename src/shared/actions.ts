@@ -186,8 +186,13 @@ export interface ActionBatch {
 export interface OperationsPage {
   /** Running, or started or ended since the time asked for; newest first. */
   batches: ActionBatch[];
-  /** Entries since the time asked for, and every entry of the batches listed; newest first. */
+  /**
+   * Entries since the time asked for, at most ACTION_PAGE_SIZE of them, and every entry of the
+   * batches listed; newest first.
+   */
   entries: ActionEntry[];
+  /** True when older entries of that time were left out; the action history lists them. */
+  more: boolean;
 }
 
 /** How far back the operations panel looks. */

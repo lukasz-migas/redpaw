@@ -11,7 +11,7 @@ import { Cache, normaliseConfig } from "../src/server/config.ts";
 import { git } from "../src/server/git.ts";
 import { ActionHistory, commandText, noteCommand, openHistory, Refusal } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
-import type { ActionDetail, ActionPage, OperationsPage } from "../src/shared/actions.ts";
+import { ACTION_PAGE_SIZE, type ActionDetail, type ActionPage, type OperationsPage } from "../src/shared/actions.ts";
 
 const DAY = 86_400_000;
 
@@ -204,6 +204,33 @@ describe("ActionHistory batches", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("corrects a run marked interrupted by another redpaw starting on the same file once it ends", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-twice-"));
+    try {
+      const file = path.join(dir, "history.db");
+      const running = new ActionHistory(file);
+      running.startBatch(batch, 2);
+      // a second start that then fails to take the port still opened the history
+      new ActionHistory(file).close();
+      expect(running.operations(0).batches[0]?.interrupted).toBe(true);
+      running.endBatch(batch);
+      expect(running.operations(0).batches[0]?.interrupted).toBe(false);
+      running.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says when entries of the day were left out", () => {
+    const history = new ActionHistory(":memory:");
+    for (let n = 0; n < ACTION_PAGE_SIZE; n += 1) history.add(entry());
+    expect(history.operations(0)).toMatchObject({ more: false });
+    history.add(entry());
+    const page = history.operations(0);
+    expect(page.more).toBe(true);
+    expect(page.entries).toHaveLength(ACTION_PAGE_SIZE);
   });
 
   it("forgets ended batches when cleared, and keeps a running one", () => {

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActionBatch, ActionEntry, OperationsPage } from "../src/shared/actions.ts";
 import type { RetryItem } from "../src/shared/types.ts";
+import { atMostEvery } from "../src/web/api.ts";
 import { operationsOf, stepCounts } from "../src/web/operations.ts";
 
 const entry = (id: number, fields: Partial<ActionEntry> = {}): ActionEntry => ({
@@ -58,6 +59,7 @@ const page = (batches: ActionBatch[], entries: ActionEntry[]): OperationsPage =>
   batches,
   // the server lists entries newest first
   entries: [...entries].sort((a, b) => b.id - a.id),
+  more: false,
 });
 
 describe("operationsOf", () => {
@@ -151,5 +153,35 @@ describe("operationsOf", () => {
       ["Release run", null, 2],
       [null, null, 1],
     ]);
+  });
+});
+
+describe("atMostEvery", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("keeps running while calls keep coming, folding the calls of each wait into one", () => {
+    vi.useFakeTimers();
+    const run = vi.fn();
+    const reread = atMostEvery(500, run);
+    // a step every 200 ms, as a busy "Pull all" records them, for 2 seconds
+    for (let at = 0; at < 2_000; at += 200) {
+      reread.call();
+      vi.advanceTimersByTime(200);
+    }
+    expect(run.mock.calls.length).toBeGreaterThanOrEqual(3);
+    run.mockClear();
+    vi.advanceTimersByTime(1_000);
+    // the calls of the last wait still run once, then nothing more
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs nothing once cancelled", () => {
+    vi.useFakeTimers();
+    const run = vi.fn();
+    const reread = atMostEvery(500, run);
+    reread.call();
+    reread.cancel();
+    vi.advanceTimersByTime(1_000);
+    expect(run).not.toHaveBeenCalled();
   });
 });

@@ -277,6 +277,11 @@ export function OperationsDialog({
                 ) : (
                   recent.map(block)
                 )}
+                {page.data?.more && (
+                  <p className="px-2 py-1 text-xs text-muted-foreground">
+                    Only the newest entries of the day are shown; open the action history for the rest.
+                  </p>
+                )}
               </Section>
             </>
           )}

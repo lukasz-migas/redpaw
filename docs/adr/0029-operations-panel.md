@@ -18,7 +18,9 @@ and the retry queue (issue #186). It replaces the Retry queue dialog.
   id (the batch id its entries already share), label, number of steps, and when it started and
   ended. The route starts it before its first step and ends it in a `finally`.
 - A bulk run still running when redpaw starts again was cut off. It is marked interrupted, and the
-  steps it never recorded are shown as unknown: how they ended cannot be established. A run that
+  steps it never recorded are shown as unknown: how they ended cannot be established. A second
+  redpaw that opens the same folder and then fails to take the port marks the runs of the first
+  one too; the end of such a run clears the mark. A run that
   ended normally with fewer entries than steps is not called unknown, as a step refused before it
   ran is never recorded (ADR 0019).
 - The release run (ADR 0021) has its own page and no number of steps, so it keeps no row; its
@@ -29,10 +31,11 @@ and the retry queue (issue #186). It replaces the Retry queue dialog.
 
 ## The panel
 
-- `GET /api/operations` gives the batches running or from the last day and the entries of the last
-  day, with every entry of those batches. AI calls are left out, as they change nothing. It is read
-  only while the panel is open, and again on each `action` event, which starting and ending a batch
-  now send too.
+- `GET /api/operations` gives the batches running or from the last day and the newest 200 entries
+  of the last day, with every entry of those batches; the panel says when entries were left out.
+  AI calls are left out, as they change nothing. It is read only while the panel is open, and again
+  after `action` events, which starting and ending a batch now send too: at most every half second
+  while they keep coming, so the progress of a run shows as it goes.
 - The page groups entries by batch, and the tries of one queued write (sharing its retry id) into
   one step. A step is done, failed, waiting to retry or being sent again, taken from its last try
   and its retry queue item. A step opens to its history entry, with the commands it ran.

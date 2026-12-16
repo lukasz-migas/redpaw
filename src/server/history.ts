@@ -310,10 +310,13 @@ export class ActionHistory {
     );
   }
 
-  /** A bulk run started with `startBatch` has ended. */
+  /**
+   * A bulk run started with `startBatch` has ended. It also clears `interrupted`, which another
+   * redpaw starting on the same folder (and failing to take the port) sets on runs still going here.
+   */
   endBatch(batch: Batch): void {
     this.writeBatch(() =>
-      this.db.prepare("UPDATE batches SET ended_at = ? WHERE id = ? AND ended_at IS NULL").run(Date.now(), batch.id),
+      this.db.prepare("UPDATE batches SET ended_at = ?, interrupted = 0 WHERE id = ?").run(Date.now(), batch.id),
     );
   }
 
@@ -351,7 +354,7 @@ export class ActionHistory {
       );
     const recent = this.db
       .prepare(`SELECT ${LIST_COLUMNS} FROM actions WHERE at >= ? AND type NOT LIKE 'ai.%' ORDER BY id DESC LIMIT ?`)
-      .all(from, ACTION_PAGE_SIZE);
+      .all(from, ACTION_PAGE_SIZE + 1);
     const ids = batches.map((batch) => batch.id);
     const members =
       ids.length === 0
@@ -362,8 +365,12 @@ export class ActionHistory {
             )
             .all(this.cutoff(), ...ids);
     const entries = new Map<number, ActionEntry>();
-    for (const row of [...recent, ...members]) entries.set(Number(row.id), entryOf(row));
-    return { batches, entries: [...entries.values()].sort((a, b) => b.id - a.id) };
+    for (const row of [...recent.slice(0, ACTION_PAGE_SIZE), ...members]) entries.set(Number(row.id), entryOf(row));
+    return {
+      batches,
+      entries: [...entries.values()].sort((a, b) => b.id - a.id),
+      more: recent.length > ACTION_PAGE_SIZE,
+    };
   }
 
   /**
