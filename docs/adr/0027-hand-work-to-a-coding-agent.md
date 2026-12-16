@@ -41,7 +41,8 @@ The dialog shows the whole prompt and the user can change it before starting. A 
   single-quoted.
 - macOS: Terminal and iTerm open the script with `open -a`; Ghostty gets it with
   `open -na Ghostty --args -e`. Warp cannot be given a command to run and is refused. Linux runs
-  `x-terminal-emulator -e <script>`. Windows is not supported, as for "Open in".
+  `x-terminal-emulator -e <script>`. The agent launcher requires a POSIX shell script, so it is
+  currently available on macOS and Linux.
 - The worktree must be on the board. The agent must answer `--version`. The terminal is one of the
   fixed ids; no command line comes from the request or the config file.
 - No flags besides the prompt: the agent runs with the user's own configuration, model and

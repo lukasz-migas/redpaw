@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
-import { Cache } from "../src/server/config.ts";
+import { Cache, terminalChoices } from "../src/server/config.ts";
 import { DEVICE_COOKIE, deviceName, Remote } from "../src/server/remote.ts";
 import { tailscaleServe, tailscaleStatus, tailscaleUnserve } from "../src/server/tailscale.ts";
 import type { Pairing, RemoteStatus } from "../src/shared/types.ts";
@@ -124,7 +124,12 @@ describe("the port for remote devices", () => {
     expect((await phone("/api/remote/pairing", {}, {})).status).toBe(401);
     // a loopback Host header earns nothing: trust comes from the port, not from what a request says
     expect((await app.request("/api/snapshot", { headers: { host: "127.0.0.1:4317" } })).status).toBe(401);
-    expect(await (await onComputer("/api/session")).json()).toEqual({ local: true, paired: false, readOnly: false });
+    expect(await (await onComputer("/api/session")).json()).toEqual({
+      local: true,
+      paired: false,
+      readOnly: false,
+      terminals: terminalChoices(),
+    });
   });
 
   it("answers the tray app's health check locally only", async () => {
@@ -150,6 +155,7 @@ describe("the port for remote devices", () => {
       local: false,
       paired: true,
       readOnly: false,
+      terminals: terminalChoices(),
     });
     expect(remote.devices).toMatchObject([{ name: "iPhone, Safari" }]);
   });
@@ -189,7 +195,12 @@ describe("the port for remote devices", () => {
     const cookie = (paired.headers.get("set-cookie") ?? "").split(";")[0] as string;
 
     expect((await plain("/api/snapshot", cookie)).status).toBe(200);
-    expect(await (await plain("/api/session", cookie)).json()).toEqual({ local: false, paired: true, readOnly: true });
+    expect(await (await plain("/api/session", cookie)).json()).toEqual({
+      local: false,
+      paired: true,
+      readOnly: true,
+      terminals: terminalChoices(),
+    });
     const refused = await plain("/api/git/push", cookie, { path: "/anywhere" });
     expect(refused.status).toBe(403);
     expect(((await refused.json()) as { error: string }).error).toContain("not encrypted");

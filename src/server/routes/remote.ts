@@ -4,6 +4,7 @@ import type { Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import type { RemoteStatus, Session } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
+import { terminalChoices } from "../config.ts";
 import { DEVICE_COOKIE, deviceName, lanUrls } from "../remote.ts";
 import { tailscaleServe, tailscaleStatus, tailscaleUnserve } from "../tailscale.ts";
 import { attempt, type RouteContext, readBody } from "./shared.ts";
@@ -13,10 +14,12 @@ export function remoteRoutes(app: Hono<AppEnv>, { remote, history, record }: Rou
   /** Tells the web app whether to show the board or the pairing screen. */
   app.get("/api/session", (c) => {
     const local = c.env?.local === true;
+    const paired = !local && remote.verify(getCookie(c, DEVICE_COOKIE)) !== null;
     const session: Session = {
       local,
-      paired: !local && remote.verify(getCookie(c, DEVICE_COOKIE)) !== null,
+      paired,
       readOnly: c.env?.plain === true,
+      ...(local || paired ? { terminals: terminalChoices() } : {}),
     };
     return c.json(session);
   });
