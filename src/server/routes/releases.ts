@@ -15,7 +15,7 @@ import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
 import { attempt, message, type RouteContext, readBody, worktreeFields } from "./shared.ts";
 
 /** Register the routes of the release train. */
-export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: RouteContext): void {
+export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, history }: RouteContext): void {
   /** The release train: every clone that publishes a package, upstream first. */
   app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
 
@@ -46,6 +46,7 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
       await send({ total: clones.length });
       const batch = clones.length > 1 ? newBatch("Release train fetch") : null;
+      if (batch) history.startBatch(batch, clones.length);
       await Promise.all(
         clones.map(async (row) => {
           const path = row.local?.path ?? "";
@@ -66,6 +67,8 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner }: 
           void send({ result });
         }),
       );
+      // every fetch is caught above, so this is always reached
+      if (batch) history.endBatch(batch);
       const slugs = clones.flatMap((row) => row.remote?.slug ?? row.local?.slug ?? []);
       // GitHub too, for the repos fetched, so their default-branch commit and checks match what was
       // just fetched; every outcome is sent, so a failed refresh only delays what the board shows.

@@ -24,7 +24,7 @@ import { attempt, message, type RouteContext, readBody, searchRequest, strings, 
 /** Register the routes of issues. Every one names a repo on the board. */
 export function issueRoutes(
   app: Hono<AppEnv>,
-  { board, cache, findWorktree, trackedSlug, pullTarget, record }: RouteContext,
+  { board, cache, findWorktree, trackedSlug, pullTarget, record, history }: RouteContext,
 ): void {
   // ---- issues ----
 
@@ -194,13 +194,18 @@ export function issueRoutes(
     }
     const batch = newBatch(BULK_LABEL[action]);
     const results: BulkIssueResult[] = [];
-    for (const { target, plan } of planned) {
-      try {
-        await record(c, { ...actionFields(action, target, plan.summary), batch }, plan.run);
-        results.push({ ...target, error: null });
-      } catch (error) {
-        results.push({ ...target, error: message(error) });
+    history.startBatch(batch, planned.length);
+    try {
+      for (const { target, plan } of planned) {
+        try {
+          await record(c, { ...actionFields(action, target, plan.summary), batch }, plan.run);
+          results.push({ ...target, error: null });
+        } catch (error) {
+          results.push({ ...target, error: message(error) });
+        }
       }
+    } finally {
+      history.endBatch(batch);
     }
     const slugs = [...new Set(planned.map(({ target }) => target.slug))];
     void board.refreshRemote(slugs, { inbox: true }).catch(() => undefined);

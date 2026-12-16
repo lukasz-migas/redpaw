@@ -115,7 +115,7 @@ export const SHORTCUT_ACTIONS = {
   settings: "Open settings",
   toggleTheme: "Switch light and dark",
   actionHistory: "Open the action history",
-  retryQueue: "Open the retry queue",
+  retryQueue: "Open operations and the retry queue",
   nextRow: "Move to the next row of a list",
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",

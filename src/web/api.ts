@@ -14,7 +14,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { ActionCategory, ActionDetail, ActionPage, ActionType } from "../shared/actions.ts";
+import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -1172,8 +1172,29 @@ function takeEndedRetries(client: QueryClient, previous: Snapshot | undefined, s
 
 /** Wait before opening a new event stream after the server answered with an error. */
 const RECONNECT_MS = 5_000;
-/** How long the action history waits after a new entry before it reads its pages again. */
+/** How often at most an open action history or operations panel reads again while entries come in. */
 const HISTORY_DELAY_MS = 500;
+
+/**
+ * `run` at most once every `ms`: the first call starts the wait, calls during it are folded into
+ * the one at its end. Unlike waiting for calls to stop, a steady stream of calls still runs it.
+ */
+export function atMostEvery(ms: number, run: () => void): { call: () => void; cancel: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return {
+    call: () => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, ms);
+    },
+    cancel: () => {
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
 
 /** The board snapshot, kept current by the server pushing patches. */
 export function useSnapshot(): { snapshot: Snapshot | undefined; connected: boolean } {
@@ -1218,17 +1239,15 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
       events.addEventListener("config", (event) => {
         client.setQueryData(["config"], JSON.parse(event.data));
       });
-      // an open action history reads its pages again, once for a burst such as "Pull all"
-      events.addEventListener("action", () => {
-        clearTimeout(historyTimer);
-        historyTimer = setTimeout(() => void client.invalidateQueries({ queryKey: ["actions"] }), HISTORY_DELAY_MS);
-      });
+      // an open action history or operations panel reads again, at most every HISTORY_DELAY_MS, so
+      // the progress of a burst such as "Pull all" shows while it runs
+      events.addEventListener("action", rereadHistory.call);
     };
-    let historyTimer: ReturnType<typeof setTimeout> | undefined;
+    const rereadHistory = atMostEvery(HISTORY_DELAY_MS, () => void client.invalidateQueries({ queryKey: ["actions"] }));
     connect();
     return () => {
       document.removeEventListener("visibilitychange", reportVisibility);
-      clearTimeout(historyTimer);
+      rereadHistory.cancel();
       clearTimeout(retry);
       events.close();
     };
@@ -1430,6 +1449,20 @@ export function useActionHistory(
     },
     initialPageParam: null as number | null,
     getNextPageParam: (last) => (last.more ? (last.entries.at(-1)?.id ?? undefined) : undefined),
+    placeholderData: keepPreviousData,
+    enabled,
+  });
+}
+
+/**
+ * The operations panel (issue #186): bulk runs of the last day with their number of steps, and the
+ * entries of the last day. Under "actions", so a new entry reads it again while it is shown; read
+ * only while `enabled` (the panel is open).
+ */
+export function useOperations(enabled: boolean): UseQueryResult<OperationsPage> {
+  return useQuery({
+    queryKey: ["actions", "operations"],
+    queryFn: () => json<OperationsPage>("/api/operations"),
     placeholderData: keepPreviousData,
     enabled,
   });

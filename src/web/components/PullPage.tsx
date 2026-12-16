@@ -81,7 +81,7 @@ import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { commitsSinceReview, type DiffScope, PullFiles } from "./PullFiles.tsx";
-import { QueuedRetry } from "./RetryQueueDialog.tsx";
+import { QueuedRetry } from "./RetryQueue.tsx";
 import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
 import { SummaryPanel } from "./Summary.tsx";

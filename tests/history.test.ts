@@ -11,7 +11,7 @@ import { Cache, normaliseConfig } from "../src/server/config.ts";
 import { git } from "../src/server/git.ts";
 import { ActionHistory, commandText, noteCommand, openHistory, Refusal } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
-import type { ActionDetail, ActionPage } from "../src/shared/actions.ts";
+import { ACTION_PAGE_SIZE, type ActionDetail, type ActionPage, type OperationsPage } from "../src/shared/actions.ts";
 
 const DAY = 86_400_000;
 
@@ -154,6 +154,106 @@ describe("ActionHistory store", () => {
     expect(heard).toEqual([added.id, null]);
     history.clear();
     expect(history.list({}).entries).toEqual([]);
+  });
+});
+
+describe("ActionHistory batches", () => {
+  const batch = { id: "b1", label: "Pull all" };
+
+  it("lists a running batch with its steps, and the time it ended once it ends", () => {
+    const history = new ActionHistory(":memory:");
+    const heard: (number | null)[] = [];
+    history.subscribe((item) => heard.push(item?.id ?? null));
+    history.startBatch(batch, 3);
+    history.add(entry({ summary: "one", batchId: "b1", batchLabel: "Pull all" }));
+    history.add(entry({ summary: "single" }));
+    history.add(entry({ type: "ai.commit-message", summary: "AI" }));
+    let page = history.operations(0);
+    expect(page.batches).toMatchObject([{ id: "b1", label: "Pull all", total: 3, endedAt: null, interrupted: false }]);
+    // AI calls change nothing, so the panel leaves them out
+    expect(page.entries.map((item) => item.summary)).toEqual(["single", "one"]);
+    history.endBatch(batch);
+    page = history.operations(0);
+    expect(page.batches[0]?.endedAt).toEqual(expect.any(Number));
+    expect(page.batches[0]?.interrupted).toBe(false);
+    // starting and ending tell the subscribers, so open pages read again
+    expect(heard.filter((id) => id === null)).toHaveLength(2);
+  });
+
+  it("lists the steps of a listed batch recorded before the time asked for", () => {
+    const history = new ActionHistory(":memory:");
+    history.startBatch(batch, 2);
+    history.add(entry({ summary: "early", batchId: "b1", at: Date.now() - 2 * DAY }));
+    history.add(entry({ summary: "old single", at: Date.now() - 2 * DAY }));
+    const page = history.operations(Date.now() - DAY);
+    expect(page.entries.map((item) => item.summary)).toEqual(["early"]);
+  });
+
+  it("marks a batch left running by a redpaw that stopped as interrupted", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-batch-"));
+    try {
+      const file = path.join(dir, "history.db");
+      const before = new ActionHistory(file);
+      before.startBatch(batch, 4);
+      before.add(entry({ batchId: "b1" }));
+      before.close();
+      const after = new ActionHistory(file);
+      expect(after.operations(0).batches).toMatchObject([{ id: "b1", total: 4, interrupted: true }]);
+      expect(after.operations(0).batches[0]?.endedAt).toEqual(expect.any(Number));
+      after.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("corrects a run marked interrupted by another redpaw starting on the same file once it ends", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "redpaw-history-twice-"));
+    try {
+      const file = path.join(dir, "history.db");
+      const running = new ActionHistory(file);
+      running.startBatch(batch, 2);
+      // a second start that then fails to take the port still opened the history
+      new ActionHistory(file).close();
+      expect(running.operations(0).batches[0]?.interrupted).toBe(true);
+      running.endBatch(batch);
+      expect(running.operations(0).batches[0]?.interrupted).toBe(false);
+      running.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says when entries of the day were left out", () => {
+    const history = new ActionHistory(":memory:");
+    for (let n = 0; n < ACTION_PAGE_SIZE; n += 1) history.add(entry());
+    expect(history.operations(0)).toMatchObject({ more: false });
+    history.add(entry());
+    const page = history.operations(0);
+    expect(page.more).toBe(true);
+    expect(page.entries).toHaveLength(ACTION_PAGE_SIZE);
+  });
+
+  it("forgets ended batches when cleared, and keeps a running one", () => {
+    const history = new ActionHistory(":memory:");
+    history.startBatch(batch, 1);
+    history.endBatch(batch);
+    history.startBatch({ id: "b2", label: "Fetch all" }, 2);
+    history.clear();
+    expect(history.operations(0).batches.map((item) => item.id)).toEqual(["b2"]);
+  });
+
+  it("drops ended batches past the age limit with their entries", () => {
+    const history = new ActionHistory(":memory:", { keepDays: 10 });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      history.startBatch(batch, 1);
+      history.endBatch(batch);
+      vi.setSystemTime(Date.now() + 11 * DAY);
+      history.add(entry());
+      expect(history.operations(0).batches).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -390,6 +490,11 @@ describe("routes record actions", () => {
     const batch = page.entries[0]?.batchId;
     expect(batch).toBeTruthy();
     expect(page.entries.every((item) => item.batchId === batch && item.batchLabel === "Pull all")).toBe(true);
+    // the operations panel gets the run with its number of steps, ended
+    const operations = await read<OperationsPage>("/api/operations");
+    expect(operations.batches).toMatchObject([{ id: batch, label: "Pull all", total: 2, interrupted: false }]);
+    expect(operations.batches[0]?.endedAt).toEqual(expect.any(Number));
+    expect(operations.entries).toHaveLength(2);
   });
 
   it("clears the history", async () => {

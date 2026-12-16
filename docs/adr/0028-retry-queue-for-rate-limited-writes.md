@@ -67,13 +67,13 @@ sent.
 - Queued items, and those that ended in the last day, are kept in `history.db`, in a table of
   their own (`retries`), so a restart keeps them and Clear cache never drops them. Clearing the
   action history leaves them too.
-- The snapshot carries `retries`: the waiting ones and those that ended in the last day. A header
-  button with their count, shown only while some wait, opens the "Retry queue" dialog, as does the
-  command palette and a shortcut with no key by default. Each row shows the action, the pull
-  request, why it waits or how it ended, the attempts and the next try, with "Retry now" and
-  "Cancel", and "Cancel all" when more than one waits. "Retry now" puts an item first, but still
-  waits for a limit in force: a try before the reset would only be refused again and use up one of
-  its tries.
+- The snapshot carries `retries`: the waiting ones and those that ended in the last day. They are
+  listed in the Operations panel (ADR 0029), whose header button shows their count while some
+  wait; the command palette and a shortcut with no key by default open it too. Each row shows the
+  action, the pull request, why it waits or how it ended, the attempts and the next try, with
+  "Retry now" and "Cancel", and "Cancel all" when more than one waits. "Retry now" puts an item
+  first, but still waits for a limit in force: a try before the reset would only be refused again
+  and use up one of its tries.
 - The page that asked gets a "queued" answer (202) instead of an error and says when the retry is,
   in the page's own time zone (a paired device may be in another one); the PR page shows the queued
   action in place of its Merge button. A dependency batch counts a queued pull request apart from

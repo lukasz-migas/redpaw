@@ -165,6 +165,39 @@ export interface ActionPage {
   repos: string[];
 }
 
+/**
+ * A bulk run as the operations panel shows it (issue #186): how many steps it has and whether it
+ * is still running. Its steps are the entries that share its id.
+ */
+export interface ActionBatch {
+  id: string;
+  label: string;
+  /** How many steps it was started with. */
+  total: number;
+  /** In milliseconds since the epoch. */
+  startedAt: number;
+  /** Null while it runs. */
+  endedAt: number | null;
+  /** redpaw stopped while it ran, so the steps it never recorded have no known outcome. */
+  interrupted: boolean;
+}
+
+/** What the operations panel lists: recent bulk runs and recent entries, AI calls left out. */
+export interface OperationsPage {
+  /** Running, or started or ended since the time asked for; newest first. */
+  batches: ActionBatch[];
+  /**
+   * Entries since the time asked for, at most ACTION_PAGE_SIZE of them, and every entry of the
+   * batches listed; newest first.
+   */
+  entries: ActionEntry[];
+  /** True when older entries of that time were left out; the action history lists them. */
+  more: boolean;
+}
+
+/** How far back the operations panel looks. */
+export const OPERATIONS_WINDOW_MS = 86_400_000;
+
 /** Entries in one page of the history list. */
 export const ACTION_PAGE_SIZE = 200;
 
