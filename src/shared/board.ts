@@ -27,9 +27,20 @@ export function localKey(local: LocalRepo): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 
-/** One worktree of each clone, which names that clone; a repo row can hold several clones. */
+/** One readable worktree of each clone, which names that clone; a repo row can hold several clones. */
 export function clonePaths(local: LocalRepo): string[] {
-  return [...new Map(local.worktrees.map((worktree) => [worktree.clone ?? "", worktree.path])).values()];
+  return [
+    ...new Map(
+      local.worktrees
+        .filter((worktree) => !worktree.error && (worktree.clone || !local.error))
+        .map((worktree) => [worktree.clone ?? "", worktree.path]),
+    ).values(),
+  ];
+}
+
+/** The read failure of the main path a clone-level Git action uses, if any. */
+export function mainReadError(clone: LocalRepo): string | undefined {
+  return clone.error ?? clone.worktrees.find((worktree) => worktree.path === clone.path)?.error;
 }
 
 /** Id of a pinned workflow: one workflow on one branch of one repo, whatever the slug's case. */

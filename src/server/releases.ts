@@ -7,7 +7,7 @@
 
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { buildRows, type RepoRow } from "../shared/board.ts";
+import { buildRows, mainReadError, type RepoRow } from "../shared/board.ts";
 import { matchesTagFilter, nextTag } from "../shared/releases.ts";
 import type {
   CheckState,
@@ -762,16 +762,38 @@ interface Read {
   error?: string;
 }
 
-async function readRow(row: RepoRow): Promise<Read | null> {
-  const cwd = row.local?.path;
-  if (!cwd) return null;
+// Keep package ownership for unreadable clones whose manifests the train already read.
+const lastReleaseReads = new WeakMap<Snapshot, Map<string, Read>>();
+
+async function readRow(row: RepoRow, cache: Map<string, Read>): Promise<Read | null> {
+  if (!row.local) return null;
+  const cwd = row.local.path;
+  const error = mainReadError(row.local);
+  const previous = cache.get(cwd);
+  if (error && previous) return { ...previous, row, since: null, error };
   const { ref, branch } = await defaultRef(cwd, row.remote?.defaultBranch ?? null);
   const [pyproject, packageJson] = await Promise.all([
     fileAt(cwd, ref, "pyproject.toml"),
     fileAt(cwd, ref, "package.json"),
   ]);
   const manifest = readManifest(row.key, pyproject, packageJson);
-  if (manifest.packages.length === 0) return null;
+  if (manifest.packages.length === 0) {
+    if (!error) cache.delete(cwd);
+    return null;
+  }
+  if (error) {
+    return {
+      row,
+      manifest,
+      branch,
+      sha: null,
+      drift: null,
+      fetchedAt: null,
+      release: releaseMode([]),
+      since: null,
+      error,
+    };
+  }
   const [sha, fetchedAt] = await Promise.all([
     git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
       .then((out) => out.trim() || null)
@@ -782,7 +804,8 @@ async function readRow(row: RepoRow): Promise<Read | null> {
     driftFrom(cwd, ref, sha, row.remote?.defaultBranchSha ?? null),
     releaseModeAt(cwd, ref, sha),
   ]);
-  const read = { row, manifest, branch, sha, drift, fetchedAt, release };
+  const read = { row, manifest, branch, sha, drift, fetchedAt, release, since: null };
+  cache.set(cwd, read);
   try {
     return { ...read, since: await sinceTag(cwd, ref, release.tagFilters) };
   } catch (error) {
@@ -803,8 +826,14 @@ export function ciProblem(slug: string | null, remote: RemoteRepo | null | undef
 
 /** The release train of every clone on the board that publishes a package, upstream first. */
 export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promise<ReleaseRepo[]> {
-  const rows = buildRows(snapshot).filter((row) => row.local && !row.local.error && !hidden.includes(row.key));
-  const reads = (await Promise.all(rows.map(readRow))).filter((read): read is Read => read !== null);
+  const rows = buildRows(snapshot).filter((row) => row.local && !hidden.includes(row.key));
+  const cache = lastReleaseReads.get(snapshot) ?? new Map<string, Read>();
+  lastReleaseReads.set(snapshot, cache);
+  const paths = new Set(snapshot.local.map((repo) => repo.path));
+  for (const path of cache.keys()) if (!paths.has(path)) cache.delete(path);
+  const reads = (await Promise.all(rows.map((row) => readRow(row, cache)))).filter(
+    (read): read is Read => read !== null,
+  );
   const byKey = new Map(reads.map((read) => [read.row.key, read]));
   const needs = linkRepos(reads.map((read) => read.manifest));
   const names = new Map(reads.map((read) => [read.row.key, read.row.name]));

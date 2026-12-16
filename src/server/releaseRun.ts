@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { buildRows } from "../shared/board.ts";
+import { buildRows, mainReadError } from "../shared/board.ts";
 import {
   asksAtLeast,
   compareVersions,
@@ -282,9 +282,9 @@ export class ReleaseRunner {
   /** Fetch a repo's clone, then look again: "Check again" on a bump. */
   async check(key: string): Promise<void> {
     const repo = this.repoOf(key);
-    if (this.options.board.snapshot.local.some((clone) => clone.path === repo.path && clone.error)) {
-      throw new RunError(409, "The clone could not be read");
-    }
+    const clone = this.options.board.snapshot.local.find((clone) => clone.path === repo.path);
+    const error = clone && mainReadError(clone);
+    if (error) throw new RunError(409, error);
     await this.options.history.record(
       { type: "git.fetch", summary: `Fetched ${repo.name}`, repo: repo.slug, path: repo.path, batch: this.run?.batch },
       () => this.fetchClone(repo.path),
@@ -388,6 +388,9 @@ export class ReleaseRunner {
 
   /** Fetch a clone, joining a fetch of it already running instead of starting a second one. */
   private fetchClone(cwd: string): Promise<void> {
+    const clone = this.options.board.snapshot.local.find((clone) => clone.path === cwd);
+    const error = clone && mainReadError(clone);
+    if (error) return Promise.reject(new RunError(409, error));
     let running = this.fetching.get(cwd);
     if (!running) {
       running = this.fetch(cwd).finally(() => this.fetching.delete(cwd));

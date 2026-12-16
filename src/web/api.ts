@@ -72,7 +72,13 @@ import type {
 } from "../shared/types.ts";
 import { describeRetry } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
-import { invalidateSearches, mergedPull, refreshRepoSearches, searchesChanged } from "./searchCache.ts";
+import {
+  invalidateSearches,
+  mergedPull,
+  refreshRepoSearches,
+  SEARCH_INDEX_DELAY_MS,
+  searchesChanged,
+} from "./searchCache.ts";
 import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
@@ -368,6 +374,7 @@ export function usePruneList(paths: string[] | null) {
   return useQuery({
     queryKey: ["prune", paths],
     queryFn: () => json<PruneList>(`/api/git/prune${query}`),
+    enabled: paths === null || paths.length > 0,
     staleTime: 0,
     gcTime: 0,
   });
@@ -1103,7 +1110,7 @@ export async function readSnapshot({ client }: Pick<QueryFunctionContext, "clien
   const read = await json<Snapshot>("/api/snapshot");
   const held = client.getQueryData<Snapshot>(["snapshot"]);
   if (streamRevision !== started && held) return held;
-  takeRepoSearchRefreshes(client, held, read);
+  refreshChangedPulls(client, held, read);
   return read;
 }
 
@@ -1144,6 +1151,7 @@ function takeRepoSearchRefreshes(client: QueryClient, previous: Snapshot | undef
 function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
   if (!previous) return;
   const focused = takeRepoSearchRefreshes(client, previous, snapshot);
+  const focusedChanges = new Set<string>();
   let changed = false;
   for (const [slug, repo] of Object.entries(snapshot.remote)) {
     const old = previous.remote[slug];
@@ -1151,7 +1159,8 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
     const before = new Set(old.pulls.map((pull) => pull.number));
     const after = new Set(repo.pulls.map((pull) => pull.number));
     if (old.pullCount !== repo.pullCount || before.size !== after.size || [...before].some((id) => !after.has(id))) {
-      if (!focused.has(slug)) changed = true;
+      if (focused.has(slug)) focusedChanges.add(slug);
+      else changed = true;
       // Disappearing from this capped list does not prove a merge: it may have closed or moved out of the list.
       for (const number of before) {
         if (!after.has(number)) void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] });
@@ -1159,6 +1168,10 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
     }
   }
   if (changed) searchesChanged(client);
+  if (focusedChanges.size > 0) {
+    // The overview can see a PR open or close before GitHub search indexes it.
+    setTimeout(() => refreshRepoSearches(client, focusedChanges, ["pulls"]), SEARCH_INDEX_DELAY_MS);
+  }
 }
 
 /** Apply newly completed background merges to the open pages and search results. */

@@ -1,6 +1,7 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
 import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
 import { localKey } from "../shared/board.ts";
 import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
@@ -203,6 +204,7 @@ export class Board {
       localAt: null,
       remoteAt: saved?.remoteAt ?? null,
       pinsAt: saved?.pinsAt ?? null,
+      localReads: cache.get<Record<string, RepoRead>>("localReads") ?? undefined,
       remoteReads: Object.fromEntries(
         Object.entries(saved?.remote ?? {}).map(([key, repo]) => {
           const previous = saved?.remoteReads?.[key];
@@ -486,6 +488,13 @@ export class Board {
         this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt, remoteReads });
         this.snapshotSavedAt = Date.now();
       }
+      if (slice === "local" && out?.localReads) {
+        try {
+          this.cache.set("localReads", this.snapshot.localReads);
+        } catch (error) {
+          logFailure("cached local read times")(error);
+        }
+      }
       if (out && "inboxSeen" in out) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
     } catch (error) {
       if (slice === "local") {
@@ -521,6 +530,22 @@ export class Board {
   /** Keep readable worktree data when Git cannot read its replacement. */
   private localPatch(local: LocalRepo[], targets?: Set<string>): Partial<Snapshot> {
     const before = new Map(this.snapshot.local.map((repo) => [repo.path, repo]));
+    if (this.scanner.rootErrors.size > 0) {
+      const present = new Set(local.map((repo) => repo.path));
+      const unavailable = [...before.values()].flatMap((repo) => {
+        if (present.has(repo.path) || this.config.excluded.includes(repo.path)) return [];
+        for (const path of [repo.path, ...repo.worktrees.map((tree) => tree.path)]) {
+          const root = dirname(path);
+          const error = this.scanner.rootErrors.get(root);
+          if (error && this.config.roots.includes(root) && !this.config.excluded.includes(path))
+            return [{ ...repo, error }];
+        }
+        return [];
+      });
+      if (unavailable.length > 0) {
+        local = [...local, ...unavailable].sort((a, b) => a.path.localeCompare(b.path));
+      }
+    }
     const localReads: Record<string, RepoRead> = {};
     const at = new Date().toISOString();
     const repos = local.map((repo) => {
@@ -592,7 +617,7 @@ export class Board {
     return {
       remote,
       remoteReads,
-      ...(poll && !result.failure ? { viewer: result.viewer, remoteAt: at } : {}),
+      ...(!result.failure ? { viewer: result.viewer, ...(poll ? { remoteAt: at } : {}) } : {}),
       ...(poll || !result.failure ? { githubError: result.failure } : {}),
     };
   }

@@ -4,8 +4,9 @@
  */
 
 import type { Context, Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { stream } from "hono/streaming";
-import { atPullHead } from "../../shared/board.ts";
+import { atPullHead, mainReadError } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
 import { type BulkEvent, type DepTarget, describeRetry, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
 import { afterMergeInBackground } from "../afterMerge.ts";
@@ -50,6 +51,7 @@ import {
   searchRequest,
   sideOf,
   strings,
+  unreadableWorktree,
 } from "./shared.ts";
 
 const MERGE_METHODS: readonly MergeMethod[] = ["merge", "squash", "rebase"];
@@ -400,7 +402,8 @@ export function pullRoutes(
     checkout: (slug, number) => {
       const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
       if (!clone) throw new Error("This repository has no clone on this machine");
-      if (clone.error) throw new Error("The clone could not be read");
+      const error = mainReadError(clone);
+      if (error) throw unreadableWorktree(error);
       return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number, slug) };
     },
     edit: (slug, number, body) => {
@@ -424,6 +427,7 @@ export function pullRoutes(
       try {
         planned = plan(target.slug, target.number, body);
       } catch (error) {
+        if (error instanceof HTTPException) throw error;
         return c.json({ error: message(error) }, 400);
       }
       const fields = {

@@ -5,6 +5,7 @@
  */
 
 import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { blobType } from "../../shared/files.ts";
 import type { AiChoice, LocalRepo, NewPull, SearchFilters, WorktreeState } from "../../shared/types.ts";
 import { LOGIN_FILTER, SCOPE_QUALIFIER, SEARCH_SORTS } from "../../shared/types.ts";
@@ -29,8 +30,11 @@ export interface RouteContext {
   ci: CiProvider;
   remote: Remote;
   ai: (choice: AiChoice) => AiProvider | null;
-  /** The worktree a request names, if the board last read it successfully. */
-  findWorktree: (dir: unknown) => { repo: LocalRepo; worktree: WorktreeState } | null;
+  /** Find a worktree, refusing unreadable targets unless the caller handles the error per item. */
+  findWorktree: (
+    dir: unknown,
+    refuseUnreadable?: boolean,
+  ) => { repo: LocalRepo; worktree: WorktreeState; error: string | undefined } | null;
   /** A repo's slug as GitHub spells it, if the repo is on the board. Requests never reach any other repo. */
   trackedSlug: (slug: unknown) => string | null;
   /** A repo on the board and a positive number, the shape of every run and job request. */
@@ -58,11 +62,13 @@ export function routeContext(
   history: ActionHistory,
   runner: ReleaseRunner,
 ): RouteContext {
-  const findWorktree = (dir: unknown): { repo: LocalRepo; worktree: WorktreeState } | null => {
+  const findWorktree: RouteContext["findWorktree"] = (dir, refuseUnreadable = true) => {
     for (const repo of board.snapshot.local) {
-      if (repo.error) continue;
-      const worktree = repo.worktrees.find((candidate) => candidate.path === dir && !candidate.error);
-      if (worktree) return { repo, worktree };
+      const worktree = repo.worktrees.find((candidate) => candidate.path === dir);
+      if (!worktree && repo.path !== dir) continue;
+      const error = repo.error ?? worktree?.error;
+      if (error && refuseUnreadable) throw unreadableWorktree(error);
+      if (worktree) return { repo, worktree, error };
     }
     return null;
   };
@@ -158,6 +164,12 @@ export async function readBody(c: Context): Promise<Record<string, unknown>> {
 
 /** Answer 400: the request names a path that is not a worktree on the board. */
 export const unknownWorktree = (c: Context) => c.json({ error: "path is not a worktree on the board" }, 400);
+
+/** A known Git action target whose latest read failed. */
+export function unreadableWorktree(error: string): HTTPException {
+  return new HTTPException(409, { message: error, res: Response.json({ error }, { status: 409 }) });
+}
+
 /** Answer 400: the request names a slug that is not a repository on the board. */
 export const unknownRepo = (c: Context) => c.json({ error: "slug is not a repository on the board" }, 400);
 /** Answer 400: the request names no repository on the board, or no positive run, job or item number. */

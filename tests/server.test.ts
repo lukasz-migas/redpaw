@@ -494,7 +494,8 @@ it("keeps a failed clone's cached worktree visible but refuses Git actions until
       },
       LOCAL,
     );
-    expect(refused.status).toBe(400);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: board.snapshot.local[0]?.error });
 
     renameSync(moved, gitDir);
     await board.refreshRepo(repo);
@@ -502,6 +503,62 @@ it("keeps a failed clone's cached worktree visible but refuses Git actions until
     expect(board.snapshot.local[0]?.worktrees[0]?.error).toBeUndefined();
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+it("refuses PR checkout and release writes when only the main worktree read failed", async () => {
+  const slug = "org/app";
+  const path = "/r/app";
+  const board = {
+    snapshot: {
+      local: [{ path, slug, origin: true, worktrees: [{ path, error: "status failed" }] }],
+      remote: { [slug]: { slug } },
+    },
+    config: { hidden: [] },
+  } as unknown as Board;
+  const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+  for (const [url, body] of [
+    ["/api/pull/checkout", { slug, number: 1 }],
+    ["/api/releases/fetch", { key: slug }],
+    ["/api/releases/tag", { key: slug, tag: "v1.0", sha: "a".repeat(40) }],
+  ] as const) {
+    const response = await app.request(
+      url,
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
+    expect(response.status, url).toBe(409);
+    expect(await response.json()).toEqual({ error: "status failed" });
+  }
+});
+
+it("keeps cached clones while their root is inaccessible and removes them after a successful empty scan", async () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-root-read-")));
+  const root = path.join(dir, "root");
+  const clone = path.join(root, "clone");
+  try {
+    mkdirSync(root);
+    execFileSync("git", ["init", "-q", clone]);
+    const board = new Board(normaliseConfig({ roots: [root] }), new Cache(":memory:"), noCi);
+    await board.run("local");
+    const at = board.snapshot.localReads?.[clone]?.at;
+    expect(at).toBeTruthy();
+
+    renameSync(root, path.join(dir, "moved"));
+    await board.run("local");
+    expect(board.snapshot.local).toMatchObject([{ path: clone, error: expect.any(String) }]);
+    expect(board.snapshot.localReads?.[clone]).toEqual({ at, error: expect.any(String) });
+
+    mkdirSync(root);
+    await board.run("local");
+    expect(board.snapshot.local).toEqual([]);
+    expect(board.snapshot.localReads?.[clone]).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1716,7 +1773,8 @@ describe("bulk actions", () => {
       refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
       refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
     } as unknown as Board;
-    const server = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const history = new ActionHistory(":memory:");
+    const server = createApp(board, new Cache(":memory:"), noCi, noRemote(), undefined, history);
     const post = (items: unknown) =>
       server.request(
         "/api/git/commit-many",
@@ -1773,6 +1831,18 @@ describe("bulk actions", () => {
     ]);
     expect(git(app, "rev-parse", "@{upstream}")).toBe(git(app, "rev-parse", "HEAD"));
     expect(refreshed).toEqual([`clone ${other},${app}`]);
+
+    writeFileSync(path.join(app, "app.txt"), "two\n");
+    const pending = board.snapshot.local[1]?.worktrees[0];
+    if (!pending) throw new Error("Missing second worktree");
+    const stop = history.subscribe((entry) => {
+      if (entry?.path === app) pending.error = "worktree read failed";
+    });
+    const [committed, refused] = await lines([{ ...item(app, "app.txt"), push: false }, item(other, "other.txt")]);
+    stop();
+    delete pending.error;
+    expect(committed.failed).toBeNull();
+    expect(refused).toEqual(failed(other, "commit", "worktree read failed"));
 
     // a bad sha is that entry's problem; a SHA-256 one is taken and checked against HEAD
     expect(await lines([{ ...item(other, "other.txt"), commit: "HEAD" }])).toEqual([

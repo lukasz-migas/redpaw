@@ -183,16 +183,13 @@ export function invalidateSearches(client: QueryClient): void {
 }
 
 /** Refresh searches that include a repo whose overview was explicitly refreshed. */
-export function refreshRepoSearches(client: QueryClient, slugs: ReadonlySet<string>): void {
-  for (const kind of KINDS) {
-    void client.invalidateQueries(
-      {
-        queryKey: [`${kind}-search`],
-        predicate: ({ queryKey: [, filters] }) =>
-          (filters as SearchFilters<string> | undefined)?.repos?.some((slug) => slugs.has(slug.toLowerCase())) ?? false,
-      },
-      { cancelRefetch: false },
-    );
+export function refreshRepoSearches(client: QueryClient, slugs: ReadonlySet<string>, kinds = KINDS): void {
+  for (const kind of kinds) {
+    void client.invalidateQueries({
+      queryKey: [`${kind}-search`],
+      predicate: ({ queryKey: [, filters] }) =>
+        (filters as SearchFilters<string> | undefined)?.repos?.some((slug) => slugs.has(slug.toLowerCase())) ?? false,
+    });
   }
 }
 

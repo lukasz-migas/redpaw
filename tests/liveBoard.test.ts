@@ -24,6 +24,7 @@ const github = vi.hoisted(() => ({
 }));
 vi.mock("../src/server/git.ts", () => ({
   LocalScanner: class {
+    rootErrors = new Map();
     scan = git.scan;
     refresh = git.refresh;
   },
@@ -393,6 +394,32 @@ describe("Board polling", () => {
       at: new Date(Date.UTC(2026, 11, 9, 11)).toISOString(),
       error: "GitHub responded 502",
     });
+  });
+
+  it("restores the viewer after a focused read recovers from an overview failure", async () => {
+    const board = new Board(normaliseConfig({ remoteOnly: ["org/app"] }), new Cache(":memory:"), ci);
+    github.fetchRepos.mockRejectedValueOnce(new Error("offline"));
+    await board.run("remote");
+    expect(board.snapshot.viewer).toBeNull();
+
+    await board.refreshRepo("org/app");
+    expect(board.snapshot.viewer).toBe("me");
+    expect(board.snapshot.githubError).toBeNull();
+    expect(board.snapshot.remoteAt).toBeNull();
+  });
+
+  it("keeps the previous local read time when the first scan after restart fails", async () => {
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({}), cache, ci);
+    git.scan.mockResolvedValueOnce([clone]);
+    await board.run("local");
+    const at = board.snapshot.localReads?.[clone.path]?.at;
+    expect(at).toBeTruthy();
+
+    const restored = new Board(board.config, cache, ci);
+    git.scan.mockResolvedValueOnce([{ ...clone, error: "Git failed" }]);
+    await restored.run("local");
+    expect(restored.snapshot.localReads?.[clone.path]).toMatchObject({ at, error: "Git failed" });
   });
 
   it("refreshes only the chosen repo, shares repeat requests and keeps data through a failure", async () => {

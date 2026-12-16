@@ -11,7 +11,7 @@ import {
   isActionCategory,
   periodStart,
 } from "../src/shared/actions.ts";
-import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
+import { canOpenPull, clonePaths, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, hideWhitespace, parsePatch, patchSides } from "../src/shared/diff.ts";
 import { generatedKind } from "../src/shared/files.ts";
 import { isAllowedImageUrl } from "../src/shared/markdown.ts";
@@ -262,7 +262,7 @@ describe("GitHub pull request changes", () => {
     client.clear();
   });
 
-  it("reads a focused pull search once and keeps unrelated search pages when the board finds a change", async () => {
+  it("rereads only the focused pull search after GitHub has time to index a changed overview", async () => {
     vi.useFakeTimers();
     const client = new QueryClient();
     const repos = ["org/app"];
@@ -273,7 +273,7 @@ describe("GitHub pull request changes", () => {
       getNextPageParam: () => undefined,
       staleTime: Infinity,
     };
-    const otherKey = ["issues-search", { repos: ["org/other"] }];
+    const otherKey = ["pulls-search", { repos: ["org/other"] }];
     const other = { pages: [{ items: [] }, { items: [] }], pageParams: [1, 2] };
     client.setQueryData(otherKey, other);
     const repo = { slug: "org/app", pulls: [], pullCount: 0 } as unknown as RemoteRepo;
@@ -294,8 +294,9 @@ describe("GitHub pull request changes", () => {
       });
       await refreshRepoPage(client, "org/app", "pulls");
       takeStreamPatch(client, patch); // the same refresh can appear again on reconnect
-      await vi.advanceTimersByTimeAsync(10_000);
       expect(options.queryFn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(options.queryFn).toHaveBeenCalledTimes(3);
       expect(client.getQueryData(otherKey)).toEqual(other);
       expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
     } finally {
@@ -307,6 +308,40 @@ describe("GitHub pull request changes", () => {
 
 describe("focused repo reports", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["worktrees", "commits"] as const)(
+    "rereads only the selected repo's finished branches and commit checks on %s",
+    async (tab) => {
+      const client = new QueryClient();
+      const queries = [
+        ["finished", ["/r/app", "/r/app-other"]],
+        ["commit-info", "org/app", ["sha"]],
+        ["finished", ["/r/other"]],
+        ["commit-info", "org/other", ["sha"]],
+      ].map((queryKey) => ({ queryKey, queryFn: vi.fn(async () => null), staleTime: Infinity }));
+      await Promise.all(queries.map((options) => client.fetchQuery(options)));
+      const stops = queries.map((options) => new QueryObserver(client, options).subscribe(() => undefined));
+      vi.stubGlobal("fetch", async () => Response.json({ ok: true }));
+      try {
+        await refreshRepoPage(client, "org/app", tab, [{ path: "/r/app" }, { path: "/r/app-other" }]);
+        expect(queries.map(({ queryFn }) => queryFn.mock.calls.length)).toEqual([2, 2, 1, 1]);
+      } finally {
+        for (const stop of stops) stop();
+        client.clear();
+      }
+    },
+  );
+
+  it("uses readable representatives when preparing to prune clones", () => {
+    const local = {
+      worktrees: [
+        { path: "/r/app" },
+        { path: "/wt/app", error: "unreadable" },
+        { path: "/r/other", clone: "/r/other", error: "unreadable" },
+      ],
+    } as LocalRepo;
+    expect(clonePaths(local)).toEqual(["/r/app"]);
+  });
 
   it.each([
     ["health", "health"],
@@ -2210,6 +2245,33 @@ describe("file list picking", () => {
     expect(html).toMatch(/role="option" aria-selected="true"[^>]*>(?:(?!role="option").)*a\.ts/);
     expect(html).toMatch(/role="option" aria-selected="false"[^>]*>(?:(?!role="option").)*b\.ts/);
     expect(html).toContain("2 of 2 files to commit");
+  });
+
+  it("disables AI review if the query kept a cached file list after a failed read", async () => {
+    const worktree = { path: "/r/app", head: "abc1234", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const client = new QueryClient();
+    const queryKey = ["changes", worktree.path, "abc1234:1:0:0"];
+    client.setQueryData(["config"], normaliseConfig({ commitAi: { provider: "codex" } }));
+    client.setQueryData(queryKey, [{ path: "a.ts", kind: "modified", staged: false }] satisfies FileChange[]);
+    await expect(
+      client.fetchQuery({
+        queryKey,
+        queryFn: async () => {
+          throw new Error("Changes could not be read");
+        },
+      }),
+    ).rejects.toThrow("Changes could not be read");
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+      ),
+    );
+    expect(html).toContain("a.ts");
+    expect(html).toContain("Changes could not be read");
+    expect(html.match(/<button[^>]*aria-label="Review the changes with AI"[^>]*>/)?.[0]).toContain(' disabled=""');
+    client.clear();
   });
 
   it("brings back a commit message that was being written in that worktree", () => {

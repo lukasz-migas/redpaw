@@ -249,7 +249,7 @@ export function gitRoutes(
     type Planned = { item: MultiCommitItem; slug: string | null; problem: MultiCommitOutcome["failed"] };
     const planned: Planned[] = [];
     for (const entry of raw) {
-      const found = findWorktree(entry.path);
+      const found = findWorktree(entry.path, false);
       const path = found?.worktree.path ?? entry.path;
       const slug = found ? trackedSlug(found.repo.slug) : null;
       const pull = entry.pull && slug ? newPullOf(entry.pull as Record<string, unknown>, path, slug) : null;
@@ -265,15 +265,16 @@ export function gitRoutes(
       planned.push({
         item,
         slug,
-        problem: !found
-          ? problem("commit", "path is not a worktree on the board")
-          : planned.some((known) => known.item.path === path)
-            ? problem("commit", "This worktree is named twice in the batch")
-            : entry.commit != null && !fullSha(entry.commit)
-              ? problem("commit", "commit must be a full commit sha")
-              : entry.pull != null && !pull
-                ? problem("pull", "A pull request needs a repository on GitHub, a base branch and a title")
-                : null,
+        problem:
+          !found || found.error
+            ? problem("commit", found?.error ?? "path is not a worktree on the board")
+            : planned.some((known) => known.item.path === path)
+              ? problem("commit", "This worktree is named twice in the batch")
+              : entry.commit != null && !fullSha(entry.commit)
+                ? problem("commit", "commit must be a full commit sha")
+                : entry.pull != null && !pull
+                  ? problem("pull", "A pull request needs a repository on GitHub, a base branch and a title")
+                  : null,
       });
     }
     // claimed now, so a second batch cannot start on one this batch has not reached yet
@@ -300,11 +301,19 @@ export function gitRoutes(
             const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
             outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
           } else {
-            const found = findWorktree(item.path);
+            const found = findWorktree(item.path, false);
+            if (!found || found.error) {
+              committing.delete(item.path);
+              claimed.delete(item.path);
+              const failed = { step: "commit" as const, error: found?.error ?? "path is not a worktree on the board" };
+              outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
+              await out.writeln(JSON.stringify(outcome));
+              continue;
+            }
             const start = {
               type: "git.commit" as const,
               summary: `Committed "${headline(item.message)}"`,
-              ...(found ? worktreeFields(found.repo, found.worktree) : { path: item.path }),
+              ...worktreeFields(found.repo, found.worktree),
               batch,
             };
             outcome = await record(c, start, async (fields) => {

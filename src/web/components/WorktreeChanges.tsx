@@ -677,7 +677,7 @@ export function WorktreeChanges({
                 variant="ghost"
                 size="icon-sm"
                 className="-ml-2 mr-auto"
-                disabled={chosen.length === 0 || review.isPending}
+                disabled={chosen.length === 0 || review.isPending || Boolean(changes.error)}
                 aria-label="Review the changes with AI"
                 title={`Review the selected files with ${AI_PROVIDERS[commitChoice(config).provider]} before committing: likely bugs, secrets, debug output, TODOs. Never blocks the commit`}
                 onClick={() => review.mutate()}

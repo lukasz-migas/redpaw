@@ -88,6 +88,7 @@ export async function refreshRepoPage(
   key: string,
   tab: RepoTab | undefined,
   worktrees: Pick<WorktreeState, "path">[] = [],
+  slug = key,
 ): Promise<void> {
   await post("/api/repo/refresh", { key });
   if (tab === "actions") {
@@ -99,8 +100,15 @@ export async function refreshRepoPage(
     await client.refetchQueries(
       {
         type: "active",
-        predicate: ({ queryKey: [kind, path] }) =>
-          typeof kind === "string" && WORKTREE_READS.has(kind) && typeof path === "string" && paths.has(path),
+        predicate: ({ queryKey: [kind, target] }) => {
+          if (kind === "finished") {
+            return Array.isArray(target) && target.length > 0 && target.every((path) => paths.has(path));
+          }
+          if (kind === "commit-info") return target === slug.toLowerCase();
+          return (
+            typeof kind === "string" && WORKTREE_READS.has(kind) && typeof target === "string" && paths.has(target)
+          );
+        },
       },
       { cancelRefetch: false },
     );
@@ -188,7 +196,7 @@ export function RepoPage({
   const localReading = snapshot.localReading;
   const githubRead = snapshot.remoteReads?.[repoKey];
   const refresh = useMutation({
-    mutationFn: () => refreshRepoPage(queryClient, repoKey, shown, local?.worktrees),
+    mutationFn: () => refreshRepoPage(queryClient, repoKey, shown, local?.worktrees, slug),
     onSettled: () => {
       if (!connected) return queryClient.invalidateQueries({ queryKey: ["snapshot"], exact: true });
     },
@@ -206,6 +214,7 @@ export function RepoPage({
     },
   });
   const [pruning, setPruning] = useState(false);
+  const prunePaths = local ? clonePaths(local) : [];
   const [committing, setCommitting] = useState(false);
   const back = <Breadcrumbs />;
   const refreshButton = (
@@ -298,7 +307,7 @@ export function RepoPage({
               <RefreshCw className={cn(fetchRemotes.isPending && "animate-spin")} /> Fetch
             </Button>
           )}
-          {local?.origin && !local.error && local.worktrees.length > 0 && (
+          {local?.origin && prunePaths.length > 0 && (
             <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
               <GitBranchMinus /> Prune
             </Button>
@@ -319,7 +328,7 @@ export function RepoPage({
         {pruning && local && (
           // one worktree of each clone on this row names that clone; a row can hold several clones
           <PruneDialog
-            paths={clonePaths(local)}
+            paths={prunePaths}
             onClose={() => {
               setPruning(false);
               void queryClient.invalidateQueries({ queryKey: ["finished"] });
