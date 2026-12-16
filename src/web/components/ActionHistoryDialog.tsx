@@ -42,7 +42,7 @@ import { issueHref, pullHref, runHref } from "../route.ts";
 import { showToast } from "../toast.ts";
 import { SELECT } from "./form.tsx";
 
-const CATEGORY_ICON: Record<ActionCategory, LucideIcon> = {
+export const CATEGORY_ICON: Record<ActionCategory, LucideIcon> = {
   git: GitBranch,
   pull: GitPullRequest,
   issue: CircleDot,
@@ -61,16 +61,16 @@ const SEARCH_DELAY_MS = 250;
  * The fixed columns of a line: open or closed, status, time, kind, summary, and from sm up repo
  * and branch. The same on every line, so the columns line up down the list.
  */
-const LINE_GRID =
+export const LINE_GRID =
   "group grid h-7 min-w-0 flex-1 grid-cols-[0.875rem_0.5rem_4rem_0.875rem_minmax(0,1fr)] items-center gap-2 rounded-md px-2 text-left hover:bg-muted/60 sm:grid-cols-[0.875rem_0.5rem_4rem_0.875rem_minmax(0,1fr)_minmax(0,14rem)]";
 
 /** The time column: never wrapped, so a 12-hour clock stays on one line. */
-const TIME = "whitespace-nowrap text-xs text-muted-foreground tabular-nums";
+export const TIME = "whitespace-nowrap text-xs text-muted-foreground tabular-nums";
 
 /** Rows off screen are skipped by the browser until scrolled near. */
 const OFFSCREEN = "[content-visibility:auto] [contain-intrinsic-size:auto_1.75rem]";
 
-const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export const timeOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const durationOf = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
 
 function hrefOf(link: ActionLink): string {
@@ -80,7 +80,7 @@ function hrefOf(link: ActionLink): string {
 }
 
 /** Shows that a line opens; on a plain entry only while it is hovered or open. */
-function Chevron({ open, always }: { open: boolean; always: boolean }) {
+export function Chevron({ open, always }: { open: boolean; always: boolean }) {
   return (
     <ChevronRight
       aria-hidden
@@ -93,19 +93,30 @@ function Chevron({ open, always }: { open: boolean; always: boolean }) {
   );
 }
 
-function StatusDot({ failed }: { failed: boolean }) {
+/** How a line stands: done, failed, or (in the operations panel) running or waiting to retry. */
+export type DotTone = "ok" | "failed" | "waiting" | "running";
+
+const DOT: Record<DotTone, { label: string; className: string }> = {
+  ok: { label: "Done", className: "bg-ok" },
+  failed: { label: "Failed", className: "bg-bad" },
+  waiting: { label: "Waiting to retry", className: "bg-warn" },
+  running: { label: "Running", className: "animate-pulse bg-warn" },
+};
+
+export function StatusDot({ tone, label }: { tone: DotTone; label?: string }) {
+  const dot = DOT[tone];
   return (
     <span
       role="img"
-      aria-label={failed ? "Failed" : "Done"}
-      title={failed ? "Failed" : "Done"}
-      className={cn("size-2 rounded-full", failed ? "bg-bad" : "bg-ok")}
+      aria-label={label ?? dot.label}
+      title={label ?? dot.label}
+      className={cn("size-2 rounded-full", dot.className)}
     />
   );
 }
 
 /** The commands an entry ran and its error, read when the entry is opened. */
-function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
+export function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
   const { data, error, isPending } = useActionDetail(id);
   return (
     <div className={cn("my-1 space-y-2 border-l-2 py-1 pr-2 pl-3 text-xs", indent ? "ml-16" : "ml-11")}>
@@ -165,8 +176,9 @@ function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
 }
 
 /** One entry as a line, with its target link and device beside it. */
-function EntryLine({
+export function EntryLine({
   entry,
+  tone,
   selected,
   open,
   indent,
@@ -174,6 +186,8 @@ function EntryLine({
   onFollow,
 }: {
   entry: ActionEntry;
+  /** In place of done or failed, as the entry was recorded. */
+  tone?: DotTone;
   selected: boolean;
   open: boolean;
   /** Inside an opened batch. */
@@ -193,7 +207,7 @@ function EntryLine({
         title={new Date(entry.at).toLocaleString()}
       >
         <Chevron open={open} always={false} />
-        <StatusDot failed={entry.status === "failed"} />
+        <StatusDot tone={tone ?? entry.status} />
         <span className={TIME}>{timeOf(entry.at)}</span>
         <Icon className="size-3.5 text-muted-foreground" aria-label={ACTION_CATEGORIES[actionCategory(entry.type)]} />
         <span className="truncate">{entry.summary}</span>
@@ -247,7 +261,7 @@ function BatchLine({
         title={new Date(newest.at).toLocaleString()}
       >
         <Chevron open={open} always />
-        <StatusDot failed={row.failed > 0} />
+        <StatusDot tone={row.failed > 0 ? "failed" : "ok"} />
         <span className={TIME}>{timeOf(newest.at)}</span>
         <Icon className="size-3.5 text-muted-foreground" aria-hidden />
         <span className="flex min-w-0 items-baseline gap-2 whitespace-nowrap">

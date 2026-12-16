@@ -1,18 +1,18 @@
 /**
  * The retry queue (ADR 0028): GitHub writes refused by a rate limit, waiting to be sent again once
- * it resets, and those that ended in the last day.
+ * it resets, and those that ended in the last day. Shown in the operations panel (issue #186) and,
+ * for one pull request, on its page.
  */
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { RetryItem } from "../../shared/types.ts";
 import { ago, retryQueued, retryTitle, useNow, useRetryAction } from "../api.ts";
 import { pullHref } from "../route.ts";
 import { timeOfDay } from "../toast.ts";
 import { type Tone, ToneIcon } from "./status.tsx";
 
-const STATE: Record<RetryItem["state"], { label: string; tone: Tone }> = {
+export const RETRY_STATE: Record<RetryItem["state"], { label: string; tone: Tone }> = {
   waiting: { label: "Waiting", tone: "off" },
   running: { label: "Sending", tone: "busy" },
   done: { label: "Done", tone: "ok" },
@@ -26,7 +26,7 @@ const STATE: Record<RetryItem["state"], { label: string; tone: Tone }> = {
 const ENDED_SHOWN_MS = 24 * 3_600_000;
 
 /** When a queued write is tried next, or that it is being sent now. */
-function nextTry(item: RetryItem): string {
+export function nextTry(item: RetryItem): string {
   return item.state === "running" ? "sending it again now" : `retrying at ${timeOfDay(item.nextAt)}`;
 }
 
@@ -54,7 +54,7 @@ export function QueuedRetry({ item, disabled }: { item: RetryItem; disabled?: bo
 /** One write in the queue, with Retry now and Cancel while it waits. */
 function RetryRow({ item, now, onClose }: { item: RetryItem; now: number; onClose: () => void }) {
   const act = useRetryAction();
-  const state = STATE[item.state];
+  const state = RETRY_STATE[item.state];
   const waiting = item.state === "waiting";
   return (
     <li className="flex items-start gap-2 px-3 py-2 text-sm">
@@ -97,16 +97,11 @@ function RetryRow({ item, now, onClose }: { item: RetryItem; now: number; onClos
   );
 }
 
-/** The retry queue: queued writes first, then those that ended in the last day, newest first. */
-export function RetryQueueDialog({
-  open,
-  retries,
-  onClose,
-}: {
-  open: boolean;
-  retries: RetryItem[];
-  onClose: () => void;
-}) {
+/**
+ * The retry queue: queued writes first, then those that ended in the last day, newest first, with
+ * "Cancel all" when more than one waits. Nothing when the queue is empty.
+ */
+export function RetryList({ retries, onClose }: { retries: RetryItem[]; onClose: () => void }) {
   const queued = retries.filter(retryQueued).sort((a, b) => a.nextAt.localeCompare(b.nextAt));
   const now = useNow(60_000);
   const ended = retries
@@ -121,34 +116,21 @@ export function RetryQueueDialog({
     for (const item of waiting) await act.mutateAsync({ id: item.id, cancel: true }).catch(() => undefined);
     setCancelling(false);
   };
+  if (queued.length === 0 && ended.length === 0) return null;
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Retry queue</DialogTitle>
-          <DialogDescription>
-            Merges, branch updates and auto-merges that GitHub refused with a rate limit. Each is sent again once the
-            limit resets, one at a time, after checking that the pull request still needs it. Every try is in the action
-            history.
-          </DialogDescription>
-        </DialogHeader>
-        {queued.length === 0 && ended.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nothing is queued.</p>
-        ) : (
-          <ul className="divide-y rounded-lg border">
-            {[...queued, ...ended].map((item) => (
-              <RetryRow key={item.id} item={item} now={now} onClose={onClose} />
-            ))}
-          </ul>
-        )}
-        {waiting.length > 1 && (
-          <div className="flex justify-end">
-            <Button variant="outline" size="sm" disabled={cancelling} onClick={() => void cancelAll()}>
-              Cancel all {waiting.length}
-            </Button>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+    <>
+      <ul className="divide-y rounded-lg border">
+        {[...queued, ...ended].map((item) => (
+          <RetryRow key={item.id} item={item} now={now} onClose={onClose} />
+        ))}
+      </ul>
+      {waiting.length > 1 && (
+        <div className="flex justify-end">
+          <Button variant="outline" size="sm" disabled={cancelling} onClick={() => void cancelAll()}>
+            Cancel all {waiting.length}
+          </Button>
+        </div>
+      )}
+    </>
   );
 }

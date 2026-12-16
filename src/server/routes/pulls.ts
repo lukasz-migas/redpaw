@@ -622,6 +622,7 @@ export function pullRoutes(
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
       const batch = newBatch(action === "merge" ? "Merge dependency updates" : "Auto-merge dependency updates");
+      history.startBatch(batch, targets.length);
       try {
         await send({ total: targets.length });
         for (const target of targets) {
@@ -685,6 +686,7 @@ export function pullRoutes(
       } finally {
         // also when the stream broke off before every one was reached
         for (const target of mine) claimed.delete(keyOf(target));
+        history.endBatch(batch);
       }
     });
   });

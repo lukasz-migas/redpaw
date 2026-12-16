@@ -83,7 +83,7 @@ import {
 /** Register the routes of local git. Every one names a worktree on the board. */
 export function gitRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, record }: RouteContext,
+  { board, cache, ai, findWorktree, trackedSlug, record, history }: RouteContext,
 ): void {
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
@@ -289,6 +289,7 @@ export function gitRoutes(
     return stream(c, async (out) => {
       /** Repos where a pull request was opened or found, read from GitHub again at the end. */
       const pullSlugs: string[] = [];
+      history.startBatch(batch, planned.length);
       try {
         // one at a time: worktrees of one repo share its refs and locks
         for (const { item, slug, problem } of planned) {
@@ -329,6 +330,7 @@ export function gitRoutes(
         }
       } finally {
         for (const path of claimed) committing.delete(path);
+        history.endBatch(batch);
       }
       // every outcome is sent; a failed refresh of the board only delays what it shows
       const paths = [
@@ -618,24 +620,30 @@ export function gitRoutes(
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
-      await send({ total: bulkSize(action, repos) });
+      const total = bulkSize(action, repos);
+      await send({ total });
       const batch = newBatch(action === "fetch" ? "Fetch all" : "Pull all");
-      // the writes queue in order, so an outcome never waits for the next repo
-      await bulk(
-        action,
-        repos,
-        (result) => void send({ result }),
-        (repo, worktree, run) =>
-          record(
-            c,
-            {
-              type: `git.${action}`,
-              ...bulkFields(action, repo, worktree),
-              batch,
-            },
-            run,
-          ),
-      );
+      history.startBatch(batch, total);
+      try {
+        // the writes queue in order, so an outcome never waits for the next repo
+        await bulk(
+          action,
+          repos,
+          (result) => void send({ result }),
+          (repo, worktree, run) =>
+            record(
+              c,
+              {
+                type: `git.${action}`,
+                ...bulkFields(action, repo, worktree),
+                batch,
+              },
+              run,
+            ),
+        );
+      } finally {
+        history.endBatch(batch);
+      }
       // every outcome is sent; a failed refresh of the board only delays what it shows
       await board
         .refreshLocal(
@@ -716,6 +724,7 @@ export function gitRoutes(
       const report = (item: PruneRequest, ok: boolean, text: string) =>
         void send({ result: { path: item.clone, name: item.branch, ok, message: text } });
       await send({ total: items.length });
+      history.startBatch(batch, items.length);
       for (const item of items) {
         if (!repos.some((repo) => repo.path === item.clone)) report(item, false, "Not a clone on the board");
       }
@@ -761,6 +770,7 @@ export function gitRoutes(
           }),
         );
       } finally {
+        history.endBatch(batch);
         // a removed worktree changes the clone's layout
         await board
           .refreshLocal(

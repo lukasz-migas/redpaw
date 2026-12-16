@@ -13,6 +13,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
 import {
   ACTION_PAGE_SIZE,
+  type ActionBatch,
   type ActionCategory,
   type ActionCommand,
   type ActionDetail,
@@ -20,6 +21,7 @@ import {
   type ActionLink,
   type ActionPage,
   type ActionType,
+  type OperationsPage,
 } from "../shared/actions.ts";
 import { homeDir } from "./config.ts";
 
@@ -224,6 +226,12 @@ export class ActionHistory {
       this.db.close();
       throw error;
     }
+    // batches left running by a redpaw that stopped never finish: what they did not record is unknown
+    try {
+      this.db.prepare("UPDATE batches SET ended_at = ?, interrupted = 1 WHERE ended_at IS NULL").run(Date.now());
+    } catch (error) {
+      console.error(`Could not close interrupted batches: ${error instanceof Error ? error.message : String(error)}`);
+    }
     // also on start, so a history nothing was added to for months does not keep old entries
     try {
       this.prune();
@@ -257,6 +265,15 @@ export class ActionHistory {
       this.db.exec("ALTER TABLE actions ADD COLUMN retry_id TEXT");
     // the writes waiting in the retry queue, as JSON; clearing the history leaves them
     this.db.exec("CREATE TABLE IF NOT EXISTS retries (id TEXT PRIMARY KEY, item TEXT NOT NULL)");
+    // bulk runs with their number of steps, for the operations panel (issue #186)
+    this.db.exec(`CREATE TABLE IF NOT EXISTS batches (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      total INTEGER NOT NULL,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      interrupted INTEGER NOT NULL DEFAULT 0
+    )`);
   }
 
   /** The oldest time kept, in milliseconds since the epoch. */
@@ -264,12 +281,89 @@ export class ActionHistory {
     return Date.now() - this.keepDays * DAY;
   }
 
-  /** Drop the entries past the age limit, and the oldest beyond `maxEntries`. */
+  /**
+   * Drop the entries past the age limit, and the oldest beyond `maxEntries`; then the batches that
+   * ended before the age limit, or before the oldest entry kept.
+   */
   private prune(): void {
     this.db.prepare("DELETE FROM actions WHERE at < ?").run(this.cutoff());
     this.db
       .prepare("DELETE FROM actions WHERE id <= (SELECT id FROM actions ORDER BY id DESC LIMIT 1 OFFSET ?)")
       .run(this.maxEntries);
+    this.db
+      .prepare(
+        "DELETE FROM batches WHERE ended_at IS NOT NULL AND (ended_at < ? OR ended_at < (SELECT MIN(at) FROM actions))",
+      )
+      .run(this.cutoff());
+  }
+
+  /**
+   * A bulk run starts with `total` steps, each recorded on its own with `batch`; its label and
+   * number of steps are kept so a page opened later can show its progress. Call `endBatch` in a
+   * `finally`. A history that cannot be written never fails the run.
+   */
+  startBatch(batch: Batch, total: number): void {
+    this.writeBatch(() =>
+      this.db
+        .prepare("INSERT OR REPLACE INTO batches (id, label, total, started_at) VALUES (?, ?, ?, ?)")
+        .run(batch.id, batch.label, total, Date.now()),
+    );
+  }
+
+  /** A bulk run started with `startBatch` has ended. */
+  endBatch(batch: Batch): void {
+    this.writeBatch(() =>
+      this.db.prepare("UPDATE batches SET ended_at = ? WHERE id = ? AND ended_at IS NULL").run(Date.now(), batch.id),
+    );
+  }
+
+  /** Change the batches table and tell the subscribers; a failure is only logged. */
+  private writeBatch(write: () => void): void {
+    try {
+      write();
+    } catch (error) {
+      console.error(`Could not record a batch: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    for (const listener of this.listeners) listener(null);
+  }
+
+  /**
+   * Bulk runs still running or started or ended since `since`, and entries since then with every
+   * entry of those runs; AI calls are left out, as they change nothing.
+   */
+  operations(since: number): OperationsPage {
+    const from = Math.max(since, this.cutoff());
+    const batches = this.db
+      .prepare(
+        "SELECT * FROM batches WHERE ended_at IS NULL OR started_at >= ? OR ended_at >= ? ORDER BY started_at DESC",
+      )
+      .all(from, from)
+      .map(
+        (row): ActionBatch => ({
+          id: String(row.id),
+          label: String(row.label),
+          total: Number(row.total),
+          startedAt: Number(row.started_at),
+          endedAt: row.ended_at == null ? null : Number(row.ended_at),
+          interrupted: Number(row.interrupted) === 1,
+        }),
+      );
+    const recent = this.db
+      .prepare(`SELECT ${LIST_COLUMNS} FROM actions WHERE at >= ? AND type NOT LIKE 'ai.%' ORDER BY id DESC LIMIT ?`)
+      .all(from, ACTION_PAGE_SIZE);
+    const ids = batches.map((batch) => batch.id);
+    const members =
+      ids.length === 0
+        ? []
+        : this.db
+            .prepare(
+              `SELECT ${LIST_COLUMNS} FROM actions WHERE at >= ? AND batch_id IN (${ids.map(() => "?").join(", ")})`,
+            )
+            .all(this.cutoff(), ...ids);
+    const entries = new Map<number, ActionEntry>();
+    for (const row of [...recent, ...members]) entries.set(Number(row.id), entryOf(row));
+    return { batches, entries: [...entries.values()].sort((a, b) => b.id - a.id) };
   }
 
   /**
@@ -414,13 +508,17 @@ export class ActionHistory {
     };
   }
 
-  /** Forget every entry. */
+  /** Forget every entry, and the batches that ended; a batch still running keeps recording. */
   clear(): void {
     this.db.exec("DELETE FROM actions");
+    this.db.exec("DELETE FROM batches WHERE ended_at IS NOT NULL");
     for (const listener of this.listeners) listener(null);
   }
 
-  /** Call `listener` with each entry as it is recorded, and with null when all are cleared. Returns how to stop. */
+  /**
+   * Call `listener` with each entry as it is recorded, and with null when all are cleared or a
+   * batch starts or ends. Returns how to stop.
+   */
   subscribe(listener: (entry: ActionEntry | null) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

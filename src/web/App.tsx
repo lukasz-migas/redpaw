@@ -97,7 +97,6 @@ import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
-import { RetryQueueDialog } from "./components/RetryQueueDialog.tsx";
 import type { Category as SettingsCategory } from "./components/SettingsDialog.tsx";
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
@@ -181,6 +180,11 @@ const actionHistory = lazyDialog(
   "the action history",
 );
 const ActionHistoryDialog = actionHistory.Dialog;
+const operations = lazyDialog(
+  () => import("./components/OperationsDialog.tsx").then((m) => m.OperationsDialog),
+  "operations",
+);
+const OperationsDialog = operations.Dialog;
 const SettingsDialog = settings.Dialog;
 const IssueDialog = newIssue.Dialog;
 const RemoteDialog = remote.Dialog;
@@ -280,7 +284,8 @@ function Board({
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [retriesOpen, setRetriesOpen] = useState(false);
+  // bulk runs, recent outcomes and the retry queue in one panel (issue #186)
+  const [operationsOpen, setOperationsOpen] = useState(false);
   // rate-limited GitHub writes waiting to be sent again (ADR 0028)
   const retries = useRetries();
   const retryCount = retries.filter(retryQueued).length;
@@ -320,6 +325,7 @@ function Board({
   const issueLoaded = useOpenedOnce(issueDialog.open);
   const remoteLoaded = useOpenedOnce(remoteOpen);
   const historyLoaded = useOpenedOnce(historyOpen);
+  const operationsLoaded = useOpenedOnce(operationsOpen);
   /** Open the action history on its failed actions, from a toast or an error shown in a page. */
   const showFailedHistory = useCallback(() => {
     setHistoryFailed((count) => count + 1);
@@ -461,7 +467,7 @@ function Board({
       else if (action === "refresh") refresh();
       else if (action === "settings") setSettingsOpen(true);
       else if (action === "actionHistory") setHistoryOpen(true);
-      else if (action === "retryQueue") setRetriesOpen(true);
+      else if (action === "retryQueue") setOperationsOpen(true);
       else if (action === "toggleTheme") {
         // a named theme such as Dracula is light or dark by itself; switching would throw it away
         if (document.documentElement.dataset.theme)
@@ -681,21 +687,25 @@ function Board({
                 <Gauge className="text-warn" />
               </Button>
             )}
-            {retryCount > 0 && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="relative"
-                aria-label={`Retry queue, ${retryCount} waiting`}
-                title="Retry queue: GitHub writes waiting for a rate limit to reset"
-                onClick={() => setRetriesOpen(true)}
-              >
-                <ListRestart />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="relative"
+              aria-label={retryCount > 0 ? `Operations, ${retryCount} waiting to retry` : "Operations"}
+              title={
+                retryCount > 0
+                  ? "Operations: bulk runs, recent outcomes, and GitHub writes waiting for a rate limit to reset"
+                  : "Operations: bulk runs and recent outcomes"
+              }
+              onClick={() => setOperationsOpen(true)}
+            >
+              <ListRestart />
+              {retryCount > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
                   {retryCount}
                 </span>
-              </Button>
-            )}
+              )}
+            </Button>
             <Button
               variant="ghost"
               size="icon-sm"
@@ -1023,7 +1033,19 @@ function Board({
           />
         </Suspense>
       )}
-      <RetryQueueDialog open={retriesOpen} retries={retries} onClose={() => setRetriesOpen(false)} />
+      {operationsLoaded && (
+        <Suspense fallback={<DialogLoading />}>
+          <OperationsDialog
+            open={operationsOpen}
+            retries={retries}
+            onHistory={() => {
+              setOperationsOpen(false);
+              setHistoryOpen(true);
+            }}
+            onClose={() => setOperationsOpen(false)}
+          />
+        </Suspense>
+      )}
       <AlertsDialog
         open={alertsOpen}
         alerts={alerts}

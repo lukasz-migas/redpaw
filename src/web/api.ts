@@ -14,7 +14,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { ActionCategory, ActionDetail, ActionPage, ActionType } from "../shared/actions.ts";
+import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -1430,6 +1430,20 @@ export function useActionHistory(
     },
     initialPageParam: null as number | null,
     getNextPageParam: (last) => (last.more ? (last.entries.at(-1)?.id ?? undefined) : undefined),
+    placeholderData: keepPreviousData,
+    enabled,
+  });
+}
+
+/**
+ * The operations panel (issue #186): bulk runs of the last day with their number of steps, and the
+ * entries of the last day. Under "actions", so a new entry reads it again while it is shown; read
+ * only while `enabled` (the panel is open).
+ */
+export function useOperations(enabled: boolean): UseQueryResult<OperationsPage> {
+  return useQuery({
+    queryKey: ["actions", "operations"],
+    queryFn: () => json<OperationsPage>("/api/operations"),
     placeholderData: keepPreviousData,
     enabled,
   });

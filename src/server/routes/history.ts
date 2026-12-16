@@ -1,7 +1,7 @@
 /** Action history (ADR 0019): the list of what redpaw did, one entry in full, and clearing it. */
 
 import type { Hono } from "hono";
-import { isActionCategory, isActionType } from "../../shared/actions.ts";
+import { isActionCategory, isActionType, OPERATIONS_WINDOW_MS } from "../../shared/actions.ts";
 import type { AppEnv } from "../app.ts";
 import type { ActionFilters } from "../history.ts";
 import type { RouteContext } from "./shared.ts";
@@ -41,6 +41,16 @@ export function historyRoutes(app: Hono<AppEnv>, { history }: RouteContext): voi
       before,
     };
     return c.json(history.list(filters));
+  });
+
+  /**
+   * The operations panel (issue #186): bulk runs running or from `since` on (milliseconds, the last
+   * day by default) with their number of steps, and the entries since then.
+   */
+  app.get("/api/operations", (c) => {
+    const since = wholeNumber(c.req.query("since"));
+    if (Number.isNaN(since)) return c.json({ error: "since must be a whole number" }, 400);
+    return c.json(history.operations(since ?? Date.now() - OPERATIONS_WINDOW_MS));
   });
 
   /** One entry with its error and the commands it ran. */
