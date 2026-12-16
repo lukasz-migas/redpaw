@@ -4,10 +4,7 @@
  */
 
 export type SequenceOp<T> =
-  | { kind: "same"; a: T; b: T }
-  | { kind: "changed"; a: T; b: T }
-  | { kind: "removed"; a: T }
-  | { kind: "added"; b: T };
+  { kind: "same"; a: T; b: T } | { kind: "changed"; a: T; b: T } | { kind: "removed"; a: T } | { kind: "added"; b: T };
 
 /** Most cells of the comparison table; a larger middle part is not compared. */
 const MAX_LCS_CELLS = 4_000_000;
