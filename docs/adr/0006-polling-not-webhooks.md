@@ -6,10 +6,10 @@ date: 2026-12-05
 # Keep data fresh by polling, and only while someone is watching
 
 A server on a laptop cannot receive GitHub webhooks without a public tunnel, so redpaw polls: local
-git state every 30 seconds, the GitHub overview every 3 minutes, pinned workflows every 20 seconds.
+git state every 10 seconds, the GitHub overview every 3 minutes, pinned workflows every 20 seconds.
 Polling runs only while at least one browser tab holds the event stream open, and changes are pushed
-to tabs as patches. While every open tab is hidden, GitHub is polled less often: the overview every
-10 minutes and no pinned workflow more often than once a minute.
+to tabs as patches. While every open tab is hidden, local git is checked every 30 seconds, the
+GitHub overview every 10 minutes, and no pinned workflow more often than once a minute.
 
 ## Considered Options
 
@@ -73,6 +73,9 @@ to tabs as patches. While every open tab is hidden, GitHub is polled less often:
   A secondary limit that names no time pauses every request for a minute, twice as long for each
   one that comes back within an hour of the last pause ending, up to 16 minutes.
 - When one query of the overview fails, only its repos keep their last data, marked out of date.
+- Repo and run pages show when their data was last read. A repo refresh reads the clones and
+  GitHub overview of that repo and refreshes the Actions list if it is open. A run refresh reads
+  that run and its jobs. A failed read leaves the last successful data visible.
 - The inbox on the attention tab (assigned issues, review requests and mentions of the viewer) is
   read with the overview: four GitHub searches with `@me` (mentions take one for issues and one for
   pull requests, since search wants `is:issue` or `is:pr`), revalidated by ETag. The searches do not

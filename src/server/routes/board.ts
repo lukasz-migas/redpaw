@@ -187,4 +187,12 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
     await board.refresh();
     return c.json({ ok: true });
   });
+
+  /** Refresh one board row, keyed by its GitHub slug or local-only clone path. */
+  app.post("/api/repo/refresh", async (c) => {
+    const { key } = await readBody(c);
+    const refresh = typeof key === "string" ? board.refreshRepo(key) : null;
+    if (!refresh) return c.json({ error: "key must name a repository on the board" }, 400);
+    return attempt(c, 502, () => refresh);
+  });
 }

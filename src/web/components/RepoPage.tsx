@@ -9,18 +9,20 @@ import { lazy, Suspense, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { clonePaths, type RepoRow } from "../../shared/board.ts";
+import { clonePaths, localKey, type RepoRow } from "../../shared/board.ts";
 import { healthSummary } from "../../shared/health.ts";
-import type { Pin as PinEntry, RepoGroup, ShortcutAction } from "../../shared/types.ts";
-import { post, useConfig, useHealth } from "../api.ts";
+import type { Pin as PinEntry, RepoGroup, SearchFilters, ShortcutAction, Snapshot } from "../../shared/types.ts";
+import { post, repoRunsKey, useConfig, useHealth } from "../api.ts";
 import { closeOverlay, navigate, type RepoParams, repoHref } from "../route.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { IssuesTab, PullsTab } from "./BoardTabs.tsx";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
+import { ErrorText } from "./form.tsx";
 import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
+import { ReadStatus } from "./ReadStatus.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
@@ -78,10 +80,15 @@ const TAB_LABEL: Record<RepoTab, string> = {
   health: "Health",
 };
 
+const WORKTREE_READS = new Set(["changes", "file-diff", "branch-stats", "refs", "commits", "has-commit"]);
+
 export function RepoPage({
   repoKey,
   params,
   row,
+  snapshot,
+  connected,
+  readOnly,
   hidden,
   now,
   signedIn,
@@ -100,6 +107,9 @@ export function RepoPage({
   params: RepoParams;
   /** The repo to show; null when the address names a repo the board does not know. */
   row: RepoRow | null;
+  snapshot: Snapshot;
+  connected: boolean;
+  readOnly: boolean;
   hidden: boolean;
   now: number;
   /** Whether GitHub is signed in, for the issues tab. */
@@ -134,7 +144,8 @@ export function RepoPage({
   const setTab = (name: RepoTab) => {
     if (shown) navigate(leaveTabHref(repoKey, params, name, shown));
   };
-  const shortcuts = useConfig()?.shortcuts;
+  const config = useConfig();
+  const shortcuts = config?.shortcuts;
   const newIssueKeys = shortcuts?.newIssue ?? [];
   // a tab the repo does not have is ignored below, as when it is picked by other means
   useShortcut("repoWorktrees", () => setTab("worktrees"));
@@ -145,6 +156,48 @@ export function RepoPage({
   useShortcut("repoRelease", () => setTab("release"));
   useShortcut("repoHealth", () => setTab("health"));
   const queryClient = useQueryClient();
+  const clones = snapshot.local.filter((repo) => localKey(repo) === repoKey);
+  const slug = remote?.slug ?? local?.slug ?? config?.remoteOnly.find((entry) => entry.toLowerCase() === repoKey);
+  const localReads = clones.map(({ path }) => snapshot.localReads?.[path]);
+  const at = localReads.every((read) => read?.at) ? localReads.flatMap((read) => read?.at ?? []).sort()[0] : null;
+  const localReading = snapshot.localReading;
+  const githubRead = snapshot.remoteReads?.[repoKey];
+  const refresh = useMutation({
+    mutationFn: async () => {
+      await post("/api/repo/refresh", { key: repoKey });
+      if (shown === "actions" && slug) {
+        await queryClient.refetchQueries(
+          { queryKey: repoRunsKey(slug), type: "active", exact: true },
+          { cancelRefetch: false },
+        );
+      } else if (shown === "issues" || shown === "pulls") {
+        await queryClient.refetchQueries(
+          {
+            queryKey: [`${shown}-search`],
+            type: "active",
+            predicate: ({ queryKey: [, filters] }) => {
+              const repos = (filters as SearchFilters<string> | undefined)?.repos;
+              return repos?.length === 1 && repos[0]?.toLowerCase() === repoKey;
+            },
+          },
+          { cancelRefetch: false },
+        );
+      } else if (shown === "worktrees" || shown === "commits") {
+        const paths = new Set(local?.worktrees.map((tree) => tree.path));
+        await queryClient.refetchQueries(
+          {
+            type: "active",
+            predicate: ({ queryKey: [kind, path] }) =>
+              typeof kind === "string" && WORKTREE_READS.has(kind) && typeof path === "string" && paths.has(path),
+          },
+          { cancelRefetch: false },
+        );
+      }
+    },
+    onSettled: () => {
+      if (!connected) return queryClient.invalidateQueries({ queryKey: ["snapshot"], exact: true });
+    },
+  });
   const { health: allHealth, error: healthError } = useHealth();
   const health = allHealth?.get(repoKey);
   const fetchRemotes = useMutation({
@@ -160,11 +213,37 @@ export function RepoPage({
   const [pruning, setPruning] = useState(false);
   const [committing, setCommitting] = useState(false);
   const back = <Breadcrumbs />;
+  const refreshButton = (
+    <Button variant="outline" size="sm" disabled={readOnly || refresh.isPending} onClick={() => refresh.mutate()}>
+      <RefreshCw className={cn(refresh.isPending && "animate-spin")} /> Refresh repo
+    </Button>
+  );
+  const githubStatus = slug && (
+    <ReadStatus
+      label="GitHub"
+      at={githubRead?.at}
+      now={now}
+      cached={githubRead?.cached || (!connected && Boolean(githubRead?.at))}
+      refreshing={snapshot.remoteReading === true || snapshot.remoteReading?.includes(repoKey)}
+      error={githubRead?.error}
+    />
+  );
   if (!row) {
     return (
       <div className="space-y-3">
         {back}
-        <p className="text-sm text-muted-foreground">This repository is not on the board.</p>
+        {slug ? (
+          <>
+            <h1 className="text-lg font-semibold">{slug}</h1>
+            <div className="flex flex-wrap items-center gap-3">
+              {refreshButton}
+              {githubStatus}
+            </div>
+            <ErrorText error={refresh.error ?? githubRead?.error} />
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">This repository is not on the board.</p>
+        )}
       </div>
     );
   }
@@ -192,7 +271,21 @@ export function RepoPage({
         <p className="truncate font-mono text-xs text-muted-foreground">
           {local?.path ?? "Not cloned on this machine"}
         </p>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {local && (
+            <ReadStatus
+              label="Local Git"
+              at={at}
+              now={now}
+              cached={!connected && Boolean(at)}
+              refreshing={localReading === true || clones.some(({ path }) => localReading?.includes(path))}
+              error={localReads.find((read) => read?.error)?.error}
+            />
+          )}
+          {githubStatus}
+        </div>
         <div className="flex flex-wrap gap-2 pt-1">
+          {refreshButton}
           {remote && (
             <Button asChild variant="outline" size="sm">
               <a href={remote.url} target="_blank" rel="noreferrer">
@@ -227,6 +320,7 @@ export function RepoPage({
             {hidden ? <Eye /> : <EyeOff />} {hidden ? "Show on board" : "Hide from board"}
           </Button>
         </div>
+        <ErrorText error={refresh.error} />
         {pruning && local && (
           // one worktree of each clone on this row names that clone; a row can hold several clones
           <PruneDialog

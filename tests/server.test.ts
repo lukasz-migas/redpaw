@@ -16,7 +16,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
-import type { Board } from "../src/server/board.ts";
+import { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
@@ -439,6 +439,27 @@ describe("repo health route", () => {
     expect(await (await get("/api/repo-health")).json()).toEqual([]);
     expect(await (await get("/api/health")).json()).toMatchObject({ app: "redpaw" });
   });
+});
+
+it("refreshes a configured repo before it has GitHub data and refuses an unknown repo", async () => {
+  const cache = new Cache(":memory:");
+  const board = new Board(normaliseConfig({ remoteOnly: ["Org/App"] }), cache, noCi);
+  const remoteRead = vi.spyOn(board, "refreshRemote").mockResolvedValue(undefined);
+  const app = createApp(board, cache, noCi, noRemote());
+  const refresh = (body: unknown) =>
+    app.request(
+      "/api/repo/refresh",
+      {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      LOCAL,
+    );
+  expect((await refresh({ key: "org/elsewhere" })).status).toBe(400);
+  expect((await refresh({ paths: ["/some/path"] })).status).toBe(400);
+  expect((await refresh({ key: "org/app" })).status).toBe(200);
+  expect(remoteRead).toHaveBeenCalledExactlyOnceWith(["Org/App"]);
 });
 
 describe("write routes", () => {

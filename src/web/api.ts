@@ -397,6 +397,12 @@ export function useActivity(from: string, to: string) {
   });
 }
 
+/** Keep the wider reports on their 30-second local cadence even when Git status is read faster. */
+function boardReportVersion(snapshot: Snapshot): string {
+  const local = snapshot.localAt ? Math.floor(Date.parse(snapshot.localAt) / 30_000) : 0;
+  return `${local}|${snapshot.remoteAt}`;
+}
+
 /** The release train, read when its tab shows. */
 export function useReleases() {
   // read again whenever the board's local or GitHub state changes: a fetch brings new tags, and CI decides the state
@@ -404,7 +410,7 @@ export function useReleases() {
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
-    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+    select: boardReportVersion,
   });
   return useQuery({
     queryKey: ["releases", version],
@@ -420,7 +426,7 @@ export function useVersionDrift() {
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
-    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+    select: boardReportVersion,
   });
   return useQuery({
     queryKey: ["version-drift", version],
@@ -457,7 +463,7 @@ export function useHealth(): { health: Map<string, RepoHealth> | undefined; erro
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
-    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+    select: boardReportVersion,
   });
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers

@@ -264,19 +264,23 @@ function TextDiffView({
 }) {
   const diff = useFileDiff(path, file.path, stamp);
   if (diff.isLoading) return <p className="p-3 text-sm text-muted-foreground">Reading diff</p>;
-  if (diff.error) return <ErrorText error={diff.error} className="p-3" />;
   return (
-    <PatchView
-      patch={diff.data?.patch ?? ""}
-      name={file.path}
-      diffStyle={diffStyle}
-      line={line}
-      onOpenLine={(name, at) =>
-        openAtLine(path, name, at).catch((error: unknown) =>
-          window.alert(`Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
-        )
-      }
-    />
+    <>
+      <ErrorText error={diff.error} className="p-3" />
+      {diff.data && (
+        <PatchView
+          patch={diff.data.patch}
+          name={file.path}
+          diffStyle={diffStyle}
+          line={line}
+          onOpenLine={(name, at) =>
+            openAtLine(path, name, at).catch((error: unknown) =>
+              window.alert(`Could not open the editor: ${error instanceof Error ? error.message : String(error)}`),
+            )
+          }
+        />
+      )}
+    </>
   );
 }
 
@@ -489,8 +493,8 @@ export function WorktreeChanges({
     event.preventDefault();
     event.stopPropagation();
   };
-  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending;
-  const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending;
+  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending && !changes.error;
+  const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending && !changes.error;
   // with several worktrees open, the shortcut writes for the one holding the focus, else the first
   useShortcut("writeCommitMessage", () => {
     const forms = [...document.querySelectorAll("[data-commit-form]")];
@@ -512,8 +516,7 @@ export function WorktreeChanges({
     });
 
   if (changes.isLoading) return <p className="text-sm text-muted-foreground">Reading changes</p>;
-  if (changes.error) return <ErrorText error={changes.error} />;
-  if (files.length === 0) return null;
+  if (files.length === 0) return <ErrorText error={changes.error} />;
 
   return (
     <div
@@ -523,6 +526,7 @@ export function WorktreeChanges({
     >
       <div className="flex min-w-0 flex-col border-b md:border-r md:border-b-0">
         <div className="space-y-2 border-b p-2">
+          <ErrorText error={changes.error} />
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
