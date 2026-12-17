@@ -20,13 +20,13 @@ import {
   type ReviewFinding,
   type WorktreeState,
 } from "../../shared/types.ts";
-import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
+import { openAtLine, post, RequestError, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, useDiffStyle } from "./Diff.tsx";
-import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
+import { ErrorText, OpenWorktreeTerminal, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 
@@ -688,6 +688,14 @@ export function WorktreeChanges({
           />
           <ReviewFindings review={review} onOpen={focus} />
           <ErrorText error={draft.error} history />
+          {save.error && (
+            <div className="space-y-1">
+              <ErrorText error={save.error} history />
+              {save.error instanceof RequestError && save.error.status >= 500 && (
+                <OpenWorktreeTerminal path={worktree.path} />
+              )}
+            </div>
+          )}
           <div className="flex items-center justify-end gap-2">
             {aiOn && config && (
               <Button

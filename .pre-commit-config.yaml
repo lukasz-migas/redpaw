@@ -1,0 +1,15 @@
+repos:
+  - repo: local
+    hooks:
+      - id: biome
+        name: Biome
+        entry: node node_modules/@biomejs/biome/bin/biome check --no-errors-on-unmatched --files-ignore-unknown=true --
+        language: system
+        stages: [pre-commit]
+      - id: typescript
+        name: TypeScript
+        entry: npm run --silent typecheck
+        language: system
+        stages: [pre-commit]
+        files: '\.(ts|tsx|mts|cts)$|(^|/)(tsconfig[^/]*|package(-lock)?)\.json$'
+        pass_filenames: false

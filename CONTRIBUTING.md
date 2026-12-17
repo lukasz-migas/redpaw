@@ -51,10 +51,13 @@ Run them all with `just check` before you push. Without just, run the four npm c
 
 ## Git hooks
 
-The repo ships hooks in `.githooks/`. Turn them on once per clone:
+The repo ships hooks in `.githooks/`. Install `prek` on your machine, enable the hooks once per
+clone, and install the Node dependencies in each worktree:
 
 ```sh
+uv tool install prek
 git config core.hooksPath .githooks
+npm ci
 ```
 
 They block commits made directly on `main` and pushes to `main`. They also run your global hooks
@@ -63,13 +66,14 @@ from `core.hooksPath`, if you have any.
 Before each commit, the pre-commit hook:
 
 - runs `biome check --write` on the staged files and stages the fixes again. Files that also have
-  unstaged changes are only checked, so run `just fmt` and stage them yourself if they fail.
-- stops the commit if Biome still reports errors.
-- runs `tsc --noEmit` when TypeScript or `tsconfig`/`package` JSON files are staged, and stops the
-  commit on type errors. It checks the working tree, so unstaged changes count too.
+  unstaged changes are left for you to review.
+- runs the `prek` checks against the staged changes. Biome checks the staged files, and TypeScript
+  checks the project when TypeScript or `tsconfig`/`package` JSON files are staged. Fix and stage
+  any reported problems before retrying.
 
-It needs `npm ci` to have been run. Biome only checks the staged files, so older problems elsewhere
-do not block a commit.
+Run `prek run` to check staged changes without committing, or `prek run --all-files` to check the
+whole worktree. In Redpaw, open a commit or push in **Action History** and expand **Output** to
+see what Git and its hooks reported. Failed commands offer **Copy AI prompt** there.
 
 ## Branches and pull requests
 

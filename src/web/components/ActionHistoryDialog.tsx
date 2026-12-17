@@ -6,6 +6,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Bot,
   ChevronRight,
   CircleDot,
   GitBranch,
@@ -26,6 +27,7 @@ import {
   ACTION_CATEGORIES,
   ACTION_PERIODS,
   type ActionCategory,
+  type ActionCommand,
   type ActionEntry,
   type ActionLink,
   type ActionPeriod,
@@ -36,11 +38,11 @@ import {
   isActionType,
   periodStart,
 } from "../../shared/actions.ts";
-import { type HistoryRow, historyRows, whereOf } from "../actionHistory.ts";
+import { gitFailurePrompt, type HistoryRow, historyRows, whereOf } from "../actionHistory.ts";
 import { post, useActionDetail, useActionHistory, useSession } from "../api.ts";
 import { issueHref, pullHref, runHref } from "../route.ts";
 import { showToast } from "../toast.ts";
-import { SELECT } from "./form.tsx";
+import { SELECT, TEXTAREA } from "./form.tsx";
 
 export const CATEGORY_ICON: Record<ActionCategory, LucideIcon> = {
   git: GitBranch,
@@ -115,6 +117,46 @@ export function StatusDot({ tone, label }: { tone: DotTone; label?: string }) {
   );
 }
 
+/** Show the recorded Git output and offer a prompt for the failure. */
+function CommandOutput({ entry, command }: { entry: ActionEntry; command: ActionCommand }) {
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const copy = async () => {
+    const text = gitFailurePrompt(entry, command);
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+        showToast("success", "Copied the prompt for a coding agent");
+        return;
+      }
+    } catch {
+      // Some browsers refuse clipboard access even when the API is present.
+    }
+    setPrompt(text);
+  };
+  return (
+    <details className="mt-0.5 mb-1 ml-8">
+      <summary className="cursor-pointer font-sans text-muted-foreground hover:text-foreground">Output</summary>
+      <pre className="mt-1 max-h-64 overflow-y-auto rounded border bg-muted/40 p-2 whitespace-pre-wrap break-words">
+        {command.output}
+      </pre>
+      {!command.ok && (
+        <Button type="button" variant="outline" size="xs" className="mt-1 font-sans" onClick={copy}>
+          <Bot /> Copy AI prompt
+        </Button>
+      )}
+      {prompt && (
+        <textarea
+          className={`${TEXTAREA} mt-1 w-full p-2 font-mono text-xs`}
+          aria-label="Prompt for a coding agent"
+          readOnly
+          value={prompt}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      )}
+    </details>
+  );
+}
+
 /** The commands an entry ran and its error, read when the entry is opened. */
 export function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
   const { data, error, isPending } = useActionDetail(id);
@@ -155,6 +197,7 @@ export function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
                       {durationOf(command.durationMs)}
                     </span>
                   </div>
+                  {command.output && <CommandOutput entry={data} command={command} />}
                   {command.instructions && (
                     <details className="mt-0.5 mb-1 ml-8">
                       <summary className="cursor-pointer font-sans text-muted-foreground hover:text-foreground">

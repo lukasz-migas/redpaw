@@ -51,7 +51,9 @@ the Tailscale CLI note each command into the action running in their context, so
 passed through. Outside an action, as in background polling, nothing is noted.
 
 - git: every command the action ran, reads included, as they explain what prune or start work
-  decided. A commit message is cut to its first line and any argument to 200 characters.
+  decided. A commit message is cut to its first line and any argument to 200 characters. Commit
+  and push entries include the end of each output stream, which can include Git hook diagnostics.
+  The details show this output and offer a copyable coding-agent prompt for a failed command.
 - GitHub: method and path of a write, and the field of a GraphQL mutation. Never a request body,
   a header or a token. GET requests are not noted. The time is GitHub's, from when the request
   got one of the few request slots, not the wait for one.

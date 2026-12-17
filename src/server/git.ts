@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { IdleDefaultBranch, LocalRepo, RootStatus, WorktreeState } from "../shared/types.ts";
 import { commandText, noteCommand } from "./history.ts";
 
@@ -17,6 +18,8 @@ const MAX_HOOKED_PROCESSES = 4;
 const NETWORK_COMMANDS = new Set(["fetch", "pull", "push", "ls-remote"]);
 /** The subcommands whose hooks can take longest (gitActions gives them the longest timeout). */
 const HOOKED_COMMANDS = new Set(["commit", "push"]);
+/** Limit each stream kept with a commit or push in action history. */
+const HISTORY_OUTPUT_CHARS = 16_000;
 const GIT_TIMEOUT_MS = 15_000;
 /** How long git (or its process group) has to end after SIGTERM before it gets SIGKILL. */
 const GROUP_KILL_GRACE_MS = 5_000;
@@ -234,6 +237,19 @@ function runGit(cwd: string, args: string[], options: RunOptions): Promise<Outco
   return runProcess("git", ["--no-optional-locks", ...args], cwd, options);
 }
 
+/** The two streams of a recorded Git write, with their terminal formatting removed. */
+function hookedOutput(outcome: Outcome): string | undefined {
+  const stdout = stripVTControlCharacters(outcome.stdout.toString()).trim();
+  const stderr = stripVTControlCharacters(outcome.stderr).trim();
+  const streams = Object.entries({ stdout, stderr }).flatMap(([name, value]) => {
+    if (!value) return [];
+    const text =
+      value.length > HISTORY_OUTPUT_CHARS ? `[Earlier output omitted]\n${value.slice(-HISTORY_OUTPUT_CHARS)}` : value;
+    return [`${name}\n${text}`];
+  });
+  return streams.join("\n\n") || undefined;
+}
+
 /**
  * Run git in a directory and return stdout. At most MAX_LOCAL_PROCESSES run at once, and apart
  * from those MAX_NETWORK_PROCESSES of the commands that talk to a remote and MAX_HOOKED_PROCESSES
@@ -266,7 +282,7 @@ export async function git(
       group: options.group ?? network,
     });
     const ok = succeeded(outcome) || (outcome.code !== null && options.okCodes?.includes(outcome.code) === true);
-    done(ok && !outcome.stopped);
+    done(ok && !outcome.stopped, HOOKED_COMMANDS.has(command) ? hookedOutput(outcome) : undefined);
     if (!ok || outcome.stopped) throw new Error(failureText(outcome, `git ${command}`, timeout));
     return outcome.stdout.toString();
   });

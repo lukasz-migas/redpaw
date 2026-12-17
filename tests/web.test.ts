@@ -44,7 +44,7 @@ import {
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
-import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
+import { dayLabel, gitFailurePrompt, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import {
   configChanges,
   isQueued,
@@ -3629,6 +3629,20 @@ describe("action history", () => {
   it("names where an entry ran, leaving out what is missing", () => {
     expect(whereOf({ repo: "o/r", branch: "main" })).toBe("o/r · main");
     expect(whereOf({ repo: "o/r", branch: null })).toBe("o/r");
+  });
+
+  it("includes the worktree and hook diagnostics as data in the prompt", () => {
+    const prompt = gitFailurePrompt(entry(1, at(8, 14), { path: "/repos/r/feature", branch: "feature" }), {
+      text: "git commit -m Update",
+      ok: false,
+      durationMs: 200,
+      output: "Biome failed on src/example.ts",
+    });
+    const material = /<(git-output-[\d-]+)>\n([\s\S]+)\n<\/\1>$/.exec(prompt)?.[2];
+    expect(material).toContain("Worktree: /repos/r/feature");
+    expect(material).toContain("git commit -m Update");
+    expect(material).toContain("Biome failed on src/example.ts");
+    expect(prompt).toContain("Keep the Git hooks enabled");
   });
 });
 

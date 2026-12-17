@@ -17,7 +17,12 @@ cd "$(git rev-parse --show-toplevel)"
 biome="node_modules/.bin/biome"
 tsc="node_modules/.bin/tsc"
 if [ ! -x "$biome" ] || [ ! -x "$tsc" ]; then
-    echo "pre-commit: Biome or TypeScript is missing. Run 'npm ci' first." >&2
+    echo "pre-commit: Biome or TypeScript is missing from this worktree." >&2
+    printf "Run 'npm ci' in %s, then retry the commit.\n" "$PWD" >&2
+    exit 1
+fi
+if ! command -v prek >/dev/null 2>&1; then
+    echo "pre-commit: prek is missing. Run 'uv tool install prek' and make sure it is on PATH." >&2
     exit 1
 fi
 
@@ -33,33 +38,19 @@ else
     partial=""
 fi
 
-# Usage: run_biome <newline-separated files> [biome options]
-run_biome() {
-    list="$1"
-    shift
-    printf '%s\n' "$list" | tr '\n' '\0' | xargs -0 "$biome" check --no-errors-on-unmatched --files-ignore-unknown=true "$@"
-}
-
 if [ -n "$whole" ]; then
-    # Errors are reported by the check below, so this pass stays quiet.
-    run_biome "$whole" --write >/dev/null 2>&1 || true
+    # Errors are reported by prek below, so the formatting pass stays quiet.
+    printf '%s\n' "$whole" | tr '\n' '\0' |
+        xargs -0 "$biome" check --no-errors-on-unmatched --files-ignore-unknown=true --write -- >/dev/null 2>&1 || true
     printf '%s\n' "$whole" | tr '\n' '\0' | xargs -0 git add --
 fi
 
-if [ -n "$staged" ] && ! run_biome "$staged"; then
-    echo "pre-commit: Biome found problems it cannot fix. Fix them and stage the files again." >&2
+if ! prek --config .pre-commit-config.yaml run --stage pre-commit; then
     if [ -n "$partial" ]; then
-        echo "These files have unstaged changes and were not fixed automatically; run 'just fmt' and stage them:" >&2
+        echo "These files have unstaged changes. Review them before staging any fixes:" >&2
         printf '%s\n' "$partial" | sed 's/^/  /' >&2
     fi
     exit 1
-fi
-
-if printf '%s\n' "$staged" | grep -Eq '\.(ts|tsx|mts|cts)$|(^|/)(tsconfig[^/]*|package(-lock)?)\.json$'; then
-    if ! "$tsc" --noEmit; then
-        echo "pre-commit: type errors found. Fix them before committing." >&2
-        exit 1
-    fi
 fi
 
 . "$hooks/_run-global" pre-commit "$@"

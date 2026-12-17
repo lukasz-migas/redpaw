@@ -33,7 +33,7 @@ import {
 import { post, postLines, useChanges, useConfig } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
-import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
+import { ErrorText, OpenWorktreeTerminal, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { commitMessage, KIND, suggestedTitle } from "./WorktreeChanges.tsx";
 
@@ -739,6 +739,9 @@ export function MultiCommitDialog({
                         </>
                       )}
                     </span>
+                    {(outcome.failed?.step === "commit" || outcome.failed?.step === "push") && (
+                      <OpenWorktreeTerminal path={candidate.path} />
+                    )}
                   </span>
                 </li>
               );

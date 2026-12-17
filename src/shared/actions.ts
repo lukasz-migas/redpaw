@@ -120,6 +120,8 @@ export interface ActionCommand {
   running?: boolean;
   /** The full instructions of an AI call, which `text` shows cut short; never the material. */
   instructions?: string;
+  /** Bounded terminal output from a Git commit or push, including any output from its hooks. */
+  output?: string;
 }
 
 /** One recorded action, as the history list shows it. */

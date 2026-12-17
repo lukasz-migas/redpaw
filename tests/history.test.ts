@@ -443,13 +443,46 @@ describe("routes record actions", () => {
     const { send, read } = appWith([clone]);
     writeFileSync(path.join(clone, "a.txt"), "two\n");
     sh(clone, "commit", "-qam", "second");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-push"), "#!/bin/sh\necho 'Push checks passed'\n", {
+      mode: 0o755,
+    });
     expect((await send("/api/git/push", { path: clone })).status).toBe(200);
 
     const page = await read<ActionPage>("/api/actions");
     expect(page.entries).toHaveLength(1);
     expect(page.entries[0]).toMatchObject({ type: "git.push", status: "ok", repo: "app", branch: "main", path: clone });
     const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
-    expect(detail.commands.map((command) => command.text)).toContain("git --no-optional-locks push");
+    expect(detail.commands).toContainEqual(
+      expect.objectContaining({
+        text: "git --no-optional-locks push",
+        output: expect.stringContaining("Push checks passed"),
+      }),
+    );
+  });
+
+  it("keeps hook diagnostics when a pre-commit failure stops commit and push", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-commit"),
+      "#!/bin/sh\nprintf '\\033[31mBiome reported an error\\033[0m\\n'\necho 'TypeScript failed' >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+
+    expect(
+      (await send("/api/git/commit", { path: clone, files: ["a.txt"], message: "second", push: true })).status,
+    ).toBe(500);
+    const page = await read<ActionPage>("/api/actions?failed=1");
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    const failed = detail.commands.find((command) => command.text.startsWith("git --no-optional-locks commit "));
+    expect(failed?.ok).toBe(false);
+    expect(failed?.output).toContain("Biome reported an error");
+    expect(failed?.output).toContain("TypeScript failed");
+    expect(failed?.output).not.toContain("\x1b");
+    expect(detail.commands.some((command) => command.text.endsWith(" push"))).toBe(false);
   });
 
   it("a refused action is recorded as failed with git's reason", async () => {

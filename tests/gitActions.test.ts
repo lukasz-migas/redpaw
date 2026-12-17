@@ -475,6 +475,23 @@ describe("write actions on real repos", () => {
 
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+  it("reports the linked worktree that needs dependencies when its pre-commit hook refuses", async () => {
+    mkdirSync(path.join(root, "hook-test"));
+    const repo = clone(path.join("hook-test", "clone"));
+    const worktree = path.join(root, "hook-test", "linked worktree");
+    git(repo, "worktree", "add", "-b", "topic", worktree);
+    const hook = path.join(repo, ".git", "hooks", "pre-commit");
+    writeFileSync(hook, readFileSync(new URL("../.githooks/pre-commit", import.meta.url)), { mode: 0o755 });
+    // Linked worktrees have a .git file, so share the clone's hooks by absolute path.
+    git(repo, "config", "core.hooksPath", path.dirname(hook));
+    write(worktree, "a.txt", "two\n");
+
+    await expect(commit(worktree, ["a.txt"], "second")).rejects.toThrow(
+      /Run 'npm ci' in .*linked worktree, then retry the commit\./,
+    );
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+  });
+
   it("commits only the chosen files and leaves other staged work alone", async () => {
     write(app, "a.txt", "two\n");
     write(app, "new file.txt", "new\n");
