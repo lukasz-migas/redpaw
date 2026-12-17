@@ -729,7 +729,14 @@ export function RunPage({
       </header>
 
       {run.run.status === "completed" && hasFailedJob && (
-        <SummaryPanel kind="run" slug={run.slug} id={run.run.id} subject={`${run.run.id}:${run.attempt}`} now={now} />
+        <SummaryPanel
+          key={run.attempt}
+          kind="run"
+          slug={run.slug}
+          id={run.run.id}
+          subject={`${run.run.id}:${run.attempt}`}
+          now={now}
+        />
       )}
 
       <AttemptChanges run={run} />

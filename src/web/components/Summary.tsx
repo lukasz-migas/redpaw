@@ -55,13 +55,13 @@ export function SummaryPanel({
   const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
-    // the subject asked about rides with the request, so a reply that lands after the pull
-    // request moved on is kept for the commit it was about, not the new head
-    mutationFn: (_asked: string) => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
-    onSuccess: (data, asked) => client.setQueryData(summaryQueryKey(kind, slug, asked), data),
+    mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
+    // the server keeps a summary under the commit or attempt it read, which can be newer than the
+    // one this page shows; reading again puts each summary with its own subject
+    onSuccess: () => client.invalidateQueries({ queryKey: summaryQueryKey(kind, slug, "").slice(0, 3) }),
   });
   useShortcut("explainFailure", () => {
-    if (kind === "run" && enabled && !write.isPending) write.mutate(subject);
+    if (kind === "run" && enabled && !write.isPending) write.mutate();
   });
   if (!config || !enabled) return null;
 
@@ -77,7 +77,7 @@ export function SummaryPanel({
           size="xs"
           disabled={write.isPending}
           title={`Sends ${SENT[kind]} to ${provider}${kind === "run" ? shortcutHint(config.shortcuts.explainFailure) : ""}`}
-          onClick={() => write.mutate(subject)}
+          onClick={() => write.mutate()}
         >
           <Sparkles /> {write.isPending ? "Writing" : summary ? "Write again" : ACTION[kind]}
         </Button>

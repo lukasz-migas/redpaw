@@ -125,7 +125,12 @@ export function EditableDescription({
     setDraft({ text: body, was: body });
     onStart?.();
   };
-  useShortcut(shortcut, () => edit.canEdit && draft === null && start());
+  useShortcut(shortcut, () => {
+    if (!edit.canEdit) return;
+    // with a draft already open, the shortcut brings it into view
+    if (draft === null) start();
+    else onStart?.();
+  });
   const button = edit.canEdit && (
     <Button variant="ghost" size="xs" onClick={start}>
       <Pencil /> Edit
@@ -150,6 +155,7 @@ export function EditableDescription({
         value={draft.text}
         onChange={(text) => setDraft({ ...draft, text })}
         onKeyDown={(event) => event.key === "Escape" && !edit.saving && setDraft(null)}
+        readOnly={edit.saving}
         autoFocus
       />
       <div className="flex gap-2">

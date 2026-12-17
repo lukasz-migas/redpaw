@@ -248,7 +248,16 @@ function Description({ pull, now }: { pull: PullDetail; now: number }) {
         />
       </div>
       <div hidden={shown !== "summary"}>
-        <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} header={header} />
+        {/* keyed by head commit, so a summary being written for an older head stays with that one */}
+        <SummaryPanel
+          key={pull.headSha}
+          kind="pull"
+          slug={pull.slug}
+          id={pull.number}
+          subject={pull.headSha}
+          now={now}
+          header={header}
+        />
       </div>
     </div>
   );
@@ -475,7 +484,7 @@ function CommitGroup({
                 <button
                   type="button"
                   aria-pressed={picked}
-                  title={picked ? "Show all changes again" : `Show only the changes of this commit: ${commit.subject}`}
+                  title={`${picked ? "Show all changes again" : "Show only the changes of this commit"}: ${commit.subject}`}
                   onClick={() => onPick(commit.sha)}
                   className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground hover:underline"
                 >

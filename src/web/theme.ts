@@ -176,7 +176,11 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
+/** What this page wrote, kept for when the browser's storage is blocked or full. */
+const written = new Map<string, string | null>();
+
 function read(key: string): string | null {
+  if (written.has(key)) return written.get(key) ?? null;
   try {
     return localStorage.getItem(key);
   } catch {
@@ -185,6 +189,7 @@ function read(key: string): string | null {
 }
 
 function write(key: string, value: string | null): void {
+  written.set(key, value);
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
@@ -204,7 +209,8 @@ function readDark(): boolean {
   return theme === "system" ? window.matchMedia(DARK_QUERY).matches : isDarkTheme(theme);
 }
 
-function readSetting<K extends string>(setting: Setting<K>): K {
+/** The choice made in this browser for one setting, outside React. */
+export function readSetting<K extends string>(setting: Setting<K>): K {
   const stored = read(setting.key);
   return stored !== null && Object.hasOwn(setting.labels, stored) ? (stored as K) : setting.fallback;
 }
