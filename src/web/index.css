@@ -145,11 +145,11 @@
   --series-4: #d28e05;
   --series-5: #e24d8b;
   --series-6: #0aac23;
-  --sidebar: oklch(0.205 0 0);
+  --sidebar: oklch(0.255 0.008 255);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
   --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent: oklch(0.335 0.011 255);
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.556 0 0);
@@ -620,6 +620,9 @@
 
 /* The list row moved to with the keyboard (src/web/rowNav.ts), marked even where a row has no focus style of its own. */
 @layer components {
+  [data-row] {
+    scroll-margin-bottom: var(--board-nav-height, 0px);
+  }
   [data-row]:focus-visible {
     @apply bg-muted/60 outline-2 -outline-offset-2 outline-ring;
   }

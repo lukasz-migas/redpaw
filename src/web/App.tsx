@@ -68,16 +68,8 @@ import {
 } from "./api.ts";
 import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
-import {
-  AttentionTab,
-  IssuesTab,
-  LocalTab,
-  PullsTab,
-  ReviewsTab,
-  scopeIssues,
-  TAB_SHORTCUT,
-  TabBar,
-} from "./components/BoardTabs.tsx";
+import { BoardNavigation, TAB_SHORTCUT } from "./components/BoardNavigation.tsx";
+import { AttentionTab, IssuesTab, LocalTab, PullsTab, ReviewsTab, scopeIssues } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import {
   CommandPalette,
@@ -219,11 +211,12 @@ const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = Object.fromEntries(
   Object.entries(TAB_SHORTCUT).map(([tab, action]) => [action, tab]),
 );
 
-/** True while the user is typing somewhere or a dialog is open, when single-key shortcuts must stay quiet. */
+/** True while the user is interacting with a field, menu or dialog that uses plain keys. */
 function shortcutsBlocked(target: EventTarget | null): boolean {
   if (document.querySelector('[role="dialog"]')) return true;
   return (
-    target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.matches("input, textarea, select") || target.closest('[role="menu"]') !== null)
   );
 }
 
@@ -540,6 +533,7 @@ function Board({
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   // folders to scan are set, the first scan is done, and they hold nothing: say why, not an empty board
   const nothingFound = config.roots.length > 0 && rows.length === 0 && snapshot.localAt !== null;
+  const showBoardNavigation = !unconfigured && !nothingFound;
   const searchKeys = config.shortcuts.search;
   // the key shown in the search box: a plain key such as "/" reads shorter than Cmd K
   const searchKey = searchKeys.find((combo) => !combo.includes("+")) ?? searchKeys[0];
@@ -558,10 +552,16 @@ function Board({
   const pickGroupKeys = config.shortcuts.pickGroup;
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="sticky top-0 z-10 border-b bg-background/85 backdrop-blur">
+    <div
+      className={cn(
+        "grid min-h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto]",
+        showBoardNavigation &&
+          "pb-(--board-nav-height) [--board-nav-height:calc(3.5rem+env(safe-area-inset-bottom))] lg:[--board-nav-height:0px]",
+      )}
+    >
+      <header className="sticky top-0 z-30 col-span-2 row-start-1 border-b bg-background/85 backdrop-blur lg:h-12">
         {/* from md up three columns, so the search sits in the middle; a side that needs more room pushes it over */}
-        <div className="mx-auto flex max-w-(--page-width) items-center gap-2 px-4 py-2 sm:gap-3 md:grid md:grid-cols-[1fr_auto_1fr]">
+        <div className="mx-auto grid max-w-(--page-width) grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-2 py-1 sm:flex sm:gap-3 sm:px-4 sm:py-2 md:grid md:grid-cols-[1fr_auto_1fr] lg:h-full">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <h1 className="shrink-0 text-sm font-semibold tracking-tight">
               <a href={withQuery("#/", { group: group?.name })} className="flex items-center gap-2">
@@ -602,11 +602,12 @@ function Board({
               <kbd className="ml-auto hidden rounded border px-1 text-[11px] sm:inline">{formatCombo(searchKey)}</kbd>
             )}
           </button>
-          <div className="flex min-w-0 items-center justify-end gap-0.5 sm:gap-1.5">
-            <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-center justify-between gap-0.5 max-sm:col-span-2 max-sm:overflow-x-auto sm:justify-end sm:gap-1.5">
+            <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground max-sm:shrink-0 max-sm:gap-1">
               {!connected && (
-                <span className="flex items-center gap-1 text-warn">
-                  <WifiOff className="size-3.5" /> reconnecting
+                <span className="flex items-center gap-1 text-warn" title="Reconnecting">
+                  <WifiOff aria-hidden className="size-3.5" />
+                  <span className="sr-only sm:not-sr-only">reconnecting</span>
                 </span>
               )}
               <span className="hidden truncate xl:inline" title="Time since the last successful update">
@@ -615,7 +616,7 @@ function Board({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="-ml-1"
+                className="sm:-ml-1"
                 aria-label="Refresh now"
                 title="Refresh now"
                 disabled={refreshing}
@@ -746,7 +747,14 @@ function Board({
       </header>
 
       <BoardSlugs value={boardSlugs}>
-        <main className="mx-auto w-full max-w-(--page-width) flex-1 space-y-6 px-4 py-6">
+        {showBoardNavigation && (
+          <BoardNavigation
+            current={route ? null : tab}
+            counts={counts}
+            shortcuts={shortcutPage === "repo" ? undefined : shortcuts}
+          />
+        )}
+        <main className="col-start-2 row-start-2 mx-auto w-full min-w-0 max-w-(--page-width) space-y-6 px-4 py-6">
           {readOnly && (
             <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
@@ -854,8 +862,6 @@ function Board({
                   </Button>
                 </Notice>
               )}
-              <TabBar tab={tab} counts={counts} />
-
               {tab === "attention" && (
                 <div className="space-y-4">
                   <AttentionTab
@@ -932,8 +938,12 @@ function Board({
         </main>
       </BoardSlugs>
 
-      {/* the line runs the whole width, as the header's does; the links keep to the page width */}
-      <footer className="border-t text-xs text-muted-foreground">
+      <footer
+        className={cn(
+          "col-span-2 row-start-3 border-t text-xs text-muted-foreground",
+          showBoardNavigation && "lg:col-span-1 lg:col-start-2",
+        )}
+      >
         <div className="mx-auto flex max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4">
           <span>
             {APP_NAME} {__APP_VERSION__}
