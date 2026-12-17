@@ -186,11 +186,11 @@ export function gitRoutes(
     }));
   });
 
-  /** Worktrees claimed by a commit, a batch or a standalone pre-commit run. */
+  /** Worktrees claimed by a commit, a batch, a standalone pre-commit run or a branch switch. */
   const committing = new Set<string>();
-  const busy = "A commit or pre-commit run is already in progress in this worktree";
+  const busy = "A commit, pre-commit run or branch switch is already in progress in this worktree";
 
-  /** Keep commit and hook runs from editing the same worktree at the same time. */
+  /** Keep commits, hook runs and branch switches from editing the same worktree at the same time. */
   const withCommitWorktree = async <T>(
     path: string,
     scope: "clone" | "worktree",
@@ -202,7 +202,7 @@ export function gitRoutes(
       return await work();
     } finally {
       committing.delete(path);
-      // A hook can edit files even when it fails, or a commit can land before a failed push.
+      // Hooks can change the worktree on failure, and commits can land before a failed push.
       await board.refreshLocal([path], scope);
     }
   };
@@ -543,14 +543,10 @@ export function gitRoutes(
       ...worktreeFields(found.repo, found.worktree),
       branch,
     };
-    return attempt(c, 500, async () => {
-      try {
-        await record(c, fields, () => switchBranch(found.worktree.path, branch, create));
-      } finally {
-        // also after a failure: a post-checkout hook may fail after the switch
-        await board.refreshLocal([found.worktree.path], "worktree");
-      }
-    });
+    const path = found.worktree.path;
+    return attempt(c, 500, () =>
+      withCommitWorktree(path, "worktree", () => record(c, fields, () => switchBranch(path, branch, create))),
+    );
   });
 
   /**

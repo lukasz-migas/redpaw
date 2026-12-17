@@ -409,6 +409,7 @@ export function ActionHistoryDialog({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (target.closest("summary, textarea")) return;
     const typing = target === search.current;
     const control = /^(INPUT|SELECT|BUTTON|A)$/.test(target.tagName) && !typing;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {

@@ -2274,6 +2274,32 @@ describe("file list picking", () => {
     client.clear();
   });
 
+  it("disables file actions while a previously visited file list is being refreshed", async () => {
+    const worktree = { path: "/r/app", head: "abc1234", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const client = new QueryClient();
+    const queryKey = ["changes", worktree.path, "abc1234:1:0:0"];
+    const files: FileChange[] = [{ path: "a.ts", kind: "modified", staged: false }];
+    client.setQueryData(queryKey, files);
+    const next = Promise.withResolvers<FileChange[]>();
+    const refetch = client.fetchQuery({ queryKey, queryFn: () => next.promise });
+    try {
+      const html = renderToString(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        ),
+      );
+      expect(html).toContain('aria-label="Include a.ts"');
+      expect(html.match(/<button[^>]*>Run pre-commit hooks<\/button>/)?.[0]).toContain(' disabled=""');
+      expect(html).toContain("Showing cached file list");
+    } finally {
+      next.resolve(files);
+      await refetch;
+      client.clear();
+    }
+  });
+
   it("keeps the previous file list and its own diff after a failed read at a new stamp", async () => {
     const path = "/r/app";
     const worktree = { path, head: "new", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
@@ -2322,6 +2348,8 @@ describe("file list picking", () => {
     client.removeQueries({ queryKey: ["file-diff", path, "a.ts", "old:1:0:0:0"], exact: true });
     expect(render()).not.toContain("Showing cached diff");
 
+    // Model the completed read without starting another refresh on a new render.
+    client.setQueryDefaults(changesKey, { staleTime: Infinity });
     client.setQueryData(changesKey, [file("b.ts")]);
     client.setQueryData(["file-diff", path, "b.ts", "new:1:0:0:0"], { patch: "" });
     const recovered = render();

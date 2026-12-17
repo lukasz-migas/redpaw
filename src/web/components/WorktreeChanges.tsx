@@ -401,11 +401,9 @@ export function WorktreeChanges({
   const needle = filter.trim().toLowerCase();
   const visible = files.filter((file) => !needle || file.path.toLowerCase().includes(needle));
   const chosen = files.filter((file) => !excluded.has(file.path));
+  const chosenPaths = chosen.map((file) => file.path);
   // a file that turned up while the form was open is included like any other, so it is pointed out
-  const added = addedSince(
-    known,
-    chosen.map((file) => file.path),
-  );
+  const added = addedSince(known, chosenPaths);
   useEffect(() => {
     if (!known && shownFiles) setKnown(new Set(shownFiles.map((file) => file.path)));
   }, [known, shownFiles]);
@@ -431,7 +429,7 @@ export function WorktreeChanges({
         () =>
           post("/api/git/commit", {
             path: worktree.path,
-            files: chosen.map((file) => file.path),
+            files: chosenPaths,
             message: commitMessage(effectiveTitle, body),
             push,
           }),
@@ -449,15 +447,15 @@ export function WorktreeChanges({
       setSelected(new Set());
       setAnchor(null);
       review.reset();
+      hooks.reset();
     },
     // a failed push after a successful commit leaves fewer files to show
     onSettled: () => changes.refetch(),
   });
   const hooks = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ files }: { files: string[]; head: WorktreeState["head"]; branch: WorktreeState["branch"] }) =>
       tracked(
-        () =>
-          post<PreCommitResult>("/api/git/pre-commit", { path: worktree.path, files: chosen.map((file) => file.path) }),
+        () => post<PreCommitResult>("/api/git/pre-commit", { path: worktree.path, files }),
         "Running pre-commit hooks",
         ({ error }) =>
           error === null ? "Pre-commit hooks passed" : { kind: "error", message: "Pre-commit hooks failed" },
@@ -468,6 +466,13 @@ export function WorktreeChanges({
       return changes.refetch();
     },
   });
+  const submitted = hooks.variables;
+  const showHooks =
+    submitted &&
+    submitted.head === worktree.head &&
+    submitted.branch === worktree.branch &&
+    submitted.files.length === chosenPaths.length &&
+    submitted.files.every((path, index) => path === chosenPaths[index]);
   const config = useConfig();
   const aiOn = config !== undefined && commitChoice(config).provider !== "none";
   const form = useRef<HTMLDivElement>(null);
@@ -533,7 +538,7 @@ export function WorktreeChanges({
     event.preventDefault();
     event.stopPropagation();
   };
-  const hasFreshFiles = currentFiles !== undefined && !changes.error;
+  const hasFreshFiles = currentFiles !== undefined && !changes.error && changes.fetchStatus === "idle";
   const canRunHooks = chosen.length > 0 && !conflicted && !save.isPending && !hooks.isPending && hasFreshFiles;
   const ready = canRunHooks && effectiveTitle !== "";
   const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending && hasFreshFiles;
@@ -715,8 +720,8 @@ export function WorktreeChanges({
               )}
             </div>
           )}
-          <ErrorText error={hooks.error} history />
-          {hooks.data && (
+          {showHooks && <ErrorText error={hooks.error} history />}
+          {showHooks && hooks.data && (
             <div className="space-y-1 text-xs">
               <p role="status" className={hooks.data.error === null ? "text-ok" : "text-bad"}>
                 {hooks.data.error === null ? "Pre-commit hooks passed" : "Pre-commit hooks failed"}
@@ -726,7 +731,7 @@ export function WorktreeChanges({
               )}
               {hooks.data.output && (
                 <CommandOutput
-                  entry={{ repo: slug, branch: worktree.branch, path: worktree.path }}
+                  entry={{ repo: slug, branch: submitted.branch, path: worktree.path }}
                   command={{
                     text: "git hook run pre-commit",
                     ok: hooks.data.error === null,
@@ -768,7 +773,7 @@ export function WorktreeChanges({
               size="sm"
               disabled={!canRunHooks}
               title="Run pre-commit hooks on the selected files. Hooks can apply fixes to the working tree."
-              onClick={() => hooks.mutate()}
+              onClick={() => hooks.mutate({ files: chosenPaths, head: worktree.head, branch: worktree.branch })}
             >
               {hooks.isPending ? "Running hooks" : "Run pre-commit hooks"}
             </Button>

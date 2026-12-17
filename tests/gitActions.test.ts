@@ -30,6 +30,7 @@ import {
   pullBranch,
   pullConflicts,
   push,
+  runPreCommit,
   startBranch,
   switchBranch,
   worktreeBlob,
@@ -566,11 +567,13 @@ describe("write actions on real repos", () => {
     git(repo, "config", "commit.gpgsign", "false");
     write(repo, "clash.txt", "base\n");
     write(repo, "clean.txt", "base\n");
+    write(repo, "removed.txt", "base\n");
     git(repo, "add", ".");
     git(repo, "commit", "-m", "base");
     git(repo, "switch", "-q", "-c", "side");
     write(repo, "clash.txt", "side\n");
     write(repo, "clean.txt", "side\n");
+    git(repo, "rm", "removed.txt");
     git(repo, "commit", "-am", "on side");
     git(repo, "switch", "-q", "main");
     write(repo, "clash.txt", "main\n");
@@ -580,7 +583,16 @@ describe("write actions on real repos", () => {
     write(repo, "clash.txt", "resolved\n");
     git(repo, "add", "clash.txt"); // marked resolved, as an editor's merge tool does
     write(repo, "later.txt", "not part of the merge\n");
-    await commit(repo, ["clash.txt"], "merge side");
+    git(repo, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-status\n", {
+      mode: 0o755,
+    });
+    const files = ["clash.txt", "removed.txt"];
+    expect(await runPreCommit(repo, files)).toMatchObject({
+      error: null,
+      output: expect.stringContaining("D\tremoved.txt"),
+    });
+    await commit(repo, files, "merge side");
 
     expect(git(repo, "log", "-1", "--format=%s")).toBe("merge side");
     expect(git(repo, "log", "-1", "--format=%P").split(" ")).toHaveLength(2);

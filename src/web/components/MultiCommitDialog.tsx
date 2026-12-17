@@ -718,6 +718,9 @@ export function MultiCommitDialog({
                   </li>
                 );
               }
+              const local = rows.find((row) => row.key === candidate.repo)?.local;
+              const canOpenTerminal =
+                local && !local.error && local.worktrees.some((tree) => tree.path === candidate.path && !tree.error);
               return (
                 <li key={candidate.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
                   {outcome.failed ? (
@@ -739,7 +742,7 @@ export function MultiCommitDialog({
                         </>
                       )}
                     </span>
-                    {(outcome.failed?.step === "commit" || outcome.failed?.step === "push") && (
+                    {canOpenTerminal && (outcome.failed?.step === "commit" || outcome.failed?.step === "push") && (
                       <OpenWorktreeTerminal path={candidate.path} />
                     )}
                   </span>

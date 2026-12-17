@@ -172,24 +172,47 @@ async function needsWholeIndex(cwd: string): Promise<boolean> {
   return found.includes(true);
 }
 
+interface CommitSelection {
+  paths: string[];
+  tracked: string[];
+  untracked: string[];
+  removed: string[];
+}
+
 /** Resolve the requested files and include both sides of any rename. */
-async function commitSelection(cwd: string, files: string[]): Promise<{ paths: string[]; untracked: string[] }> {
+async function commitSelection(cwd: string, files: string[]): Promise<CommitSelection> {
   if (files.length === 0) throw new Error("No files selected");
   const changes = await listChanges(cwd);
   if (changes.some((change) => change.kind === "conflicted")) {
     throw new Error("This worktree has conflicts. Resolve them in your editor first.");
   }
   const known = new Map(changes.map((change) => [change.path, change]));
-  const paths: string[] = [];
-  const untracked: string[] = [];
+  const selection: CommitSelection = { paths: [], tracked: [], untracked: [], removed: [] };
   for (const file of files) {
     const change = known.get(file);
     if (!change) throw new Error(`Not a changed file: ${file}`);
-    paths.push(file);
-    if (change.from) paths.push(change.from); // the removal half of a rename
-    if (change.kind === "untracked") untracked.push(file);
+    selection.paths.push(file);
+    if (change.kind === "untracked") selection.untracked.push(file);
+    else if (change.kind === "deleted") selection.removed.push(file);
+    else selection.tracked.push(file);
+    if (change.from) {
+      selection.paths.push(change.from);
+      const source = await lstat(path.join(cwd, change.from)).catch(() => null);
+      // A copy still has a source file. A rename's old path can be gone or replaced by a directory.
+      (source && !source.isDirectory() ? selection.tracked : selection.removed).push(change.from);
+    }
   }
-  return { paths, untracked };
+  return selection;
+}
+
+/** Stage exact removals and preserve force-staged files without adding ignored directory contents. */
+async function stageSelection(
+  { tracked, untracked, removed }: CommitSelection,
+  run: (args: string[]) => Promise<string>,
+) {
+  if (removed.length > 0) await run(["update-index", "--force-remove", "--", ...removed]);
+  if (tracked.length > 0) await run(["add", "-f", "-A", "--", ...tracked]);
+  if (untracked.length > 0) await run(["add", "-A", "--", ...untracked]);
 }
 
 /**
@@ -200,13 +223,14 @@ async function commitSelection(cwd: string, files: string[]): Promise<{ paths: s
  */
 export async function commit(cwd: string, files: string[], message: string): Promise<void> {
   if (!message.trim()) throw new Error("The commit message is empty");
-  const { paths, untracked } = await commitSelection(cwd, files);
+  const selection = await commitSelection(cwd, files);
   if (await needsWholeIndex(cwd)) {
     // "cannot do a partial commit during a merge": stage the chosen files, then commit the index
-    await write(cwd, ["add", "-A", "--", ...paths]);
+    await stageSelection(selection, (args) => write(cwd, args));
     await write(cwd, ["commit", "-m", message]);
     return;
   }
+  const { paths, untracked } = selection;
   // only untracked files need adding; --only takes tracked files straight from the worktree
   if (untracked.length > 0) await write(cwd, ["add", "--", ...untracked]);
   await write(cwd, ["commit", "--only", "-m", message, "--", ...paths]);
@@ -214,7 +238,7 @@ export async function commit(cwd: string, files: string[], message: string): Pro
 
 /** Run pre-commit hooks on a temporary index populated with the files a commit would take. */
 export async function runPreCommit(cwd: string, files: string[]): Promise<PreCommitResult> {
-  const { paths } = await commitSelection(cwd, files);
+  const selection = await commitSelection(cwd, files);
   const folder = await mkdtemp(path.join(os.tmpdir(), "redpaw-pre-commit-"));
   const index = path.join(folder, "index");
   const env = { ...WRITE_ENV, GIT_INDEX_FILE: index, GIT_EDITOR: ":" };
@@ -228,7 +252,7 @@ export async function runPreCommit(cwd: string, files: string[]): Promise<PreCom
       const head = await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"], { okCodes: [1] });
       await git(cwd, ["read-tree", head.trim() || "--empty"], prepare);
     }
-    await git(cwd, ["add", "-A", "--", ...paths], prepare);
+    await stageSelection(selection, (args) => git(cwd, args, prepare));
     await git(cwd, ["hook", "run", "pre-commit"], {
       ...prepare,
       timeout: HOOKED_TIMEOUT_MS,
