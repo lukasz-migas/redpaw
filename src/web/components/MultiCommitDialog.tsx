@@ -719,8 +719,9 @@ export function MultiCommitDialog({
                 );
               }
               const local = rows.find((row) => row.key === candidate.repo)?.local;
-              const canOpenTerminal =
-                local && !local.error && local.worktrees.some((tree) => tree.path === candidate.path && !tree.error);
+              const canOpenTerminal = local?.worktrees.some(
+                (tree) => tree.path === candidate.path && !tree.error && (tree.clone || !local.error),
+              );
               return (
                 <li key={candidate.path} className="flex items-start gap-2 px-3 py-1.5 text-sm">
                   {outcome.failed ? (

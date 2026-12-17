@@ -60,9 +60,9 @@ function tail(record: string, count: number): string {
 }
 
 function kindOf(xy: string): FileChange["kind"] {
-  if (xy.includes("R") || xy.includes("C")) return "renamed";
   if (xy.includes("D")) return "deleted";
-  if (xy.includes("A")) return "added";
+  if (xy.includes("R")) return "renamed";
+  if (xy.includes("A") || xy.includes("C")) return "added";
   return "modified";
 }
 
@@ -85,8 +85,8 @@ export function parseChanges(output: string): FileChange[] {
         staged: xy[0] !== ".",
       };
       if (type === "2") {
-        // a rename is followed by its old path as a record of its own
-        change.from = records[i + 1] ?? "";
+        // The next record is the source path. A copy leaves its source alone.
+        if (xy.includes("R")) change.from = records[i + 1] ?? "";
         i += 1;
       }
       changes.push(change);
@@ -186,10 +186,16 @@ async function commitSelection(cwd: string, files: string[]): Promise<CommitSele
   if (changes.some((change) => change.kind === "conflicted")) {
     throw new Error("This worktree has conflicts. Resolve them in your editor first.");
   }
-  const known = new Map(changes.map((change) => [change.path, change]));
+  const known = new Map<string, FileChange | null>();
+  for (const change of changes) known.set(change.path, known.has(change.path) ? null : change);
   const selection: CommitSelection = { paths: [], tracked: [], untracked: [], removed: [] };
   for (const file of files) {
     const change = known.get(file);
+    if (change === null) {
+      throw new Error(
+        `${file} is both deleted and untracked. Move the replacement aside or stage it before selecting this path.`,
+      );
+    }
     if (!change) throw new Error(`Not a changed file: ${file}`);
     selection.paths.push(file);
     if (change.kind === "untracked") selection.untracked.push(file);
@@ -197,9 +203,7 @@ async function commitSelection(cwd: string, files: string[]): Promise<CommitSele
     else selection.tracked.push(file);
     if (change.from) {
       selection.paths.push(change.from);
-      const source = await lstat(path.join(cwd, change.from)).catch(() => null);
-      // A copy still has a source file. A rename's old path can be gone or replaced by a directory.
-      (source && !source.isDirectory() ? selection.tracked : selection.removed).push(change.from);
+      selection.removed.push(change.from);
     }
   }
   return selection;
@@ -211,7 +215,7 @@ async function stageSelection(
   run: (args: string[]) => Promise<string>,
 ) {
   if (removed.length > 0) await run(["update-index", "--force-remove", "--", ...removed]);
-  if (tracked.length > 0) await run(["add", "-f", "-A", "--", ...tracked]);
+  if (tracked.length > 0) await run(["update-index", "--add", "--remove", "--", ...tracked]);
   if (untracked.length > 0) await run(["add", "-A", "--", ...untracked]);
 }
 
@@ -230,7 +234,14 @@ export async function commit(cwd: string, files: string[], message: string): Pro
     await write(cwd, ["commit", "-m", message]);
     return;
   }
-  const { paths, untracked } = selection;
+  const { paths, untracked, removed } = selection;
+  for (const file of removed) {
+    if (!untracked.includes(file) && (await lstat(path.join(cwd, file)).catch(() => null))) {
+      throw new Error(
+        `${file} is selected for removal but still exists on disk. Move it aside or commit the staged removal in the terminal.`,
+      );
+    }
+  }
   // only untracked files need adding; --only takes tracked files straight from the worktree
   if (untracked.length > 0) await write(cwd, ["add", "--", ...untracked]);
   await write(cwd, ["commit", "--only", "-m", message, "--", ...paths]);

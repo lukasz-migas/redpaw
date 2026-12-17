@@ -6,7 +6,7 @@ import { BULK_ISSUE_ACTIONS, BULK_ISSUE_LIMIT, ISSUE_STATES } from "../../shared
 import type { AppEnv } from "../app.ts";
 import { openIn, startBranch } from "../gitActions.ts";
 import { createIssue, issueOptions, listMentions, searchIssues } from "../github.ts";
-import { headline, newBatch } from "../history.ts";
+import { headline, newBatch, Refusal } from "../history.ts";
 import {
   CommentNotPosted,
   changeAssignees,
@@ -24,7 +24,7 @@ import { attempt, message, type RouteContext, readBody, searchRequest, strings, 
 /** Register the routes of issues. Every one names a repo on the board. */
 export function issueRoutes(
   app: Hono<AppEnv>,
-  { board, cache, findWorktree, trackedSlug, pullTarget, record, history }: RouteContext,
+  { board, cache, findWorktree, withWorktree, trackedSlug, pullTarget, record, history }: RouteContext,
 ): void {
   // ---- issues ----
 
@@ -281,13 +281,14 @@ export function issueRoutes(
     let started: { path: string; sha: string };
     try {
       started = await record(c, fields, async (known) => {
-        const result = await startBranch(clone, worktree, branch, base);
+        const start = () => startBranch(clone, worktree, branch, base);
+        const result = await (worktree ? withWorktree(worktree, start) : start());
         known.path = result.path;
         if (!worktree) known.summary += " in a new worktree";
         return result;
       });
     } catch (error) {
-      return c.json({ error: message(error) }, 500);
+      return c.json({ error: message(error) }, error instanceof Refusal ? 400 : 500);
     } finally {
       await board.refreshLocal([clone], "layout").catch(() => undefined);
     }

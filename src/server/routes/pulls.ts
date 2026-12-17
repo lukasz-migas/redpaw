@@ -72,7 +72,19 @@ const MAX_DEP_BATCH = 100;
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, pullTarget, record, greenMerger, history, retries }: RouteContext,
+  {
+    board,
+    cache,
+    ai,
+    findWorktree,
+    withWorktree,
+    trackedSlug,
+    pullTarget,
+    record,
+    greenMerger,
+    history,
+    retries,
+  }: RouteContext,
 ): void {
   // ---- new pull requests (ADR 0013) ----
 
@@ -139,16 +151,18 @@ export function pullRoutes(
       path: source.path,
     };
     return attempt(c, 502, async () => {
-      const created = await record(c, fields, async (known) => {
-        const pull = await createPull(cache, source.path, source.slug, request);
-        known.repo = pull.slug;
-        known.target = `#${pull.number}`;
-        known.link = { page: "pull", slug: pull.slug, number: pull.number };
-        known.summary = pull.existing
-          ? `Found #${pull.number} already open: ${headline(request.title)}`
-          : `Opened #${pull.number}: ${headline(request.title)}`;
-        return pull;
-      });
+      const created = await withWorktree(source.path, () =>
+        record(c, fields, async (known) => {
+          const pull = await createPull(cache, source.path, source.slug, request);
+          known.repo = pull.slug;
+          known.target = `#${pull.number}`;
+          known.link = { page: "pull", slug: pull.slug, number: pull.number };
+          known.summary = pull.existing
+            ? `Found #${pull.number} already open: ${headline(request.title)}`
+            : `Opened #${pull.number}: ${headline(request.title)}`;
+          return pull;
+        }),
+      );
       void board.refreshLocal([source.path], "clone").catch(() => undefined);
       void board.refreshRemote([created.slug], { inbox: true }).catch(() => undefined);
       return created;
@@ -404,7 +418,10 @@ export function pullRoutes(
       if (!clone) throw new Error("This repository has no clone on this machine");
       const error = mainReadError(clone);
       if (error) throw unreadableWorktree(error);
-      return { summary: `Checked out #${number}`, run: () => checkoutPull(clone.path, number, slug) };
+      return {
+        summary: `Checked out #${number}`,
+        run: () => withWorktree(clone.path, () => checkoutPull(clone.path, number, slug)),
+      };
     },
     edit: (slug, number, body) => {
       const field = body.field === "title" || body.field === "body" ? body.field : null;
@@ -461,7 +478,7 @@ export function pullRoutes(
           void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
         }
         const conflict = error instanceof EditConflict || error instanceof PullBaseChanged;
-        return c.json({ error: message(error) }, conflict ? 409 : 502);
+        return c.json({ error: message(error) }, error instanceof Refusal ? 400 : conflict ? 409 : 502);
       }
       return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });
     });

@@ -231,15 +231,18 @@ function PatchPart({
 
 /**
  * How many times the window got the focus back. A file edited again elsewhere leaves the stamp as it
- * was, so the diff is read again when the user returns, as the text diff's query does.
+ * was, so the file list and diff are read again when the user returns.
  */
-function useFocusCount(): number {
+function useFocusCount(refetchChanges: () => void): number {
   const [count, setCount] = useState(0);
   useEffect(() => {
-    const bump = () => setCount((value) => value + 1);
+    const bump = () => {
+      refetchChanges();
+      setCount((value) => value + 1);
+    };
     window.addEventListener("focus", bump);
     return () => window.removeEventListener("focus", bump);
-  }, []);
+  }, [refetchChanges]);
   return count;
 }
 
@@ -382,7 +385,7 @@ export function WorktreeChanges({
 }) {
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const changes = useChanges(worktree.path, stamp);
-  const focusCount = useFocusCount();
+  const focusCount = useFocusCount(changes.refetch);
   const [diffRefresh, setDiffRefresh] = useState(0);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   /** The files of the list as the user last saw it: on its first read, and after a notice is dismissed. */

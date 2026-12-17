@@ -38,6 +38,11 @@ import {
 import { worktreeDir } from "../src/shared/board.ts";
 
 describe("parseChanges", () => {
+  it("reports a copy as an addition without selecting the source", () => {
+    const output = "2 C. N... 100644 100644 100644 aaa aaa C100 copy.ts\0source.ts\0";
+    expect(parseChanges(output)).toEqual([{ path: "copy.ts", kind: "added", staged: true }]);
+  });
+
   it("reads every record type, including paths with spaces and renames", () => {
     const output = [
       "1 .M N... 100644 100644 100644 aaa bbb src/my file.ts",
@@ -520,6 +525,17 @@ describe("write actions on real repos", () => {
 
     expect(await listChanges(app)).toEqual([]);
     expect(git(app, "ls-files").split("\n").sort()).toEqual(["b.txt", "new file.txt"]);
+  });
+
+  it("refuses a partial commit that would re-add an ignored working copy", async () => {
+    const repo = clone(".ignored-removal");
+    const head = git(repo, "rev-parse", "HEAD");
+    write(repo, ".git/info/exclude", "a.txt\n");
+    git(repo, "rm", "--cached", "a.txt");
+    write(repo, "a.txt", "ignored working copy\n");
+    await expect(commit(repo, ["a.txt"], "remove from tracking")).rejects.toThrow("still exists on disk");
+    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(repo, "diff", "--cached", "--name-status")).toBe("D\ta.txt");
   });
 
   it("refuses files that are not changed, an empty selection and an empty message", async () => {
