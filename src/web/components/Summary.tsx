@@ -2,6 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { AI_PROVIDERS, type Summary, type SummaryKind } from "../../shared/types.ts";
 import { ago, post, summaryQueryKey, useConfig, useSummary } from "../api.ts";
@@ -35,6 +36,7 @@ export function SummaryPanel({
   step,
   subject,
   now,
+  header,
 }: {
   kind: SummaryKind;
   slug: string;
@@ -45,14 +47,22 @@ export function SummaryPanel({
   /** What a summary is made from: the head commit, "runId:attempt" or "jobId:step". A new one starts empty. */
   subject: string;
   now: number;
+  /** Drawn in place of the section's heading, such as a control the page puts there. */
+  header?: ReactNode;
 }) {
   const client = useQueryClient();
   const config = useConfig();
   const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
-    mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
-    onSuccess: (data) => client.setQueryData(summaryQueryKey(kind, slug, subject), data),
+    mutationFn: () => post<{ summary: Summary; subject: string }>("/api/summary", { kind, slug, id, step }),
+    onSuccess: (data) => {
+      client.setQueryData(summaryQueryKey(kind, slug, data.subject), { summary: data.summary });
+      // the server read a newer commit or attempt than this page shows, so the page catches up to it
+      if (data.subject !== subject && kind !== "step") {
+        client.invalidateQueries({ queryKey: [kind, slug.toLowerCase(), id] });
+      }
+    },
   });
   useShortcut("explainFailure", () => {
     if (kind === "run" && enabled && !write.isPending) write.mutate();
@@ -64,6 +74,7 @@ export function SummaryPanel({
   return (
     <Section
       title={TITLE[kind]}
+      header={header}
       aside={
         <Button
           variant="ghost"

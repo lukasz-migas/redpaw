@@ -1,13 +1,14 @@
 /** Recent GitHub Actions runs of one repo, with rerun, cancel and pin for each. */
 
 import { useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Pin as PinIcon } from "lucide-react";
+import { Pin as PinIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { pinId } from "../../shared/board.ts";
 import type { Pin, RemoteRepo, RepoRun } from "../../shared/types.ts";
 import { ago, repoRunsKey, useRepoRuns } from "../api.ts";
 import { runHref } from "../route.ts";
 import { ErrorText } from "./form.tsx";
+import { GitHubLink } from "./GitHubLink.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { ReadStatus } from "./ReadStatus.tsx";
 import { RunButtons } from "./RunButtons.tsx";
@@ -76,12 +77,15 @@ export function RepoActions({
   now,
   pinnedIds,
   onPin,
+  onPinWorkflow,
 }: {
   remote: RemoteRepo;
   now: number;
   /** Ids of the pins in the config, to mark runs whose workflow and branch are pinned. */
   pinnedIds: Set<string>;
   onPin: (pin: Pin) => void;
+  /** Open the pin picker for this repo, to pin any of its workflows. */
+  onPinWorkflow: () => void;
 }) {
   const client = useQueryClient();
   const runs = useRepoRuns(remote.slug);
@@ -91,14 +95,12 @@ export function RepoActions({
       <Section
         title="Actions"
         aside={
-          <a
-            className="flex items-center gap-1 text-xs text-muted-foreground hover:underline"
-            href={`${remote.url}/actions`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLink className="size-3" /> all on GitHub
-          </a>
+          <div className="flex items-center gap-1">
+            <Button variant="outline" size="xs" onClick={onPinWorkflow}>
+              <PinIcon /> Pin workflow
+            </Button>
+            <GitHubLink href={`${remote.url}/actions`} label="All runs on GitHub" size="icon-xs" />
+          </div>
         }
       >
         <ReadStatus

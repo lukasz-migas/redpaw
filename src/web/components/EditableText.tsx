@@ -5,6 +5,7 @@
  */
 
 import { Pencil } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ShortcutAction } from "../../shared/types.ts";
@@ -107,15 +108,29 @@ export function EditableDescription({
   body,
   edit,
   shortcut = null,
+  header,
+  onStart,
 }: {
   body: string;
   edit: TextEdit;
   /** A shortcut that starts editing, if the page has one. */
   shortcut?: ShortcutAction | null;
+  /** Drawn in place of the "Description" heading, such as a control the page puts there. */
+  header?: ReactNode;
+  /** Called when editing starts, by its button or shortcut. */
+  onStart?: () => void;
 }) {
   const [draft, setDraft] = useDraft(edit.draftKey, isEditDraft);
-  const start = () => setDraft({ text: body, was: body });
-  useShortcut(shortcut, () => edit.canEdit && draft === null && start());
+  const start = () => {
+    setDraft({ text: body, was: body });
+    onStart?.();
+  };
+  useShortcut(shortcut, () => {
+    if (!edit.canEdit) return;
+    // with a draft already open, the shortcut brings it into view
+    if (draft === null) start();
+    else onStart?.();
+  });
   const button = edit.canEdit && (
     <Button variant="ghost" size="xs" onClick={start}>
       <Pencil /> Edit
@@ -123,7 +138,7 @@ export function EditableDescription({
   );
   if (draft === null) {
     return (
-      <Section title="Description" aside={button}>
+      <Section title="Description" header={header} aside={button}>
         {body.trim() ? (
           <Markdown text={body} className="rounded-lg border bg-card px-3 py-2" />
         ) : (
@@ -133,13 +148,14 @@ export function EditableDescription({
     );
   }
   return (
-    <Section title="Description">
+    <Section title="Description" header={header}>
       <MarkdownEditor
         label="Description"
         className="min-h-48"
         value={draft.text}
         onChange={(text) => setDraft({ ...draft, text })}
         onKeyDown={(event) => event.key === "Escape" && !edit.saving && setDraft(null)}
+        readOnly={edit.saving}
         autoFocus
       />
       <div className="flex gap-2">

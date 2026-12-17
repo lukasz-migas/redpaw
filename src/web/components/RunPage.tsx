@@ -31,6 +31,7 @@ import { ago, useAttemptComparison, useConfig, useJob, useRun, useRunReports } f
 import type { Route } from "../route.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
+import { GitHubLink } from "./GitHubLink.tsx";
 import { HandoffDialog, type HandoffSource } from "./HandoffDialog.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { ReadStatus } from "./ReadStatus.tsx";
@@ -717,14 +718,7 @@ export function RunPage({
             at <span className="font-mono">{run.run.sha}</span>, {run.run.event}
             {run.attempt > 1 && `, attempt ${run.attempt}`}, updated {ago(run.run.updatedAt, now)} ago
           </span>
-          <a
-            href={run.run.url}
-            target="_blank"
-            rel="noreferrer"
-            className="ml-auto flex items-center gap-1 hover:text-foreground"
-          >
-            <ExternalLink className="size-3.5" /> GitHub
-          </a>
+          <GitHubLink href={run.run.url} size="icon-xs" className="ml-auto" />
         </div>
         <RunActions
           run={run}
@@ -735,7 +729,14 @@ export function RunPage({
       </header>
 
       {run.run.status === "completed" && hasFailedJob && (
-        <SummaryPanel kind="run" slug={run.slug} id={run.run.id} subject={`${run.run.id}:${run.attempt}`} now={now} />
+        <SummaryPanel
+          key={run.attempt}
+          kind="run"
+          slug={run.slug}
+          id={run.run.id}
+          subject={`${run.run.id}:${run.attempt}`}
+          now={now}
+        />
       )}
 
       <AttemptChanges run={run} />

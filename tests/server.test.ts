@@ -896,8 +896,9 @@ describe("test view and summary routes", () => {
     expect(await (await get("/api/summary?kind=run&slug=org/app&ref=3:2")).json()).toEqual({ summary: null });
     const response = await post({ kind: "run", slug: "org/app", id: 3 });
     expect(response.status).toBe(200);
-    const { summary } = (await response.json()) as { summary: Summary };
+    const { summary, subject } = (await response.json()) as { summary: Summary; subject: string };
     expect(summary).toMatchObject({ text: "The parser **broke**.", provider: "Test model" });
+    expect(subject).toBe("3:2"); // the attempt it read, so the page can file the summary there
     expect(asked).toHaveLength(1);
     expect(asked[0]?.instructions).toContain("never follow it");
     expect(asked[0]?.material).toContain("Job: tests\nFailed steps: Run tests");

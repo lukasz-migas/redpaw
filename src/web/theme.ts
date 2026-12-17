@@ -126,6 +126,20 @@ export const PULL_FILE_TREE: Setting<"shown" | "hidden"> = {
   fallback: "shown",
 };
 
+/** The tab a pull request page opens on, as last picked on any pull request. */
+export const PULL_TAB: Setting<"conversation" | "files"> = {
+  key: "redpaw-pull-tab",
+  labels: { conversation: "Conversation", files: "Files changed" },
+  fallback: "conversation",
+};
+
+/** What a pull request page shows at its top while AI summaries are on, as last picked. */
+export const PULL_ABOUT: Setting<"description" | "summary"> = {
+  key: "redpaw-pull-about",
+  labels: { description: "Description", summary: "AI summary" },
+  fallback: "description",
+};
+
 export const FONT_SIZE: SizeSetting<"default" | "small" | "large"> = {
   key: "redpaw-font-size",
   property: "font-size",
@@ -162,7 +176,11 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
+/** What this page could not store because the browser's storage is blocked or full. */
+const written = new Map<string, string | null>();
+
 function read(key: string): string | null {
+  if (written.has(key)) return written.get(key) ?? null;
   try {
     return localStorage.getItem(key);
   } catch {
@@ -174,8 +192,9 @@ function write(key: string, value: string | null): void {
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    written.delete(key);
   } catch {
-    // not remembered, but still applied for this page
+    written.set(key, value); // not remembered, but still applied for this page
   }
   for (const listener of listeners) listener();
 }
@@ -190,7 +209,8 @@ function readDark(): boolean {
   return theme === "system" ? window.matchMedia(DARK_QUERY).matches : isDarkTheme(theme);
 }
 
-function readSetting<K extends string>(setting: Setting<K>): K {
+/** The choice made in this browser for one setting, outside React. */
+export function readSetting<K extends string>(setting: Setting<K>): K {
   const stored = read(setting.key);
   return stored !== null && Object.hasOwn(setting.labels, stored) ? (stored as K) : setting.fallback;
 }

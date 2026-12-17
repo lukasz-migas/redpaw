@@ -1,7 +1,16 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
-import { isDarkTheme, isNamedTheme, PALETTE, THEMES, type ThemeChoice } from "../src/web/theme.ts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  isDarkTheme,
+  isNamedTheme,
+  PALETTE,
+  PULL_TAB,
+  readSetting,
+  setSetting,
+  THEMES,
+  type ThemeChoice,
+} from "../src/web/theme.ts";
 
 const named = (Object.keys(THEMES) as ThemeChoice[]).filter(isNamedTheme);
 
@@ -73,6 +82,39 @@ describe("themes", () => {
         document: { documentElement: { dataset, classList: { toggle: () => {} } } },
       });
       expect(dataset.palette).toBe(expected);
+    }
+  });
+});
+
+describe("settings", () => {
+  it("still applies a choice on this page when the browser's storage is blocked", () => {
+    const blocked = () => {
+      throw new Error("blocked");
+    };
+    vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked, removeItem: blocked });
+    try {
+      setSetting(PULL_TAB, "files");
+      expect(readSetting(PULL_TAB)).toBe("files");
+      setSetting(PULL_TAB, "conversation");
+      expect(readSetting(PULL_TAB)).toBe("conversation");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("follows a choice another tab stored after this page made its own", () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    try {
+      setSetting(PULL_TAB, "files");
+      stored.set(PULL_TAB.key, "conversation"); // another tab
+      expect(readSetting(PULL_TAB)).toBe("conversation");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

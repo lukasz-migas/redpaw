@@ -1,6 +1,6 @@
 /**
- * One pull request on one page: checks, description, conversation, review actions and the full
- * diff. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
+ * One pull request on one page: description or AI summary, review actions, checks, and the
+ * conversation and full diff on tabs. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
  */
 
 import { type QueryClient, useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -72,11 +72,13 @@ import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
+import { PULL_ABOUT, PULL_TAB, setSetting, useSetting } from "../theme.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
 import { ErrorText, RestoredDraft } from "./form.tsx";
+import { GitHubLink } from "./GitHubLink.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
@@ -211,8 +213,54 @@ function Title({ pull }: { pull: PullDetail }) {
   return <EditableTitle title={pull.title} number={pull.number} edit={usePullEdit(pull, "title")} />;
 }
 
-function Description({ pull }: { pull: PullDetail }) {
-  return <EditableDescription body={pull.body} edit={usePullEdit(pull, "body")} shortcut="pullEdit" />;
+/**
+ * The description, and the AI summary in its place when that is picked and AI summaries are on. Both
+ * stay mounted, so a description draft and a summary being written survive switching between them.
+ */
+function Description({ pull, now }: { pull: PullDetail; now: number }) {
+  const edit = usePullEdit(pull, "body");
+  const ai = (useConfig()?.summaryAi.provider ?? "none") !== "none";
+  const shown = useSetting(PULL_ABOUT);
+  if (!ai) return <EditableDescription body={pull.body} edit={edit} shortcut="pullEdit" />;
+  const header = (
+    <div className="flex items-center gap-2">
+      <h2 className="sr-only">{shown === "summary" ? "AI summary" : "Description"}</h2>
+      <Segmented
+        label="Description or AI summary"
+        value={shown}
+        options={[
+          { value: "description", label: "Description" },
+          { value: "summary", label: "AI summary" },
+        ]}
+        onChange={(value) => setSetting(PULL_ABOUT, value)}
+      />
+    </div>
+  );
+  return (
+    <div>
+      <div hidden={shown !== "description"}>
+        <EditableDescription
+          body={pull.body}
+          edit={edit}
+          shortcut="pullEdit"
+          header={header}
+          onStart={() => setSetting(PULL_ABOUT, "description")}
+        />
+      </div>
+      <div hidden={shown !== "summary"}>
+        {/* keyed by head commit, so a summary being written for an older head stays with that one */}
+        <SummaryPanel
+          key={pull.headSha}
+          kind="pull"
+          slug={pull.slug}
+          id={pull.number}
+          subject={pull.headSha}
+          now={now}
+          header={header}
+        />
+      </div>
+    </div>
+  );
 }
 
 /** A write to the pull request from its page; the page reads it again once it is done. */
@@ -323,85 +371,11 @@ function Checks({ pull }: { pull: PullDetail }) {
   );
 }
 
-/** The element id of the files section, which picking a commit scrolls to. */
-const FILES_ID = "pull-files";
+/** The element id of the conversation and files tabs, which picking a commit scrolls to. */
+const TABS_ID = "pull-tabs";
 
-/** Show only the changes of commit `sha` in the files section, and scroll to it. */
-function showCommit(onScope: (scope: DiffScope) => void, sha: string): void {
-  onScope({ kind: "commit", sha });
-  document.getElementById(FILES_ID)?.scrollIntoView({ block: "start" });
-}
-
-/**
- * The pull request's commits, oldest first. Picking one shows only its changes in the files below;
- * picking it again shows all of them. Commits since the viewer's last review are marked new.
- */
-function Commits({
-  pull,
-  now,
-  scope,
-  onScope,
-}: {
-  pull: PullDetail;
-  now: number;
-  scope: DiffScope;
-  onScope: (scope: DiffScope) => void;
-}) {
-  if (pull.commits.length === 0) return <p className="text-sm text-muted-foreground">No commits.</p>;
-  const fresh = new Set(commitsSinceReview(pull)?.map((commit) => commit.sha));
-  const pick = (sha: string) => {
-    if (scope.kind === "commit" && scope.sha === sha) onScope({ kind: "all" });
-    else showCommit(onScope, sha);
-  };
-  return (
-    <div className="space-y-1">
-      <ul className="max-h-80 divide-y overflow-y-auto rounded-lg border bg-card">
-        {pull.commits.map((commit) => {
-          const picked = scope.kind === "commit" && scope.sha === commit.sha;
-          return (
-            <li key={commit.sha} className={cn("flex items-center gap-2 px-3 py-1.5 text-sm", picked && "bg-muted")}>
-              <CheckIcon state={commit.checks} />
-              <button
-                type="button"
-                aria-pressed={picked}
-                title={picked ? "Show all changes again" : `Show only the changes of this commit: ${commit.subject}`}
-                onClick={() => pick(commit.sha)}
-                className="min-w-0 flex-1 cursor-pointer truncate text-left hover:underline"
-              >
-                {commit.subject}
-              </button>
-              {fresh.has(commit.sha) && (
-                <Badge variant="outline" title="Pushed since your last review">
-                  new
-                </Badge>
-              )}
-              <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
-                {commit.author ?? "unknown"}, {ago(commit.date, now)} ago
-              </span>
-              <a
-                href={commit.url}
-                target="_blank"
-                rel="noreferrer"
-                title="Open the commit on GitHub"
-                className="flex shrink-0 items-center gap-1 font-mono text-xs text-muted-foreground hover:text-foreground"
-              >
-                {commit.sha.slice(0, 7)} <ExternalLink className="size-3" />
-              </a>
-            </li>
-          );
-        })}
-      </ul>
-      {pull.commitCount > pull.commits.length && (
-        <p className="text-xs text-muted-foreground">
-          Showing the last {pull.commits.length} of {pull.commitCount} commits.{" "}
-          <a href={`${pull.url}/commits`} target="_blank" rel="noreferrer" className="underline">
-            See all on GitHub
-          </a>
-        </p>
-      )}
-    </div>
-  );
-}
+/** The commits one author added in a row start folded from this many, unless one is new to the viewer. */
+const FOLD_COMMITS = 6;
 
 /**
  * One entry of the conversation: a comment or review, commits one author pushed in a row, or a
@@ -463,48 +437,124 @@ function shortSha(sha: string | null): ReactElement {
   return sha ? <span className="font-mono">{sha.slice(0, 7)}</span> : <>a commit GitHub no longer has</>;
 }
 
+/** Commits one author added in a row, which fold to their header line. */
+function CommitGroup({
+  entry,
+  now,
+  scope,
+  fresh,
+  onPick,
+}: {
+  entry: Extract<ConversationEntry, { kind: "commits" }>;
+  now: number;
+  scope: DiffScope;
+  /** The commits pushed since the viewer's last review. */
+  fresh: Set<string>;
+  onPick: (sha: string) => void;
+}) {
+  const count = entry.commits.length;
+  // folded or not by its size and new commits until the viewer picks, as a refresh can add to it
+  const [chosen, setOpen] = useState<boolean | null>(null);
+  const open = chosen ?? (count < FOLD_COMMITS || entry.commits.some((commit) => fresh.has(commit.sha)));
+  return (
+    <li className="space-y-0.5 px-3 text-xs text-muted-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex cursor-pointer items-center gap-1.5 text-left hover:text-foreground"
+      >
+        <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
+        <GitCommitHorizontal className="size-3.5 shrink-0" />
+        <span>
+          <span className="font-medium text-foreground">{entry.author ?? "unknown"}</span> added {count}{" "}
+          {count === 1 ? "commit" : "commits"}, {ago(entry.at, now)} ago
+        </span>
+      </button>
+      {open && (
+        <ul className="space-y-0.5 pl-10">
+          {entry.commits.map((commit) => {
+            const picked = scope.kind === "commit" && scope.sha === commit.sha;
+            return (
+              <li
+                key={commit.sha}
+                className={cn("-mx-1.5 flex items-center gap-2 rounded-md px-1.5 py-0.5", picked && "bg-muted")}
+              >
+                <CheckIcon state={commit.checks} className="size-3.5" />
+                <button
+                  type="button"
+                  aria-pressed={picked}
+                  title={`${picked ? "Show all changes again" : "Show only the changes of this commit"}: ${commit.subject}`}
+                  onClick={() => onPick(commit.sha)}
+                  className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground hover:underline"
+                >
+                  {commit.subject}
+                </button>
+                {fresh.has(commit.sha) && (
+                  <Badge variant="outline" title="Pushed since your last review">
+                    new
+                  </Badge>
+                )}
+                <a
+                  href={commit.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open the commit on GitHub"
+                  className="shrink-0 font-mono hover:text-foreground hover:underline"
+                >
+                  {commit.sha.slice(0, 7)}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/**
+ * The comments, reviews, commits and force pushes in time order. Picking a commit shows only its
+ * changes in the files below; picking it again shows all of them. Commits since the viewer's last
+ * review are marked new.
+ */
 function Conversation({
   pull,
   now,
-  onCommit,
+  scope,
+  onScope,
 }: {
   pull: PullDetail;
   now: number;
-  /** Show only the changes of a commit in the files below. */
-  onCommit: (sha: string) => void;
+  scope: DiffScope;
+  onScope: (scope: DiffScope) => void;
 }) {
   const entries = conversationOf(pull);
   if (entries.length === 0) return <p className="text-sm text-muted-foreground">No comments yet.</p>;
+  const fresh = new Set(commitsSinceReview(pull)?.map((commit) => commit.sha));
+  const pick = (sha: string) =>
+    onScope(scope.kind === "commit" && scope.sha === sha ? { kind: "all" } : { kind: "commit", sha });
   return (
     <ul className="space-y-2">
+      {pull.commitCount > pull.commits.length && (
+        <li className="px-3 text-xs text-muted-foreground">
+          Showing the last {pull.commits.length} of {pull.commitCount} commits.{" "}
+          <a href={`${pull.url}/commits`} target="_blank" rel="noreferrer" className="underline">
+            See all on GitHub
+          </a>
+        </li>
+      )}
       {entries.map((entry) => {
         if (entry.kind === "commits") {
-          const count = entry.commits.length;
           return (
-            <li key={`commits ${entry.commits[0]?.sha}`} className="space-y-0.5 px-3 text-xs text-muted-foreground">
-              <p className="flex items-center gap-1.5">
-                <GitCommitHorizontal className="size-3.5 shrink-0" />
-                <span>
-                  <span className="font-medium text-foreground">{entry.author ?? "unknown"}</span> added {count}{" "}
-                  {count === 1 ? "commit" : "commits"}, {ago(entry.at, now)} ago
-                </span>
-              </p>
-              <ul className="space-y-0.5 pl-5">
-                {entry.commits.map((commit) => (
-                  <li key={commit.sha} className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      title="Show only the changes of this commit"
-                      onClick={() => onCommit(commit.sha)}
-                      className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground hover:underline"
-                    >
-                      {commit.subject}
-                    </button>
-                    <span className="shrink-0 font-mono">{commit.sha.slice(0, 7)}</span>
-                  </li>
-                ))}
-              </ul>
-            </li>
+            <CommitGroup
+              key={`commits ${entry.commits[0]?.sha}`}
+              entry={entry}
+              now={now}
+              scope={scope}
+              fresh={fresh}
+              onPick={pick}
+            />
           );
         }
         if (entry.kind === "force-push") {
@@ -1225,6 +1275,8 @@ export function PullPage({
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
+  const tab = useSetting(PULL_TAB);
+  const setTab = (value: typeof tab) => setSetting(PULL_TAB, value);
   const route: Route = { page: "pull", slug, number };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -1236,6 +1288,13 @@ export function PullPage({
       </div>
     );
   }
+
+  // picking a commit in the conversation, or showing all changes again, shows the files tab
+  const pickScope = (next: DiffScope) => {
+    setScope(next);
+    setTab("files");
+    requestAnimationFrame(() => document.getElementById(TABS_ID)?.scrollIntoView({ block: "start" }));
+  };
 
   return (
     <MarkdownRepo value={pull.slug}>
@@ -1251,14 +1310,7 @@ export function PullPage({
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
             {pull.mergeable === "CONFLICTING" && <ConflictBadge pull={pull} local={local} />}
-            <a
-              href={pull.url}
-              target="_blank"
-              rel="noreferrer"
-              className="ml-auto flex items-center gap-1 hover:text-foreground"
-            >
-              <ExternalLink className="size-3.5" /> GitHub
-            </a>
+            <GitHubLink href={pull.url} size="icon-xs" className="ml-auto" />
           </div>
         </header>
 
@@ -1266,25 +1318,20 @@ export function PullPage({
 
         <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
           <div className="min-w-0 space-y-6">
+            <Description pull={pull} now={now} />
+            {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
+            {pull.state === "OPEN" ? (
+              <Section title="Review and merge">
+                <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
+              </Section>
+            ) : (
+              <Finished pull={pull} />
+            )}
+          </div>
+          <aside className="space-y-6">
             <Section title="Checks">
               <Checks pull={pull} />
             </Section>
-
-            <Description pull={pull} />
-
-            <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} />
-
-            <Section title="Conversation">
-              <Conversation pull={pull} now={now} onCommit={(sha) => showCommit(setScope, sha)} />
-              {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
-              {pull.state === "OPEN" ? (
-                <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
-              ) : (
-                <Finished pull={pull} />
-              )}
-            </Section>
-          </div>
-          <aside className="space-y-6">
             <PullPicker pull={pull} kind="reviewers" />
             <PullPicker pull={pull} kind="assignees" />
             <PullPicker pull={pull} kind="labels" />
@@ -1310,21 +1357,44 @@ export function PullPage({
           </aside>
         </div>
 
-        {/* starts folded: the conversation shows the commits in time order already */}
-        <details className="group">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 [&::-webkit-details-marker]:hidden">
-            <ChevronRight className="size-3.5 text-muted-foreground transition-transform group-open:rotate-90" />
-            <h2 className="text-sm font-medium text-muted-foreground">
-              Commits <span className="text-muted-foreground/60">{pull.commitCount}</span>
-            </h2>
-          </summary>
-          <div className="mt-2">
-            <Commits pull={pull} now={now} scope={scope} onScope={setScope} />
+        <div id={TABS_ID} className="scroll-mt-16 space-y-4">
+          <div className="-mx-4 overflow-x-auto px-4">
+            <div role="tablist" aria-label="Pull request" className="flex min-w-max gap-1 border-b">
+              {(
+                [
+                  ["conversation", "Conversation", null],
+                  ["files", "Files changed", pull.changedFiles],
+                ] as const
+              ).map(([name, label, count]) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === name}
+                  aria-controls={`${TABS_ID}-${name}`}
+                  onClick={() => setTab(name)}
+                  className={cn(
+                    "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
+                    tab === name
+                      ? "border-foreground font-medium text-foreground"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                  {count !== null && (
+                    <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">{count}</span>
+                  )}
+                </button>
+              ))}
+            </div>
           </div>
-        </details>
-
-        <div id={FILES_ID} className="scroll-mt-16">
-          <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} />
+          {/* both stay mounted, so the files keep their filters and folds while the conversation shows */}
+          <div role="tabpanel" id={`${TABS_ID}-conversation`} hidden={tab !== "conversation"}>
+            <Conversation pull={pull} now={now} scope={scope} onScope={pickScope} />
+          </div>
+          <div role="tabpanel" id={`${TABS_ID}-files`} hidden={tab !== "files"}>
+            <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} />
+          </div>
         </div>
       </article>
     </MarkdownRepo>

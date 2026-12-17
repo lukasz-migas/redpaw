@@ -9,7 +9,6 @@ import {
   CircleCheck,
   CircleDot,
   CircleSlash,
-  ExternalLink,
   GitBranch,
   GitBranchPlus,
   GitPullRequest,
@@ -35,6 +34,7 @@ import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
 import { ErrorText, RestoredDraft } from "./form.tsx";
+import { GitHubLink } from "./GitHubLink.tsx";
 import { HandoffDialog } from "./HandoffDialog.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -484,14 +484,7 @@ export function IssuePage({
               {issue.slug}: opened by {issue.author ?? "unknown"} {ago(issue.createdAt, now)} ago, updated{" "}
               {ago(issue.updatedAt, now)} ago
             </span>
-            <a
-              href={issue.url}
-              target="_blank"
-              rel="noreferrer"
-              className="ml-auto flex items-center gap-1 hover:text-foreground"
-            >
-              <ExternalLink className="size-3.5" /> GitHub
-            </a>
+            <GitHubLink href={issue.url} size="icon-xs" className="ml-auto" />
           </div>
         </header>
 
