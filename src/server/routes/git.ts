@@ -32,7 +32,7 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
-import { git, hasCommit } from "../git.ts";
+import { git, hasCommit, parseStatus } from "../git.ts";
 import {
   bulk,
   bulkSize,
@@ -232,6 +232,13 @@ export function gitRoutes(
     try {
       await writeWorktree(path, body.push === true ? "clone" : "worktree", () =>
         record(c, fields, async (known) => {
+          if (request) {
+            // a plain push to another upstream name could land on the base branch; the dialog handles those
+            const status = parseStatus(await git(path, ["status", "--porcelain=v2", "--branch"]));
+            if (status.upstream && status.upstream !== `origin/${status.branch}`) {
+              throw new Refusal(`${status.branch} tracks ${status.upstream}; open its pull request from the dialog`);
+            }
+          }
           await commit(path, strings(body.files), text);
           if (body.push !== true) return;
           step = "push";
@@ -247,7 +254,10 @@ export function gitRoutes(
           known.summary += " and pushed";
           if (!request || !slug) return;
           step = "pull";
-          const pull = await createPull(cache, path, slug, request, { reuseOpen: true });
+          // the message as committed, after any commit-msg hook rewrote it
+          const [title = "", ...rest] = (await git(path, ["log", "-1", "--format=%B"])).trim().split("\n");
+          const committed = { title: title.trim(), body: rest.join("\n").trim() };
+          const pull = await createPull(cache, path, slug, { ...request, ...committed }, { reuseOpen: true });
           created = pull;
           known.summary += `, ${pull.existing ? "found" : "opened"} #${pull.number}`;
           known.target = `#${pull.number}`;

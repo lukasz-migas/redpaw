@@ -1,5 +1,5 @@
 import * as childProcess from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
@@ -533,6 +533,47 @@ describe("commit, push and pull request in one worktree, resumed after a failure
       expect(json.error).toContain("already has a pull request: #45");
       expect(git(bare, "rev-parse", "feature")).toBe(git(dir, "rev-parse", "HEAD"));
       expect(posts).toEqual([]);
+    });
+
+    it("opens the pull request with the message the commit hooks left", async () => {
+      const hooks = path.join(root, "hooks");
+      mkdirSync(hooks, { recursive: true });
+      writeFileSync(path.join(hooks, "commit-msg"), '#!/bin/sh\nsed -i.bak "/^Co-authored-by:/d" "$1"\n', {
+        mode: 0o755,
+      });
+      git(dir, "config", "core.hooksPath", hooks);
+      try {
+        writeFileSync(path.join(dir, "g.txt"), "g\n");
+        const typed = "Why g is needed\n\nCo-authored-by: Someone <someone@example.com>";
+        const { status } = await send(
+          request("g.txt", {
+            message: `Add g\n\n${typed}`,
+            pull: { base: "main", title: "Add g", body: typed },
+          }),
+        );
+        expect(status).toBe(200);
+        expect(sent[0]).toMatchObject({ title: "Add g", body: "Why g is needed" });
+      } finally {
+        git(dir, "config", "--unset", "core.hooksPath");
+      }
+    });
+
+    it("refuses before committing when the branch's upstream has another name, which could be the base", async () => {
+      const merge = git(dir, "config", "branch.feature.merge");
+      git(dir, "config", "branch.feature.merge", "refs/heads/main");
+      try {
+        writeFileSync(path.join(dir, "h.txt"), "h\n");
+        const head = git(dir, "rev-parse", "HEAD");
+        const main = git(bare, "rev-parse", "main");
+        const { status, json } = await send(request("h.txt"));
+        expect(status).toBe(400);
+        expect(json.error).toContain("tracks origin/main");
+        expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+        expect(git(bare, "rev-parse", "main")).toBe(main);
+        expect(posts).toEqual([]);
+      } finally {
+        git(dir, "config", "branch.feature.merge", merge);
+      }
     });
   });
 });

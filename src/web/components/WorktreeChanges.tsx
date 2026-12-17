@@ -856,7 +856,8 @@ export function WorktreeChanges({
                     <DropdownMenu.Portal>
                       <DropdownMenu.Content align="end" sideOffset={4} className={MENU}>
                         <DropdownMenu.Item
-                          className={MENU_ITEM}
+                          className={cn(MENU_ITEM, "data-disabled:opacity-50")}
+                          disabled={!ready}
                           onSelect={() => save.mutate({ ...selection, push: true, pull: pullBase })}
                         >
                           Commit, push &amp; open PR into {pullBase}

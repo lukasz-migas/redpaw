@@ -341,7 +341,7 @@ function OperationResult({
       ) : (
         <>
           <ErrorText error={operation.error} history />
-          {operation.kind === "pull-failed" && onCreatePull && (
+          {operation.kind === "pull-failed" && sameCheckout && onCreatePull && (
             <Button type="button" variant="outline" size="xs" onClick={onCreatePull}>
               <GitPullRequestArrow /> Create pull request
             </Button>
