@@ -1,5 +1,5 @@
 import { parsePatchFiles } from "@pierre/diffs";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ import {
   isActionCategory,
   periodStart,
 } from "../src/shared/actions.ts";
-import { canOpenPull, type RepoRow } from "../src/shared/board.ts";
+import { canOpenPull, clonePaths, type RepoRow } from "../src/shared/board.ts";
 import { filePatch, hideWhitespace, parsePatch, patchSides } from "../src/shared/diff.ts";
 import { generatedKind } from "../src/shared/files.ts";
 import { isAllowedImageUrl } from "../src/shared/markdown.ts";
@@ -106,7 +106,7 @@ import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.t
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { recognised } from "../src/web/components/RepoHealth.tsx";
-import { leaveTabHref } from "../src/web/components/RepoPage.tsx";
+import { leaveTabHref, refreshRepoPage } from "../src/web/components/RepoPage.tsx";
 import { queryOfSort, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
@@ -198,10 +198,33 @@ describe("readSnapshot", () => {
     answer();
     expect((await reading).viewer).toBe("read");
   });
+
+  it("refreshes only affected searches when a focused read arrives by HTTP before the stream reconnects", async () => {
+    const client = new QueryClient();
+    const changed = { local: [], remote: {}, remoteReads: { "org/app": { at: null, searchRefresh: "focused" } } };
+    takeStreamSnapshot(client, { local: [], remote: {} } as unknown as Snapshot);
+    const key = ["issues-search", { repos: ["org/app"] }];
+    const queryFn = vi.fn(async () => ({ items: [], hasMore: false }));
+    const options = { queryKey: key, queryFn, staleTime: Infinity };
+    await client.fetchQuery(options);
+    const stop = new QueryObserver(client, options).subscribe(() => undefined);
+    try {
+      vi.stubGlobal("fetch", async () => Response.json(changed));
+      const current = await client.fetchQuery({ queryKey: ["snapshot"], queryFn: readSnapshot });
+      takeStreamSnapshot(client, current);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
 });
 
 describe("GitHub pull request changes", () => {
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   it("refreshes cached searches and the PR page when an open PR disappears from a GitHub poll", () => {
     vi.useFakeTimers();
@@ -237,6 +260,114 @@ describe("GitHub pull request changes", () => {
     vi.advanceTimersByTime(10_000);
     expect(client.getQueryState(["pulls-search", {}])?.isInvalidated).toBe(true);
     client.clear();
+  });
+
+  it("rereads only the focused pull search after GitHub has time to index a changed overview", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const repos = ["org/app"];
+    const options = {
+      queryKey: ["pulls-search", { repos }],
+      queryFn: vi.fn(async () => ({ items: [], hasMore: false })),
+      initialPageParam: 1,
+      getNextPageParam: () => undefined,
+      staleTime: Infinity,
+    };
+    const otherKey = ["pulls-search", { repos: ["org/other"] }];
+    const other = { pages: [{ items: [] }, { items: [] }], pageParams: [1, 2] };
+    client.setQueryData(otherKey, other);
+    const repo = { slug: "org/app", pulls: [], pullCount: 0 } as unknown as RemoteRepo;
+    takeStreamSnapshot(client, { remote: { "org/app": repo } } as unknown as Snapshot);
+    await client.fetchInfiniteQuery(options);
+    const stop = new InfiniteQueryObserver(client, options).subscribe(() => undefined);
+    try {
+      const patch = {
+        remoteReads: { "org/app": { at: "2026-12-16T12:00:00Z", searchRefresh: "focused" } },
+        remoteChanges: {
+          changed: { "org/app": { ...repo, pullCount: 1, pulls: [{ number: 7 }] } as RemoteRepo },
+          removed: [],
+        },
+      };
+      vi.stubGlobal("fetch", async () => {
+        takeStreamPatch(client, patch);
+        return Response.json({ ok: true });
+      });
+      await refreshRepoPage(client, "org/app", "pulls");
+      takeStreamPatch(client, patch); // the same refresh can appear again on reconnect
+      expect(options.queryFn).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(options.queryFn).toHaveBeenCalledTimes(3);
+      expect(client.getQueryData(otherKey)).toEqual(other);
+      expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+});
+
+describe("focused repo reports", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["worktrees", "commits"] as const)(
+    "rereads only the selected repo's finished branches and commit checks on %s",
+    async (tab) => {
+      const client = new QueryClient();
+      const queries = [
+        ["finished", ["/r/app", "/r/app-other"]],
+        ["commit-info", "org/app", ["sha"]],
+        ["finished", ["/r/other"]],
+        ["commit-info", "org/other", ["sha"]],
+      ].map((queryKey) => ({ queryKey, queryFn: vi.fn(async () => null), staleTime: Infinity }));
+      await Promise.all(queries.map((options) => client.fetchQuery(options)));
+      const stops = queries.map((options) => new QueryObserver(client, options).subscribe(() => undefined));
+      vi.stubGlobal("fetch", async () => Response.json({ ok: true }));
+      try {
+        await refreshRepoPage(client, "org/app", tab, [{ path: "/r/app" }, { path: "/r/app-other" }]);
+        expect(queries.map(({ queryFn }) => queryFn.mock.calls.length)).toEqual([2, 2, 1, 1]);
+      } finally {
+        for (const stop of stops) stop();
+        client.clear();
+      }
+    },
+  );
+
+  it("uses readable representatives when preparing to prune clones", () => {
+    const local = {
+      worktrees: [
+        { path: "/r/app" },
+        { path: "/wt/app", error: "unreadable" },
+        { path: "/r/other", clone: "/r/other", error: "unreadable" },
+      ],
+    } as LocalRepo;
+    expect(clonePaths(local)).toEqual(["/r/app"]);
+  });
+
+  it.each([
+    ["health", "health"],
+    ["release", "releases"],
+  ] as const)("rereads the active %s report after the repo refresh finishes", async (tab, query) => {
+    const client = new QueryClient();
+    const order: string[] = [];
+    const options = {
+      queryKey: [query, "same-board-version"],
+      queryFn: async () => order.push("report"),
+      staleTime: Infinity,
+    };
+    vi.stubGlobal("fetch", async (url: string) => {
+      expect(url).toBe("/api/repo/refresh");
+      order.push("repo");
+      return Response.json({ ok: true });
+    });
+    await client.fetchQuery(options);
+    const stop = new QueryObserver(client, options).subscribe(() => undefined);
+    try {
+      await refreshRepoPage(client, "org/app", tab);
+      expect(order).toEqual(["report", "repo", "report"]);
+    } finally {
+      stop();
+      client.clear();
+    }
   });
 });
 
@@ -2114,6 +2245,91 @@ describe("file list picking", () => {
     expect(html).toMatch(/role="option" aria-selected="true"[^>]*>(?:(?!role="option").)*a\.ts/);
     expect(html).toMatch(/role="option" aria-selected="false"[^>]*>(?:(?!role="option").)*b\.ts/);
     expect(html).toContain("2 of 2 files to commit");
+  });
+
+  it("disables AI review if the query kept a cached file list after a failed read", async () => {
+    const worktree = { path: "/r/app", head: "abc1234", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const client = new QueryClient();
+    const queryKey = ["changes", worktree.path, "abc1234:1:0:0"];
+    client.setQueryData(["config"], normaliseConfig({ commitAi: { provider: "codex" } }));
+    client.setQueryData(queryKey, [{ path: "a.ts", kind: "modified", staged: false }] satisfies FileChange[]);
+    await expect(
+      client.fetchQuery({
+        queryKey,
+        queryFn: async () => {
+          throw new Error("Changes could not be read");
+        },
+      }),
+    ).rejects.toThrow("Changes could not be read");
+    const html = renderToString(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+      ),
+    );
+    expect(html).toContain("a.ts");
+    expect(html).toContain("Changes could not be read");
+    expect(html.match(/<button[^>]*aria-label="Review the changes with AI"[^>]*>/)?.[0]).toContain(' disabled=""');
+    client.clear();
+  });
+
+  it("keeps the previous file list and its own diff after a failed read at a new stamp", async () => {
+    const path = "/r/app";
+    const worktree = { path, head: "new", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+    const file = (path: string): FileChange => ({ path, kind: "modified", staged: false });
+    const changesKey = ["changes", path, "new:1:0:0"];
+    const diffKey = ["file-diff", path, "a.ts", "new:1:0:0:0"];
+    client.setQueryData(["config"], normaliseConfig({ commitAi: { provider: "codex" } }));
+    client.setQueryData(["changes", path, "old:1:0:0"], [file("a.ts")]);
+    client.setQueryData(["changes", "/r/other", "old:1:0:0"], [file("elsewhere.ts")]);
+    client.setQueryData(["file-diff", path, "a.ts", "old:1:0:0:0"], { patch: "" });
+    client.setQueryData(["file-diff", path, "b.ts", "old:1:0:0:0"], { patch: "" });
+    client.setQueryData(["file-diff", "/r/other", "a.ts", "old:1:0:0:0"], { patch: "" });
+    for (const [queryKey, error] of [
+      [changesKey, "Changes could not be read"],
+      [diffKey, "Diff could not be read"],
+    ] as const) {
+      await expect(client.fetchQuery({ queryKey, queryFn: () => Promise.reject(new Error(error)) })).rejects.toThrow(
+        error,
+      );
+    }
+
+    const render = () =>
+      renderToString(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        ),
+      );
+    const failed = render();
+    expect(failed).toContain('aria-label="Include a.ts"');
+    expect(failed).not.toContain("elsewhere.ts");
+    expect(failed).toContain("Changes could not be read");
+    expect(failed).toContain("Diff could not be read");
+    expect(failed).toContain("Showing cached file list");
+    expect(failed).toContain("Showing cached diff");
+    expect(failed).toContain("No text changes to show");
+    const buttons = [
+      /<button[^>]*aria-label="Review the changes with AI"[^>]*>/,
+      /<button[^>]*aria-label="Write the commit message with AI"[^>]*>/,
+      /<button[^>]*title="Commit \(Cmd\+Enter in the title\)"[^>]*>/,
+    ];
+    for (const button of buttons) expect(failed.match(button)?.[0]).toContain(' disabled=""');
+
+    client.removeQueries({ queryKey: ["file-diff", path, "a.ts", "old:1:0:0:0"], exact: true });
+    expect(render()).not.toContain("Showing cached diff");
+
+    client.setQueryData(changesKey, [file("b.ts")]);
+    client.setQueryData(["file-diff", path, "b.ts", "new:1:0:0:0"], { patch: "" });
+    const recovered = render();
+    expect(recovered).toContain('aria-label="Include b.ts"');
+    expect(recovered).not.toContain("Showing cached");
+    expect(recovered).not.toContain("could not be read");
+    for (const button of buttons) expect(recovered.match(button)?.[0]).not.toContain(' disabled=""');
+    client.clear();
   });
 
   it("brings back a commit message that was being written in that worktree", () => {

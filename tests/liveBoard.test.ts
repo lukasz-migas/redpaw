@@ -24,6 +24,7 @@ const github = vi.hoisted(() => ({
 }));
 vi.mock("../src/server/git.ts", () => ({
   LocalScanner: class {
+    rootErrors = new Map();
     scan = git.scan;
     refresh = git.refresh;
   },
@@ -200,7 +201,9 @@ describe("Board polling", () => {
     patches.length = 0;
     await vi.advanceTimersByTimeAsync(180_000); // the next poll finds the same repo
     expect(github.fetchRepos).toHaveBeenCalledTimes(2);
-    expect(patches.filter((patch) => "remoteAt" in patch)).toEqual([{ remoteAt: board.snapshot.remoteAt }]);
+    expect(patches.filter((patch) => "remoteAt" in patch)).toEqual([
+      expect.objectContaining({ remoteAt: board.snapshot.remoteAt, remoteReads: board.snapshot.remoteReads }),
+    ]);
     expect(set).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(540_000); // polls at 6, 9 and 12 minutes save nothing either
     expect(set).not.toHaveBeenCalled();
@@ -259,8 +262,28 @@ describe("Board polling", () => {
     const stop = board.subscribe(() => undefined);
     await vi.advanceTimersByTimeAsync(300_000);
     const full = git.scan.mock.calls.map((call) => call[3]);
-    expect(full).toEqual([true, ...Array(9).fill(false), true]); // a pass every 30 seconds
+    expect(full).toEqual([true, ...Array(29).fill(false), true]); // a pass every 10 seconds
     stop();
+  });
+
+  it("checks local state every 30 seconds while hidden, then catches up on the next visible tick", async () => {
+    git.scan.mockResolvedValue([clone]);
+    const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+    const listener = () => undefined;
+    const stop = board.subscribe(listener);
+    board.setVisible(listener, false);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(git.scan).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(git.scan).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(git.scan).toHaveBeenCalledTimes(2);
+    board.setVisible(listener, true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(git.scan).toHaveBeenCalledTimes(3);
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(git.scan).toHaveBeenCalledTimes(3);
   });
 
   it("reads from scratch when asked to refresh by hand", async () => {
@@ -279,7 +302,7 @@ describe("Board polling", () => {
     const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
     const patches: SnapshotPatch[] = [];
     const stop = board.subscribe((patch) => patches.push(patch));
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(5_000);
     patches.length = 0;
 
     const changed = { ...clone, lastCommit: { subject: "new", date: "2026-12-07T00:00:00Z" } } as LocalRepo;
@@ -287,12 +310,15 @@ describe("Board polling", () => {
     await board.refreshLocal(["/r/app"], "worktree");
     expect(git.refresh.mock.calls).toEqual([[["/r/app"], "worktree"]]);
     // only the changed list: the rest of the board was not looked at, so "updated ... ago" stays
-    expect(patches).toEqual([{ localChanges: { changed: [changed] } }]);
+    expect(patches.filter((patch) => patch.localChanges)).toEqual([
+      { localChanges: { changed: [changed] }, localReading: null },
+    ]);
     await board.refreshLocal(["/r/app"], "worktree");
-    expect(patches).toHaveLength(1); // nothing changed, nothing sent
+    expect(patches.filter((patch) => patch.localChanges)).toHaveLength(1);
+    expect(patches.every((patch) => !patch.localAt && !patch.localReads)).toBe(true);
 
     expect(git.scan).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(10_000); // 30 seconds after the last poll, not after the action
+    await vi.advanceTimersByTimeAsync(5_000); // 10 seconds after the last poll, not after the action
     expect(git.scan).toHaveBeenCalledTimes(2);
     stop();
   });
@@ -349,17 +375,98 @@ describe("Board polling", () => {
   });
 
   it("knows when repos were last read, by the poll or one by one", async () => {
-    vi.setSystemTime(Date.UTC(2026, 11, 9, 12));
+    vi.setSystemTime(Date.UTC(2026, 11, 9, 11));
     const board = new Board(normaliseConfig({ remoteOnly: ["Org/App", "Org/Lib"] }), new Cache(":memory:"), ci);
-    board.snapshot.remoteAt = new Date(Date.UTC(2026, 11, 9, 11)).toISOString();
+    github.fetchRepos.mockResolvedValueOnce({
+      viewer: "me",
+      repos: { "org/app": { slug: "Org/App" }, "org/lib": { slug: "Org/Lib" } },
+    });
+    await board.run("remote");
+    vi.setSystemTime(Date.UTC(2026, 11, 9, 12));
     github.fetchRepos.mockResolvedValueOnce({
       viewer: "me",
       repos: { "org/app": { slug: "Org/App" }, "org/lib": { slug: "Org/Lib", stale: "GitHub responded 502" } },
     });
     await board.refreshRemote(["Org/App", "Org/Lib"]);
     expect(board.remoteReadOf(["org/app"])).toBe(Date.UTC(2026, 11, 9, 12));
-    // a read that failed does not count, so the oldest read is the poll's
     expect(board.remoteReadOf(["Org/App", "Org/Lib"])).toBe(Date.UTC(2026, 11, 9, 11));
+    expect(board.snapshot.remoteReads?.["org/lib"]).toEqual({
+      at: new Date(Date.UTC(2026, 11, 9, 11)).toISOString(),
+      error: "GitHub responded 502",
+    });
+  });
+
+  it("restores the viewer after a focused read recovers from an overview failure", async () => {
+    const board = new Board(normaliseConfig({ remoteOnly: ["org/app"] }), new Cache(":memory:"), ci);
+    github.fetchRepos.mockRejectedValueOnce(new Error("offline"));
+    await board.run("remote");
+    expect(board.snapshot.viewer).toBeNull();
+
+    await board.refreshRepo("org/app");
+    expect(board.snapshot.viewer).toBe("me");
+    expect(board.snapshot.githubError).toBeNull();
+    expect(board.snapshot.remoteAt).toBeNull();
+  });
+
+  it("keeps the previous local read time when the first scan after restart fails", async () => {
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({}), cache, ci);
+    git.scan.mockResolvedValueOnce([clone]);
+    await board.run("local");
+    const at = board.snapshot.localReads?.[clone.path]?.at;
+    expect(at).toBeTruthy();
+
+    const restored = new Board(board.config, cache, ci);
+    git.scan.mockResolvedValueOnce([{ ...clone, error: "Git failed" }]);
+    await restored.run("local");
+    expect(restored.snapshot.localReads?.[clone.path]).toMatchObject({ at, error: "Git failed" });
+  });
+
+  it("refreshes only the chosen repo, shares repeat requests and keeps data through a failure", async () => {
+    const app = { slug: "Org/App", pullCount: 2 } as RemoteRepo;
+    const second = { ...clone, path: "/r/app-other" };
+    const lib = { ...clone, path: "/r/lib", slug: "Org/Lib" };
+    git.scan.mockResolvedValue([clone, second, lib]);
+    github.fetchRepos.mockResolvedValue({ viewer: "me", repos: { "org/app": app } });
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({}), cache, ci);
+    await board.refresh();
+    const before = board.snapshot.remoteReads?.["org/app"]?.at;
+    const restored = new Board(board.config, cache, ci);
+    expect(restored.snapshot.remoteReads?.["org/app"]).toMatchObject({ at: before, cached: true });
+
+    vi.setSystemTime(Date.now() + 1_000);
+    const pending = deferred<LocalRepo[]>();
+    git.refresh.mockReturnValueOnce(pending.promise);
+    github.fetchRepos.mockRejectedValueOnce(new Error("GitHub rate limit reached"));
+    const refresh = board.refreshRepo("org/app");
+    expect(board.refreshRepo("org/app")).toBe(refresh);
+    expect(board.refreshRepo("/unknown")).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(board.snapshot.localReading).toEqual([clone.path, second.path]);
+    pending.resolve([{ ...clone, slug: null, error: "Git failed" }, second, lib]);
+    await refresh;
+    expect(git.refresh).toHaveBeenCalledExactlyOnceWith([clone.path, second.path], "layout");
+    expect(github.fetchRepos).toHaveBeenLastCalledWith(["Org/App"], { "org/app": app }, false);
+    expect(board.snapshot.local[0]).toMatchObject({ slug: "Org/App", error: "Git failed" });
+    expect(board.snapshot.localReads?.[clone.path]).toEqual({ at: before, error: "Git failed" });
+    expect(board.snapshot.localReads?.[lib.path]?.at).toBe(before);
+    expect(board.snapshot.localReads?.[second.path]?.at).toBe(new Date().toISOString());
+    expect(board.snapshot.remote["org/app"]).toMatchObject({ pullCount: 2, stale: "GitHub rate limit reached" });
+    const failed = board.snapshot.remoteReads?.["org/app"];
+    expect(failed).toEqual({ at: before, error: "GitHub rate limit reached", searchRefresh: expect.any(String) });
+    expect(board.snapshot.localReading).toBeNull();
+    expect(board.snapshot.remoteReading).toBeNull();
+
+    git.refresh.mockResolvedValueOnce([clone, second, lib]);
+    await board.refreshRepo("org/app");
+    expect(board.snapshot.localReads?.[clone.path]).toEqual({ at: new Date().toISOString() });
+    const reread = board.snapshot.remoteReads?.["org/app"];
+    expect(reread).toEqual({ at: new Date().toISOString(), searchRefresh: expect.any(String) });
+    expect(reread?.searchRefresh).not.toBe(failed?.searchRefresh);
+    expect(board.snapshot.remote["org/app"]).toEqual(app);
+    await board.run("remote");
+    expect(board.snapshot.remoteReads?.["org/app"]?.searchRefresh).toBe(reread?.searchRefresh);
   });
 });
 

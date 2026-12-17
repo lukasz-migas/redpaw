@@ -55,6 +55,8 @@ export async function pullBaseAfterMerge(board: Board, slug: string, base: strin
     try {
       if (!name) {
         await fetchRepo(repo.path);
+      } else if (checkedOut?.error) {
+        await fetchRepo(repo.path);
       } else if (checkedOut) {
         const now = await liveState(checkedOut.path);
         if (now.branch !== name || now.dirty || checkedOut.conflicted > 0 || !checkedOut.upstream) {
@@ -118,7 +120,9 @@ export async function pruneAfterMerge(
     if (tip !== headSha) continue;
     const worktree = repo.worktrees.find((candidate) => candidate.branch === branch) ?? null;
     try {
-      if (worktree?.isMain) {
+      if (worktree?.error) {
+        notes.push(`kept the local branch ${branch}: its worktree could not be read`);
+      } else if (worktree?.isMain) {
         notes.push(`kept the local branch ${branch}: it is checked out in the main clone`);
       } else if (worktree && (worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0)) {
         notes.push(`kept the local branch ${branch}: its worktree has changes`);

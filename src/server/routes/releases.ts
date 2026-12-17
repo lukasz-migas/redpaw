@@ -2,7 +2,7 @@
 
 import type { Context, Hono } from "hono";
 import { stream } from "hono/streaming";
-import { buildRows, type RepoRow } from "../../shared/board.ts";
+import { buildRows, mainReadError, type RepoRow } from "../../shared/board.ts";
 import { tagRefusal } from "../../shared/releases.ts";
 import type { BulkEvent, BulkResult, ReleaseRepo } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
@@ -34,8 +34,12 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, hi
           : [key],
       );
       clones = buildRows(board.snapshot).filter(
-        (row) => keys.has(row.key) && row.local?.origin && !board.config.hidden.includes(row.key),
+        (row) => keys.has(row.key) && row.local && !board.config.hidden.includes(row.key),
       );
+      const local = clones[0]?.local;
+      const error = key !== undefined && local ? mainReadError(local) : undefined;
+      if (error) return c.json({ error }, 409);
+      clones = clones.filter(({ local }) => local?.origin && !mainReadError(local));
       if (key !== undefined && !clones.length)
         return c.json({ error: "No visible clone with an origin for this repo" }, 400);
     } catch (error) {
@@ -132,6 +136,8 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, hi
     if (!row || !local) return c.json({ error: "key is not a clone on the board" }, 400);
     const tag = typeof body.tag === "string" ? body.tag.trim() : "";
     if (!tag || typeof body.sha !== "string") return c.json({ error: "tag and sha are required" }, 400);
+    const error = mainReadError(local);
+    if (error) return c.json({ error }, 409);
     let release: ReleaseRepo | undefined;
     try {
       // with the hidden repos left out, as the page reads it, so the states match

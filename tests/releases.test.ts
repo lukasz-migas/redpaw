@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Hono } from "hono";
@@ -726,6 +726,26 @@ gui = ["drift-core<0.7"]
     run(app.path, "commit", "-qam", "Make core optional");
     fetched(app);
     expect((await versionDrift(snapshot, [], null)).groups).toEqual([]);
+  });
+
+  it("keeps required dependencies blocked when a known upstream cannot be read", async () => {
+    const core = clone("offline-core", '[project]\nname = "offline-core"\n');
+    const app = clone("offline-app", '[project]\nname = "offline-app"\ndependencies = ["offline-core"]\n');
+    const optional = clone(
+      "offline-optional",
+      '[project]\nname = "offline-optional"\n[project.optional-dependencies]\nextra = ["offline-core"]\n',
+    );
+    remote = {};
+    for (const repo of [core, app, optional]) green(repo);
+    const snapshot = { local: [core, app, optional], remote } as Snapshot;
+    expect((await releaseTrain(snapshot, [])).find(({ name }) => name === app.name)?.state).toBe("blocked");
+
+    renameSync(core.path, `${core.path}-moved`);
+    snapshot.local = [{ ...core, error: "Git failed" }, app, optional];
+    const train = await releaseTrain(snapshot, []);
+    expect(train.find(({ name }) => name === app.name)?.state).toBe("blocked");
+    expect(train.find(({ name }) => name === core.name)).toMatchObject({ state: "unknown", error: "Git failed" });
+    expect(train.find(({ name }) => name === optional.name)?.state).toBe("ready");
   });
 
   it("reads each clone's tag and the commits since it, and orders the train", async () => {

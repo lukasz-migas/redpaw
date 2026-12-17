@@ -1754,6 +1754,15 @@ export interface StartedWork {
 /** The answer for an issue number: the issue, or word that the number is a pull request. */
 export type IssueLookup = { issue: IssueDetail } | { pullRequest: true };
 
+/** The last successful read of one repo and the outcome of its latest attempt. */
+export interface RepoRead {
+  at: string | null;
+  cached?: boolean;
+  error?: string;
+  /** Latest focused refresh for the repo's GitHub searches. */
+  searchRefresh?: string;
+}
+
 /** Everything the board shows, pushed to the browser whenever a part changes. */
 export interface Snapshot {
   /** Login of the authenticated GitHub user, or null before the first fetch. */
@@ -1782,6 +1791,13 @@ export interface Snapshot {
   localAt: string | null;
   remoteAt: string | null;
   pinsAt: string | null;
+  /** Latest successful read of every worktree in each clone, by main path. */
+  localReads?: Record<string, RepoRead>;
+  /** GitHub overview reads by lower-cased slug. */
+  remoteReads?: Record<string, RepoRead>;
+  /** A read in progress: all repos, a list of clone paths or slugs, or idle. */
+  localReading?: true | string[] | null;
+  remoteReading?: true | string[] | null;
   /** The release run (ADR 0021), active or finished and not dismissed yet. */
   releaseRun?: ReleaseRun | null;
   /** Pull requests set to merge when their checks pass (ADR 0025), and those that finished in the last hour. */

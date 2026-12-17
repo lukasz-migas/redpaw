@@ -798,6 +798,9 @@ function Board({
                   repoKey={route.key}
                   params={route}
                   row={routeRow}
+                  snapshot={snapshot}
+                  connected={connected}
+                  readOnly={readOnly}
                   hidden={routeRow !== null && hidden.has(routeRow.key)}
                   now={now}
                   signedIn={signedIn}

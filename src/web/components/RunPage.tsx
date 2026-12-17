@@ -6,7 +6,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bot, ChevronDown, ChevronUp, ExternalLink, RotateCw, Search } from "lucide-react";
+import { Bot, ChevronDown, ChevronUp, ExternalLink, RefreshCw, RotateCw, Search } from "lucide-react";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,6 +33,7 @@ import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { HandoffDialog, type HandoffSource } from "./HandoffDialog.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
+import { ReadStatus } from "./ReadStatus.tsx";
 import { CancelRunButton, runAction } from "./RunButtons.tsx";
 import { Section } from "./Section.tsx";
 import { SummaryPanel } from "./Summary.tsx";
@@ -650,16 +651,38 @@ export function RunPage({
   /** The repo's row on the board, for the worktrees a run can be handed to an agent in. */
   row?: RepoRow | null;
 }) {
-  const { data: run, error, isLoading } = useRun(slug, runId);
+  const query = useRun(slug, runId);
+  const { data: run, error, isLoading } = query;
   const config = useConfig();
   const [handing, setHanding] = useState<HandoffSource | null>(null);
   const route: Route = { page: "run", slug, runId };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
+  const refresh = (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={query.isFetching}
+        onClick={() => void query.refetch({ cancelRefetch: false })}
+      >
+        <RefreshCw className={cn(query.isFetching && "animate-spin")} /> Refresh run
+      </Button>
+      <ReadStatus
+        label="CI run and jobs"
+        at={query.dataUpdatedAt ? new Date(query.dataUpdatedAt).toISOString() : null}
+        now={now}
+        refreshing={query.isFetching}
+        cached={query.dataUpdatedAt > 0 && query.isStale}
+        error={error}
+      />
+    </div>
+  );
   if (!run) {
     return (
       <div className="space-y-3">
         {back}
+        {refresh}
         <ErrorText error={error} className="text-sm" />
       </div>
     );
@@ -707,6 +730,8 @@ export function RunPage({
           run={run}
           onHand={canHand && hasFailedJob ? () => setHanding({ kind: "run", slug: run.slug, id: run.run.id }) : null}
         />
+        {refresh}
+        <ErrorText error={error} />
       </header>
 
       {run.run.status === "completed" && hasFailedJob && (

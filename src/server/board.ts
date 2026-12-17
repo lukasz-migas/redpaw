@@ -1,5 +1,8 @@
 /** Holds the current snapshot and keeps it fresh by polling while someone is watching. */
 
+import { randomUUID } from "node:crypto";
+import { dirname } from "node:path";
+import { localKey } from "../shared/board.ts";
 import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Config,
@@ -10,6 +13,7 @@ import type {
   RateLimitPause,
   ReleaseRun,
   RemoteRepo,
+  RepoRead,
   RetryItem,
   RunSummary,
   Snapshot,
@@ -22,7 +26,8 @@ import { fetchInbox, fetchIssueNotifications, fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
 /** Status of every known worktree; the clone layout is reused unless something shows it changed. */
-const LOCAL_EVERY_MS = 30_000;
+const LOCAL_EVERY_MS = 10_000;
+const HIDDEN_LOCAL_EVERY_MS = 30_000;
 /** Read every clone from scratch, for layout changes that leave no cheap trace (see LocalScanner). */
 const LOCAL_FULL_EVERY_MS = 300_000;
 const REMOTE_EVERY_MS = 180_000;
@@ -66,6 +71,7 @@ export function pinInterval(runs: RunSummary[], now: number): number {
 /** The independently refreshed parts of the snapshot. */
 export type Slice = "local" | "remote" | "pins" | "issueNotifications";
 type Listener = (patch: SnapshotPatch) => void;
+type ReadScope = true | string[];
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -166,9 +172,14 @@ export class Board {
   /** The next pins run reads every pin, not only those due: someone asked for it. */
   private pinsForced = false;
   /** A refreshRemote run that is queued but not started; later calls add their repos to it. */
-  private waitingRemote: { slugs: Map<string, string>; inbox: boolean; done: Promise<void> } | null = null;
-  /** When refreshRemote last read each repo (lower-cased slug) without a failure. */
-  private readonly remoteReadAt = new Map<string, number>();
+  private waitingRemote: {
+    slugs: Map<string, string>;
+    searchRefreshes: Map<string, string>;
+    inbox: boolean;
+    done: Promise<void>;
+  } | null = null;
+  /** Manual refreshes of the same repo share the in-flight work. */
+  private readonly repoRefreshes = new Map<string, Promise<void>>();
   /** When the GitHub overview was last written to cache.db (0: not since the start). */
   private snapshotSavedAt = 0;
   /** Merge when green (ADR 0025), read on the polling ticks; it sets itself here. */
@@ -193,6 +204,20 @@ export class Board {
       localAt: null,
       remoteAt: saved?.remoteAt ?? null,
       pinsAt: saved?.pinsAt ?? null,
+      localReads: cache.get<Record<string, RepoRead>>("localReads") ?? undefined,
+      remoteReads: Object.fromEntries(
+        Object.entries(saved?.remote ?? {}).map(([key, repo]) => {
+          const previous = saved?.remoteReads?.[key];
+          return [
+            key,
+            {
+              at: previous ? previous.at : repo.error || repo.stale ? null : (saved?.remoteAt ?? null),
+              cached: !repo.error,
+              error: previous?.error ?? repo.stale ?? repo.error,
+            },
+          ];
+        }),
+      ),
       releaseRun: null,
       greenMerges: [],
       retries: [],
@@ -285,12 +310,14 @@ export class Board {
   private tick(): void {
     const now = Date.now();
     const due = (slice: Slice, every: number) => !this.busy.has(slice) && now - this.lastRun[slice] >= every;
-    const remoteEvery = this.seen ? REMOTE_EVERY_MS : HIDDEN_REMOTE_EVERY_MS;
+    const seen = this.seen;
+    const remoteEvery = seen ? REMOTE_EVERY_MS : HIDDEN_REMOTE_EVERY_MS;
+    const localEvery = seen ? LOCAL_EVERY_MS : HIDDEN_LOCAL_EVERY_MS;
     // Both polls need the repo list from the local scan. Once they have it, each publishes as soon as it finishes.
     const canRead = !this.busy.has("local") && !this.githubQueued;
     const remoteDue = canRead && due("remote", remoteEvery);
     const notificationsDue = canRead && due("issueNotifications", remoteEvery);
-    const scan = due("local", LOCAL_EVERY_MS) ? this.run("local").catch(logFailure("local repos")) : Promise.resolve();
+    const scan = due("local", localEvery) ? this.run("local").catch(logFailure("local repos")) : Promise.resolve();
     if (remoteDue || notificationsDue) {
       this.githubQueued = true;
       void scan.then(() => {
@@ -324,7 +351,40 @@ export class Board {
    * and "updated ... ago" alone, because the rest of the board was not looked at.
    */
   refreshLocal(paths: string[], scope: LocalScope): Promise<void> {
-    return this.enqueue("local", async () => ({ local: await this.scanner.refresh(paths, scope) }), false);
+    const targets = () =>
+      this.snapshot.local
+        .filter((repo) => paths.includes(repo.path) || repo.worktrees.some((tree) => paths.includes(tree.path)))
+        .map((repo) => repo.path);
+    return this.enqueue(
+      "local",
+      async () => {
+        const read = new Set(scope === "worktree" ? [] : targets());
+        return this.localPatch(await this.scanner.refresh(paths, scope), read);
+      },
+      false,
+      targets,
+    );
+  }
+
+  /** Refresh the repo row's clones and GitHub overview without polling the rest of the board. */
+  refreshRepo(key: string): Promise<void> | null {
+    const running = this.repoRefreshes.get(key);
+    if (running) return running;
+    const paths = this.snapshot.local.filter((repo) => localKey(repo) === key).map((repo) => repo.path);
+    const slug = this.boardSlugs().get(key);
+    if (!paths.length && !slug) return null;
+    const reads = [
+      ...(paths.length ? [this.refreshLocal(paths, "layout")] : []),
+      ...(slug ? [this.refreshRemote([slug], { searchRefresh: randomUUID() })] : []),
+    ];
+    const done = Promise.allSettled(reads)
+      .then((results) => {
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      })
+      .finally(() => this.repoRefreshes.delete(key));
+    this.repoRefreshes.set(key, done);
+    return done;
   }
 
   /**
@@ -336,15 +396,26 @@ export class Board {
    * With `inbox` (after a write of the viewer's, which may settle an inbox item) the inbox is read
    * again too. A read that gets through clears the GitHub error of the last poll.
    */
-  refreshRemote(slugs: string[], { inbox = false }: { inbox?: boolean } = {}): Promise<void> {
+  refreshRemote(
+    slugs: string[],
+    { inbox = false, searchRefresh }: { inbox?: boolean; searchRefresh?: string } = {},
+  ): Promise<void> {
     if (slugs.length === 0) return Promise.resolve();
+    const keys = slugs.map((slug) => [slug.toLowerCase(), slug] as const);
     const waiting = this.waitingRemote;
     if (waiting) {
-      for (const slug of slugs) waiting.slugs.set(slug.toLowerCase(), slug);
+      for (const [key, slug] of keys) {
+        waiting.slugs.set(key, slug);
+        if (searchRefresh) waiting.searchRefreshes.set(key, searchRefresh);
+      }
       waiting.inbox ||= inbox;
       return waiting.done;
     }
-    const pending = { slugs: new Map(slugs.map((slug) => [slug.toLowerCase(), slug])), inbox };
+    const pending = {
+      slugs: new Map(keys),
+      searchRefreshes: new Map(searchRefresh ? keys.map(([key]) => [key, searchRefresh]) : []),
+      inbox,
+    };
     const done = this.enqueue(
       "remote",
       async () => {
@@ -353,19 +424,11 @@ export class Board {
         const onBoard = this.boardSlugs();
         const wanted = [...pending.slugs].filter(([key]) => onBoard.has(key)).map(([, slug]) => slug);
         const items = pending.inbox ? this.inbox([...onBoard.values()]) : null;
-        let patch: Partial<Snapshot> = {};
-        if (wanted.length > 0) {
-          const { repos } = await fetchRepos(wanted, this.snapshot.remote, false);
-          const now = Date.now();
-          // the settings may have dropped a repo while it was read
-          const still = this.boardSlugs();
-          const kept = Object.entries(repos).filter(([key]) => still.has(key));
-          for (const [key, repo] of kept) if (!repo.error && !repo.stale) this.remoteReadAt.set(key, now);
-          patch = { remote: { ...this.snapshot.remote, ...Object.fromEntries(kept) }, githubError: null };
-        }
+        const patch = wanted.length > 0 ? await this.readRepos(wanted, false, pending.searchRefreshes) : {};
         return items ? this.withSeen({ ...patch, ...(await items) }) : patch;
       },
       false,
+      () => [...pending.slugs.keys()],
     );
     this.waitingRemote = { ...pending, done };
     return done;
@@ -376,8 +439,7 @@ export class Board {
    * oldest of their reads, as epoch milliseconds (0 when one was never read).
    */
   remoteReadOf(slugs: string[]): number {
-    const polled = Date.parse(this.snapshot.remoteAt ?? "") || 0;
-    return Math.min(...slugs.map((slug) => Math.max(polled, this.remoteReadAt.get(slug.toLowerCase()) ?? 0)));
+    return Math.min(...slugs.map((slug) => Date.parse(this.snapshot.remoteReads?.[slug.toLowerCase()]?.at ?? "") || 0));
   }
 
   /** The repos the board reads from GitHub, by lower-cased slug: clones with a GitHub origin and the remote-only ones. */
@@ -388,33 +450,72 @@ export class Board {
     return slugs;
   }
 
-  private enqueue(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
-    const next = this.queue[slice].then(() => this.runNow(slice, produce, scheduled));
+  private enqueue(
+    slice: Slice,
+    produce: () => Promise<Partial<Snapshot>>,
+    scheduled: boolean,
+    scope?: () => ReadScope,
+  ): Promise<void> {
+    const next = this.queue[slice].then(() => this.runNow(slice, produce, scheduled, scope?.() ?? true));
     this.queue[slice] = next.catch(() => undefined);
     return next;
   }
 
-  private async runNow(slice: Slice, produce: () => Promise<Partial<Snapshot>>, scheduled: boolean): Promise<void> {
+  private async runNow(
+    slice: Slice,
+    produce: () => Promise<Partial<Snapshot>>,
+    scheduled: boolean,
+    scope: ReadScope,
+  ): Promise<void> {
     this.busy.add(slice);
     if (scheduled) this.lastRun[slice] = Date.now();
+    const reading = slice === "local" ? "localReading" : slice === "remote" ? "remoteReading" : null;
     try {
+      if (reading) this.publish({ [reading]: scope });
       const patch = await produce();
-      const out = patchFor(this.snapshot, patch);
-      Object.assign(this.snapshot, patch);
+      if (reading) patch[reading] = null;
+      const out = this.publish(patch);
       // the whole GitHub overview is written again when more than its times moved, or when the saved
       // times are getting old (SNAPSHOT_SAVE_EVERY_MS)
-      const changed = out !== null && Object.keys(out).some((key) => !key.endsWith("At"));
-      const timesOld = out !== null && Date.now() - this.snapshotSavedAt >= SNAPSHOT_SAVE_EVERY_MS;
+      const changed =
+        out && Object.keys(out).some((key) => !key.endsWith("At") && key !== "remoteReads" && key !== reading);
+      const timesOld =
+        out &&
+        ("remoteAt" in out || "remoteReads" in out || "pinsAt" in out) &&
+        Date.now() - this.snapshotSavedAt >= SNAPSHOT_SAVE_EVERY_MS;
       if ((slice === "remote" || slice === "pins") && (changed || timesOld)) {
-        const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt } = this.snapshot;
-        this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt });
+        const { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt, remoteReads } = this.snapshot;
+        this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt, remoteReads });
         this.snapshotSavedAt = Date.now();
       }
+      if (slice === "local" && out?.localReads) {
+        try {
+          this.cache.set("localReads", this.snapshot.localReads);
+        } catch (error) {
+          logFailure("cached local read times")(error);
+        }
+      }
       if (out && "inboxSeen" in out) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
-      if (out) for (const listener of this.listeners) listener(out);
+    } catch (error) {
+      if (slice === "local") {
+        const reason = message(error);
+        const local = this.snapshot.local.map((repo) =>
+          scope === true || scope.includes(repo.path) ? { ...repo, error: reason } : repo,
+        );
+        this.publish(this.localPatch(local, new Set()));
+      }
+      throw error;
     } finally {
+      if (reading && this.snapshot[reading]) this.publish({ [reading]: null });
       this.busy.delete(slice);
     }
+  }
+
+  private publish(patch: Partial<Snapshot>): SnapshotPatch | null {
+    const out = patchFor(this.snapshot, patch);
+    Object.assign(this.snapshot, patch);
+    if (out) for (const listener of this.listeners) listener(out);
+    return out;
   }
 
   private async local(): Promise<Partial<Snapshot>> {
@@ -423,20 +524,102 @@ export class Board {
     if (full) this.lastFullScan = Date.now();
     const { roots, repos, excluded } = this.config;
     const local = await this.scanner.scan(roots, repos, excluded, full);
-    return { local, localAt: new Date().toISOString() };
+    return { ...this.localPatch(local), localAt: new Date().toISOString() };
+  }
+
+  /** Keep readable worktree data when Git cannot read its replacement. */
+  private localPatch(local: LocalRepo[], targets?: Set<string>): Partial<Snapshot> {
+    const before = new Map(this.snapshot.local.map((repo) => [repo.path, repo]));
+    if (this.scanner.rootErrors.size > 0) {
+      const present = new Set(local.map((repo) => repo.path));
+      const unavailable = [...before.values()].flatMap((repo) => {
+        if (present.has(repo.path) || this.config.excluded.includes(repo.path)) return [];
+        for (const path of [repo.path, ...repo.worktrees.map((tree) => tree.path)]) {
+          const root = dirname(path);
+          const error = this.scanner.rootErrors.get(root);
+          if (error && this.config.roots.includes(root) && !this.config.excluded.includes(path))
+            return [{ ...repo, error }];
+        }
+        return [];
+      });
+      if (unavailable.length > 0) {
+        local = [...local, ...unavailable].sort((a, b) => a.path.localeCompare(b.path));
+      }
+    }
+    const localReads: Record<string, RepoRead> = {};
+    const at = new Date().toISOString();
+    const repos = local.map((repo) => {
+      const old = before.get(repo.path);
+      const last = this.snapshot.localReads?.[repo.path];
+      const error = repo.error ?? repo.worktrees.find((tree) => tree.error)?.error;
+      if (error) localReads[repo.path] = { at: last?.at ?? null, error };
+      else if (!targets || targets.has(repo.path)) localReads[repo.path] = { at };
+      else if (last) localReads[repo.path] = last;
+      if (!old || !error) return repo;
+      if (repo.error) {
+        return {
+          ...old,
+          error: repo.error,
+          worktrees: old.worktrees.map((tree) => ({ ...tree, error: repo.error })),
+        };
+      }
+      const oldTrees = new Map(old.worktrees.map((tree) => [tree.path, tree]));
+      return {
+        ...repo,
+        lastCommit: repo.worktrees.some((tree) => tree.isMain && tree.error) ? old.lastCommit : repo.lastCommit,
+        worktrees: repo.worktrees.map((tree) => {
+          const prior = oldTrees.get(tree.path);
+          return prior && tree.error ? { ...prior, error: tree.error } : tree;
+        }),
+      };
+    });
+    return { local: repos, localReads };
   }
 
   private async remote(): Promise<Partial<Snapshot>> {
     const slugs = [...this.boardSlugs().values()];
-    const [remote, inbox] = await Promise.all([
-      fetchRepos(slugs, this.snapshot.remote).then(
-        // repos of a query that fails keep their last good data, marked stale
-        ({ viewer, repos }) => ({ viewer, remote: repos, githubError: null, remoteAt: new Date().toISOString() }),
-        (error: unknown) => ({ githubError: message(error) }),
-      ),
-      this.inbox(slugs),
-    ]);
+    const [remote, inbox] = await Promise.all([this.readRepos(slugs, true), this.inbox(slugs)]);
     return this.withSeen({ ...remote, ...inbox });
+  }
+
+  private async readRepos(
+    slugs: string[],
+    poll: boolean,
+    searchRefreshes?: ReadonlyMap<string, string>,
+  ): Promise<Partial<Snapshot>> {
+    const previous = this.snapshot.remote;
+    const reads = this.snapshot.remoteReads ?? {};
+    const result = await (poll ? fetchRepos(slugs, previous) : fetchRepos(slugs, previous, false)).then(
+      (data) => ({ ...data, failure: null }),
+      (error: unknown) => ({ viewer: "", repos: {} as Record<string, RemoteRepo>, failure: message(error) }),
+    );
+    const remote = poll && !result.failure ? {} : { ...previous };
+    const remoteReads: Record<string, RepoRead> = poll && !result.failure ? {} : { ...reads };
+    const still = this.boardSlugs();
+    const at = new Date().toISOString();
+    for (const slug of slugs) {
+      const key = slug.toLowerCase();
+      if (!still.has(key)) continue;
+      const repo = result.repos[key];
+      const error = result.failure ?? repo?.error ?? repo?.stale;
+      const old = previous[key];
+      const searchRefresh = searchRefreshes?.get(key) ?? reads[key]?.searchRefresh;
+      const search = searchRefresh ? { searchRefresh } : {};
+      if (error) {
+        if (old && !old.error) remote[key] = { ...old, stale: error };
+        else if (repo) remote[key] = repo;
+        remoteReads[key] = { ...reads[key], at: reads[key]?.at ?? null, error, ...search };
+      } else if (repo) {
+        remote[key] = repo;
+        remoteReads[key] = { at, ...search };
+      }
+    }
+    return {
+      remote,
+      remoteReads,
+      ...(!result.failure ? { viewer: result.viewer, ...(poll ? { remoteAt: at } : {}) } : {}),
+      ...(poll || !result.failure ? { githubError: result.failure } : {}),
+    };
   }
 
   /** The board repos eligible for issue alerts. */

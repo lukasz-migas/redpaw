@@ -1,4 +1,4 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FoundIssue, IssueFilters, SearchPage } from "../src/shared/types.ts";
 import {
@@ -6,6 +6,7 @@ import {
   invalidateSearches,
   mergedPull,
   placeItem,
+  refreshRepoSearches,
   SEARCH_INDEX_DELAY_MS,
   searchesChanged,
   searchMatch,
@@ -13,6 +14,35 @@ import {
 } from "../src/web/searchCache.ts";
 
 const filters: IssueFilters = { repos: ["Org/App"], state: "open", text: "", label: "", assignee: "", author: "" };
+
+it("rereads the first search page when a focused refresh overlaps pagination", async () => {
+  const client = new QueryClient();
+  let answer!: (page: { items: number[]; hasMore: boolean }) => void;
+  const second = new Promise<{ items: number[]; hasMore: boolean }>((resolve) => (answer = resolve));
+  let first = 1;
+  const options = {
+    queryKey: ["issues-search", filters],
+    queryFn: async ({ pageParam }: { pageParam: number }) =>
+      pageParam === 1 ? { items: [first], hasMore: true } : second,
+    initialPageParam: 1,
+    getNextPageParam: (last: { hasMore: boolean }) => (last.hasMore ? 2 : undefined),
+    staleTime: Infinity,
+  };
+  await client.fetchInfiniteQuery(options);
+  const observer = new InfiniteQueryObserver(client, options);
+  const stop = observer.subscribe(() => undefined);
+  try {
+    const paginating = observer.fetchNextPage();
+    first = 10;
+    refreshRepoSearches(client, new Set(["org/app"]));
+    answer({ items: [2], hasMore: false });
+    await paginating;
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.pages[0]?.items).toEqual([10]), { timeout: 300 });
+  } finally {
+    stop();
+    client.clear();
+  }
+});
 
 function issue(number: number, extra: Partial<FoundIssue> = {}): FoundIssue {
   return {

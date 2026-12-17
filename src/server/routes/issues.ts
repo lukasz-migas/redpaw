@@ -256,6 +256,7 @@ export function issueRoutes(
       // the first clone, as the board's row of the repo (buildRows), whose path the dialog shows
       const found = board.snapshot.local.find(ofRepo);
       if (!found) return c.json({ error: "This repository has no clone on this machine" }, 400);
+      if (found.error) return c.json({ error: "The clone could not be read" }, 409);
       clone = found.path;
     } else {
       const found = findWorktree(body.worktree);

@@ -72,7 +72,13 @@ import type {
 } from "../shared/types.ts";
 import { describeRetry } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
-import { invalidateSearches, mergedPull, searchesChanged } from "./searchCache.ts";
+import {
+  invalidateSearches,
+  mergedPull,
+  refreshRepoSearches,
+  SEARCH_INDEX_DELAY_MS,
+  searchesChanged,
+} from "./searchCache.ts";
 import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
@@ -138,8 +144,7 @@ export function useChanges(path: string | null, stamp = "") {
     queryKey: ["changes", path, stamp],
     queryFn: () => json<FileChange[]>(`/api/git/changes?path=${encodeURIComponent(path ?? "")}`),
     enabled: path !== null,
-    placeholderData: (previous) => previous,
-    gcTime: 0,
+    placeholderData: (previous, query) => (query?.queryKey[1] === path ? previous : undefined),
   });
 }
 
@@ -150,7 +155,6 @@ export function useFileDiff(path: string, file: string | null, stamp = "") {
     queryFn: () =>
       json<{ patch: string }>(`/api/git/diff?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file ?? "")}`),
     enabled: file !== null,
-    gcTime: 0,
   });
 }
 
@@ -368,6 +372,7 @@ export function usePruneList(paths: string[] | null) {
   return useQuery({
     queryKey: ["prune", paths],
     queryFn: () => json<PruneList>(`/api/git/prune${query}`),
+    enabled: paths === null || paths.length > 0,
     staleTime: 0,
     gcTime: 0,
   });
@@ -397,6 +402,12 @@ export function useActivity(from: string, to: string) {
   });
 }
 
+/** Keep the wider reports on their 30-second local cadence even when Git status is read faster. */
+function boardReportVersion(snapshot: Snapshot): string {
+  const local = snapshot.localAt ? Math.floor(Date.parse(snapshot.localAt) / 30_000) : 0;
+  return `${local}|${snapshot.remoteAt}`;
+}
+
 /** The release train, read when its tab shows. */
 export function useReleases() {
   // read again whenever the board's local or GitHub state changes: a fetch brings new tags, and CI decides the state
@@ -404,7 +415,7 @@ export function useReleases() {
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
-    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+    select: boardReportVersion,
   });
   return useQuery({
     queryKey: ["releases", version],
@@ -420,7 +431,7 @@ export function useVersionDrift() {
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
-    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+    select: boardReportVersion,
   });
   return useQuery({
     queryKey: ["version-drift", version],
@@ -457,7 +468,7 @@ export function useHealth(): { health: Map<string, RepoHealth> | undefined; erro
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
-    select: (snapshot) => `${snapshot.localAt}|${snapshot.remoteAt}`,
+    select: boardReportVersion,
   });
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers
@@ -1096,7 +1107,9 @@ export async function readSnapshot({ client }: Pick<QueryFunctionContext, "clien
   const started = streamRevision;
   const read = await json<Snapshot>("/api/snapshot");
   const held = client.getQueryData<Snapshot>(["snapshot"]);
-  return streamRevision !== started && held ? held : read;
+  if (streamRevision !== started && held) return held;
+  refreshChangedPulls(client, held, read);
+  return read;
 }
 
 /** Put the snapshot the event stream sent in the cache. */
@@ -1115,14 +1128,28 @@ export function takeStreamPatch(client: QueryClient, patch: SnapshotPatch): void
   streamRevision++;
   client.setQueryData<Snapshot>(["snapshot"], (old) => (old ? applyPatch(old, patch) : old));
   const snapshot = client.getQueryData<Snapshot>(["snapshot"]);
-  if (snapshot && patch.remoteChanges) refreshChangedPulls(client, previous, snapshot);
+  if (snapshot && (patch.remoteChanges || patch.remoteReads)) refreshChangedPulls(client, previous, snapshot);
   if (snapshot && patch.greenMerges) takeMergedPulls(client, previous, snapshot);
   if (snapshot && patch.retries) takeEndedRetries(client, previous, snapshot);
 }
 
-/** Refresh cached searches when a GitHub poll finds that a repo's open pull requests changed. */
+/** Handle focused refreshes even when the repo's overview data is unchanged. */
+function takeRepoSearchRefreshes(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): Set<string> {
+  const slugs = new Set<string>();
+  if (previous) {
+    for (const [slug, read] of Object.entries(snapshot.remoteReads ?? {})) {
+      if (read.searchRefresh && read.searchRefresh !== previous.remoteReads?.[slug]?.searchRefresh) slugs.add(slug);
+    }
+  }
+  if (slugs.size) refreshRepoSearches(client, slugs);
+  return slugs;
+}
+
+/** Refresh cached searches when a GitHub read finds that a repo's open pull requests changed. */
 function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined, snapshot: Snapshot): void {
   if (!previous) return;
+  const focused = takeRepoSearchRefreshes(client, previous, snapshot);
+  const focusedChanges = new Set<string>();
   let changed = false;
   for (const [slug, repo] of Object.entries(snapshot.remote)) {
     const old = previous.remote[slug];
@@ -1130,7 +1157,8 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
     const before = new Set(old.pulls.map((pull) => pull.number));
     const after = new Set(repo.pulls.map((pull) => pull.number));
     if (old.pullCount !== repo.pullCount || before.size !== after.size || [...before].some((id) => !after.has(id))) {
-      changed = true;
+      if (focused.has(slug)) focusedChanges.add(slug);
+      else changed = true;
       // Disappearing from this capped list does not prove a merge: it may have closed or moved out of the list.
       for (const number of before) {
         if (!after.has(number)) void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] });
@@ -1138,6 +1166,10 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
     }
   }
   if (changed) searchesChanged(client);
+  if (focusedChanges.size > 0) {
+    // The overview can see a PR open or close before GitHub search indexes it.
+    setTimeout(() => refreshRepoSearches(client, focusedChanges, ["pulls"]), SEARCH_INDEX_DELAY_MS);
+  }
 }
 
 /** Apply newly completed background merges to the open pages and search results. */

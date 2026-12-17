@@ -716,9 +716,22 @@ export async function rootStatus(root: string, excluded: string[] = []): Promise
 }
 
 /** Every folder to inspect: the git repos directly under the roots plus the listed paths, sorted. */
-async function findCandidates(roots: string[], repos: string[], skip: Set<string>): Promise<string[]> {
+async function findCandidates(
+  roots: string[],
+  repos: string[],
+  skip: Set<string>,
+  rootErrors: Map<string, string>,
+): Promise<string[]> {
   const candidates = new Set<string>(repos.filter((repo) => !skip.has(repo)));
-  for (const found of await Promise.all(roots.map(scanRoot))) {
+  const foundByRoot = await Promise.all(
+    roots.map((root) =>
+      listClones(root).catch((error: unknown) => {
+        rootErrors.set(root, error instanceof Error ? error.message : String(error));
+        return [];
+      }),
+    ),
+  );
+  for (const found of foundByRoot) {
     for (const candidate of found) if (!skip.has(candidate)) candidates.add(candidate);
   }
   return [...candidates].sort();
@@ -739,6 +752,8 @@ export type LocalScope = "worktree" | "clone" | "layout";
  * on the main worktree for the last commit. A full scan reads everything again.
  */
 export class LocalScanner {
+  /** Roots whose directory enumeration failed during the last scan. */
+  readonly rootErrors = new Map<string, string>();
   private settings: { roots: string[]; repos: string[]; excluded: string[] } | null = null;
   private candidates: string[] = [];
   private clones = new Map<string, CloneState>();
@@ -746,7 +761,8 @@ export class LocalScanner {
   /** Read every repo, from scratch when `full` is set or the settings changed. */
   async scan(roots: string[], repos: string[], excluded: string[], full = false): Promise<LocalRepo[]> {
     const skip = new Set(excluded);
-    const candidates = await findCandidates(roots, repos, skip);
+    this.rootErrors.clear();
+    const candidates = await findCandidates(roots, repos, skip, this.rootErrors);
     const settings = { roots, repos, excluded };
     const same = JSON.stringify(settings) === JSON.stringify(this.settings);
     if (full || !same || candidates.join("\n") !== this.candidates.join("\n")) {
