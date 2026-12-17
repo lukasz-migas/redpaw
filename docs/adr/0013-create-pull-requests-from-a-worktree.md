@@ -33,6 +33,10 @@ It never forces.
   pull request for the branch exists (the dialog links to it, and the server refuses to create a
   second one). "Commit in several repos" takes that open pull request as its result instead, so
   a retry after GitHub opened one without saying so never opens a second.
+- A worktree's commit form can commit, push and open a pull request in one action (the menu next
+  to "Commit and push"). The pull request goes into the default branch, takes the commit's title
+  and description, and is ready for review. It is offered only where "Create pull request" is. If
+  opening it fails, the commit and push stay and the row offers the dialog to finish by hand.
 - Reviewers, labels and assignees are set after the pull request exists. If GitHub refuses one of
   them, the pull request stays and the dialog shows what failed.
 - The AI draft uses the summary provider (ADR 0011) with the user's pull request instructions. It

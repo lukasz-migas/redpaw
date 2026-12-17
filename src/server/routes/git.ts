@@ -11,9 +11,11 @@ import type {
   CommitCheckout,
   CommitDraft,
   CommitReview,
+  CreatedPull,
   LocalRepo,
   MultiCommitItem,
   MultiCommitOutcome,
+  NewPull,
   PruneList,
   PruneRequest,
   Summary,
@@ -30,7 +32,7 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
-import { git, hasCommit } from "../git.ts";
+import { git, hasCommit, parseStatus } from "../git.ts";
 import {
   bulk,
   bulkSize,
@@ -53,6 +55,7 @@ import {
 import { listBranches, mergedPullHeads } from "../github.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
 import { commitPushPull } from "../multiCommit.ts";
+import { createPull } from "../newPull.ts";
 import { pruneCandidates } from "../prune.ts";
 import {
   COMMIT_DIFF_BUDGET,
@@ -199,23 +202,43 @@ export function gitRoutes(
       }
     });
 
-  /** Commit the chosen files, whole, and optionally push. */
+  /**
+   * Commit the chosen files, whole, and optionally push. With `pull` (a base and a title) a pushed
+   * commit also opens a pull request, or finds the branch's open one, as `POST /api/pull/create`.
+   */
   app.post("/api/git/commit", async (c) => {
     const body = await readBody(c);
     const found = findWorktree(body.path);
     if (!found) return unknownWorktree(c);
     const { path } = found.worktree;
     const text = typeof body.message === "string" ? body.message : "";
+    const slug = trackedSlug(found.repo.slug);
+    let request: NewPull | null = null;
+    if (body.pull != null) {
+      const wanted = typeof body.pull === "object" ? (body.pull as Record<string, unknown>) : {};
+      request = slug && body.push === true ? newPullOf(wanted, path, slug) : null;
+      if (!request) {
+        return c.json({ error: "A pull request needs a push, a repository on GitHub, a base branch and a title" }, 400);
+      }
+    }
     const fields = {
       type: "git.commit" as const,
       summary: `Committed "${headline(text)}"`,
       ...worktreeFields(found.repo, found.worktree),
     };
-    let step: "commit" | "push" = "commit";
+    let step: "commit" | "push" | "pull" = "commit";
     let localCommit: CommitCheckout | undefined;
+    let created: CreatedPull | undefined;
     try {
       await writeWorktree(path, body.push === true ? "clone" : "worktree", () =>
         record(c, fields, async (known) => {
+          if (request) {
+            // a plain push to another upstream name could land on the base branch; the dialog handles those
+            const status = parseStatus(await git(path, ["status", "--porcelain=v2", "--branch"]));
+            if (status.upstream && status.upstream !== `origin/${status.branch}`) {
+              throw new Refusal(`${status.branch} tracks ${status.upstream}; open its pull request from the dialog`);
+            }
+          }
           await commit(path, strings(body.files), text);
           if (body.push !== true) return;
           step = "push";
@@ -229,9 +252,20 @@ export function gitRoutes(
           }
           await push(path);
           known.summary += " and pushed";
+          if (!request || !slug) return;
+          step = "pull";
+          // the message as committed, after any commit-msg hook rewrote it
+          const [title = "", ...rest] = (await git(path, ["log", "-1", "--format=%B"])).trim().split("\n");
+          const committed = { title: title.trim(), body: rest.join("\n").trim() };
+          const pull = await createPull(cache, path, slug, { ...request, ...committed }, { reuseOpen: true });
+          created = pull;
+          known.summary += `, ${pull.existing ? "found" : "opened"} #${pull.number}`;
+          known.target = `#${pull.number}`;
+          known.link = { page: "pull", slug: pull.slug, number: pull.number };
         }),
       );
-      return c.json({ ok: true });
+      if (created) void board.refreshRemote([created.slug], { inbox: true }).catch(() => undefined);
+      return c.json({ ok: true, pull: created ?? null });
     } catch (error) {
       return c.json({ error: message(error), step, localCommit }, error instanceof Refusal ? 400 : 500);
     }
