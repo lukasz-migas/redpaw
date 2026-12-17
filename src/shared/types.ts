@@ -653,6 +653,10 @@ export interface Config {
   agentRunInstructions: string;
   /** The user's own instructions, added to those for handing an issue to an agent. */
   agentIssueInstructions: string;
+  /** Whether clones are fetched in the background while a page is open (ADR 0030). On by default. */
+  autoFetch: boolean;
+  /** Minutes between background fetches of each clone. */
+  autoFetchMinutes: number;
   /** Port of the local server, read at startup; `REDPAW_PORT` wins. Set by hand in config.json. */
   port?: number;
 }

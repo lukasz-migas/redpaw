@@ -30,6 +30,8 @@ vi.mock("../src/server/git.ts", () => ({
   },
 }));
 vi.mock("../src/server/github.ts", () => github);
+const gitActions = vi.hoisted(() => ({ fetchRepo: vi.fn() }));
+vi.mock("../src/server/gitActions.ts", () => gitActions);
 
 const ci = { listRuns: async () => [] } as unknown as CiProvider;
 const clone = { path: "/r/app", name: "app", slug: "Org/App", worktrees: [] } as unknown as LocalRepo;
@@ -60,6 +62,7 @@ describe("Board polling", () => {
     github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
     github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
     github.fetchIssueNotifications.mockReset().mockResolvedValue([]);
+    gitActions.fetchRepo.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -239,6 +242,87 @@ describe("Board polling", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(github.fetchRepos).toHaveBeenCalledOnce(); // remote ran although local failed
     expect(errors).toHaveBeenCalledWith(expect.stringContaining("disk gone"));
+  });
+
+  describe("background fetch", () => {
+    const repo = (name: string, over: Partial<LocalRepo> = {}) =>
+      ({
+        path: `/r/${name}`,
+        name,
+        origin: true,
+        slug: `Org/${name}`,
+        worktrees: [],
+        lastCommit: null,
+        ...over,
+      }) as LocalRepo;
+    const fetched = () => gitActions.fetchRepo.mock.calls.map(([path]) => path);
+    const onGitHub = (sha: string) => ({ "org/a": { slug: "Org/a", defaultBranchSha: sha } as RemoteRepo });
+
+    it("fetches two clones at a time, then each again after the interval, leaving out hidden ones and those without origin", async () => {
+      git.scan.mockResolvedValue([repo("a"), repo("b"), repo("c"), repo("d", { origin: false }), repo("e")]);
+      const board = new Board(normaliseConfig({ hidden: ["org/e"] }), new Cache(":memory:"), ci);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched()).toEqual(["/r/a", "/r/b"]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched()).toEqual(["/r/a", "/r/b", "/r/c"]);
+      await vi.advanceTimersByTimeAsync(290_000); // five minutes after the first fetch, less a tick
+      expect(fetched()).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched().slice(3)).toEqual(["/r/a", "/r/b"]);
+
+      const scans = git.scan.mock.calls.length;
+      board.setConfig(normaliseConfig({ hidden: ["org/e"], autoFetch: false }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(git.scan).toHaveBeenCalledTimes(scans); // the setting needs no refresh of the board
+      await vi.advanceTimersByTimeAsync(1_200_000);
+      expect(fetched()).toHaveLength(5);
+      stop();
+    });
+
+    it("fetches every 10 minutes while every page is hidden", async () => {
+      git.scan.mockResolvedValue([repo("a")]);
+      const board = new Board(normaliseConfig({ autoFetchMinutes: 2 }), new Cache(":memory:"), ci);
+      const listener = () => undefined;
+      const stop = board.subscribe(listener);
+      await vi.advanceTimersByTimeAsync(125_000);
+      expect(fetched()).toHaveLength(2); // at 5 seconds and 2 minutes later
+      board.setVisible(listener, false);
+      await vi.advanceTimersByTimeAsync(590_000);
+      expect(fetched()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetched()).toHaveLength(3);
+      stop();
+    });
+
+    it("fetches a clone at the next tick once GitHub shows its default branch moved", async () => {
+      git.scan.mockResolvedValue([repo("a")]);
+      github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("1".repeat(40)) });
+      const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(175_000);
+      expect(fetched()).toHaveLength(1);
+      github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("2".repeat(40)) });
+      await vi.advanceTimersByTimeAsync(5_000); // the GitHub poll at 3 minutes
+      expect(fetched()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched()).toHaveLength(2); // not two more minutes later
+      stop();
+    });
+
+    it("logs a failed fetch and waits half an hour before trying that clone again", async () => {
+      git.scan.mockResolvedValue([repo("a")]);
+      gitActions.fetchRepo.mockRejectedValueOnce(new Error("Could not resolve host"));
+      const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining("Could not resolve host"));
+      await vi.advanceTimersByTimeAsync(1_795_000);
+      expect(fetched()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched()).toHaveLength(2);
+      stop();
+    });
   });
 
   it("saves a change of only the attention filters without refreshing the board", async () => {

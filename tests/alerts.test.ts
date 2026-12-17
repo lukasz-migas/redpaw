@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Attention, RepoRow } from "../src/shared/board.ts";
 import type {
   IssueNotification,
+  LocalRepo,
   Pin,
   PinState,
   PullSummary,
@@ -10,8 +11,9 @@ import type {
   RunBump,
   RunRepo,
   RunSummary,
+  WorktreeState,
 } from "../src/shared/types.ts";
-import { diffAlerts, endedRetryAlerts, issueAlerts, retryAlerts } from "../src/web/alerts.ts";
+import { commitAlerts, diffAlerts, endedRetryAlerts, issueAlerts, retryAlerts } from "../src/web/alerts.ts";
 import { bumpMessage } from "../src/web/components/ReleaseRun.tsx";
 
 const pin: Pin = { id: "org/app#7#main", slug: "Org/App", workflowId: 7, workflowName: "CI", branch: "main" };
@@ -258,5 +260,75 @@ describe("retry alerts (ADR 0028)", () => {
     // a later look alerts what ended since, also when another open page stored it as seen already
     const before = [item("1", "done", "Merged #1 (squash)"), item("2", "waiting", "Rate limit", null)];
     expect(ids(endedRetryAlerts(before, ended, ["1", "2"]))).toEqual(["retry:2:done"]);
+  });
+});
+
+describe("commitAlerts", () => {
+  const clone = (
+    name: string,
+    behind: number,
+    over: Partial<LocalRepo> = {},
+    tree: Partial<WorktreeState> = {},
+  ): LocalRepo => ({
+    path: `/r/${name}`,
+    name,
+    origin: true,
+    slug: `Org/${name}`,
+    worktrees: [
+      {
+        path: `/r/${name}`,
+        branch: "main",
+        head: "abc1234",
+        upstream: "origin/main",
+        ahead: 0,
+        behind,
+        changed: 0,
+        untracked: 0,
+        conflicted: 0,
+        isMain: true,
+        ...tree,
+      },
+    ],
+    lastCommit: null,
+    ...over,
+  });
+
+  it("tells when a branch that was up to date falls behind its upstream, with a link to the repo", () => {
+    expect(commitAlerts([clone("app", 0)], [clone("app", 3)])).toEqual([
+      {
+        id: "commits:/r/app:main@abc1234+3",
+        mark: "commits",
+        title: "app: new commits to pull",
+        body: "main is 3 commits behind",
+        href: "#/repo/org/app",
+      },
+    ]);
+  });
+
+  it("stays quiet for a branch behind already, a new clone, a switched branch and a branch without upstream", () => {
+    expect(commitAlerts([clone("app", 1)], [clone("app", 4)])).toEqual([]);
+    expect(commitAlerts([], [clone("app", 4)])).toEqual([]);
+    const switched = clone("app", 2, {}, { branch: "feature", upstream: "origin/feature" });
+    expect(commitAlerts([clone("app", 0)], [switched])).toEqual([]);
+    const untracked = (behind: number) => clone("app", behind, {}, { upstream: null });
+    expect(commitAlerts([untracked(0)], [untracked(2)])).toEqual([]);
+  });
+
+  it("covers the default branch no worktree has checked out", () => {
+    const idle = (behind: number) =>
+      clone("app", 0, {
+        idleDefault: { name: "main", head: "def5678", upstream: "origin/main", upstreamOid: null, ahead: 0, behind },
+      });
+    expect(commitAlerts([idle(0)], [idle(1)]).map((alert) => alert.body)).toEqual(["main is 1 commit behind"]);
+  });
+
+  it("puts four or more repos with new commits in one alert", () => {
+    const names = ["a", "b", "c", "d"];
+    const alerts = commitAlerts(
+      names.map((name) => clone(name, 0)),
+      names.map((name) => clone(name, 1)),
+    );
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ title: "New commits to pull in 4 repos", body: "a, b, c, d", href: "#/" });
   });
 });

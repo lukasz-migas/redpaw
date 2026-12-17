@@ -22,6 +22,7 @@ import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
 import { LocalScanner, type LocalScope } from "./git.ts";
+import { fetchRepo } from "./gitActions.ts";
 import { fetchInbox, fetchIssueNotifications, fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
@@ -54,6 +55,13 @@ const SEEN_KEEP_MS = 90 * 24 * 3_600_000;
  */
 const HIDDEN_REMOTE_EVERY_MS = 10 * 60_000;
 const HIDDEN_PINS_EVERY_MS = 60_000;
+/**
+ * Background fetches at once (ADR 0030), out of the four network git processes, so a fetch or pull
+ * the user starts never waits behind a whole round of them.
+ */
+const AUTO_FETCH_AT_ONCE = 2;
+/** A clone whose background fetch failed (VPN off, remote gone) waits at least this long for the next try. */
+const AUTO_FETCH_RETRY_MS = 30 * 60_000;
 
 /**
  * How long to wait before reading a pin from GitHub again, from its runs as last read: every 20
@@ -182,6 +190,14 @@ export class Board {
   private readonly repoRefreshes = new Map<string, Promise<void>>();
   /** When the GitHub overview was last written to cache.db (0: not since the start). */
   private snapshotSavedAt = 0;
+  /** When each clone (by path) last started a background fetch (ADR 0030). */
+  private readonly fetchedAt = new Map<string, number>();
+  /** Clones whose last background fetch failed; they wait AUTO_FETCH_RETRY_MS. */
+  private readonly fetchFailed = new Set<string>();
+  /** Clones being fetched in the background. */
+  private readonly fetching = new Set<string>();
+  /** Clones to fetch at the next tick, whatever their interval: GitHub showed their default branch moved. */
+  private readonly fetchSoon = new Set<string>();
   /** Merge when green (ADR 0025), read on the polling ticks; it sets itself here. */
   greenMerger: { tick(seen: boolean): void } | null = null;
 
@@ -268,11 +284,12 @@ export class Board {
 
   /**
    * Replace the settings and persist them. The refresh that follows runs in the background; it is
-   * left out when only the saved attention filters or the repo groups changed, which the board
-   * does not read.
+   * left out when only the saved attention filters, the repo groups or the background fetch
+   * settings changed, which the board does not read.
    */
   setConfig(config: Config): void {
-    const withoutFilters = (settings: Config) => JSON.stringify({ ...settings, attentionFilters: [], groups: [] });
+    const withoutFilters = (settings: Config) =>
+      JSON.stringify({ ...settings, attentionFilters: [], groups: [], autoFetch: true, autoFetchMinutes: 0 });
     const refresh = withoutFilters(config) !== withoutFilters(this.config);
     this.config = config;
     saveConfig(config);
@@ -332,6 +349,65 @@ export class Board {
     const pinsWanted = this.config.pins.length > 0 || this.snapshot.pins.length > 0 || this.snapshot.pinsAt === null;
     if (pinsWanted && due("pins", PINS_EVERY_MS)) this.run("pins", true).catch(logFailure("pinned workflows"));
     this.greenMerger?.tick(this.seen);
+    this.autoFetch(seen, now);
+  }
+
+  /**
+   * Fetch clones in the background (ADR 0030), so commits pushed from elsewhere show as behind:
+   * first those whose default branch GitHub showed moving, then the ones fetched longest ago
+   * once their interval is up, slower while every page is hidden. Hidden repos are left out. The
+   * local poll then reads the new ahead and behind counts.
+   */
+  private autoFetch(seen: boolean, now: number): void {
+    if (!this.config.autoFetch) {
+      this.fetchSoon.clear();
+      return;
+    }
+    const every = Math.max(this.config.autoFetchMinutes * 60_000, seen ? 0 : HIDDEN_REMOTE_EVERY_MS);
+    const hidden = new Set(this.config.hidden);
+    const last = (path: string) => this.fetchedAt.get(path) ?? 0;
+    const due = this.snapshot.local
+      .filter((repo) => repo.origin && !repo.error && !hidden.has(localKey(repo)) && !this.fetching.has(repo.path))
+      .filter((repo) => {
+        const wait = this.fetchFailed.has(repo.path) ? Math.max(every, AUTO_FETCH_RETRY_MS) : every;
+        return this.fetchSoon.has(repo.path) || now - last(repo.path) >= wait;
+      })
+      .sort(
+        (a, b) =>
+          Number(this.fetchSoon.has(b.path)) - Number(this.fetchSoon.has(a.path)) || last(a.path) - last(b.path),
+      );
+    for (const repo of due.slice(0, Math.max(0, AUTO_FETCH_AT_ONCE - this.fetching.size))) {
+      this.fetchInBackground(repo.path, now);
+    }
+  }
+
+  /** Fetch one clone in the background. A failure is only logged: nobody asked for this fetch. */
+  private fetchInBackground(path: string, now: number): void {
+    this.fetching.add(path);
+    this.fetchSoon.delete(path);
+    this.fetchedAt.set(path, now);
+    fetchRepo(path)
+      .then(
+        () => this.fetchFailed.delete(path),
+        (error: unknown) => {
+          this.fetchFailed.add(path);
+          console.error(`Fetching ${path} in the background failed: ${message(error)}`);
+        },
+      )
+      .finally(() => this.fetching.delete(path));
+  }
+
+  /**
+   * Mark for a fetch at the next tick the clones of each repo whose default branch moved on GitHub
+   * since the last read, a push from another device perhaps (ADR 0030).
+   */
+  private noteMovedDefaults(next: Record<string, RemoteRepo> | undefined): void {
+    if (!next || !this.config.autoFetch) return;
+    for (const [key, repo] of Object.entries(next)) {
+      const before = this.snapshot.remote[key]?.defaultBranchSha;
+      if (!before || !repo.defaultBranchSha || before === repo.defaultBranchSha) continue;
+      for (const local of this.snapshot.local) if (local.slug?.toLowerCase() === key) this.fetchSoon.add(local.path);
+    }
   }
 
   /**
@@ -579,6 +655,7 @@ export class Board {
   private async remote(): Promise<Partial<Snapshot>> {
     const slugs = [...this.boardSlugs().values()];
     const [remote, inbox] = await Promise.all([this.readRepos(slugs, true), this.inbox(slugs)]);
+    this.noteMovedDefaults(remote.remote);
     return this.withSeen({ ...remote, ...inbox });
   }
 

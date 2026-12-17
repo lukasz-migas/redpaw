@@ -3,7 +3,7 @@
  * New alerts also show for a few seconds as toasts at the top right.
  */
 
-import { AtSign, GitPullRequest, Rocket, UserRoundCheck, X } from "lucide-react";
+import { ArrowDownToLine, AtSign, GitPullRequest, Rocket, UserRoundCheck, X } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,6 +17,7 @@ const MARK_LABEL: Record<AlertMark, string> = {
   off: "Finished",
   review: "Review requested",
   release: "Release run",
+  commits: "New commits",
   assign: "Issue assignment",
   mention: "Issue mention",
 };
@@ -27,6 +28,9 @@ function AlertIcon({ mark }: { mark: AlertMark }) {
     return <GitPullRequest aria-label={MARK_LABEL.review} className="size-4 shrink-0 text-info" />;
   }
   if (mark === "release") return <Rocket aria-label={MARK_LABEL.release} className="size-4 shrink-0 text-warn" />;
+  if (mark === "commits") {
+    return <ArrowDownToLine aria-label={MARK_LABEL.commits} className="size-4 shrink-0 text-info" />;
+  }
   if (mark === "assign") return <UserRoundCheck aria-label={MARK_LABEL.assign} className="size-4 shrink-0 text-info" />;
   if (mark === "mention") return <AtSign aria-label={MARK_LABEL.mention} className="size-4 shrink-0 text-info" />;
   return <ToneIcon tone={mark} label={MARK_LABEL[mark]} />;
@@ -90,6 +94,8 @@ export function AlertsDialog({
   onNotify,
   issueAlertPreferences,
   onIssueAlert,
+  commitAlerts,
+  onCommitAlerts,
   issueNotificationsError,
   onClear,
   onClose,
@@ -102,6 +108,9 @@ export function AlertsDialog({
   onNotify: (on: boolean) => Promise<boolean>;
   issueAlertPreferences: IssueAlertPreferences;
   onIssueAlert: (kind: keyof IssueAlertPreferences, on: boolean) => void;
+  /** Alerts for new commits to pull are on. */
+  commitAlerts: boolean;
+  onCommitAlerts: (on: boolean) => void;
   issueNotificationsError?: string | null;
   onClear: () => void;
   onClose: () => void;
@@ -132,7 +141,7 @@ export function AlertsDialog({
           </ul>
         )}
         <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
-          <legend className="sr-only">Issue alerts</legend>
+          <legend className="sr-only">Kinds of alerts</legend>
           {(
             [
               ["assign", "Issue assignments"],
@@ -148,6 +157,10 @@ export function AlertsDialog({
               {label}
             </label>
           ))}
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={commitAlerts} onChange={(event) => onCommitAlerts(event.target.checked)} />
+            New commits to pull
+          </label>
         </fieldset>
         {issueNotificationsError && (
           <p className="text-xs text-warn">Issue alerts could not update. {issueNotificationsError}</p>

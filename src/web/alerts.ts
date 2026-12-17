@@ -4,10 +4,11 @@
  * board, so nothing is sent while the page is closed. Retries of rate-limited writes (ADR 0028) are
  * the exception: they run with every page closed, so those that ended since this browser last
  * looked alert when a page opens. Issue assignments and mentions come from unread GitHub notifications.
+ * New commits to pull show once a fetch, often the background one (ADR 0030), puts a branch behind.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Attention } from "../shared/board.ts";
+import { type Attention, localKey } from "../shared/board.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
@@ -16,6 +17,7 @@ import {
   type GreenMerge,
   type IssueNotification,
   type IssueNotificationFeed,
+  type LocalRepo,
   type PinState,
   type ReleaseRun,
   type RetryItem,
@@ -23,13 +25,13 @@ import {
   type RunSummary,
 } from "../shared/types.ts";
 import { runTone, type Tone } from "./components/status.tsx";
-import { issueHref, lastTabHref, pullHref, runHref } from "./route.ts";
+import { boardHref, issueHref, lastTabHref, pullHref, repoHref, runHref } from "./route.ts";
 
 type IssueAlertKind = IssueNotification["reason"];
 export type IssueAlertPreferences = Record<IssueAlertKind, boolean>;
 
 /** What an alert is about, for its icon. */
-export type AlertMark = Tone | "review" | "release" | IssueAlertKind;
+export type AlertMark = Tone | "review" | "release" | "commits" | IssueAlertKind;
 
 export interface Alert {
   /** Also stops the browser from showing the same notification twice. */
@@ -58,6 +60,8 @@ export interface Watched {
   retries?: RetryItem[] | null;
   /** Unread issue notifications, absent until GitHub has answered. */
   issueNotifications?: IssueNotificationFeed;
+  /** The clones of the repos shown; null or left out until the first local scan. */
+  local?: LocalRepo[] | null;
 }
 
 /** What a repo of a run waits for the user to do, so the same wait alerts only once. */
@@ -178,6 +182,61 @@ export function diffAlerts(before: Watched, after: Watched): Alert[] {
   return alerts;
 }
 
+/** Repos with new commits in one look from which their alerts are put together as one. */
+const GROUP_COMMIT_ALERTS = 4;
+
+/** Each branch of a clone that tracks an upstream, by worktree, branch and upstream, with its head and how far behind it is. */
+function trackedBranches(repo: LocalRepo): Map<string, { branch: string; head: string | null; behind: number }> {
+  const branches = new Map<string, { branch: string; head: string | null; behind: number }>();
+  for (const tree of repo.worktrees) {
+    if (tree.error || !tree.branch || !tree.upstream) continue;
+    branches.set(`${tree.path}\0${tree.branch}\0${tree.upstream}`, { ...tree, branch: tree.branch });
+  }
+  const idle = repo.idleDefault;
+  if (idle?.upstream) branches.set(`\0${idle.name}\0${idle.upstream}`, { ...idle, branch: idle.name });
+  return branches;
+}
+
+/**
+ * Branches that were up to date with their upstream at the last look and are behind it now: a
+ * fetch brought commits pushed from elsewhere. One alert per repo, or one for all of them when
+ * GROUP_COMMIT_ALERTS or more repos have some at once. A clone or branch not there at the last
+ * look gives none, and neither does one that was behind already.
+ */
+export function commitAlerts(before: LocalRepo[], after: LocalRepo[]): Alert[] {
+  const was = new Map(before.map((repo) => [repo.path, repo]));
+  const alerts: Alert[] = [];
+  for (const repo of after) {
+    const old = was.get(repo.path);
+    if (!old || repo.error) continue;
+    const oldBranches = trackedBranches(old);
+    const behind = [...trackedBranches(repo)]
+      .filter(([key, branch]) => branch.behind > 0 && oldBranches.get(key)?.behind === 0)
+      .map(([, branch]) => branch);
+    if (behind.length === 0) continue;
+    alerts.push({
+      // the head too: after a pull, the same count behind again is a new alert
+      id: `commits:${repo.path}:${behind.map((branch) => `${branch.branch}@${branch.head}+${branch.behind}`).join(",")}`,
+      mark: "commits",
+      title: `${repo.name}: new commits to pull`,
+      body: behind
+        .map((branch) => `${branch.branch} is ${branch.behind} commit${branch.behind === 1 ? "" : "s"} behind`)
+        .join(", "),
+      href: repoHref(localKey(repo)),
+    });
+  }
+  if (alerts.length < GROUP_COMMIT_ALERTS) return alerts;
+  return [
+    {
+      id: alerts.map((alert) => alert.id).join(";"),
+      mark: "commits",
+      title: `New commits to pull in ${alerts.length} repos`,
+      body: alerts.map((alert) => alert.title.slice(0, alert.title.lastIndexOf(":"))).join(", "),
+      href: boardHref(),
+    },
+  ];
+}
+
 /**
  * Remember every observed issue notification, including muted ones. The first read of each repo is a quiet baseline.
  * GitHub can retain a thread's reason across unrelated updates, so alert again for that reason only
@@ -272,6 +331,15 @@ function unseenRetryAlerts(before: RetryItem[] | null | undefined, retries: Retr
 
 const NOTIFY_KEY = `${APP_NAME}.notify`;
 const ISSUE_ALERTS_KEY = `${APP_NAME}.issueAlerts`;
+const COMMIT_ALERTS_KEY = `${APP_NAME}.commitAlerts`;
+
+function readCommitAlerts(): boolean {
+  try {
+    return localStorage.getItem(COMMIT_ALERTS_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 function readIssueAlertPreferences(): IssueAlertPreferences {
   try {
@@ -326,15 +394,19 @@ export function useAlerts(watched: Watched): {
   issueAlertPreferences: IssueAlertPreferences;
   /** Turn one kind of issue alert on or off for this browser. */
   setIssueAlert: (kind: IssueAlertKind, on: boolean) => void;
+  /** Alerts for new commits to pull are on in this browser. */
+  commitAlertsOn: boolean;
+  setCommitAlerts: (on: boolean) => void;
 } {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [toasts, setToasts] = useState<Alert[]>([]);
   const [notify, setNotifyState] = useState(wantsNotifications);
   const [issueAlertPreferences, setIssueAlertPreferences] = useState(readIssueAlertPreferences);
+  const [commitAlertsOn, setCommitAlertsState] = useState(readCommitAlerts);
   const previous = useRef<Watched>({ pins: null, reviews: null, run: undefined, merges: null });
   const seenIssues = useRef(new Set<string>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const { pins, reviews, run, merges, retries, issueNotifications } = watched;
+  const { pins, reviews, run, merges, retries, issueNotifications, local } = watched;
 
   const dismissToast = useCallback((id: string) => {
     clearTimeout(timers.current.get(id));
@@ -357,7 +429,9 @@ export function useAlerts(watched: Watched): {
         ),
       );
     }
-    previous.current = { pins, reviews, run, merges, retries, issueNotifications };
+    const before = previous.current.local;
+    if (commitAlertsOn && before && local && local !== before) fresh.push(...commitAlerts(before, local));
+    previous.current = { pins, reviews, run, merges, retries, issueNotifications, local };
     if (fresh.length === 0) return;
     setAlerts((old) => [...fresh, ...old].slice(0, 50));
     setToasts((old) =>
@@ -371,7 +445,19 @@ export function useAlerts(watched: Watched): {
       );
     }
     if (notify) fresh.forEach(show);
-  }, [pins, reviews, run, merges, retries, issueNotifications, issueAlertPreferences, notify, dismissToast]);
+  }, [
+    pins,
+    reviews,
+    run,
+    merges,
+    retries,
+    issueNotifications,
+    local,
+    issueAlertPreferences,
+    commitAlertsOn,
+    notify,
+    dismissToast,
+  ]);
 
   useEffect(() => {
     const pending = timers.current;
@@ -393,6 +479,9 @@ export function useAlerts(watched: Watched): {
           event.key === `${ISSUE_ALERTS_KEY}.mention`)
       ) {
         setIssueAlertPreferences(readIssueAlertPreferences());
+      }
+      if (event.storageArea === localStorage && (event.key === null || event.key === COMMIT_ALERTS_KEY)) {
+        setCommitAlertsState(readCommitAlerts());
       }
     };
     window.addEventListener("storage", sync);
@@ -419,6 +508,15 @@ export function useAlerts(watched: Watched): {
     setIssueAlertPreferences((old) => ({ ...old, [kind]: on }));
   };
 
+  const setCommitAlerts = (on: boolean): void => {
+    try {
+      localStorage.setItem(COMMIT_ALERTS_KEY, on ? "1" : "0");
+    } catch {
+      // private browsing: the choice lasts until the page is closed
+    }
+    setCommitAlertsState(on);
+  };
+
   return {
     alerts,
     toasts,
@@ -428,5 +526,7 @@ export function useAlerts(watched: Watched): {
     setNotify,
     issueAlertPreferences,
     setIssueAlert,
+    commitAlertsOn,
+    setCommitAlerts,
   };
 }

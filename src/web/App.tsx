@@ -363,6 +363,12 @@ function Board({
   const hiddenKeys = config?.hidden;
   const hidden = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
+  // the clones of the repos shown, for alerts of new commits to pull; null until the first scan
+  const localAt = snapshot?.localAt;
+  const shownLocal = useMemo(
+    () => (localAt && localRepos ? localRepos.filter((repo) => !hidden.has(localKey(repo))) : null),
+    [localAt, localRepos, hidden],
+  );
   // the repos the board tabs show: those of the group, when one is picked
   const grouped = useMemo(() => groupRows(shown, group), [shown, group]);
   // alerts cover every repo shown, whatever group the tabs are narrowed to
@@ -395,6 +401,8 @@ function Board({
     setNotify,
     issueAlertPreferences,
     setIssueAlert,
+    commitAlertsOn,
+    setCommitAlerts,
   } = useAlerts({
     pins: snapshot?.pinsAt ? snapshot.pins : null,
     reviews: snapshot?.remoteAt && snapshot.viewer ? allAttention.reviewRequested : null,
@@ -402,6 +410,7 @@ function Board({
     merges: snapshot ? (snapshot.greenMerges ?? []) : null,
     retries: snapshot ? (snapshot.retries ?? null) : null,
     issueNotifications: snapshot?.issueNotifications,
+    local: shownLocal,
   });
 
   /** Row key of the repo the current page is about, if any. */
@@ -1068,6 +1077,8 @@ function Board({
         onNotify={setNotify}
         issueAlertPreferences={issueAlertPreferences}
         onIssueAlert={setIssueAlert}
+        commitAlerts={commitAlertsOn}
+        onCommitAlerts={setCommitAlerts}
         issueNotificationsError={snapshot.issueNotificationsError}
         onClear={clear}
         onClose={() => setAlertsOpen(false)}

@@ -186,6 +186,8 @@ export function normaliseConfig(input: unknown): Config {
     agent: oneOf(AGENTS, raw.agent, "claude"),
     agentRunInstructions: instructions(raw.agentRunInstructions),
     agentIssueInstructions: instructions(raw.agentIssueInstructions),
+    autoFetch: raw.autoFetch !== false,
+    autoFetchMinutes: wholeIn(raw.autoFetchMinutes, 1, 60, 5),
     // left out when unset, so the file only gains the key when someone writes it
     ...(isPort(raw.port) ? { port: raw.port } : {}),
   };
