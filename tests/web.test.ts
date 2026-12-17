@@ -60,6 +60,7 @@ import {
 } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
+import { BoardNavigation } from "../src/web/components/BoardNavigation.tsx";
 import { PullsTab, searchFieldsOfQuery, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import {
   allItems,
@@ -739,6 +740,49 @@ describe("routes", () => {
     expect(runIdOf("https://github.com/Org/app/actions/runs/42")).toBe(42);
     expect(runIdOf("https://ci.example/Org/app/actions/runs/42")).toBeNull();
     expect(runIdOf(null)).toBeNull();
+  });
+});
+
+describe("board navigation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("includes every view in the sidebar and identifies the current view behind More", () => {
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    const html = renderToString(
+      createElement(BoardNavigation, { current: "releases", counts: { releases: 2 }, shortcuts: DEFAULT_SHORTCUTS }),
+    );
+    const sidebar = html.split("</aside>")[0];
+    expect(sidebar?.match(/<a /g)).toHaveLength(TABS.length);
+    expect(sidebar).toContain('href="#/releases" aria-current="page"');
+    expect(sidebar).toContain("Press T to open this view");
+    expect(html).toContain('aria-label="More board views, current view Release train"');
+  });
+
+  it("reads the icon-only preference and keeps the links named on detail pages", () => {
+    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    const html = renderToString(
+      createElement(BoardNavigation, { current: null, counts: {}, shortcuts: DEFAULT_SHORTCUTS }),
+    );
+    const sidebar = html.split("</aside>")[0];
+    expect(sidebar).toContain('aria-label="Expand board sidebar"');
+    expect(sidebar).toContain('aria-label="Pull requests"');
+    expect(sidebar).not.toContain("<kbd");
+    expect(html).not.toContain('aria-current="page"');
+  });
+
+  it("shows pending work counts in the icon-only sidebar", () => {
+    vi.stubGlobal("localStorage", { getItem: () => "1" });
+    const html = renderToString(
+      createElement(BoardNavigation, {
+        current: "local",
+        counts: { local: 124, reviews: 1, issues: 0, repos: 7, pins: 2 },
+      }),
+    );
+    const sidebar = html.split("</aside>")[0];
+    expect(sidebar).toContain('aria-label="Uncommitted or unpushed" aria-description="124 items"');
+    expect(sidebar).toContain('aria-label="Reviews" aria-description="1 item"');
+    expect(sidebar).toContain(">99+</span>");
+    expect(sidebar?.match(/aria-description=/g)).toHaveLength(2);
   });
 });
 

@@ -1,4 +1,4 @@
-/** The tab bar of the board and the list behind each "needs you" tab. */
+/** The lists behind the board's attention, local work, reviews, issues and pull requests views. */
 
 import { type InfiniteData, type UseInfiniteQueryResult, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -50,7 +50,6 @@ import {
   SEARCH_SORTS,
   type SearchFilters,
   type SearchPage,
-  type ShortcutAction,
 } from "../../shared/types.ts";
 import {
   ago,
@@ -67,17 +66,7 @@ import {
   useViewer,
 } from "../api.ts";
 import { localResults } from "../localSearch.ts";
-import {
-  issueHref,
-  lastTabHref,
-  pullHref,
-  repoHref,
-  type SearchTab,
-  setHashQuery,
-  TABS,
-  type Tab,
-  useHashQuery,
-} from "../route.ts";
+import { issueHref, pullHref, repoHref, type SearchTab, setHashQuery, TAB_LABEL, useHashQuery } from "../route.ts";
 import { currentRowUrl } from "../rowNav.ts";
 import { ISSUE_NUMBER, searchesChanged } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
@@ -97,129 +86,9 @@ import {
   SortMenu,
   TOUCH,
 } from "./SearchFilterBar.tsx";
-import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
-
-const TAB_LABEL: Record<Tab, string> = {
-  attention: "Needs attention",
-  local: "Uncommitted or unpushed",
-  reviews: "Reviews",
-  pulls: "Pull requests",
-  deps: "Dependency updates",
-  issues: "Issues",
-  repos: "Repositories",
-  pins: "Pinned workflows",
-  activity: "My activity",
-  releases: "Release train",
-};
-
-/** The shortcut that opens each board tab. */
-export const TAB_SHORTCUT = {
-  attention: "goAttention",
-  local: "goLocal",
-  reviews: "goReviews",
-  pulls: "goPulls",
-  deps: "goDeps",
-  issues: "goIssues",
-  repos: "goRepos",
-  pins: "goPins",
-  activity: "goActivity",
-  releases: "goReleases",
-} as const satisfies Record<Tab, ShortcutAction>;
-
-/** Tabs whose count is how many there are rather than how many want something. */
-const TOTAL_TABS = new Set<Tab>(["repos", "pins"]);
-
-/** How far the tab bar fades out at an end with tabs scrolled out of sight. */
-const TAB_FADE = "2.5rem";
-
-/** Links styled as tabs, each with the number of entries behind it when there is one. */
-export function TabBar({ tab, counts }: { tab: Tab; counts: Partial<Record<Tab, number>> }) {
-  const shortcuts = useConfig()?.shortcuts;
-  const nav = useRef<HTMLElement>(null);
-  // on narrow screens the bar scrolls sideways; keep the current tab in sight, also when coming back
-  // to the board from another page
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tab moves the aria-current link read here
-  useLayoutEffect(() => {
-    const bar = nav.current;
-    const current = bar?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!bar || !current) return;
-    const left = current.getBoundingClientRect().left - bar.getBoundingClientRect().left + bar.scrollLeft;
-    if (left < bar.scrollLeft || left + current.offsetWidth > bar.scrollLeft + bar.clientWidth) {
-      bar.scrollLeft = left - (bar.clientWidth - current.offsetWidth) / 2;
-    }
-  }, [tab]);
-  // which ends have tabs scrolled out of sight, to fade them out there
-  const [hidden, setHidden] = useState({ start: false, end: false });
-  useEffect(() => {
-    const bar = nav.current;
-    if (!bar) return;
-    const update = () => {
-      // a pixel of slack: the scroll position can be fractional on high-density screens
-      const start = bar.scrollLeft > 1;
-      const end = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
-      setHidden((before) => (before.start === start && before.end === end ? before : { start, end }));
-    };
-    update();
-    bar.addEventListener("scroll", update, { passive: true });
-    // the bar follows the window, the list its tabs, whose counts change width as they update
-    const observer = new ResizeObserver(update);
-    observer.observe(bar);
-    if (bar.firstElementChild) observer.observe(bar.firstElementChild);
-    return () => {
-      bar.removeEventListener("scroll", update);
-      observer.disconnect();
-    };
-  }, []);
-  const fade =
-    hidden.start || hidden.end
-      ? `linear-gradient(to right, ${hidden.start ? "transparent" : "black"}, black ${TAB_FADE}, black calc(100% - ${TAB_FADE}), ${hidden.end ? "transparent" : "black"})`
-      : undefined;
-  // no scrollbar: the bar is often only a few pixels too wide for the page width, and a scrollbar
-  // there looks broken. A fade marks the end that has more tabs; the bar scrolls by swipe, wheel
-  // or keyboard, and the current tab is kept in view.
-  return (
-    <nav
-      ref={nav}
-      aria-label="Board"
-      className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      style={{ maskImage: fade }}
-    >
-      <ul className="flex min-w-max gap-1 border-b">
-        {TABS.map((name) => (
-          <li key={name}>
-            <a
-              href={lastTabHref(name)}
-              aria-current={name === tab ? "page" : undefined}
-              className={cn(
-                "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
-                name === tab
-                  ? "border-foreground font-medium text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {TAB_LABEL[name]}
-              {counts[name] !== undefined && (
-                // every count is a pill; one that asks for something (not a plain total) stands out
-                <span
-                  className={cn(
-                    "rounded-full bg-muted px-1.5 text-xs tabular-nums",
-                    (counts[name] ?? 0) > 0 && !TOTAL_TABS.has(name) ? "text-foreground" : "text-muted-foreground",
-                  )}
-                >
-                  {counts[name]}
-                </span>
-              )}
-              <ShortcutKey combo={shortcuts?.[TAB_SHORTCUT[name]][0]} does="open this tab" />
-            </a>
-          </li>
-        ))}
-      </ul>
-    </nav>
-  );
-}
 
 function List({ icon: Icon, title, children }: { icon?: LucideIcon; title?: string; children: ReactNode }) {
   return (

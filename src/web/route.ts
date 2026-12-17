@@ -81,6 +81,20 @@ export const TABS = [
 ] as const;
 export type Tab = (typeof TABS)[number];
 
+/** The full names of the board views, shared by navigation and view landmarks. */
+export const TAB_LABEL: Record<Tab, string> = {
+  attention: "Needs attention",
+  local: "Uncommitted or unpushed",
+  reviews: "Reviews",
+  pulls: "Pull requests",
+  deps: "Dependency updates",
+  issues: "Issues",
+  repos: "Repositories",
+  pins: "Pinned workflows",
+  activity: "My activity",
+  releases: "Release train",
+};
+
 /** Link to a tab of the board; the first tab is the bare board. */
 export function tabHref(tab: Tab): string {
   return tab === "attention" ? "#/" : `#/${tab}`;

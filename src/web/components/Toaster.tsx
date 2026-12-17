@@ -48,7 +48,7 @@ export function Toaster({
     // padding inside the list, so the scroll edge does not clip the toasts' shadows
     <ol
       aria-label="Notifications"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-60 flex max-h-dvh flex-col gap-2 overflow-y-auto p-4 sm:left-auto sm:w-88"
+      className="pointer-events-none fixed inset-x-0 bottom-[var(--board-nav-height,0px)] z-60 flex max-h-[calc(100dvh-var(--board-nav-height,0px))] flex-col gap-2 overflow-y-auto p-4 sm:left-auto sm:w-88"
     >
       {toasts.map((toast) => {
         const Icon = ICON[toast.kind];

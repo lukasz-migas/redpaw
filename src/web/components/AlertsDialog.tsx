@@ -53,7 +53,7 @@ export function AlertToasts({ toasts, onDismiss }: { toasts: Alert[]; onDismiss:
     // above dialogs (z-50), like the other toasts
     <ol
       aria-label="Alerts"
-      className="pointer-events-none fixed inset-x-4 top-14 z-60 flex flex-col gap-2 sm:left-auto sm:w-80"
+      className="pointer-events-none fixed inset-x-4 top-20 z-60 flex flex-col gap-2 sm:top-14 sm:left-auto sm:w-80"
     >
       {toasts.map((alert) => (
         <li
