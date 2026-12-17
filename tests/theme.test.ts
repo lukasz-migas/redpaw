@@ -101,4 +101,20 @@ describe("settings", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("follows a choice another tab stored after this page made its own", () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    try {
+      setSetting(PULL_TAB, "files");
+      stored.set(PULL_TAB.key, "conversation"); // another tab
+      expect(readSetting(PULL_TAB)).toBe("conversation");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

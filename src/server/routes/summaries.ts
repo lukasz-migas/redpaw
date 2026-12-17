@@ -43,7 +43,8 @@ export function summaryRoutes(
 
   /**
    * Write a summary of a pull request, a failed run, or one failed step of a job (`id` the job,
-   * `step` its number) with the provider from the settings.
+   * `step` its number) with the provider from the settings. Answers with the summary and the
+   * subject it was made from: the head commit or attempt read now, which can be newer than the page's.
    */
   app.post("/api/summary", async (c) => {
     const body = await readBody(c);
@@ -88,8 +89,10 @@ export function summaryRoutes(
         };
         if (body.kind === "pull") {
           const pull = await fetchPull(slug, id);
-          const key = summaryKey("pull", slug, pull.headSha);
-          return { summary: await summarise(cache, key, provider, pullInstructions, pullMaterial(pull), shared) };
+          const subject = pull.headSha;
+          const key = summaryKey("pull", slug, subject);
+          const summary = await summarise(cache, key, provider, pullInstructions, pullMaterial(pull), shared);
+          return { summary, subject };
         }
         if (body.kind === "step") {
           const report = await jobReport(ci, cache, slug, id);
@@ -97,17 +100,19 @@ export function summaryRoutes(
           if (!report.job.steps.some((entry) => entry.number === step)) throw new Refusal("This job has no such step");
           const { runId } = report.job;
           if (runId) known.link = { page: "run", slug, number: runId };
-          const key = summaryKey("step", slug, `${id}:${step}`);
+          const subject = `${id}:${step}`;
+          const key = summaryKey("step", slug, subject);
           const material = stepMaterial(report, step as number);
-          return { summary: await summarise(cache, key, provider, runInstructions, material, shared) };
+          return { summary: await summarise(cache, key, provider, runInstructions, material, shared), subject };
         }
         const run = await ci.getRun(slug, id);
         const failed = run.jobs.filter((job) => job.conclusion === "failure").slice(0, MAX_FAILED_JOBS);
         if (failed.length === 0) throw new Refusal("This run has no failed jobs to explain");
         const reports = await Promise.all(failed.map((job) => jobReport(ci, cache, slug, job.id)));
-        const key = summaryKey("run", slug, `${id}:${run.attempt}`);
+        const subject = `${id}:${run.attempt}`;
+        const key = summaryKey("run", slug, subject);
         const material = runMaterial(run, reports);
-        return { summary: await summarise(cache, key, provider, runInstructions, material, shared) };
+        return { summary: await summarise(cache, key, provider, runInstructions, material, shared), subject };
       }),
     );
   });

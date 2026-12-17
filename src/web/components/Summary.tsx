@@ -55,10 +55,14 @@ export function SummaryPanel({
   const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
-    mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
-    // the server keeps a summary under the commit or attempt it read, which can be newer than the
-    // one this page shows; reading again puts each summary with its own subject
-    onSuccess: () => client.invalidateQueries({ queryKey: summaryQueryKey(kind, slug, "").slice(0, 3) }),
+    mutationFn: () => post<{ summary: Summary; subject: string }>("/api/summary", { kind, slug, id, step }),
+    onSuccess: (data) => {
+      client.setQueryData(summaryQueryKey(kind, slug, data.subject), { summary: data.summary });
+      // the server read a newer commit or attempt than this page shows, so the page catches up to it
+      if (data.subject !== subject && kind !== "step") {
+        client.invalidateQueries({ queryKey: [kind, slug.toLowerCase(), id] });
+      }
+    },
   });
   useShortcut("explainFailure", () => {
     if (kind === "run" && enabled && !write.isPending) write.mutate();

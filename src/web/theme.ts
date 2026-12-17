@@ -176,7 +176,7 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
-/** What this page wrote, kept for when the browser's storage is blocked or full. */
+/** What this page could not store because the browser's storage is blocked or full. */
 const written = new Map<string, string | null>();
 
 function read(key: string): string | null {
@@ -189,12 +189,12 @@ function read(key: string): string | null {
 }
 
 function write(key: string, value: string | null): void {
-  written.set(key, value);
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    written.delete(key);
   } catch {
-    // not remembered, but still applied for this page
+    written.set(key, value); // not remembered, but still applied for this page
   }
   for (const listener of listeners) listener();
 }
