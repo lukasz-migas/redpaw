@@ -43,10 +43,12 @@ export function Toaster({
 }) {
   const toasts = useToasts();
   return (
-    // above dialogs (z-50), so a result shows even while one is open
+    // above dialogs (z-50), so a result shows even while one is open; kept inside the window and
+    // scrolled when the toasts outgrow it, so every close button stays in reach; the margin is
+    // padding inside the list, so the scroll edge does not clip the toasts' shadows
     <ol
       aria-label="Notifications"
-      className="pointer-events-none fixed inset-x-4 bottom-4 z-60 flex flex-col gap-2 sm:left-auto sm:w-80"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-60 flex max-h-dvh flex-col gap-2 overflow-y-auto p-4 sm:left-auto sm:w-88"
     >
       {toasts.map((toast) => {
         const Icon = ICON[toast.kind];
@@ -66,7 +68,7 @@ export function Toaster({
             onFocus={() => holdToast(toast.id, "focus")}
             onBlur={release}
             className={cn(
-              "pointer-events-auto relative flex items-start gap-2 overflow-hidden rounded-lg border p-3 text-sm text-popover-foreground shadow-lg",
+              "pointer-events-auto relative flex shrink-0 items-start gap-2 overflow-hidden rounded-lg border p-3 text-sm text-popover-foreground shadow-lg",
               tone ? "toast-tone" : "bg-popover",
             )}
           >
@@ -74,7 +76,8 @@ export function Toaster({
               className={cn("mt-0.5 size-4 shrink-0", tone ? "text-(--tone)" : "animate-spin text-muted-foreground")}
             />
             <div className="min-w-0 flex-1 space-y-1.5">
-              <p className="break-words whitespace-pre-line">{toast.message}</p>
+              {/* a long message scrolls within the toast */}
+              <p className="max-h-[40dvh] overflow-y-auto break-words whitespace-pre-line">{toast.message}</p>
               {toast.progress && (
                 <div className="flex items-center gap-2">
                   <Progress
