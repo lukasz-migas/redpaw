@@ -46,6 +46,7 @@ export function WorktreeRow({
   commitsHref,
   branchCommitsHref,
   onCreatePull,
+  pullBase,
   onPrune,
 }: {
   repo: LocalRepo;
@@ -69,6 +70,8 @@ export function WorktreeRow({
   branchCommitsHref: string;
   /** Open the new pull request dialog; missing when the branch cannot have one. */
   onCreatePull?: () => void;
+  /** The branch a pull request would go into; missing when the branch cannot have one. */
+  pullBase?: string;
   /** Open the prune dialog. */
   onPrune?: () => void;
 }) {
@@ -249,12 +252,19 @@ export function WorktreeRow({
         <WorktreeChanges
           worktree={worktree}
           canPush={Boolean(repo.origin)}
+          pullBase={pullBase}
           slug={repo.slug}
           onOperation={onOperation}
         />
       )}
       {operation && operation.kind !== "running" && (
-        <OperationResult repo={repo} worktree={worktree} operation={operation} onDismiss={() => onOperation(null)} />
+        <OperationResult
+          repo={repo}
+          worktree={worktree}
+          operation={operation}
+          onCreatePull={onCreatePull}
+          onDismiss={() => onOperation(null)}
+        />
       )}
       {branching && <BranchDialog worktree={worktree} onClose={() => setBranching(false)} />}
     </li>
@@ -266,11 +276,14 @@ function OperationResult({
   repo,
   worktree,
   operation,
+  onCreatePull,
   onDismiss,
 }: {
   repo: LocalRepo;
   worktree: WorktreeState;
   operation: Exclude<WorktreeOperation, { kind: "running" }>;
+  /** Open the new pull request dialog, offered when the commit and push worked but opening the pull request failed. */
+  onCreatePull?: () => void;
   onDismiss: () => void;
 }) {
   const ok = operation.kind === "committed" || (operation.kind === "hooks" && operation.result.error === null);
@@ -282,6 +295,7 @@ function OperationResult({
     committed: operation.kind === "committed" && operation.push ? "Committed and pushed" : "Committed",
     "commit-failed": "Commit failed",
     "push-failed": "Committed locally. Push failed",
+    "pull-failed": "Committed and pushed. Opening the pull request failed",
     "hook-request-failed": "Could not run pre-commit hooks",
     hooks: ok ? "Last pre-commit run passed" : "Last pre-commit run failed",
   }[operation.kind];
@@ -318,16 +332,27 @@ function OperationResult({
             />
           )}
         </>
-      ) : operation.kind !== "committed" ? (
+      ) : operation.kind === "committed" ? (
+        operation.pull && (
+          <a href={pullHref(operation.pull.slug, operation.pull.number)} className="block w-fit hover:underline">
+            {operation.pull.existing ? "Found open" : "Opened"} pull request #{operation.pull.number}
+          </a>
+        )
+      ) : (
         <>
           <ErrorText error={operation.error} history />
+          {operation.kind === "pull-failed" && onCreatePull && (
+            <Button type="button" variant="outline" size="xs" onClick={onCreatePull}>
+              <GitPullRequestArrow /> Create pull request
+            </Button>
+          )}
           {(operation.kind === "commit-failed" || operation.kind === "push-failed") &&
             sameCheckout &&
             !worktree.error &&
             operation.error instanceof RequestError &&
             operation.error.status >= 500 && <OpenWorktreeTerminal path={worktree.path} />}
         </>
-      ) : null}
+      )}
     </div>
   );
 }

@@ -5,8 +5,12 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/server/app.ts";
+import type { Board } from "../src/server/board.ts";
+import type { CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { commitPushPull } from "../src/server/multiCommit.ts";
+import { Remote } from "../src/server/remote.ts";
 import { canCommit, commitManyLabel, type RepoRow } from "../src/shared/board.ts";
 import type { FileChange, MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/shared/types.ts";
 import {
@@ -318,6 +322,8 @@ describe("commit, push and pull request in one worktree, resumed after a failure
   let dir: string;
   let bare: string;
   let posts: string[];
+  /** The bodies of the pull requests asked for, in the order of `posts`. */
+  let sent: unknown[];
   let existing: unknown[];
   let opened: unknown;
   const cache = new Cache(":memory:");
@@ -373,6 +379,7 @@ describe("commit, push and pull request in one worktree, resumed after a failure
 
   beforeEach(() => {
     posts = [];
+    sent = [];
     existing = [];
     opened = { number: 42, html_url: "https://github.com/org/app/pull/42" };
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
@@ -385,6 +392,7 @@ describe("commit, push and pull request in one worktree, resumed after a failure
       if (method === "GET" && pathname.endsWith("/pulls")) return reply(existing);
       if (method === "POST" && pathname.endsWith("/pulls")) {
         posts.push(pathname);
+        sent.push(JSON.parse(String(init.body)));
         return reply(opened, 201);
       }
       return reply({}, 201);
@@ -454,5 +462,77 @@ describe("commit, push and pull request in one worktree, resumed after a failure
     expect(retry.failed?.error).toContain(`HEAD moved away from ${before.slice(0, 7)}`);
     expect(git(bare, "rev-parse", "feature")).toBe(before);
     expect(posts).toEqual([]);
+  });
+
+  describe("POST /api/git/commit with a pull request", () => {
+    const refreshed: string[] = [];
+    const board = {
+      get snapshot() {
+        return {
+          local: [{ path: dir, name: "app", origin: "origin", slug: "org/app", worktrees: [{ path: dir }] }],
+          remote: { "org/app": { slug: "org/app", defaultBranch: "main", pulls: [] } },
+        };
+      },
+      config: { hidden: [] },
+      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
+      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
+    } as unknown as Board;
+    const send = async (body: unknown) => {
+      const app = createApp(board, cache, {} as CiProvider, new Remote(4318, null));
+      const response = await app.request(
+        "/api/git/commit",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+        { local: true },
+      );
+      return { status: response.status, json: await response.json() };
+    };
+    const request = (file: string, extra: Record<string, unknown> = {}) => ({
+      path: dir,
+      files: [file],
+      message: "Add e\n\nWhy e is needed",
+      push: true,
+      pull: { base: "main", title: "Add e", body: "Why e is needed" },
+      ...extra,
+    });
+
+    it("refuses a pull request without a push or a base, before committing", async () => {
+      writeFileSync(path.join(dir, "e.txt"), "e\n");
+      const head = git(dir, "rev-parse", "HEAD");
+      for (const body of [request("e.txt", { push: false }), request("e.txt", { pull: { title: "Add e" } })]) {
+        expect((await send(body)).status).toBe(400);
+      }
+      expect(git(dir, "rev-parse", "HEAD")).toBe(head);
+      expect(posts).toEqual([]);
+    });
+
+    it("commits, pushes and opens the pull request with the commit's title and description", async () => {
+      writeFileSync(path.join(dir, "e.txt"), "e\n");
+      const { status, json } = await send(request("e.txt"));
+      expect(status).toBe(200);
+      expect(json).toEqual({
+        ok: true,
+        pull: { slug: "org/app", number: 42, url: "https://github.com/org/app/pull/42", warnings: [] },
+      });
+      const head = git(dir, "rev-parse", "HEAD");
+      expect(git(dir, "log", "-1", "--format=%B")).toBe("Add e\n\nWhy e is needed");
+      expect(git(bare, "rev-parse", "feature")).toBe(head);
+      expect(posts).toEqual(["/repos/org/app/pulls"]);
+      expect(sent[0]).toMatchObject({ title: "Add e", body: "Why e is needed", base: "main", draft: false });
+    });
+
+    it("keeps the pushed commit and reports the pull request step when it fails", async () => {
+      writeFileSync(path.join(dir, "f.txt"), "f\n");
+      existing = [{ number: 45, html_url: "https://github.com/org/app/pull/45", base: { ref: "dev" } }];
+      const { status, json } = await send(request("f.txt"));
+      expect(status).toBe(500);
+      expect(json).toMatchObject({ step: "pull" });
+      expect(json.error).toContain("already has a pull request: #45");
+      expect(git(bare, "rev-parse", "feature")).toBe(git(dir, "rev-parse", "HEAD"));
+      expect(posts).toEqual([]);
+    });
   });
 });

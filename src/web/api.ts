@@ -82,7 +82,7 @@ import {
 } from "./searchCache.ts";
 import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
-type RequestFailure = { error?: string; step?: "commit" | "push"; localCommit?: CommitCheckout };
+type RequestFailure = { error?: string; step?: "commit" | "push" | "pull"; localCommit?: CommitCheckout };
 
 /** The error of a request the server answered with a failure, with its HTTP status. */
 export class RequestError extends Error {

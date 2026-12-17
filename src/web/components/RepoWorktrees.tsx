@@ -187,6 +187,7 @@ export function RepoWorktrees({
               onGitHub && worktree.branch && worktree.branch !== onGitHub.defaultBranch
                 ? onGitHub.pulls.find((candidate) => candidate.headRef === worktree.branch)
                 : undefined;
+            const pullable = canOpenPull(local, worktree, onGitHub);
             return (
               <WorktreeRow
                 key={worktree.path}
@@ -211,10 +212,9 @@ export function RepoWorktrees({
                 commitsHref={commitsOf(worktree, false)}
                 branchCommitsHref={commitsOf(worktree, true)}
                 onCreatePull={
-                  canOpenPull(local, worktree, onGitHub)
-                    ? () => openOverlay(repoHref(repoKey, { ...params, newPull: worktree.path }))
-                    : undefined
+                  pullable ? () => openOverlay(repoHref(repoKey, { ...params, newPull: worktree.path })) : undefined
                 }
+                pullBase={(pullable && onGitHub?.defaultBranch) || undefined}
                 onPrune={onPrune}
               />
             );

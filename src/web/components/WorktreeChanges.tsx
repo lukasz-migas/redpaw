@@ -4,7 +4,8 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { FishingHook, ScanSearch, Search, Sparkles } from "lucide-react";
+import { ChevronDown, FishingHook, ScanSearch, Search, Sparkles } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ import {
   type CommitCheckout,
   type CommitDraft,
   type CommitReview,
+  type CreatedPull,
   type FileChange,
   type PreCommitResult,
   type PullThread,
@@ -40,6 +42,10 @@ export const KIND: Record<FileChange["kind"], { letter: string; className: strin
   untracked: { letter: "?", className: "text-ok" },
   conflicted: { letter: "!", className: "text-bad" },
 };
+
+const MENU = "z-50 min-w-52 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none";
+const MENU_ITEM =
+  "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 outline-none select-none data-highlighted:bg-muted";
 
 /** Diffs longer than this wait for a click, so a generated file does not freeze the page. */
 const LARGE_DIFF_LINES = 3000;
@@ -369,21 +375,25 @@ interface OperationSelection {
 /** The current or last commit or hook operation shown in the worktree row. */
 export type WorktreeOperation =
   | { kind: "running" }
-  | ({ kind: "committed"; push: boolean } & OperationSelection)
+  | ({ kind: "committed"; push: boolean; pull?: CreatedPull | null } & OperationSelection)
   | ({ kind: "commit-failed"; error: Error } & OperationSelection)
   | ({ kind: "push-failed"; error: Error; localCommit?: CommitCheckout } & OperationSelection)
+  | ({ kind: "pull-failed"; error: Error } & OperationSelection)
   | ({ kind: "hook-request-failed"; error: Error } & OperationSelection)
   | ({ kind: "hooks"; result: PreCommitResult } & OperationSelection);
 
 export function WorktreeChanges({
   worktree,
   canPush,
+  pullBase,
   slug,
   onOperation,
 }: {
   worktree: WorktreeState;
   /** The repo has a remote to push to. */
   canPush: boolean;
+  /** The branch a pull request would go into; missing when the branch cannot have one. */
+  pullBase?: string;
   /** The repo on GitHub, whose issues and pull requests "#" in the description lists. */
   slug: string | null;
   onOperation: (operation: WorktreeOperation | null) => void;
@@ -457,28 +467,43 @@ export function WorktreeChanges({
   };
   const save = useMutation({
     onMutate: () => onOperation({ kind: "running" }),
-    mutationFn: ({ push, files, branch }: OperationSelection & { push: boolean }) => {
+    mutationFn: ({ push, pull, files, branch }: OperationSelection & { push: boolean; pull?: string }) => {
       const count = `${files.length} file${files.length === 1 ? "" : "s"}`;
       const where = branch ? ` on ${branch}` : "";
       return tracked(
         () =>
-          post("/api/git/commit", {
+          post<{ pull: CreatedPull | null }>("/api/git/commit", {
             path: worktree.path,
             files,
             message: commitMessage(effectiveTitle, body),
             push,
+            // the pull request takes the commit's title and description
+            ...(pull ? { pull: { base: pull, title: effectiveTitle.trim(), body: body.trim() } } : {}),
           }),
-        push ? `Committing and pushing ${count}${where}` : `Committing ${count}${where}`,
-        push ? `Committed and pushed ${count}${where}` : `Committed ${count}${where}`,
+        pull
+          ? `Committing ${count}${where}, pushing and opening a pull request`
+          : push
+            ? `Committing and pushing ${count}${where}`
+            : `Committing ${count}${where}`,
+        (result) =>
+          result.pull
+            ? `Committed and pushed ${count}${where}, ${result.pull.existing ? "found" : "opened"} #${result.pull.number}`
+            : push
+              ? `Committed and pushed ${count}${where}`
+              : `Committed ${count}${where}`,
         { history: true },
       );
     },
-    onSuccess: (_result, submitted) => {
+    onSuccess: (result, { files, head, branch, push }) => {
       clearCommittedForm();
-      onOperation({ kind: "committed", ...submitted });
+      onOperation({ kind: "committed", files, head, branch, push, pull: result.pull });
     },
     onError: (error, { files, head, branch }) => {
-      if (error instanceof RequestError && error.step === "push") {
+      if (error instanceof RequestError && error.step === "pull") {
+        // committed and pushed; only the pull request is left, from the row's "Create pull request"
+        clearCommittedForm();
+        onOperation({ kind: "pull-failed", error, files, head, branch });
+      } else if (error instanceof RequestError && error.step === "push") {
         clearCommittedForm();
         const { localCommit } = error;
         onOperation({
@@ -802,15 +827,45 @@ export function WorktreeChanges({
               <FishingHook className={cn(hooks.isPending && "animate-pulse")} />
             </Button>
             {canPush && worktree.branch && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-auto min-h-7 min-w-0 shrink whitespace-normal px-1.5 text-center leading-tight"
-                disabled={!ready}
-                onClick={() => save.mutate({ ...selection, push: true })}
-              >
-                Commit and push
-              </Button>
+              <div className="flex min-w-0 shrink">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={cn(
+                    "h-auto min-h-7 min-w-0 shrink whitespace-normal px-1.5 text-center leading-tight",
+                    pullBase && "rounded-r-none",
+                  )}
+                  disabled={!ready}
+                  onClick={() => save.mutate({ ...selection, push: true })}
+                >
+                  Commit and push
+                </Button>
+                {pullBase && (
+                  <DropdownMenu.Root>
+                    <DropdownMenu.Trigger asChild>
+                      <Button
+                        variant="outline"
+                        size="icon-sm"
+                        className="h-auto min-h-7 w-6 rounded-l-none border-l-0"
+                        disabled={!ready}
+                        aria-label="More commit actions"
+                      >
+                        <ChevronDown />
+                      </Button>
+                    </DropdownMenu.Trigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.Content align="end" sideOffset={4} className={MENU}>
+                        <DropdownMenu.Item
+                          className={MENU_ITEM}
+                          onSelect={() => save.mutate({ ...selection, push: true, pull: pullBase })}
+                        >
+                          Commit, push &amp; open PR into {pullBase}
+                        </DropdownMenu.Item>
+                      </DropdownMenu.Content>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Root>
+                )}
+              </div>
             )}
             <Button
               size="sm"
