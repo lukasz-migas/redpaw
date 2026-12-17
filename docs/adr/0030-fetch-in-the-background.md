@@ -19,10 +19,12 @@ Fetch button does; it never touches a worktree.
   is fetched every 5 minutes by default (Settings, General, Background fetch: on or off, and the
   interval from 1 to 60 minutes in `config.json`), at most every 10 minutes while every page is
   hidden.
-- At the next tick when a read of a repo from GitHub (the overview poll, or a read of that repo
-  alone) sees its default branch head (`defaultBranchSha`, already in the fingerprint) differ from
-  the last read. That costs no extra API call, so a push to the default branch shows within about
-  3 minutes. It skips the interval, not the wait after a failed fetch.
+- At the next tick when the GitHub overview poll sees a repo's default branch head
+  (`defaultBranchSha`, already in the fingerprint) differ from the last read. That costs no extra
+  API call, so a push to the default branch shows within about 3 minutes. It skips the interval,
+  not the wait after a failed fetch. Reads of single repos do not count: they mostly follow a write
+  of redpaw's own, and after a merge the after-merge pull would meet a background fetch of the same
+  clone and fail on a ref lock. A push that such a read sees first waits for the interval.
 - Other branches have no such signal without reading every branch's head from GitHub (more
   GraphQL cost), so they wait for the interval.
 - Only clones with an origin that git could read and that are not hidden. The fetch is the one

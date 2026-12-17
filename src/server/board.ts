@@ -401,8 +401,9 @@ export class Board {
 
   /**
    * Mark for a fetch at the next tick the clones of each repo whose default branch moved on GitHub
-   * since the last read, a push from another device perhaps (ADR 0030). Every GitHub read calls it
-   * before publishing, the poll and the reads of single repos alike, so no move goes unnoticed.
+   * since the last poll, a push from another device perhaps (ADR 0030). Only the poll calls it: a
+   * read of single repos mostly follows a write of redpaw's own, such as a merge, whose after-merge
+   * pull would otherwise meet a background fetch of the same clone and fail on a ref lock.
    */
   private noteMovedDefaults(next: Record<string, RemoteRepo> | undefined): void {
     if (!next || !this.config.autoFetch) return;
@@ -693,7 +694,7 @@ export class Board {
         remoteReads[key] = { at, ...search };
       }
     }
-    this.noteMovedDefaults(remote);
+    if (poll) this.noteMovedDefaults(remote);
     return {
       remote,
       remoteReads,

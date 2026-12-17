@@ -310,7 +310,7 @@ describe("Board polling", () => {
       stop();
     });
 
-    it("fetches at the next tick when a read of the one repo shows its default branch moved first", async () => {
+    it("leaves a default branch moved by a read of the one repo, such as after a merge, to the interval", async () => {
       git.scan.mockResolvedValue([repo("a")]);
       github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("1".repeat(40)) });
       const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
@@ -319,8 +319,10 @@ describe("Board polling", () => {
       expect(fetched()).toHaveLength(1);
       github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("2".repeat(40)) });
       await board.refreshRemote(["Org/a"]);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(fetched()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(180_000); // past the next poll, which sees no move
+      expect(fetched()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fetched()).toHaveLength(2); // five minutes after the first
       stop();
     });
 
@@ -332,8 +334,8 @@ describe("Board polling", () => {
       const stop = board.subscribe(() => undefined);
       await vi.advanceTimersByTimeAsync(5_000);
       github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("2".repeat(40)) });
-      await board.refreshRemote(["Org/a"]);
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(185_000); // the poll at 3 minutes sees the move
+      expect(github.fetchRepos).toHaveBeenCalledTimes(2);
       expect(fetched()).toHaveLength(1);
       stop();
     });
