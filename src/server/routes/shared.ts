@@ -22,8 +22,7 @@ import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
 import { Queued, RetryQueue, retryGitHub } from "../retryQueue.ts";
-
-export const WORKTREE_BUSY = "Another Git operation is already in progress in this worktree";
+import { claimWorktree, withWorktree } from "../worktreeWrites.ts";
 
 /** The services and board lookups every route module receives. */
 export interface RouteContext {
@@ -38,9 +37,9 @@ export interface RouteContext {
     refuseUnreadable?: boolean,
   ) => { repo: LocalRepo; worktree: WorktreeState; error: string | undefined } | null;
   /** Reserve a worktree for a batch, returning its release function or null if already claimed. */
-  claimWorktree: (path: string) => (() => void) | null;
+  claimWorktree: typeof claimWorktree;
   /** Run one write under the worktree claim, refusing overlaps. */
-  withWorktree: <T>(path: string, work: () => Promise<T>) => Promise<T>;
+  withWorktree: typeof withWorktree;
   /** A repo's slug as GitHub spells it, if the repo is on the board. Requests never reach any other repo. */
   trackedSlug: (slug: unknown) => string | null;
   /** A repo on the board and a positive number, the shape of every run and job request. */
@@ -68,23 +67,6 @@ export function routeContext(
   history: ActionHistory,
   runner: ReleaseRunner,
 ): RouteContext {
-  const claimed = new Set<string>();
-  const claimWorktree: RouteContext["claimWorktree"] = (path) => {
-    if (claimed.has(path)) return null;
-    claimed.add(path);
-    return () => {
-      claimed.delete(path);
-    };
-  };
-  const withWorktree: RouteContext["withWorktree"] = async (path, work) => {
-    const release = claimWorktree(path);
-    if (!release) throw new Refusal(WORKTREE_BUSY);
-    try {
-      return await work();
-    } finally {
-      release();
-    }
-  };
   const findWorktree: RouteContext["findWorktree"] = (dir, refuseUnreadable = true) => {
     for (const repo of board.snapshot.local) {
       const worktree = repo.worktrees.find((candidate) => candidate.path === dir);

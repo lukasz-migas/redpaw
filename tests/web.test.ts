@@ -2158,6 +2158,7 @@ describe("suggestedTitle", () => {
     expect(one("added", "docs/new.md")).toBe("Add new.md");
     expect(one("untracked", "assets/")).toBe("Add assets");
     expect(one("deleted", "old.txt")).toBe("Remove old.txt");
+    expect(one("deleted", "src/b.ts", "src/a.ts")).toBe("Remove a.ts");
     expect(one("renamed", "src/b.ts", "src/a.ts")).toBe("Rename a.ts to b.ts");
   });
 
@@ -3369,13 +3370,46 @@ describe("WorktreeRow", () => {
     const html = render(
       { ...worktree, ahead: 1 },
       {
-        operation: { kind: "commit-failed", push: true, error: new RequestError("push rejected", 500) },
+        operation: {
+          kind: "push-failed",
+          error: new RequestError("push rejected", 500),
+          localCommit: { branch: "main", head: "new-head" },
+          files: ["src/app.ts"],
+          branch: "main",
+          head: "old-head",
+        },
       },
     );
-    expect(html).toContain("Commit and push failed");
+    expect(html).toContain("Committed locally. Push failed");
     expect(html).toContain("push rejected");
     expect(html).toContain("View in history");
     expect(html).toContain(">Open in terminal</button>");
+    expect(html).toContain('aria-label="Dismiss result"');
+    expect(html).not.toContain("data-commit-form");
+  });
+
+  it("keeps a failed commit labeled with its selection after a branch switch", () => {
+    const html = render(worktree, {
+      operation: {
+        kind: "commit-failed",
+        error: new RequestError("check failed", 500),
+        files: ["src/feature.ts"],
+        branch: "feature",
+        head: "old-head",
+      },
+    });
+    expect(html).toContain("on feature");
+    expect(html).toContain("src/feature.ts");
+    expect(html).toContain("View in history");
+    expect(html).not.toContain(">Open in terminal</button>");
+  });
+
+  it("keeps a successful commit and push dismissible once the worktree is clean", () => {
+    const html = render(worktree, {
+      operation: { kind: "committed", push: true, files: ["src/app.ts"], branch: "main", head: "old-head" },
+    });
+    expect(html).toContain("Committed and pushed");
+    expect(html).toContain("src/app.ts");
     expect(html).toContain('aria-label="Dismiss result"');
     expect(html).not.toContain("data-commit-form");
   });

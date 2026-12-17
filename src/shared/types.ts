@@ -1199,6 +1199,12 @@ export interface PreCommitResult {
   error: string | null;
 }
 
+/** A local commit and the branch it was made on, if HEAD was attached. */
+export interface CommitCheckout {
+  head: string;
+  branch: string | null;
+}
+
 /** Most commits of a branch the commits tab lists. */
 export const MAX_COMMITS = 500;
 

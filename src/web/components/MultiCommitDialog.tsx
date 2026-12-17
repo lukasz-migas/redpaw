@@ -6,9 +6,9 @@
  * can be closed while it runs; a toast keeps showing the progress and then the outcome.
  */
 
-import { useIsMutating, useMutation } from "@tanstack/react-query";
+import { type UseQueryResult, useIsMutating, useMutation, useQueries } from "@tanstack/react-query";
 import { CircleCheck, CircleHelp, CircleX, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -26,16 +26,17 @@ import { issueReferences } from "../../shared/markdown.ts";
 import {
   AI_PROVIDERS,
   type CommitDraft,
+  type FileChange,
   type MultiCommitItem,
   type MultiCommitOutcome,
   type NewPull,
 } from "../../shared/types.ts";
-import { post, postLines, useChanges, useConfig } from "../api.ts";
+import { changesQuery, post, postLines, useConfig } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText, OpenWorktreeTerminal, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
-import { commitMessage, KIND, suggestedTitle } from "./WorktreeChanges.tsx";
+import { commitMessage, KIND, suggestedTitle, useFocusCount } from "./WorktreeChanges.tsx";
 
 /** A worktree the dialog can commit in. */
 export interface Candidate {
@@ -48,8 +49,6 @@ export interface Candidate {
   mentionSlug: string | null;
   label: string;
   branch: string | null;
-  /** Counts and HEAD, so the file list is read again when they change. */
-  stamp: string;
   canPush: boolean;
   /** The pull request the branch can have (repo and base), or null when it cannot have one. */
   pull: { target: string; base: string } | null;
@@ -57,12 +56,31 @@ export interface Candidate {
 
 /** What was chosen in one worktree. */
 export interface Choice {
-  /** The files to commit; null until the list of changes first arrives, which chooses them all. */
+  /** The files to commit, or null until there is a current file list. */
   files: string[] | null;
   /** Its own commit message; empty uses the shared one. */
   message: string;
   /** The title suggested when one to three files are chosen, like "Update a.ts"; used when no message is written. */
   hint?: string | null;
+}
+
+interface FilePick {
+  included: ReadonlyMap<string, boolean>;
+  message: string;
+}
+
+/** Resolve a pick from a completed read, retaining explicit exclusions through refreshes. */
+export function currentCommitChoice(
+  read: Pick<UseQueryResult<FileChange[]>, "data" | "isSuccess" | "fetchStatus">,
+  pick: FilePick,
+  prefer?: string[],
+): Choice {
+  const { data } = read;
+  if (!data || !read.isSuccess || read.fetchStatus !== "idle" || data.some(({ kind }) => kind === "conflicted")) {
+    return { files: null, message: pick.message };
+  }
+  const chosen = data.filter(({ path }) => pick.included.get(path) ?? (!prefer || prefer.includes(path)));
+  return { files: chosen.map(({ path }) => path), message: pick.message, hint: suggestedTitle(chosen) };
 }
 
 /** What a worktree commits: its own message, else the shared one, else its suggested title. */
@@ -97,7 +115,6 @@ export function commitCandidates(rows: RepoRow[]): Candidate[] {
         mentionSlug: remote?.slug ?? null,
         label: worktrees.length > 1 ? `${name} (${worktree.branch ?? "detached HEAD"})` : name,
         branch: worktree.branch,
-        stamp: `${worktree.changed}:${worktree.untracked}:${worktree.head}`,
         canPush: Boolean(local.origin && worktree.branch),
         pull: pullable && remote ? { target: remote.slug, base: remote.defaultBranch as string } : null,
       };
@@ -259,21 +276,21 @@ export function outcomeText(outcome: MultiCommitOutcome): string {
 }
 
 /** One worktree: a checkbox, then its changed files and its own message once chosen. */
-function Pick({
+function WorktreePick({
   candidate,
+  read,
+  pick,
   choice,
-  prefer,
   shared,
   drafting,
   draftError,
   onDraft,
   onChange,
-  onHint,
 }: {
   candidate: Candidate;
+  read: UseQueryResult<FileChange[]> | undefined;
+  pick: FilePick | undefined;
   choice: Choice | undefined;
-  /** The files to choose when the list arrives, instead of all of them. */
-  prefer?: string[];
   /** The shared message, which a hint does not replace. */
   shared: string;
   /** Whether AI is writing this worktree's message. */
@@ -282,65 +299,44 @@ function Pick({
   draftError?: string;
   /** Write this worktree's message with AI; absent when AI commit messages are off. */
   onDraft?: () => void;
-  onChange: (choice: Choice | undefined) => void;
-  /** Sets the suggested title without touching the rest of the choice. */
-  onHint: (hint: string | null) => void;
+  onChange: (pick: FilePick | undefined) => void;
 }) {
-  const changes = useChanges(choice ? candidate.path : null, candidate.stamp);
-  const files = (changes.data ?? []).filter((file) => file.kind !== "conflicted");
-  const loaded = changes.data !== undefined;
-  useEffect(() => {
-    if (choice && choice.files === null && loaded) {
-      const paths = files.map((file) => file.path);
-      onChange({ ...choice, files: prefer ? paths.filter((path) => prefer.includes(path)) : paths });
-    }
-  }, [choice, loaded, files, prefer, onChange]);
-  const chosenFiles = choice?.files;
-  // only when every chosen file is still in the list, so the title describes what is committed
-  const chosenChanges = (chosenFiles ?? []).flatMap((path) => files.filter((file) => file.path === path));
-  const hint = loaded && chosenChanges.length === chosenFiles?.length ? suggestedTitle(chosenChanges) : null;
-  const effective =
-    choice?.files?.length && !drafting ? effectiveMessage({ ...choice, hint }, shared).split("\n")[0] : "";
-  // the callback is a new function each render, so the effect should not depend on it
-  const reportHint = useRef(onHint);
-  reportHint.current = onHint;
-  const hasChoice = choice !== undefined;
-  const currentHint = choice?.hint ?? null;
-  useEffect(() => {
-    if (hasChoice && currentHint !== hint) reportHint.current(hint);
-  }, [hasChoice, currentHint, hint]);
+  const files = read?.data ?? [];
+  const conflicted = files.some(({ kind }) => kind === "conflicted");
+  const hint = choice?.hint;
+  const effective = choice?.files?.length && !drafting ? effectiveMessage(choice, shared).split("\n")[0] : "";
 
   return (
     <li className="space-y-1.5 px-3 py-2">
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
-          checked={choice !== undefined}
-          onChange={(event) => onChange(event.target.checked ? { files: null, message: "" } : undefined)}
+          checked={pick !== undefined}
+          onChange={(event) => onChange(event.target.checked ? { included: new Map(), message: "" } : undefined)}
         />
         <span className="truncate">{candidate.label}</span>
         <span className="truncate font-mono text-xs text-muted-foreground">{candidate.branch ?? "detached"}</span>
       </label>
-      {choice && (
+      {pick && (
         <div className="space-y-1.5 pl-6">
-          <ErrorText error={changes.error} />
+          <ErrorText error={read?.error ?? (conflicted ? "Resolve this worktree's conflicts first." : null)} />
+          {!read?.error && !conflicted && !choice?.files && (
+            <p className="text-xs text-muted-foreground" role="status">
+              Reading changed files
+            </p>
+          )}
           <ul className="max-h-40 space-y-0.5 overflow-y-auto">
             {files.map((file) => (
               <li key={file.path}>
                 <label className="flex items-center gap-1.5 font-mono text-xs">
                   <input
                     type="checkbox"
-                    checked={choice.files?.includes(file.path) ?? false}
+                    checked={choice?.files?.includes(file.path) ?? false}
                     // the message AI is writing describes these files
-                    disabled={drafting}
+                    disabled={drafting || !choice?.files}
                     onChange={(event) => {
-                      const chosen = choice.files ?? [];
-                      onChange({
-                        ...choice,
-                        files: event.target.checked
-                          ? [...chosen, file.path]
-                          : chosen.filter((path) => path !== file.path),
-                      });
+                      const included = new Map(pick.included).set(file.path, event.target.checked);
+                      onChange({ ...pick, included });
                     }}
                   />
                   <span className={KIND[file.kind].className}>{KIND[file.kind].letter}</span>
@@ -362,14 +358,14 @@ function Pick({
               }
               className={cn(TEXTAREA, "min-h-14 text-xs", drafting && "animate-pulse")}
               disabled={drafting}
-              value={choice.message}
-              onChange={(message) => onChange({ ...choice, message })}
+              value={pick.message}
+              onChange={(message) => onChange({ ...pick, message })}
             />
             {onDraft && (
               <Button
                 variant="ghost"
                 size="icon-sm"
-                disabled={drafting || !choice.files?.length}
+                disabled={drafting || !choice?.files?.length}
                 aria-label={`Write the commit message for ${candidate.label} with AI`}
                 title="Write this repo's message with AI from the diff of its chosen files"
                 onClick={onDraft}
@@ -378,7 +374,7 @@ function Pick({
               </Button>
             )}
           </div>
-          {!choice.message.trim() && effective && (
+          {!pick.message.trim() && effective && (
             <p className="truncate text-xs text-muted-foreground">Will commit: {effective}</p>
           )}
           {draftError && <p className="text-xs text-bad">{draftError}</p>}
@@ -413,16 +409,16 @@ export function MultiCommitDialog({
   preset?: CommitPreset | null;
   onClose: () => void;
 }) {
-  const [choices, setChoices] = useState<Record<string, Choice>>({});
+  const [picks, setPicks] = useState<Record<string, FilePick>>({});
   // kept until the batch starts; a preset worktree's apart, so it does not replace the shared one
   const draftKey = preset ? worktreeDraftKey("commit-many", preset.path) : "commit-many";
   const [title, setTitle, titleRestored] = useTextDraft(`${draftKey}:title`);
   const [body, setBody, bodyRestored] = useTextDraft(`${draftKey}:body`);
   const [push, setPush] = useState(true);
   const [pull, setPull] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [reviewedSelection, setReviewedSelection] = useState<string | null>(null);
   // the list is fixed while the dialog is open, so a commit does not remove a repo mid-way
-  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [listedCandidates, setCandidates] = useState<Candidate[]>([]);
   // the steps confirmed, kept for retries, and the latest outcome of each worktree
   const [batch, setBatch] = useState<Step[]>([]);
   const [outcomes, setOutcomes] = useState<Record<string, MultiCommitOutcome>>({});
@@ -430,6 +426,35 @@ export function MultiCommitDialog({
   // worktrees whose message AI is writing, and why a draft failed
   const [drafting, setDrafting] = useState<ReadonlySet<string>>(new Set());
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({});
+  const started = batch.length > 0;
+  const confirming = reviewedSelection !== null;
+  const focusCount = useFocusCount();
+  const dialogId = useId();
+  const liveCandidates = new Map(commitCandidates(rows).map((candidate) => [candidate.path, candidate]));
+  const candidates = listedCandidates.map((candidate) => liveCandidates.get(candidate.path) ?? candidate);
+  const liveWorktrees = new Map(
+    rows.flatMap((row) => row.local?.worktrees.map((tree) => [tree.path, tree] as const) ?? []),
+  );
+  const reads = useQueries({
+    queries: candidates.map(({ path }) => {
+      const live = liveWorktrees.get(path);
+      const stamp = live && `${live.branch}:${live.head}:${live.changed}:${live.untracked}:${live.conflicted}`;
+      return {
+        // A new focus key starts a fresh read even if the previous one is still in flight.
+        ...changesQuery(path, `${stamp}:${dialogId}:${focusCount}`),
+        enabled: open && !started && Boolean(picks[path]),
+      };
+    }),
+  });
+  const choices: Record<string, Choice> = Object.fromEntries(
+    candidates.flatMap(({ path }, index) => {
+      const pick = picks[path];
+      const read = reads[index];
+      return pick && read
+        ? [[path, currentCommitChoice(read, pick, preset?.path === path ? preset.files : undefined)]]
+        : [];
+    }),
+  );
   // counts openings and closings, so a draft answered after the dialog closed is dropped
   const session = useRef(0);
   // the latest choices, for drafts that answer later
@@ -473,7 +498,7 @@ export function MultiCommitDialog({
         }));
       } else {
         const { message } = outcome;
-        setChoices((previous) => {
+        setPicks((previous) => {
           const current = previous[path];
           return current ? { ...previous, [path]: { ...current, message } } : previous;
         });
@@ -523,7 +548,7 @@ export function MultiCommitDialog({
     if (!open) return;
     const all = commitCandidates(rows);
     setCandidates(preset ? all.filter((candidate) => candidate.path === preset.path) : all);
-    setChoices(preset ? { [preset.path]: { files: null, message: "" } } : {});
+    setPicks(preset ? { [preset.path]: { included: new Map(), message: "" } } : {});
     if (preset) {
       // the run waits for the change on origin, so a requirement is always pushed
       setTitle(preset.message);
@@ -531,7 +556,7 @@ export function MultiCommitDialog({
       setPush(true);
       setPull(false);
     }
-    setConfirming(false);
+    setReviewedSelection(null);
     setBatch([]);
     setOutcomes({});
     setDraftErrors({});
@@ -543,6 +568,9 @@ export function MultiCommitDialog({
     ...new Set(candidates.flatMap(({ path, mentionSlug }) => (choices[path] && mentionSlug ? [mentionSlug] : []))),
   ];
   const missing = steps.some((step) => !step.message);
+  const filesReady = Object.values(choices).every(({ files }) => files !== null);
+  const selection = JSON.stringify(steps.map(({ candidate, files }) => [candidate.path, candidate.branch, files]));
+  const changedSinceReview = confirming && filesReady && reviewedSelection !== selection;
   const toDraft = draftTargets(candidates, choices).filter((target) => !drafting.has(target.path));
   // only drafts for worktrees still chosen hold up the review
   const draftingChosen = candidates.filter(
@@ -550,7 +578,6 @@ export function MultiCommitDialog({
   ).length;
   const repoCount = new Set(candidates.map((candidate) => candidate.repo)).size;
   const pulls = steps.filter((step) => step.pull).length;
-  const started = batch.length > 0;
   const done = started && (run.isSuccess || run.isError);
   const retry = retryItems(batch, outcomes);
   // steps the server never answered for, because the connection broke
@@ -581,19 +608,14 @@ export function MultiCommitDialog({
               </p>
             ) : (
               <ul className="max-h-[45dvh] divide-y overflow-y-auto rounded-lg border">
-                {candidates.map((candidate) => (
-                  <Pick
+                {candidates.map((candidate, index) => (
+                  <WorktreePick
                     key={candidate.path}
                     candidate={candidate}
+                    read={reads[index]}
+                    pick={picks[candidate.path]}
                     choice={choices[candidate.path]}
-                    prefer={preset?.path === candidate.path ? preset.files : undefined}
                     shared={commitMessage(title, body)}
-                    onHint={(hint) =>
-                      setChoices((previous) => {
-                        const current = previous[candidate.path];
-                        return current ? { ...previous, [candidate.path]: { ...current, hint } } : previous;
-                      })
-                    }
                     drafting={drafting.has(candidate.path)}
                     draftError={draftErrors[candidate.path]}
                     onDraft={
@@ -606,10 +628,10 @@ export function MultiCommitDialog({
                           }
                         : undefined
                     }
-                    onChange={(choice) =>
-                      setChoices((previous) => {
+                    onChange={(pick) =>
+                      setPicks((previous) => {
                         const next = { ...previous };
-                        if (choice) next[candidate.path] = choice;
+                        if (pick) next[candidate.path] = pick;
                         else delete next[candidate.path];
                         return next;
                       })
@@ -680,7 +702,17 @@ export function MultiCommitDialog({
           </div>
         )}
 
-        {!started && confirming && (
+        {!started && confirming && !filesReady && (
+          <p className="text-sm text-muted-foreground" role="status">
+            Waiting for current file lists. Go back to see any read errors.
+          </p>
+        )}
+        {!started && changedSinceReview && (
+          <p className="text-sm text-warn" role="status">
+            The file selection changed. Go back to review it.
+          </p>
+        )}
+        {!started && confirming && filesReady && !changedSinceReview && (
           <ul className="divide-y rounded-lg border text-sm">
             {steps.map((step) => (
               <li key={step.candidate.path} className="space-y-0.5 px-3 py-2">
@@ -788,12 +820,14 @@ export function MultiCommitDialog({
                   Run in background
                 </Button>
               ) : (
-                <Button variant="outline" onClick={() => setConfirming(false)}>
+                <Button variant="outline" onClick={() => setReviewedSelection(null)}>
                   Back
                 </Button>
               )}
               <Button
-                disabled={run.isPending || elsewhere}
+                disabled={
+                  run.isPending || elsewhere || !filesReady || changedSinceReview || steps.length === 0 || missing
+                }
                 onClick={() => {
                   setBatch(steps);
                   run.mutate(multiCommitItems(steps));
@@ -813,8 +847,8 @@ export function MultiCommitDialog({
                 Cancel
               </Button>
               <Button
-                disabled={steps.length === 0 || missing || draftingChosen > 0}
-                onClick={() => setConfirming(true)}
+                disabled={!filesReady || steps.length === 0 || missing || draftingChosen > 0}
+                onClick={() => setReviewedSelection(selection)}
               >
                 Review {steps.length} commit{steps.length === 1 ? "" : "s"}
               </Button>

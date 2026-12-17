@@ -51,7 +51,7 @@ export function WorktreeRow({
   repo: LocalRepo;
   worktree: WorktreeState;
   operation?: WorktreeOperation;
-  onOperation: (operation: WorktreeOperation | null) => void;
+  onOperation: (operation: WorktreeOperation | null, expected?: WorktreeOperation) => void;
   /** Commit count, newest commit and comparison with the default branch, once read. */
   stats?: BranchStats;
   /** The open pull request of the worktree's branch, with the repo it is in. */
@@ -78,7 +78,15 @@ export function WorktreeRow({
   // one action at a time per worktree, its outcome in a toast; the board refreshes itself when
   // the server is done
   const action = useMutation({
-    mutationFn: ({ url, target }: { url: string; target?: "editor" | "terminal" }) => {
+    mutationFn: ({
+      url,
+      target,
+      retry,
+    }: {
+      url: string;
+      target?: "editor" | "terminal";
+      retry?: Extract<WorktreeOperation, { kind: "push-failed" }>;
+    }) => {
       const [busy, done] =
         url === "/api/git/push"
           ? [`Pushing ${name}`, `Pushed ${name}`]
@@ -86,7 +94,15 @@ export function WorktreeRow({
             ? [`Pulling ${name}`, `Pulled ${name}`]
             : [`Opening ${name} in the ${target}`, `Opened ${name} in the ${target}`];
       // opening an editor or terminal is not in the action history
-      return tracked(() => post(url, { path: worktree.path, target }), busy, done, { history: url !== "/api/open" });
+      return tracked(
+        () => post<{ recovered?: boolean }>(url, { path: worktree.path, target, retry: retry?.localCommit }),
+        busy,
+        done,
+        { history: url !== "/api/open" },
+      );
+    },
+    onSuccess: (result, { retry }) => {
+      if (result.recovered && retry) onOperation(null, retry);
     },
   });
   const running = (url: string) => action.isPending && action.variables?.url === url;
@@ -175,7 +191,12 @@ export function WorktreeRow({
               variant="outline"
               size="xs"
               disabled={action.isPending}
-              onClick={() => action.mutate({ url: "/api/git/push" })}
+              onClick={() =>
+                action.mutate({
+                  url: "/api/git/push",
+                  retry: operation?.kind === "push-failed" ? operation : undefined,
+                })
+              }
             >
               <ArrowUp /> {running("/api/git/push") ? "Pushing" : worktree.upstream ? "Push" : "Publish branch"}
             </Button>
@@ -252,17 +273,18 @@ function OperationResult({
   operation: Exclude<WorktreeOperation, { kind: "running" }>;
   onDismiss: () => void;
 }) {
-  const ok = operation.kind === "hooks" && operation.result.error === null;
-  const title =
-    operation.kind === "commit-failed"
-      ? operation.push
-        ? "Commit and push failed"
-        : "Commit failed"
-      : operation.kind === "hook-request-failed"
-        ? "Could not run pre-commit hooks"
-        : ok
-          ? "Last pre-commit run passed"
-          : "Last pre-commit run failed";
+  const ok = operation.kind === "committed" || (operation.kind === "hooks" && operation.result.error === null);
+  const head = operation.kind === "push-failed" ? (operation.localCommit?.head ?? operation.head) : operation.head;
+  const sameCheckout =
+    operation.branch === worktree.branch &&
+    (operation.branch !== null || (worktree.head && head?.startsWith(worktree.head)));
+  const title = {
+    committed: operation.kind === "committed" && operation.push ? "Committed and pushed" : "Committed",
+    "commit-failed": "Commit failed",
+    "push-failed": "Committed locally. Push failed",
+    "hook-request-failed": "Could not run pre-commit hooks",
+    hooks: ok ? "Last pre-commit run passed" : "Last pre-commit run failed",
+  }[operation.kind];
   return (
     <div className="space-y-1 rounded-lg border bg-card px-3 py-2 text-xs">
       <div className="flex items-center justify-between gap-2">
@@ -273,18 +295,18 @@ function OperationResult({
           <X />
         </Button>
       </div>
+      <details className="text-muted-foreground">
+        <summary className="cursor-pointer">
+          {`${operation.files.length} selected ${operation.files.length === 1 ? "file" : "files"} on ${operation.branch ?? `detached HEAD ${head?.slice(0, 7) ?? ""}`}`}
+        </summary>
+        <ul className="max-h-32 overflow-auto break-words font-mono">
+          {operation.files.map((file) => (
+            <li key={file}>{file}</li>
+          ))}
+        </ul>
+      </details>
       {operation.kind === "hooks" ? (
         <>
-          <details className="text-muted-foreground">
-            <summary className="cursor-pointer">
-              {`${operation.files.length} selected ${operation.files.length === 1 ? "file" : "files"} on ${operation.branch ?? `detached HEAD ${operation.head ?? ""}`}`}
-            </summary>
-            <ul className="max-h-32 overflow-auto break-words font-mono">
-              {operation.files.map((file) => (
-                <li key={file}>{file}</li>
-              ))}
-            </ul>
-          </details>
           {operation.result.error && !operation.result.output.includes(operation.result.error) && (
             <ErrorText error={operation.result.error} />
           )}
@@ -296,15 +318,16 @@ function OperationResult({
             />
           )}
         </>
-      ) : (
+      ) : operation.kind !== "committed" ? (
         <>
           <ErrorText error={operation.error} history />
-          {operation.kind === "commit-failed" &&
+          {(operation.kind === "commit-failed" || operation.kind === "push-failed") &&
+            sameCheckout &&
             !worktree.error &&
             operation.error instanceof RequestError &&
             operation.error.status >= 500 && <OpenWorktreeTerminal path={worktree.path} />}
         </>
-      )}
+      ) : null}
     </div>
   );
 }

@@ -10,8 +10,9 @@ import type { LocalRepo } from "../shared/types.ts";
 import type { Board } from "./board.ts";
 import { git } from "./git.ts";
 import { fetchRepo, pruneBranch, pull, pullBranch } from "./gitActions.ts";
-import type { ActionHistory } from "./history.ts";
+import { type ActionHistory, Refusal } from "./history.ts";
 import { type MergedPullBranches, readPullBranches } from "./pulls.ts";
+import { withWorktree } from "./worktreeWrites.ts";
 
 /** Why something failed, in a line. */
 const reason = (error: unknown): string =>
@@ -58,14 +59,16 @@ export async function pullBaseAfterMerge(board: Board, slug: string, base: strin
       } else if (checkedOut?.error) {
         await fetchRepo(repo.path);
       } else if (checkedOut) {
-        const now = await liveState(checkedOut.path);
-        if (now.branch !== name || now.dirty || checkedOut.conflicted > 0 || !checkedOut.upstream) {
-          await fetchRepo(repo.path);
-          if (now.branch === name && now.dirty) notes.push(`${name} has changes, fetched but not pulled`);
-        } else {
-          await pull(checkedOut.path);
-          notes.push(`pulled ${name}`);
-        }
+        await withWorktree(checkedOut.path, async () => {
+          const now = await liveState(checkedOut.path);
+          if (now.branch !== name || now.dirty || checkedOut.conflicted > 0 || !checkedOut.upstream) {
+            await fetchRepo(repo.path);
+            if (now.branch === name && now.dirty) notes.push(`${name} has changes, fetched but not pulled`);
+          } else {
+            await pull(checkedOut.path);
+            notes.push(`pulled ${name}`);
+          }
+        });
       } else if (await hasBranch(repo.path, name)) {
         try {
           await pullBranch(repo.path, name);
@@ -80,7 +83,7 @@ export async function pullBaseAfterMerge(board: Board, slug: string, base: strin
       touched.push(repo.path);
     } catch (error) {
       notes.push(`could not pull ${name ?? "the base branch"}: ${reason(error)}`);
-      touched.push(repo.path);
+      if (!(error instanceof Refusal)) touched.push(repo.path);
     }
   }
   return { note: notes.length > 0 ? notes.join("; ") : null, touched };
@@ -127,7 +130,8 @@ export async function pruneAfterMerge(
       } else if (worktree && (worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0)) {
         notes.push(`kept the local branch ${branch}: its worktree has changes`);
       } else {
-        await pruneBranch(repo.path, branch, headSha, worktree?.path ?? null);
+        const prune = () => pruneBranch(repo.path, branch, headSha, worktree?.path ?? null);
+        await (worktree ? withWorktree(worktree.path, prune) : prune());
         notes.push(`removed the local branch ${branch}${worktree ? " and its worktree" : ""}`);
         touched.push(repo.path);
       }

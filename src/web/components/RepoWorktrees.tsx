@@ -193,8 +193,9 @@ export function RepoWorktrees({
                 repo={local}
                 worktree={worktree}
                 operation={operations.get(worktree.path)}
-                onOperation={(operation) =>
+                onOperation={(operation, expected) =>
                   setOperations((previous) => {
+                    if (expected && previous.get(worktree.path) !== expected) return previous;
                     const next = new Map(previous);
                     if (operation) next.set(worktree.path, operation);
                     else next.delete(worktree.path);

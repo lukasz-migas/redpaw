@@ -103,6 +103,14 @@ export async function listChanges(cwd: string): Promise<FileChange[]> {
 /** Untracked files of an untracked folder shown in one diff, at most. */
 const MAX_FOLDER_FILES = 50;
 
+/** Expand a folder using the real index and ignore rules. */
+async function untrackedFiles(cwd: string, file: string): Promise<string[]> {
+  if (!file.endsWith("/")) return [file];
+  return (await git(cwd, ["ls-files", "-z", "--others", "--exclude-standard", "--", file], { env: WRITE_ENV }))
+    .split("\0")
+    .filter(Boolean);
+}
+
 /**
  * The diff of one changed path against HEAD, staged and unstaged parts together. The path must be
  * one `listChanges` reports. An untracked file shows as wholly added; an untracked folder as each
@@ -112,12 +120,7 @@ export async function fileDiff(cwd: string, file: string): Promise<string> {
   const change = (await listChanges(cwd)).find((entry) => entry.path === file);
   if (!change) throw new Error(`Not a changed file: ${file}`);
   if (change.kind === "untracked") {
-    const files = file.endsWith("/")
-      ? (await git(cwd, ["ls-files", "-z", "--others", "--exclude-standard", "--", file], { env: WRITE_ENV }))
-          .split("\0")
-          .filter(Boolean)
-          .slice(0, MAX_FOLDER_FILES)
-      : [file];
+    const files = (await untrackedFiles(cwd, file)).slice(0, MAX_FOLDER_FILES);
     const patches = await Promise.all(
       files.map((name) =>
         git(cwd, ["diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", name], { okCodes: [1] }),
@@ -188,22 +191,40 @@ async function commitSelection(cwd: string, files: string[]): Promise<CommitSele
   }
   const known = new Map<string, FileChange | null>();
   for (const change of changes) known.set(change.path, known.has(change.path) ? null : change);
+  const ambiguous = (file: string) =>
+    new Error(
+      `${file} is both deleted and untracked. Move the replacement aside or stage it before selecting this path.`,
+    );
   const selection: CommitSelection = { paths: [], tracked: [], untracked: [], removed: [] };
   for (const file of files) {
     const change = known.get(file);
-    if (change === null) {
-      throw new Error(
-        `${file} is both deleted and untracked. Move the replacement aside or stage it before selecting this path.`,
-      );
-    }
+    if (change === null) throw ambiguous(file);
     if (!change) throw new Error(`Not a changed file: ${file}`);
+    if (change.kind === "untracked") {
+      const additions = await untrackedFiles(cwd, file);
+      if (additions.length === 0) throw new Error(`No untracked files remain in ${file}`);
+      const replacement = additions.find((name) => name !== file && known.has(name));
+      if (replacement !== undefined) throw ambiguous(replacement);
+      selection.paths.push(...additions);
+      selection.untracked.push(...additions);
+      continue;
+    }
     selection.paths.push(file);
-    if (change.kind === "untracked") selection.untracked.push(file);
-    else if (change.kind === "deleted") selection.removed.push(file);
+    if (change.kind === "deleted") selection.removed.push(file);
     else selection.tracked.push(file);
     if (change.from) {
       selection.paths.push(change.from);
       selection.removed.push(change.from);
+    }
+  }
+  for (const change of changes) {
+    const removed = change.from ?? (change.kind === "deleted" ? change.path : null);
+    if (
+      removed &&
+      !selection.removed.includes(removed) &&
+      selection.paths.some((file) => file.startsWith(`${removed}/`))
+    ) {
+      throw new Error(`Select the removal of ${removed} with the files that replace it.`);
     }
   }
   return selection;
@@ -235,8 +256,14 @@ export async function commit(cwd: string, files: string[], message: string): Pro
     return;
   }
   const { paths, untracked, removed } = selection;
+  const replacedByDirectory = new Set<string>();
   for (const file of removed) {
-    if (!untracked.includes(file) && (await lstat(path.join(cwd, file)).catch(() => null))) {
+    const existing = await lstat(path.join(cwd, file)).catch(() => null);
+    if (existing?.isDirectory() && paths.some((selected) => selected.startsWith(`${file}/`))) {
+      // Staging a child replaces the parent entry. A pathspec for the directory itself would
+      // also select unchecked siblings and try to index the directory over the old file.
+      replacedByDirectory.add(file);
+    } else if (existing && !untracked.includes(file)) {
       throw new Error(
         `${file} is selected for removal but still exists on disk. Move it aside or commit the staged removal in the terminal.`,
       );
@@ -244,7 +271,14 @@ export async function commit(cwd: string, files: string[], message: string): Pro
   }
   // only untracked files need adding; --only takes tracked files straight from the worktree
   if (untracked.length > 0) await write(cwd, ["add", "--", ...untracked]);
-  await write(cwd, ["commit", "--only", "-m", message, "--", ...paths]);
+  await write(cwd, [
+    "commit",
+    "--only",
+    "-m",
+    message,
+    "--",
+    ...paths.filter((file) => !replacedByDirectory.has(file)),
+  ]);
 }
 
 /** Run pre-commit hooks on a temporary index populated with the files a commit would take. */
@@ -279,11 +313,12 @@ export async function runPreCommit(cwd: string, files: string[]): Promise<PreCom
   }
 }
 
-/** Push the current branch. A branch without an upstream is published to origin under its own name. */
-export async function push(cwd: string): Promise<void> {
+/** Push and return the current branch. Publish to origin under its own name when it has no upstream. */
+export async function push(cwd: string): Promise<string> {
   const status = parseStatus(await git(cwd, ["status", "--porcelain=v2", "--branch"]));
   if (!status.branch) throw new Error("HEAD is detached, so there is no branch to push");
   await write(cwd, status.upstream ? ["push"] : ["push", "--set-upstream", "origin", status.branch]);
+  return status.branch;
 }
 
 /**

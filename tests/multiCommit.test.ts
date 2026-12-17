@@ -8,10 +8,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { Cache } from "../src/server/config.ts";
 import { commitPushPull } from "../src/server/multiCommit.ts";
 import { canCommit, commitManyLabel, type RepoRow } from "../src/shared/board.ts";
-import type { MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/shared/types.ts";
+import type { FileChange, MultiCommitItem, MultiCommitOutcome, WorktreeState } from "../src/shared/types.ts";
 import {
   CommitMessagePreview,
   commitCandidates,
+  currentCommitChoice,
   draftTargets,
   effectiveMessage,
   multiCommitItems,
@@ -78,6 +79,25 @@ const rows = [
 
 describe("committing in several repos", () => {
   const candidates = commitCandidates(rows);
+
+  it("reconciles an open selection after a refresh and blocks stale file lists", () => {
+    const path = "/code/main";
+    const read = (...paths: string[]) => ({
+      data: paths.map((path): FileChange => ({ path, kind: "modified", staged: false })),
+      isSuccess: true,
+      fetchStatus: "idle" as const,
+    });
+    const pick = { included: new Map([["a.txt", false]]), message: "Shared work" };
+    const steps = (choice: ReturnType<typeof currentCommitChoice>) =>
+      multiCommitSteps(candidates, { [path]: choice }, "", { push: false, pull: false }).map(({ files }) => files);
+    const initial = read("a.txt", "b.txt");
+    expect(steps(currentCommitChoice(initial, pick))).toEqual([["b.txt"]]);
+    expect(steps(currentCommitChoice({ ...initial, fetchStatus: "fetching" }, pick))).toEqual([]);
+    expect(steps(currentCommitChoice({ ...initial, fetchStatus: "paused" }, pick))).toEqual([]);
+    expect(steps(currentCommitChoice({ ...initial, isSuccess: false }, pick))).toEqual([]);
+    expect(steps(currentCommitChoice(read("a.txt", "c.txt"), pick))).toEqual([["c.txt"]]);
+    expect(steps(currentCommitChoice(read("a.txt", "d.txt"), pick, ["a.txt"]))).toEqual([]);
+  });
 
   it("offers every worktree with changes and no conflicts, named apart, with what each can do", () => {
     expect(

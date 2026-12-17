@@ -8,6 +8,7 @@ import { parseCommitQuery } from "../../shared/commitSearch.ts";
 import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
   BulkEvent,
+  CommitCheckout,
   CommitDraft,
   CommitReview,
   LocalRepo,
@@ -29,7 +30,7 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
-import { hasCommit } from "../git.ts";
+import { git, hasCommit } from "../git.ts";
 import {
   bulk,
   bulkSize,
@@ -67,6 +68,7 @@ import {
   summarise,
   withUserInstructions,
 } from "../summaries.ts";
+import { WORKTREE_BUSY } from "../worktreeWrites.ts";
 import {
   attempt,
   blob,
@@ -78,7 +80,6 @@ import {
   sideOf,
   strings,
   unknownWorktree,
-  WORKTREE_BUSY,
   worktreeFields,
 } from "./shared.ts";
 
@@ -193,7 +194,8 @@ export function gitRoutes(
       try {
         return await work();
       } finally {
-        await board.refreshLocal([path], scope);
+        // The board reports read failures separately from the result of the Git write.
+        await board.refreshLocal([path], scope).catch(() => undefined);
       }
     });
 
@@ -209,16 +211,30 @@ export function gitRoutes(
       summary: `Committed "${headline(text)}"`,
       ...worktreeFields(found.repo, found.worktree),
     };
-    return attempt(c, 500, () =>
-      writeWorktree(path, body.push === true ? "clone" : "worktree", () =>
+    let step: "commit" | "push" = "commit";
+    let localCommit: CommitCheckout | undefined;
+    try {
+      await writeWorktree(path, body.push === true ? "clone" : "worktree", () =>
         record(c, fields, async (known) => {
           await commit(path, strings(body.files), text);
           if (body.push !== true) return;
+          step = "push";
+          const checkout = await Promise.all([
+            git(path, ["rev-parse", "--verify", "HEAD"]),
+            git(path, ["symbolic-ref", "-q", "HEAD"], { okCodes: [1] }),
+          ]).catch(() => null);
+          if (checkout) {
+            const [head, branch] = checkout;
+            localCommit = { head: head.trim(), branch: branch.trim().replace(/^refs\/heads\//, "") || null };
+          }
           await push(path);
           known.summary += " and pushed";
         }),
-      ),
-    );
+      );
+      return c.json({ ok: true });
+    } catch (error) {
+      return c.json({ error: message(error), step, localCommit }, error instanceof Refusal ? 400 : 500);
+    }
   });
 
   /** Run the pre-commit hooks on selected files and refresh any changes the hooks made. */
@@ -497,11 +513,12 @@ export function gitRoutes(
     );
   });
 
-  const worktreeActions = { push, pull } as const;
   for (const name of ["push", "pull"] as const) {
     app.post(`/api/git/${name}`, async (c) => {
-      const found = findWorktree((await readBody(c)).path);
+      const body = await readBody(c);
+      const found = findWorktree(body.path);
       if (!found) return unknownWorktree(c);
+      const retry = body.retry as Partial<CommitCheckout> | undefined;
       const fields = {
         type: `git.${name}` as const,
         summary: `${name === "push" ? "Pushed" : "Pulled"} ${found.worktree.branch ?? "HEAD"}`,
@@ -511,7 +528,18 @@ export function gitRoutes(
       return attempt(c, 500, () =>
         writeWorktree(path, "clone", () =>
           record(c, fields, async () => {
-            await worktreeActions[name](path);
+            if (name === "pull") {
+              await pull(path);
+              return;
+            }
+            const branch = await push(path);
+            if (!retry) return;
+            if (retry.branch !== branch || !fullSha(retry.head)) return { ok: true, recovered: false };
+            const recovered = await git(path, ["merge-base", "--is-ancestor", retry.head, "@{upstream}"]).then(
+              () => true,
+              () => false,
+            );
+            return { ok: true, recovered };
           }),
         ),
       );
@@ -795,7 +823,8 @@ export function gitRoutes(
                   }
                   if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
                   if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
-                  return pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
+                  const prune = () => pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
+                  return candidate.worktree ? withWorktree(candidate.worktree, prune) : prune();
                 });
                 report(item, true, done);
               } catch (error) {
