@@ -7,7 +7,9 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -16,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MissingFile } from "../src/server/commits.ts";
 import { readLocalRepos } from "../src/server/git.ts";
 import {
+  backgroundFetch,
   bulk,
   bulkSize,
   checkoutPull,
@@ -740,5 +743,42 @@ describe("pullBranch", () => {
     git(app, "reset", "-q", "--keep", "origin/main~1");
     await expect(pullBranch(app, "main")).rejects.toThrow(/checked out/);
     expect(git(app, "rev-parse", "main")).toBe(git(app, "rev-parse", "origin/main~1"));
+  });
+});
+
+describe("backgroundFetch", () => {
+  let root = "";
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-background-fetch-")));
+    git(root, "init", "--bare", "-q", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "other");
+    const other = path.join(root, "other");
+    writeFileSync(path.join(other, "a.txt"), "one\n");
+    git(other, "add", ".");
+    git(other, ...commitAs, "commit", "-qm", "first");
+    git(other, "push", "-q", "-u", "origin", "HEAD:main");
+    git(root, "clone", "-q", "upstream.git", "app");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("updates the remote-tracking branches and the time of FETCH_HEAD, never its content", async () => {
+    const app = path.join(root, "app");
+    const other = path.join(root, "other");
+    await fetchRepo(app);
+    const fetchHead = path.join(app, ".git", "FETCH_HEAD");
+    const before = readFileSync(fetchHead, "utf8");
+    utimesSync(fetchHead, new Date(2020, 0, 1), new Date(2020, 0, 1));
+    writeFileSync(path.join(other, "a.txt"), "two\n");
+    git(other, ...commitAs, "commit", "-qam", "second");
+    git(other, "push", "-q");
+
+    await backgroundFetch(app);
+    expect(git(app, "rev-parse", "origin/main")).toBe(git(other, "rev-parse", "HEAD"));
+    expect(readFileSync(fetchHead, "utf8")).toBe(before);
+    expect(statSync(fetchHead).mtime.getFullYear()).toBeGreaterThan(2020);
   });
 });

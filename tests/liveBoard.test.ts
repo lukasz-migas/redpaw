@@ -30,7 +30,7 @@ vi.mock("../src/server/git.ts", () => ({
   },
 }));
 vi.mock("../src/server/github.ts", () => github);
-const gitActions = vi.hoisted(() => ({ fetchRepo: vi.fn() }));
+const gitActions = vi.hoisted(() => ({ backgroundFetch: vi.fn() }));
 vi.mock("../src/server/gitActions.ts", () => gitActions);
 
 const ci = { listRuns: async () => [] } as unknown as CiProvider;
@@ -62,7 +62,7 @@ describe("Board polling", () => {
     github.fetchRepos.mockReset().mockResolvedValue({ viewer: "me", repos: {} });
     github.fetchInbox.mockReset().mockResolvedValue({ items: [], leftOut: 0 });
     github.fetchIssueNotifications.mockReset().mockResolvedValue([]);
-    gitActions.fetchRepo.mockReset().mockResolvedValue(undefined);
+    gitActions.backgroundFetch.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -255,7 +255,7 @@ describe("Board polling", () => {
         lastCommit: null,
         ...over,
       }) as LocalRepo;
-    const fetched = () => gitActions.fetchRepo.mock.calls.map(([path]) => path);
+    const fetched = () => gitActions.backgroundFetch.mock.calls.map(([path]) => path);
     const onGitHub = (sha: string) => ({ "org/a": { slug: "Org/a", defaultBranchSha: sha } as RemoteRepo });
 
     it("fetches two clones at a time, then each again after the interval, leaving out hidden ones and those without origin", async () => {
@@ -310,9 +310,37 @@ describe("Board polling", () => {
       stop();
     });
 
+    it("fetches at the next tick when a read of the one repo shows its default branch moved first", async () => {
+      git.scan.mockResolvedValue([repo("a")]);
+      github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("1".repeat(40)) });
+      const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched()).toHaveLength(1);
+      github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("2".repeat(40)) });
+      await board.refreshRemote(["Org/a"]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetched()).toHaveLength(2);
+      stop();
+    });
+
+    it("keeps the wait after a failed fetch when the default branch moves", async () => {
+      git.scan.mockResolvedValue([repo("a")]);
+      github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("1".repeat(40)) });
+      gitActions.backgroundFetch.mockRejectedValueOnce(new Error("Could not resolve host"));
+      const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
+      const stop = board.subscribe(() => undefined);
+      await vi.advanceTimersByTimeAsync(5_000);
+      github.fetchRepos.mockResolvedValue({ viewer: "me", repos: onGitHub("2".repeat(40)) });
+      await board.refreshRemote(["Org/a"]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetched()).toHaveLength(1);
+      stop();
+    });
+
     it("logs a failed fetch and waits half an hour before trying that clone again", async () => {
       git.scan.mockResolvedValue([repo("a")]);
-      gitActions.fetchRepo.mockRejectedValueOnce(new Error("Could not resolve host"));
+      gitActions.backgroundFetch.mockRejectedValueOnce(new Error("Could not resolve host"));
       const board = new Board(normaliseConfig({}), new Cache(":memory:"), ci);
       const stop = board.subscribe(() => undefined);
       await vi.advanceTimersByTimeAsync(5_000);

@@ -22,7 +22,7 @@ import type { CiProvider } from "./ci.ts";
 import type { Cache } from "./config.ts";
 import { saveConfig } from "./config.ts";
 import { LocalScanner, type LocalScope } from "./git.ts";
-import { fetchRepo } from "./gitActions.ts";
+import { backgroundFetch } from "./gitActions.ts";
 import { fetchInbox, fetchIssueNotifications, fetchRepos } from "./github.ts";
 
 const TICK_MS = 5_000;
@@ -369,8 +369,10 @@ export class Board {
     const due = this.snapshot.local
       .filter((repo) => repo.origin && !repo.error && !hidden.has(localKey(repo)) && !this.fetching.has(repo.path))
       .filter((repo) => {
-        const wait = this.fetchFailed.has(repo.path) ? Math.max(every, AUTO_FETCH_RETRY_MS) : every;
-        return this.fetchSoon.has(repo.path) || now - last(repo.path) >= wait;
+        const since = now - last(repo.path);
+        // a moved default branch skips the interval, but not the wait after a failure
+        if (this.fetchFailed.has(repo.path)) return since >= Math.max(every, AUTO_FETCH_RETRY_MS);
+        return this.fetchSoon.has(repo.path) || since >= every;
       })
       .sort(
         (a, b) =>
@@ -386,7 +388,7 @@ export class Board {
     this.fetching.add(path);
     this.fetchSoon.delete(path);
     this.fetchedAt.set(path, now);
-    fetchRepo(path)
+    backgroundFetch(path)
       .then(
         () => this.fetchFailed.delete(path),
         (error: unknown) => {
@@ -399,7 +401,8 @@ export class Board {
 
   /**
    * Mark for a fetch at the next tick the clones of each repo whose default branch moved on GitHub
-   * since the last read, a push from another device perhaps (ADR 0030).
+   * since the last read, a push from another device perhaps (ADR 0030). Every GitHub read calls it
+   * before publishing, the poll and the reads of single repos alike, so no move goes unnoticed.
    */
   private noteMovedDefaults(next: Record<string, RemoteRepo> | undefined): void {
     if (!next || !this.config.autoFetch) return;
@@ -655,7 +658,6 @@ export class Board {
   private async remote(): Promise<Partial<Snapshot>> {
     const slugs = [...this.boardSlugs().values()];
     const [remote, inbox] = await Promise.all([this.readRepos(slugs, true), this.inbox(slugs)]);
-    this.noteMovedDefaults(remote.remote);
     return this.withSeen({ ...remote, ...inbox });
   }
 
@@ -691,6 +693,7 @@ export class Board {
         remoteReads[key] = { at, ...search };
       }
     }
+    this.noteMovedDefaults(remote);
     return {
       remote,
       remoteReads,

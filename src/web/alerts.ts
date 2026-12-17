@@ -25,7 +25,7 @@ import {
   type RunSummary,
 } from "../shared/types.ts";
 import { runTone, type Tone } from "./components/status.tsx";
-import { boardHref, issueHref, lastTabHref, pullHref, repoHref, runHref } from "./route.ts";
+import { issueHref, lastTabHref, pullHref, repoHref, runHref, tabHref } from "./route.ts";
 
 type IssueAlertKind = IssueNotification["reason"];
 export type IssueAlertPreferences = Record<IssueAlertKind, boolean>;
@@ -232,7 +232,7 @@ export function commitAlerts(before: LocalRepo[], after: LocalRepo[]): Alert[] {
       mark: "commits",
       title: `New commits to pull in ${alerts.length} repos`,
       body: alerts.map((alert) => alert.title.slice(0, alert.title.lastIndexOf(":"))).join(", "),
-      href: boardHref(),
+      href: tabHref("repos"),
     },
   ];
 }

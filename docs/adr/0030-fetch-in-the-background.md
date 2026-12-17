@@ -9,8 +9,9 @@ Commits pushed from another device stayed out of sight until someone fetched by 
 ahead and behind counts come from the local remote-tracking branches. redpaw now fetches each
 clone in the background while a page is open, so such a branch shows as behind, ready to pull, and
 an alert says so. This is the first git write redpaw makes without being asked; ADR 0007 allows
-fetch, and asks for confirmation of bulk actions the user starts, which this is not. A fetch only
-moves remote-tracking branches and tags, never a local branch or a worktree.
+fetch, and asks for confirmation of bulk actions the user starts, which this is not. A fetch moves
+what the remote's configured refspecs say, normally remote-tracking branches and tags, as the
+Fetch button does; it never touches a worktree.
 
 ## When a clone is fetched
 
@@ -18,13 +19,17 @@ moves remote-tracking branches and tags, never a local branch or a worktree.
   is fetched every 5 minutes by default (Settings, General, Background fetch: on or off, and the
   interval from 1 to 60 minutes in `config.json`), at most every 10 minutes while every page is
   hidden.
-- At once when the GitHub overview poll sees a repo's default branch head (`defaultBranchSha`,
-  already in the fingerprint) differ from the last read. That costs no extra API call, so a push to
-  the default branch shows within about 3 minutes.
+- At the next tick when a read of a repo from GitHub (the overview poll, or a read of that repo
+  alone) sees its default branch head (`defaultBranchSha`, already in the fingerprint) differ from
+  the last read. That costs no extra API call, so a push to the default branch shows within about
+  3 minutes. It skips the interval, not the wait after a failed fetch.
 - Other branches have no such signal without reading every branch's head from GitHub (more
   GraphQL cost), so they wait for the interval.
 - Only clones with an origin that git could read and that are not hidden. The fetch is the one
-  "Fetch" runs (`git fetch --all`), so other remotes are fetched too.
+  "Fetch" runs (`git fetch --all`), so other remotes are fetched too, but with
+  `--no-write-fetch-head`: a command the user started may be about to read FETCH_HEAD (the
+  conflict check of a pull request). Only the file's time moves, which the release train shows as
+  when the clone was last fetched.
 - At most 2 at once, out of the 4 network git processes, so a fetch or pull the user starts never
   waits behind a whole round. Those GitHub showed moving go first, then the ones fetched longest
   ago.

@@ -329,6 +329,6 @@ describe("commitAlerts", () => {
       names.map((name) => clone(name, 1)),
     );
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toMatchObject({ title: "New commits to pull in 4 repos", body: "a, b, c, d", href: "#/" });
+    expect(alerts[0]).toMatchObject({ title: "New commits to pull in 4 repos", body: "a, b, c, d", href: "#/repos" });
   });
 });
