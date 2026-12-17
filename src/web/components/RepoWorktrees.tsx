@@ -6,6 +6,7 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { ArrowDown, GitBranch, GitCommit, Search } from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +26,7 @@ import { post, useBranchStatsOf, useConfig, useFinished, useHasCommits, useSnaps
 import { navigate, openOverlay, type RepoParams, repoHref } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { WorkChips } from "./status.tsx";
+import type { WorktreeOperation } from "./WorktreeChanges.tsx";
 import { WorktreeRow } from "./WorktreeRow.tsx";
 
 export type WorktreeSort = "board" | "changes" | "recent";
@@ -95,6 +97,7 @@ export function RepoWorktrees({
   /** Open the dialog that commits in several worktrees of this repo at once. */
   onCommitMany?: () => void;
 }) {
+  const [operations, setOperations] = useState(() => new Map<string, WorktreeOperation>());
   // in the address, so back, reload and the new pull request dialog keep them
   const filter = params.filter ?? "";
   const sort = SORT_OPTIONS.find((option) => option.value === params.sort)?.value ?? "board";
@@ -113,9 +116,10 @@ export function RepoWorktrees({
   const idle = useIdleDefaults(local, onGitHub);
   const matchingIdle = idle.filter((row) => row.branch.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const shownIdle = hideClean ? matchingIdle.filter((row) => !idleClean(row)) : matchingIdle;
-  const cleanCount = matching.filter(isClean).length + matchingIdle.filter(idleClean).length;
+  const canHide = (worktree: WorktreeState) => !operations.has(worktree.path) && isClean(worktree);
+  const cleanCount = matching.filter(canHide).length + matchingIdle.filter(idleClean).length;
   const dirty = local.worktrees.filter(canCommit).length;
-  const shown = sortWorktrees(hideClean ? matching.filter((worktree) => !isClean(worktree)) : matching, sort, stats);
+  const shown = sortWorktrees(hideClean ? matching.filter((worktree) => !canHide(worktree)) : matching, sort, stats);
   const commitsOf = (worktree: WorktreeState, branchOnly: boolean) =>
     repoHref(repoKey, {
       tab: "commits",
@@ -188,6 +192,15 @@ export function RepoWorktrees({
                 key={worktree.path}
                 repo={local}
                 worktree={worktree}
+                operation={operations.get(worktree.path)}
+                onOperation={(operation) =>
+                  setOperations((previous) => {
+                    const next = new Map(previous);
+                    if (operation) next.set(worktree.path, operation);
+                    else next.delete(worktree.path);
+                    return next;
+                  })
+                }
                 stats={stats.get(worktree.path)}
                 pull={onGitHub && pull ? { slug: onGitHub.slug, pull } : undefined}
                 finished={finishedAt.get(worktree.path)}

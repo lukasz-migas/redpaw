@@ -14,6 +14,7 @@ import {
   GitPullRequestArrow,
   Terminal,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -21,17 +22,21 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { BranchStats, LocalRepo, PruneCandidate, PullSummary, WorktreeState } from "../../shared/types.ts";
-import { ago, post } from "../api.ts";
+import { ago, post, RequestError } from "../api.ts";
 import { forgetWorktreeDrafts } from "../drafts.ts";
 import { pullHref } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { BranchDialog } from "./BranchDialog.tsx";
+import { CommandOutput } from "./CommandOutput.tsx";
+import { ErrorText, OpenWorktreeTerminal } from "./form.tsx";
 import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
-import { WorktreeChanges } from "./WorktreeChanges.tsx";
+import { WorktreeChanges, type WorktreeOperation } from "./WorktreeChanges.tsx";
 
 export function WorktreeRow({
   repo,
   worktree,
+  operation,
+  onOperation,
   stats,
   pull,
   finished,
@@ -45,6 +50,8 @@ export function WorktreeRow({
 }: {
   repo: LocalRepo;
   worktree: WorktreeState;
+  operation?: WorktreeOperation;
+  onOperation: (operation: WorktreeOperation | null) => void;
   /** Commit count, newest commit and comparison with the default branch, once read. */
   stats?: BranchStats;
   /** The open pull request of the worktree's branch, with the repo it is in. */
@@ -218,10 +225,87 @@ export function WorktreeRow({
         </div>
       )}
       {dirty && !worktree.error && (
-        <WorktreeChanges worktree={worktree} canPush={Boolean(repo.origin)} slug={repo.slug} />
+        <WorktreeChanges
+          worktree={worktree}
+          canPush={Boolean(repo.origin)}
+          slug={repo.slug}
+          onOperation={onOperation}
+        />
+      )}
+      {operation && operation.kind !== "running" && (
+        <OperationResult repo={repo} worktree={worktree} operation={operation} onDismiss={() => onOperation(null)} />
       )}
       {branching && <BranchDialog worktree={worktree} onClose={() => setBranching(false)} />}
     </li>
+  );
+}
+
+/** Show a completed operation even if its changes and commit form are gone. */
+function OperationResult({
+  repo,
+  worktree,
+  operation,
+  onDismiss,
+}: {
+  repo: LocalRepo;
+  worktree: WorktreeState;
+  operation: Exclude<WorktreeOperation, { kind: "running" }>;
+  onDismiss: () => void;
+}) {
+  const ok = operation.kind === "hooks" && operation.result.error === null;
+  const title =
+    operation.kind === "commit-failed"
+      ? operation.push
+        ? "Commit and push failed"
+        : "Commit failed"
+      : operation.kind === "hook-request-failed"
+        ? "Could not run pre-commit hooks"
+        : ok
+          ? "Last pre-commit run passed"
+          : "Last pre-commit run failed";
+  return (
+    <div className="space-y-1 rounded-lg border bg-card px-3 py-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <p role="status" className={cn("font-medium", ok ? "text-ok" : "text-bad")}>
+          {title}
+        </p>
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="Dismiss result" onClick={onDismiss}>
+          <X />
+        </Button>
+      </div>
+      {operation.kind === "hooks" ? (
+        <>
+          <details className="text-muted-foreground">
+            <summary className="cursor-pointer">
+              {`${operation.files.length} selected ${operation.files.length === 1 ? "file" : "files"} on ${operation.branch ?? `detached HEAD ${operation.head ?? ""}`}`}
+            </summary>
+            <ul className="max-h-32 overflow-auto break-words font-mono">
+              {operation.files.map((file) => (
+                <li key={file}>{file}</li>
+              ))}
+            </ul>
+          </details>
+          {operation.result.error && !operation.result.output.includes(operation.result.error) && (
+            <ErrorText error={operation.result.error} />
+          )}
+          {operation.result.output && (
+            <CommandOutput
+              entry={{ repo: repo.slug, branch: operation.branch, path: worktree.path }}
+              command={{ text: "git hook run pre-commit", ok, output: operation.result.output }}
+              open
+            />
+          )}
+        </>
+      ) : (
+        <>
+          <ErrorText error={operation.error} history />
+          {operation.kind === "commit-failed" &&
+            !worktree.error &&
+            operation.error instanceof RequestError &&
+            operation.error.status >= 500 && <OpenWorktreeTerminal path={worktree.path} />}
+        </>
+      )}
+    </div>
   );
 }
 

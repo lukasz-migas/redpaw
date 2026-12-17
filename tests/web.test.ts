@@ -2237,7 +2237,7 @@ describe("file list picking", () => {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
       ),
     ).replaceAll("<!-- -->", "");
     expect(html).toMatch(/role="listbox"[^>]*aria-multiselectable="true"/);
@@ -2265,7 +2265,7 @@ describe("file list picking", () => {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
       ),
     );
     expect(html).toContain("a.ts");
@@ -2287,7 +2287,7 @@ describe("file list picking", () => {
         createElement(
           QueryClientProvider,
           { client },
-          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
         ),
       );
       expect(html).toContain('aria-label="Include a.ts"');
@@ -2327,7 +2327,7 @@ describe("file list picking", () => {
         createElement(
           QueryClientProvider,
           { client },
-          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
         ),
       );
     const failed = render();
@@ -2377,7 +2377,7 @@ describe("file list picking", () => {
         createElement(
           QueryClientProvider,
           { client },
-          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
         ),
       );
       expect(html).toContain(`aria-label="Commit title" value="Fix the parser"`);
@@ -3316,6 +3316,7 @@ describe("WorktreeRow", () => {
             now,
             commitsHref,
             branchCommitsHref,
+            onOperation: () => undefined,
             ...extra,
           }),
         ),
@@ -3335,6 +3336,48 @@ describe("WorktreeRow", () => {
 
   it("offers to switch or create a branch from the branch name", () => {
     expect(render(worktree)).toContain('title="Switch or create a branch"');
+  });
+
+  it.each([
+    { status: "passed", error: null },
+    { status: "failed", error: "check failed" },
+  ])("shows a dismissible result after a $status hook leaves the worktree clean", ({ status, error }) => {
+    const html = render(worktree, {
+      operation: {
+        kind: "hooks",
+        result: { error, output: "restored a.ts" },
+        files: ["src/app.ts"],
+        branch: "feature",
+        head: "abc1234",
+      },
+    });
+    expect(html).toContain(`Last pre-commit run ${status}`);
+    expect(html).toContain("restored a.ts");
+    if (error) {
+      expect(html).toContain(error);
+      expect(html).toContain("Copy AI prompt");
+    } else {
+      expect(html).not.toContain("Copy AI prompt");
+    }
+    expect(html).toContain("src/app.ts");
+    expect(html).toContain("on feature");
+    expect(html).toContain('aria-label="Dismiss result"');
+    expect(html).not.toContain("data-commit-form");
+  });
+
+  it("shows a dismissible error and terminal action when a push fails after the commit", () => {
+    const html = render(
+      { ...worktree, ahead: 1 },
+      {
+        operation: { kind: "commit-failed", push: true, error: new RequestError("push rejected", 500) },
+      },
+    );
+    expect(html).toContain("Commit and push failed");
+    expect(html).toContain("push rejected");
+    expect(html).toContain("View in history");
+    expect(html).toContain(">Open in terminal</button>");
+    expect(html).toContain('aria-label="Dismiss result"');
+    expect(html).not.toContain("data-commit-form");
   });
 
   it("shows the branch as plain text when git could not read the worktree", () => {

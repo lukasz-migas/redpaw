@@ -486,6 +486,25 @@ describe("routes record actions", () => {
     expect(detail.commands.some((command) => command.text.endsWith(" push"))).toBe(false);
   });
 
+  it("reports a refused push after committing the last change", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-push"), "#!/bin/sh\necho 'Push blocked' >&2\nexit 1\n", {
+      mode: 0o755,
+    });
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const response = await send("/api/git/commit", { path: clone, files: ["a.txt"], message: "second", push: true });
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("Push blocked") });
+    expect(sh(clone, "status", "--porcelain")).toBe("");
+    expect(sh(clone, "log", "-1", "--format=%s")).toBe("second");
+    const page = await read<ActionPage>("/api/actions?failed=1");
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.at(-1)).toMatchObject({ ok: false, output: expect.stringContaining("Push blocked") });
+  });
+
   it("runs pre-commit on the selected whole files without changing HEAD or staging", async () => {
     const clone = makeClone("app");
     const { send, read } = appWith([clone]);
@@ -526,6 +545,23 @@ describe("routes record actions", () => {
     expect(page.entries.map(({ status }) => status)).toEqual(["failed", "ok"]);
     const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
     expect(detail.commands.at(-1)).toMatchObject({ ok: false, output: expect.stringContaining("check failed") });
+  });
+
+  it("returns output when a pre-commit hook removes the last change", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-commit"),
+      "#!/bin/sh\nset -e\ngit show HEAD:a.txt > a.txt\necho 'Restored a.txt'\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const response = await send("/api/git/pre-commit", { path: clone, files: ["a.txt"] });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ error: null, output: expect.stringContaining("Restored a.txt") });
+    expect(sh(clone, "status", "--porcelain")).toBe("");
   });
 
   it("keeps unselected files out of the index when a directory replaces a selected deletion", async () => {

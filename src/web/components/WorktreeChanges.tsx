@@ -21,14 +21,13 @@ import {
   type ReviewFinding,
   type WorktreeState,
 } from "../../shared/types.ts";
-import { openAtLine, post, RequestError, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
+import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
-import { CommandOutput } from "./CommandOutput.tsx";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, useDiffStyle } from "./Diff.tsx";
-import { ErrorText, OpenWorktreeTerminal, RestoredDraft, TEXTAREA } from "./form.tsx";
+import { ErrorText, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 
@@ -355,16 +354,31 @@ function ReviewFindings({
   );
 }
 
+interface HookSelection {
+  files: string[];
+  head: WorktreeState["head"];
+  branch: WorktreeState["branch"];
+}
+
+/** The current or last commit or hook operation shown in the worktree row. */
+export type WorktreeOperation =
+  | { kind: "running" }
+  | { kind: "commit-failed"; push: boolean; error: Error }
+  | { kind: "hook-request-failed"; error: Error }
+  | ({ kind: "hooks"; result: PreCommitResult } & HookSelection);
+
 export function WorktreeChanges({
   worktree,
   canPush,
   slug,
+  onOperation,
 }: {
   worktree: WorktreeState;
   /** The repo has a remote to push to. */
   canPush: boolean;
   /** The repo on GitHub, whose issues and pull requests "#" in the description lists. */
   slug: string | null;
+  onOperation: (operation: WorktreeOperation | null) => void;
 }) {
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const changes = useChanges(worktree.path, stamp);
@@ -422,6 +436,7 @@ export function WorktreeChanges({
   const effectiveTitle = title.trim() || hint || "";
 
   const save = useMutation({
+    onMutate: () => onOperation({ kind: "running" }),
     mutationFn: (push: boolean) => {
       const count = `${chosen.length} file${chosen.length === 1 ? "" : "s"}`;
       const where = worktree.branch ? ` on ${worktree.branch}` : "";
@@ -447,13 +462,15 @@ export function WorktreeChanges({
       setSelected(new Set());
       setAnchor(null);
       review.reset();
-      hooks.reset();
+      onOperation(null);
     },
+    onError: (error, push) => onOperation({ kind: "commit-failed", push, error }),
     // a failed push after a successful commit leaves fewer files to show
     onSettled: () => changes.refetch(),
   });
   const hooks = useMutation({
-    mutationFn: ({ files }: { files: string[]; head: WorktreeState["head"]; branch: WorktreeState["branch"] }) =>
+    onMutate: () => onOperation({ kind: "running" }),
+    mutationFn: ({ files }: HookSelection) =>
       tracked(
         () => post<PreCommitResult>("/api/git/pre-commit", { path: worktree.path, files }),
         "Running pre-commit hooks",
@@ -461,18 +478,13 @@ export function WorktreeChanges({
           error === null ? "Pre-commit hooks passed" : { kind: "error", message: "Pre-commit hooks failed" },
         { history: true },
       ),
+    onSuccess: (result, selection) => onOperation({ kind: "hooks", result, ...selection }),
+    onError: (error) => onOperation({ kind: "hook-request-failed", error }),
     onSettled: () => {
       setDiffRefresh((count) => count + 1);
       return changes.refetch();
     },
   });
-  const submitted = hooks.variables;
-  const showHooks =
-    submitted &&
-    submitted.head === worktree.head &&
-    submitted.branch === worktree.branch &&
-    submitted.files.length === chosenPaths.length &&
-    submitted.files.every((path, index) => path === chosenPaths[index]);
   const config = useConfig();
   const aiOn = config !== undefined && commitChoice(config).provider !== "none";
   const form = useRef<HTMLDivElement>(null);
@@ -712,36 +724,6 @@ export function WorktreeChanges({
           />
           <ReviewFindings review={review} onOpen={focus} />
           <ErrorText error={draft.error} history />
-          {save.error && (
-            <div className="space-y-1">
-              <ErrorText error={save.error} history />
-              {save.error instanceof RequestError && save.error.status >= 500 && (
-                <OpenWorktreeTerminal path={worktree.path} />
-              )}
-            </div>
-          )}
-          {showHooks && <ErrorText error={hooks.error} history />}
-          {showHooks && hooks.data && (
-            <div className="space-y-1 text-xs">
-              <p role="status" className={hooks.data.error === null ? "text-ok" : "text-bad"}>
-                {hooks.data.error === null ? "Pre-commit hooks passed" : "Pre-commit hooks failed"}
-              </p>
-              {hooks.data.error && !hooks.data.output.includes(hooks.data.error) && (
-                <ErrorText error={hooks.data.error} />
-              )}
-              {hooks.data.output && (
-                <CommandOutput
-                  entry={{ repo: slug, branch: submitted.branch, path: worktree.path }}
-                  command={{
-                    text: "git hook run pre-commit",
-                    ok: hooks.data.error === null,
-                    output: hooks.data.output,
-                  }}
-                  open
-                />
-              )}
-            </div>
-          )}
           <div className="flex flex-wrap items-center justify-end gap-2">
             {aiOn && config && (
               <Button
