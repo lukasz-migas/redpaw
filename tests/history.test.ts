@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import { git } from "../src/server/git.ts";
 import { ActionHistory, commandText, noteCommand, openHistory, Refusal } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
 import { ACTION_PAGE_SIZE, type ActionDetail, type ActionPage, type OperationsPage } from "../src/shared/actions.ts";
+import type { PreCommitResult } from "../src/shared/types.ts";
 
 const DAY = 86_400_000;
 
@@ -483,6 +484,48 @@ describe("routes record actions", () => {
     expect(failed?.output).toContain("TypeScript failed");
     expect(failed?.output).not.toContain("\x1b");
     expect(detail.commands.some((command) => command.text.endsWith(" push"))).toBe(false);
+  });
+
+  it("runs pre-commit on the selected whole files without changing HEAD or staging", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    const head = sh(clone, "rev-parse", "HEAD");
+    const hook = path.join(clone, ".git", "hooks", "pre-commit");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, "a.txt"), "staged portion\n");
+    writeFileSync(path.join(clone, "other.txt"), "staged separately\n");
+    sh(clone, "add", "a.txt", "other.txt");
+    writeFileSync(path.join(clone, "a.txt"), "whole working copy\n");
+    writeFileSync(path.join(clone, "new.txt"), "untracked\n");
+    writeFileSync(
+      hook,
+      "#!/bin/sh\nset -e\ngit diff --cached --name-only\ngit show :a.txt\necho 'applied a fix' > a.txt\ngit add a.txt\n",
+      { mode: 0o755 },
+    );
+
+    const body = { path: clone, files: ["a.txt", "new.txt"] };
+    const response = await send("/api/git/pre-commit", body);
+    expect(response.status).toBe(200);
+    const result = (await response.json()) as PreCommitResult;
+    expect(result).toEqual({ error: null, output: expect.stringContaining("a.txt\nnew.txt\nwhole working copy") });
+    expect(result.output).not.toContain("other.txt");
+    expect(sh(clone, "rev-parse", "HEAD")).toBe(head);
+    expect(sh(clone, "diff", "--cached", "--name-only")).toBe("a.txt\nother.txt");
+    expect(sh(clone, "show", ":a.txt")).toBe("staged portion");
+    expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("applied a fix\n");
+
+    writeFileSync(hook, "#!/bin/sh\necho 'check failed' >&2\nexit 1\n");
+    const failed = await send("/api/git/pre-commit", body);
+    expect(failed.status).toBe(200);
+    expect(await failed.json()).toMatchObject({
+      error: "check failed",
+      output: expect.stringContaining("check failed"),
+    });
+    expect(sh(clone, "rev-parse", "HEAD")).toBe(head);
+    const page = await read<ActionPage>("/api/actions?type=git.pre-commit");
+    expect(page.entries.map(({ status }) => status)).toEqual(["failed", "ok"]);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.at(-1)).toMatchObject({ ok: false, output: expect.stringContaining("check failed") });
   });
 
   it("a refused action is recorded as failed with git's reason", async () => {

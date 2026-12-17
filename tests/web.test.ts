@@ -3634,8 +3634,6 @@ describe("action history", () => {
   it("includes the worktree and hook diagnostics as data in the prompt", () => {
     const prompt = gitFailurePrompt(entry(1, at(8, 14), { path: "/repos/r/feature", branch: "feature" }), {
       text: "git commit -m Update",
-      ok: false,
-      durationMs: 200,
       output: "Biome failed on src/example.ts",
     });
     const material = /<(git-output-[\d-]+)>\n([\s\S]+)\n<\/\1>$/.exec(prompt)?.[2];

@@ -45,6 +45,7 @@ import {
   pull,
   pullBranch,
   push,
+  runPreCommit,
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
@@ -185,6 +186,27 @@ export function gitRoutes(
     }));
   });
 
+  /** Worktrees claimed by a commit, a batch or a standalone pre-commit run. */
+  const committing = new Set<string>();
+  const busy = "A commit or pre-commit run is already in progress in this worktree";
+
+  /** Keep commit and hook runs from editing the same worktree at the same time. */
+  const withCommitWorktree = async <T>(
+    path: string,
+    scope: "clone" | "worktree",
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    if (committing.has(path)) throw new Refusal(busy);
+    committing.add(path);
+    try {
+      return await work();
+    } finally {
+      committing.delete(path);
+      // A hook can edit files even when it fails, or a commit can land before a failed push.
+      await board.refreshLocal([path], scope);
+    }
+  };
+
   /** Commit the chosen files, whole, and optionally push. */
   app.post("/api/git/commit", async (c) => {
     const body = await readBody(c);
@@ -197,27 +219,43 @@ export function gitRoutes(
       summary: `Committed "${headline(text)}"`,
       ...worktreeFields(found.repo, found.worktree),
     };
-    return attempt(c, 500, async () => {
-      try {
-        await record(c, fields, async (known) => {
+    return attempt(c, 500, () =>
+      withCommitWorktree(path, body.push === true ? "clone" : "worktree", () =>
+        record(c, fields, async (known) => {
           await commit(path, strings(body.files), text);
           if (body.push !== true) return;
           await push(path);
           known.summary += " and pushed";
-        });
-      } finally {
-        // also after a failure: the commit may have landed before the push failed
-        await board.refreshLocal([path], body.push === true ? "clone" : "worktree");
-      }
-    });
+        }),
+      ),
+    );
+  });
+
+  /** Run the pre-commit hooks on selected files and refresh any changes the hooks made. */
+  app.post("/api/git/pre-commit", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const { path } = found.worktree;
+    const fields = {
+      type: "git.pre-commit" as const,
+      summary: "Ran pre-commit hooks",
+      ...worktreeFields(found.repo, found.worktree),
+    };
+    return attempt(c, 500, () =>
+      withCommitWorktree(path, "worktree", () =>
+        record(c, fields, async (known) => {
+          const result = await runPreCommit(path, strings(body.files));
+          known.error = result.error;
+          return result;
+        }),
+      ),
+    );
   });
 
   /** A full commit sha: 40 hex digits, or 64 in a SHA-256 repo. */
   const fullSha = (value: unknown): value is string =>
     typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
-
-  /** Worktrees a batch of "commit in several repos" has claimed and not finished yet. */
-  const committing = new Set<string>();
 
   /** An entry of "commit in several repos" with the types it needs, before it is checked further. */
   const wellFormed = (entry: unknown): entry is Record<string, unknown> & { path: string; files: unknown[] } => {
@@ -298,7 +336,7 @@ export function gitRoutes(
           if (problem?.step === "commit") {
             outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed: problem };
           } else if (!claimed.has(item.path)) {
-            const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
+            const failed = { step: "commit" as const, error: busy };
             outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
           } else {
             const found = findWorktree(item.path, false);

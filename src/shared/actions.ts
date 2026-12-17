@@ -17,6 +17,7 @@ export type ActionCategory = keyof typeof ACTION_CATEGORIES;
 /** Every kind of action that is recorded. The part before the dot is its category. */
 export const ACTION_TYPES = [
   "git.commit",
+  "git.pre-commit",
   "git.push",
   "git.pull",
   "git.fetch",
@@ -120,7 +121,7 @@ export interface ActionCommand {
   running?: boolean;
   /** The full instructions of an AI call, which `text` shows cut short; never the material. */
   instructions?: string;
-  /** Bounded terminal output from a Git commit or push, including any output from its hooks. */
+  /** Bounded terminal output from a Git commit, push or hook run. */
   output?: string;
 }
 

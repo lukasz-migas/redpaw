@@ -16,6 +16,7 @@ import {
   type CommitDraft,
   type CommitReview,
   type FileChange,
+  type PreCommitResult,
   type PullThread,
   type ReviewFinding,
   type WorktreeState,
@@ -25,6 +26,7 @@ import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { showToast, tracked } from "../toast.ts";
+import { CommandOutput } from "./CommandOutput.tsx";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText, OpenWorktreeTerminal, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { MentionTextarea } from "./MentionTextarea.tsx";
@@ -367,6 +369,7 @@ export function WorktreeChanges({
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const changes = useChanges(worktree.path, stamp);
   const focusCount = useFocusCount();
+  const [diffRefresh, setDiffRefresh] = useState(0);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   /** The files of the list as the user last saw it: on its first read, and after a notice is dismissed. */
   const [known, setKnown] = useState<Set<string> | null>(null);
@@ -450,6 +453,21 @@ export function WorktreeChanges({
     // a failed push after a successful commit leaves fewer files to show
     onSettled: () => changes.refetch(),
   });
+  const hooks = useMutation({
+    mutationFn: () =>
+      tracked(
+        () =>
+          post<PreCommitResult>("/api/git/pre-commit", { path: worktree.path, files: chosen.map((file) => file.path) }),
+        "Running pre-commit hooks",
+        ({ error }) =>
+          error === null ? "Pre-commit hooks passed" : { kind: "error", message: "Pre-commit hooks failed" },
+        { history: true },
+      ),
+    onSettled: () => {
+      setDiffRefresh((count) => count + 1);
+      return changes.refetch();
+    },
+  });
   const config = useConfig();
   const aiOn = config !== undefined && commitChoice(config).provider !== "none";
   const form = useRef<HTMLDivElement>(null);
@@ -516,7 +534,8 @@ export function WorktreeChanges({
     event.stopPropagation();
   };
   const hasFreshFiles = currentFiles !== undefined && !changes.error;
-  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending && hasFreshFiles;
+  const canRunHooks = chosen.length > 0 && !conflicted && !save.isPending && !hooks.isPending && hasFreshFiles;
+  const ready = canRunHooks && effectiveTitle !== "";
   const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending && hasFreshFiles;
   // with several worktrees open, the shortcut writes for the one holding the focus, else the first
   useShortcut("writeCommitMessage", () => {
@@ -696,7 +715,29 @@ export function WorktreeChanges({
               )}
             </div>
           )}
-          <div className="flex items-center justify-end gap-2">
+          <ErrorText error={hooks.error} history />
+          {hooks.data && (
+            <div className="space-y-1 text-xs">
+              <p role="status" className={hooks.data.error === null ? "text-ok" : "text-bad"}>
+                {hooks.data.error === null ? "Pre-commit hooks passed" : "Pre-commit hooks failed"}
+              </p>
+              {hooks.data.error && !hooks.data.output.includes(hooks.data.error) && (
+                <ErrorText error={hooks.data.error} />
+              )}
+              {hooks.data.output && (
+                <CommandOutput
+                  entry={{ repo: slug, branch: worktree.branch, path: worktree.path }}
+                  command={{
+                    text: "git hook run pre-commit",
+                    ok: hooks.data.error === null,
+                    output: hooks.data.output,
+                  }}
+                  open
+                />
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {aiOn && config && (
               <Button
                 variant="ghost"
@@ -722,6 +763,15 @@ export function WorktreeChanges({
                 <ScanSearch className={cn(review.isPending && "animate-pulse")} />
               </Button>
             )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canRunHooks}
+              title="Run pre-commit hooks on the selected files. Hooks can apply fixes to the working tree."
+              onClick={() => hooks.mutate()}
+            >
+              {hooks.isPending ? "Running hooks" : "Run pre-commit hooks"}
+            </Button>
             {canPush && worktree.branch && (
               <Button
                 variant="outline"
@@ -761,7 +811,7 @@ export function WorktreeChanges({
               key={open.path}
               path={worktree.path}
               file={open}
-              stamp={`${stamp}:${focusCount}`}
+              stamp={`${stamp}:${focusCount + diffRefresh}`}
               diffStyle={diffStyle}
               line={open.path === focused ? line : undefined}
             />

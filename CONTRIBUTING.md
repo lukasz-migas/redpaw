@@ -72,8 +72,10 @@ Before each commit, the pre-commit hook:
   any reported problems before retrying.
 
 Run `prek run` to check staged changes without committing, or `prek run --all-files` to check the
-whole worktree. In Redpaw, open a commit or push in **Action History** and expand **Output** to
-see what Git and its hooks reported. Failed commands offer **Copy AI prompt** there.
+whole worktree. To check the files selected in Redpaw's commit form, use **Run pre-commit hooks**.
+The run uses a temporary index, so your staging is preserved. Hooks can apply fixes in the worktree.
+The form shows the output and offers **Copy AI prompt** on failure. You can also find the output
+for hook runs, commits, and pushes in **Action History**.
 
 ## Branches and pull requests
 

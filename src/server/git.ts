@@ -16,8 +16,8 @@ const MAX_NETWORK_PROCESSES = 4;
 const MAX_HOOKED_PROCESSES = 4;
 /** The subcommands that talk to a remote, and can wait on it for as long as their timeout. */
 const NETWORK_COMMANDS = new Set(["fetch", "pull", "push", "ls-remote"]);
-/** The subcommands whose hooks can take longest (gitActions gives them the longest timeout). */
-const HOOKED_COMMANDS = new Set(["commit", "push"]);
+/** The subcommands that run commit and push hooks (gitActions gives them a longer timeout). */
+const HOOKED_COMMANDS = new Set(["commit", "push", "hook"]);
 /** Limit each stream kept with a commit or push in action history. */
 const HISTORY_OUTPUT_CHARS = 16_000;
 const GIT_TIMEOUT_MS = 15_000;
@@ -258,12 +258,18 @@ function hookedOutput(outcome: Outcome): string | undefined {
  * commands that talk to a remote. `okCodes` lists exit codes that still count as success, such
  * as 1 from `git diff --no-index` when the files differ. `group` stops git's hooks with it on a
  * timeout (see runGit); writes use it. Commands that talk to a remote always run as a group,
- * with networkEnv.
+ * with networkEnv. `onOutput` receives bounded terminal output from commands that run hooks.
  */
 export async function git(
   cwd: string,
   args: string[],
-  options: { timeout?: number; env?: Record<string, string>; okCodes?: number[]; group?: boolean } = {},
+  options: {
+    timeout?: number;
+    env?: Record<string, string>;
+    okCodes?: number[];
+    group?: boolean;
+    onOutput?: (output: string) => void;
+  } = {},
 ): Promise<string> {
   const command = subcommand(args);
   const network = NETWORK_COMMANDS.has(command);
@@ -282,7 +288,9 @@ export async function git(
       group: options.group ?? network,
     });
     const ok = succeeded(outcome) || (outcome.code !== null && options.okCodes?.includes(outcome.code) === true);
-    done(ok && !outcome.stopped, HOOKED_COMMANDS.has(command) ? hookedOutput(outcome) : undefined);
+    const output = HOOKED_COMMANDS.has(command) ? hookedOutput(outcome) : undefined;
+    done(ok && !outcome.stopped, output);
+    if (output) options.onOutput?.(output);
     if (!ok || outcome.stopped) throw new Error(failureText(outcome, `git ${command}`, timeout));
     return outcome.stdout.toString();
   });

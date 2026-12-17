@@ -84,7 +84,10 @@ export function whereOf(entry: Pick<ActionEntry, "repo" | "branch">): string {
 }
 
 /** Prepare a prompt to investigate a Git failure with its recorded diagnostics. */
-export function gitFailurePrompt(entry: ActionEntry, command: ActionCommand): string {
+export function gitFailurePrompt(
+  entry: Pick<ActionEntry, "repo" | "branch" | "path">,
+  command: Pick<ActionCommand, "text" | "output">,
+): string {
   const material = [
     entry.repo && `Repository: ${entry.repo}`,
     entry.branch && `Branch: ${entry.branch}`,

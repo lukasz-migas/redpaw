@@ -10,7 +10,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
-import { lstat, readFile } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path, { win32 } from "node:path";
 import { worktreeDir } from "../shared/board.ts";
@@ -21,6 +21,7 @@ import {
   type EditorId,
   type FileChange,
   type LocalRepo,
+  type PreCommitResult,
   type PullConflicts,
   TERMINALS,
   type TerminalId,
@@ -171,14 +172,8 @@ async function needsWholeIndex(cwd: string): Promise<boolean> {
   return found.includes(true);
 }
 
-/**
- * Commit exactly the given files, whole. Each must be a path `listChanges` reports.
- * Changes staged for other files are left staged and are not part of the commit, except while
- * concluding a merge, cherry-pick or revert: git commits the whole index then, so whatever it
- * already staged (the cleanly merged files) is part of the commit too.
- */
-export async function commit(cwd: string, files: string[], message: string): Promise<void> {
-  if (!message.trim()) throw new Error("The commit message is empty");
+/** Resolve the requested files and include both sides of any rename. */
+async function commitSelection(cwd: string, files: string[]): Promise<{ paths: string[]; untracked: string[] }> {
   if (files.length === 0) throw new Error("No files selected");
   const changes = await listChanges(cwd);
   if (changes.some((change) => change.kind === "conflicted")) {
@@ -194,6 +189,18 @@ export async function commit(cwd: string, files: string[], message: string): Pro
     if (change.from) paths.push(change.from); // the removal half of a rename
     if (change.kind === "untracked") untracked.push(file);
   }
+  return { paths, untracked };
+}
+
+/**
+ * Commit exactly the given files, whole. Each must be a path `listChanges` reports.
+ * Changes staged for other files are left staged and are not part of the commit, except while
+ * concluding a merge, cherry-pick or revert: git commits the whole index then, so whatever it
+ * already staged (the cleanly merged files) is part of the commit too.
+ */
+export async function commit(cwd: string, files: string[], message: string): Promise<void> {
+  if (!message.trim()) throw new Error("The commit message is empty");
+  const { paths, untracked } = await commitSelection(cwd, files);
   if (await needsWholeIndex(cwd)) {
     // "cannot do a partial commit during a merge": stage the chosen files, then commit the index
     await write(cwd, ["add", "-A", "--", ...paths]);
@@ -203,6 +210,38 @@ export async function commit(cwd: string, files: string[], message: string): Pro
   // only untracked files need adding; --only takes tracked files straight from the worktree
   if (untracked.length > 0) await write(cwd, ["add", "--", ...untracked]);
   await write(cwd, ["commit", "--only", "-m", message, "--", ...paths]);
+}
+
+/** Run pre-commit hooks on a temporary index populated with the files a commit would take. */
+export async function runPreCommit(cwd: string, files: string[]): Promise<PreCommitResult> {
+  const { paths } = await commitSelection(cwd, files);
+  const folder = await mkdtemp(path.join(os.tmpdir(), "redpaw-pre-commit-"));
+  const index = path.join(folder, "index");
+  const env = { ...WRITE_ENV, GIT_INDEX_FILE: index, GIT_EDITOR: ":" };
+  const prepare = { env, group: true, timeout: WRITE_TIMEOUT_MS };
+  let output = "";
+  try {
+    if (await needsWholeIndex(cwd)) {
+      const current = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+      await copyFile(current.trimEnd(), index);
+    } else {
+      const head = await git(cwd, ["rev-parse", "--verify", "-q", "HEAD"], { okCodes: [1] });
+      await git(cwd, ["read-tree", head.trim() || "--empty"], prepare);
+    }
+    await git(cwd, ["add", "-A", "--", ...paths], prepare);
+    await git(cwd, ["hook", "run", "pre-commit"], {
+      ...prepare,
+      timeout: HOOKED_TIMEOUT_MS,
+      onOutput: (text) => {
+        output = text;
+      },
+    });
+    return { output, error: null };
+  } catch (error) {
+    return { output, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 /** Push the current branch. A branch without an upstream is published to origin under its own name. */
