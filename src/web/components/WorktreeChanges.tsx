@@ -13,14 +13,16 @@ import { cn } from "@/lib/utils";
 import { commitChoice } from "../../shared/ai.ts";
 import {
   AI_PROVIDERS,
+  type CommitCheckout,
   type CommitDraft,
   type CommitReview,
   type FileChange,
+  type PreCommitResult,
   type PullThread,
   type ReviewFinding,
   type WorktreeState,
 } from "../../shared/types.ts";
-import { openAtLine, post, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
+import { openAtLine, post, RequestError, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
 import { shortcutHint, useShortcut } from "../shortcuts.ts";
@@ -105,6 +107,11 @@ function baseName(path: string): string {
 /** The most files a suggested title names. */
 const MAX_TITLE_FILES = 3;
 
+/** Use the original name when the destination of a staged rename was deleted. */
+function changedPath(file: FileChange): string {
+  return file.kind === "deleted" ? (file.from ?? file.path) : file.path;
+}
+
 /**
  * The title suggested when one to three files are committed, like "Update README.md" or
  * "Add a.ts, b.ts", used when the title is left empty. Files that changed in different ways are all
@@ -115,7 +122,7 @@ export function suggestedTitle(files: FileChange[]): string | null {
   const [file] = files;
   if (!file || files.length > MAX_TITLE_FILES || files.some((each) => each.kind === "conflicted")) return null;
   if (files.length > 1) {
-    const names = files.map((each) => baseName(each.path));
+    const names = files.map((each) => baseName(changedPath(each)));
     if (files.some((each) => each.kind === "renamed") || new Set(names).size !== names.length) return null;
     const verb = (kind: FileChange["kind"]) =>
       kind === "added" || kind === "untracked" ? "Add" : kind === "deleted" ? "Remove" : "Update";
@@ -123,7 +130,7 @@ export function suggestedTitle(files: FileChange[]): string | null {
     const same = files.every((each) => verb(each.kind) === first);
     return `${same ? first : "Update"} ${names.join(", ")}`;
   }
-  const name = baseName(file.path);
+  const name = baseName(changedPath(file));
   switch (file.kind) {
     case "modified":
       return `Update ${name}`;
@@ -230,9 +237,9 @@ function PatchPart({
 
 /**
  * How many times the window got the focus back. A file edited again elsewhere leaves the stamp as it
- * was, so the diff is read again when the user returns, as the text diff's query does.
+ * was, so the file list and diff are read again when the user returns.
  */
-function useFocusCount(): number {
+export function useFocusCount(): number {
   const [count, setCount] = useState(0);
   useEffect(() => {
     const bump = () => setCount((value) => value + 1);
@@ -353,20 +360,40 @@ function ReviewFindings({
   );
 }
 
+interface OperationSelection {
+  files: string[];
+  head: WorktreeState["head"];
+  branch: WorktreeState["branch"];
+}
+
+/** The current or last commit or hook operation shown in the worktree row. */
+export type WorktreeOperation =
+  | { kind: "running" }
+  | ({ kind: "committed"; push: boolean } & OperationSelection)
+  | ({ kind: "commit-failed"; error: Error } & OperationSelection)
+  | ({ kind: "push-failed"; error: Error; localCommit?: CommitCheckout } & OperationSelection)
+  | ({ kind: "hook-request-failed"; error: Error } & OperationSelection)
+  | ({ kind: "hooks"; result: PreCommitResult } & OperationSelection);
+
 export function WorktreeChanges({
   worktree,
   canPush,
   slug,
+  onOperation,
 }: {
   worktree: WorktreeState;
   /** The repo has a remote to push to. */
   canPush: boolean;
   /** The repo on GitHub, whose issues and pull requests "#" in the description lists. */
   slug: string | null;
+  onOperation: (operation: WorktreeOperation | null) => void;
 }) {
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
-  const changes = useChanges(worktree.path, stamp);
+  const listId = useId();
   const focusCount = useFocusCount();
+  // A new key starts a fresh read even when the first request is still in flight.
+  const changes = useChanges(worktree.path, focusCount ? `${stamp}:${listId}:${focusCount}` : stamp);
+  const [diffRefresh, setDiffRefresh] = useState(0);
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   /** The files of the list as the user last saw it: on its first read, and after a notice is dismissed. */
   const [known, setKnown] = useState<Set<string> | null>(null);
@@ -376,7 +403,6 @@ export function WorktreeChanges({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** Where a Shift range starts: the file picked last without Shift. */
   const [anchor, setAnchor] = useState<string | null>(null);
-  const listId = useId();
   /** Open a changed file in the editor; a deleted file or an untracked folder has nothing to open. */
   const openFile = (file: FileChange) => {
     if (file.kind === "deleted" || file.path.endsWith("/")) return;
@@ -396,13 +422,12 @@ export function WorktreeChanges({
   const shownFiles = useLastGoodRead(["changes", worktree.path], currentFiles);
   const files = shownFiles ?? [];
   const needle = filter.trim().toLowerCase();
-  const visible = files.filter((file) => !needle || file.path.toLowerCase().includes(needle));
+  const visible = files.filter((file) => !needle || changedPath(file).toLowerCase().includes(needle));
   const chosen = files.filter((file) => !excluded.has(file.path));
+  const chosenPaths = chosen.map((file) => file.path);
+  const selection = { files: chosenPaths, head: worktree.head, branch: worktree.branch };
   // a file that turned up while the form was open is included like any other, so it is pointed out
-  const added = addedSince(
-    known,
-    chosen.map((file) => file.path),
-  );
+  const added = addedSince(known, chosenPaths);
   useEffect(() => {
     if (!known && shownFiles) setKnown(new Set(shownFiles.map((file) => file.path)));
   }, [known, shownFiles]);
@@ -420,15 +445,26 @@ export function WorktreeChanges({
   const hint = suggestedTitle(chosen);
   const effectiveTitle = title.trim() || hint || "";
 
+  const clearCommittedForm = () => {
+    setTitle("");
+    setBody("");
+    setExcluded(new Set());
+    setKnown(null);
+    setFocused(null);
+    setSelected(new Set());
+    setAnchor(null);
+    review.reset();
+  };
   const save = useMutation({
-    mutationFn: (push: boolean) => {
-      const count = `${chosen.length} file${chosen.length === 1 ? "" : "s"}`;
-      const where = worktree.branch ? ` on ${worktree.branch}` : "";
+    onMutate: () => onOperation({ kind: "running" }),
+    mutationFn: ({ push, files, branch }: OperationSelection & { push: boolean }) => {
+      const count = `${files.length} file${files.length === 1 ? "" : "s"}`;
+      const where = branch ? ` on ${branch}` : "";
       return tracked(
         () =>
           post("/api/git/commit", {
             path: worktree.path,
-            files: chosen.map((file) => file.path),
+            files,
             message: commitMessage(effectiveTitle, body),
             push,
           }),
@@ -437,18 +473,45 @@ export function WorktreeChanges({
         { history: true },
       );
     },
-    onSuccess: () => {
-      setTitle("");
-      setBody("");
-      setExcluded(new Set());
-      setKnown(null); // the next read of the list starts over
-      setFocused(null);
-      setSelected(new Set());
-      setAnchor(null);
-      review.reset();
+    onSuccess: (_result, submitted) => {
+      clearCommittedForm();
+      onOperation({ kind: "committed", ...submitted });
+    },
+    onError: (error, { files, head, branch }) => {
+      if (error instanceof RequestError && error.step === "push") {
+        clearCommittedForm();
+        const { localCommit } = error;
+        onOperation({
+          kind: "push-failed",
+          error,
+          files,
+          head,
+          branch: localCommit ? localCommit.branch : branch,
+          localCommit,
+        });
+      } else {
+        onOperation({ kind: "commit-failed", error, files, head, branch });
+      }
     },
     // a failed push after a successful commit leaves fewer files to show
     onSettled: () => changes.refetch(),
+  });
+  const hooks = useMutation({
+    onMutate: () => onOperation({ kind: "running" }),
+    mutationFn: ({ files }: OperationSelection) =>
+      tracked(
+        () => post<PreCommitResult>("/api/git/pre-commit", { path: worktree.path, files }),
+        "Running pre-commit hooks",
+        ({ error }) =>
+          error === null ? "Pre-commit hooks passed" : { kind: "error", message: "Pre-commit hooks failed" },
+        { history: true },
+      ),
+    onSuccess: (result, selection) => onOperation({ kind: "hooks", result, ...selection }),
+    onError: (error, submitted) => onOperation({ kind: "hook-request-failed", error, ...submitted }),
+    onSettled: () => {
+      setDiffRefresh((count) => count + 1);
+      return changes.refetch();
+    },
   });
   const config = useConfig();
   const aiOn = config !== undefined && commitChoice(config).provider !== "none";
@@ -461,9 +524,17 @@ export function WorktreeChanges({
       setBody(message.body);
     },
   });
+  const revision = JSON.stringify([
+    worktree.branch,
+    stamp,
+    focusCount,
+    diffRefresh,
+    changes.dataUpdatedAt,
+    chosenPaths,
+  ]);
   const review = useMutation({
-    mutationFn: () =>
-      post<CommitReview>("/api/git/review", { path: worktree.path, files: chosen.map((file) => file.path) }),
+    mutationFn: ({ files }: { files: string[]; revision: string }) =>
+      post<CommitReview>("/api/git/review", { path: worktree.path, files }),
   });
   const focus = (path: string, at?: number) => {
     setFocused(path);
@@ -515,8 +586,9 @@ export function WorktreeChanges({
     event.preventDefault();
     event.stopPropagation();
   };
-  const hasFreshFiles = currentFiles !== undefined && !changes.error;
-  const ready = chosen.length > 0 && effectiveTitle !== "" && !conflicted && !save.isPending && hasFreshFiles;
+  const hasFreshFiles = currentFiles !== undefined && !changes.error && changes.fetchStatus === "idle";
+  const canRunHooks = chosen.length > 0 && !conflicted && !save.isPending && !hooks.isPending && hasFreshFiles;
+  const ready = canRunHooks && !draft.isPending && effectiveTitle !== "";
   const canDraft = aiOn && chosen.length > 0 && !draft.isPending && !save.isPending && hasFreshFiles;
   // with several worktrees open, the shortcut writes for the one holding the focus, else the first
   useShortcut("writeCommitMessage", () => {
@@ -608,7 +680,7 @@ export function WorktreeChanges({
               <input
                 type="checkbox"
                 tabIndex={-1}
-                aria-label={`Include ${file.path}`}
+                aria-label={`Include ${changedPath(file)}`}
                 checked={!excluded.has(file.path)}
                 disabled={file.kind === "conflicted"}
                 onClick={(event) => event.stopPropagation()}
@@ -616,7 +688,7 @@ export function WorktreeChanges({
               />
               <span
                 className="flex min-w-0 flex-1 items-center gap-2 py-1"
-                title={file.from ? `${file.from} to ${file.path}` : file.path}
+                title={file.kind === "renamed" && file.from ? `${file.from} to ${file.path}` : changedPath(file)}
               >
                 <span
                   role="img"
@@ -627,7 +699,7 @@ export function WorktreeChanges({
                 </span>
                 <span className="min-w-0 flex-1 truncate font-mono text-xs" dir="rtl">
                   {/* rtl keeps the file name visible and cuts the folders instead */}
-                  <bdi>{file.path}</bdi>
+                  <bdi>{changedPath(file)}</bdi>
                 </span>
               </span>
             </div>
@@ -663,7 +735,7 @@ export function WorktreeChanges({
             </p>
           )}
           <RestoredDraft
-            restored={titleRestored ?? bodyRestored}
+            restored={save.isPending ? null : (titleRestored ?? bodyRestored)}
             onDiscard={() => {
               setTitle("");
               setBody("");
@@ -671,24 +743,29 @@ export function WorktreeChanges({
           />
           <Input
             value={title}
+            disabled={save.isPending}
             onChange={(event) => setTitle(event.target.value)}
             placeholder={hint ?? "Commit title"}
             aria-label="Commit title"
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready) save.mutate(false);
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && ready)
+                save.mutate({ ...selection, push: false });
             }}
           />
           <MentionTextarea
             slug={slug}
             className={cn(TEXTAREA, "min-h-28")}
             value={body}
+            disabled={save.isPending}
             onChange={setBody}
             placeholder="Description (optional)"
             aria-label="Commit description"
           />
-          <ReviewFindings review={review} onOpen={focus} />
+          {hasFreshFiles && review.variables?.revision === revision && (
+            <ReviewFindings review={review} onOpen={focus} />
+          )}
           <ErrorText error={draft.error} history />
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {aiOn && config && (
               <Button
                 variant="ghost"
@@ -709,18 +786,27 @@ export function WorktreeChanges({
                 disabled={chosen.length === 0 || review.isPending || !hasFreshFiles}
                 aria-label="Review the changes with AI"
                 title={`Review the selected files with ${AI_PROVIDERS[commitChoice(config).provider]} before committing: likely bugs, secrets, debug output, TODOs. Never blocks the commit`}
-                onClick={() => review.mutate()}
+                onClick={() => review.mutate({ files: chosenPaths, revision })}
               >
                 <ScanSearch className={cn(review.isPending && "animate-pulse")} />
               </Button>
             )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!canRunHooks}
+              title="Run pre-commit hooks on the selected files. Hooks can apply fixes to the working tree."
+              onClick={() => hooks.mutate(selection)}
+            >
+              {hooks.isPending ? "Running hooks" : "Run pre-commit hooks"}
+            </Button>
             {canPush && worktree.branch && (
               <Button
                 variant="outline"
                 size="sm"
                 className="min-w-0"
                 disabled={!ready}
-                onClick={() => save.mutate(true)}
+                onClick={() => save.mutate({ ...selection, push: true })}
               >
                 Commit and push
               </Button>
@@ -728,7 +814,7 @@ export function WorktreeChanges({
             <Button
               size="sm"
               disabled={!ready}
-              onClick={() => save.mutate(false)}
+              onClick={() => save.mutate({ ...selection, push: false })}
               title="Commit (Cmd+Enter in the title)"
             >
               {save.isPending ? "Committing" : `Commit ${chosen.length} file${chosen.length === 1 ? "" : "s"}`}
@@ -753,7 +839,7 @@ export function WorktreeChanges({
               key={open.path}
               path={worktree.path}
               file={open}
-              stamp={`${stamp}:${focusCount}`}
+              stamp={`${stamp}:${focusCount + diffRefresh}`}
               diffStyle={diffStyle}
               line={open.path === focused ? line : undefined}
             />

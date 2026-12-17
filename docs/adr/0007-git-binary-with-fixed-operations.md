@@ -17,6 +17,10 @@ Allowed: stage whole files, commit, push, fetch, fast-forward pull, including "f
 checked out, by fetching its upstream into it (`git fetch <remote> <ref>:refs/heads/<branch>`, never
 with `+`); git refuses a move that is not a fast-forward. "Pull all" includes it.
 
+The commit form can run the configured pre-commit hooks with `git hook run pre-commit`. Git
+stages the same whole files in a temporary index for the run, preserving the user's staging.
+Hooks can edit files in the worktree. The form shows the result, and Action History keeps it.
+
 Never: force-push, discard or reset local changes, delete branches (except a finished branch with
 its worktree, ADR 0018).
 

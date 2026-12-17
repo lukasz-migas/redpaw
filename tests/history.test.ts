@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pruneAfterMerge, pullBaseAfterMerge } from "../src/server/afterMerge.ts";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
@@ -12,6 +13,7 @@ import { git } from "../src/server/git.ts";
 import { ActionHistory, commandText, noteCommand, openHistory, Refusal } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
 import { ACTION_PAGE_SIZE, type ActionDetail, type ActionPage, type OperationsPage } from "../src/shared/actions.ts";
+import type { PreCommitResult } from "../src/shared/types.ts";
 
 const DAY = 86_400_000;
 
@@ -389,17 +391,20 @@ describe("routes record actions", () => {
     return clone;
   };
 
-  const appWith = (clones: string[], { config = { hidden: [] }, ai }: { config?: object; ai?: AiProvider } = {}) => {
+  const appWith = (
+    clones: string[],
+    { config = { hidden: [] }, ai, githubClone }: { config?: object; ai?: AiProvider; githubClone?: string } = {},
+  ) => {
     const board = {
       snapshot: {
         local: clones.map((clone) => ({
           path: clone,
           name: path.basename(clone),
           origin: "upstream",
-          slug: null,
+          slug: clone === githubClone ? "o/r" : null,
           worktrees: [{ path: clone, branch: "main", upstream: "origin/main" }],
         })),
-        remote: { "o/r": { slug: "o/r" } },
+        remote: { "o/r": { slug: "o/r", defaultBranch: "main" } },
       },
       config,
       run: async () => undefined,
@@ -435,7 +440,7 @@ describe("routes record actions", () => {
         },
         body: JSON.stringify(body),
       });
-    return { history, remote, send, read, phone };
+    return { board, history, remote, send, read, phone };
   };
 
   it("a push records one ok entry with the git commands it ran", async () => {
@@ -443,13 +448,462 @@ describe("routes record actions", () => {
     const { send, read } = appWith([clone]);
     writeFileSync(path.join(clone, "a.txt"), "two\n");
     sh(clone, "commit", "-qam", "second");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-push"), "#!/bin/sh\necho 'Push checks passed'\n", {
+      mode: 0o755,
+    });
     expect((await send("/api/git/push", { path: clone })).status).toBe(200);
 
     const page = await read<ActionPage>("/api/actions");
     expect(page.entries).toHaveLength(1);
     expect(page.entries[0]).toMatchObject({ type: "git.push", status: "ok", repo: "app", branch: "main", path: clone });
     const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
-    expect(detail.commands.map((command) => command.text)).toContain("git --no-optional-locks push");
+    expect(detail.commands).toContainEqual(
+      expect.objectContaining({
+        text: "git --no-optional-locks push",
+        output: expect.stringContaining("Push checks passed"),
+      }),
+    );
+  });
+
+  it("keeps hook diagnostics when a pre-commit failure stops commit and push", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-commit"),
+      "#!/bin/sh\nprintf '\\033[31mBiome reported an error\\033[0m\\n'\necho 'TypeScript failed' >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+
+    const response = await send("/api/git/commit", { path: clone, files: ["a.txt"], message: "second", push: true });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      step: "commit",
+      error: expect.stringContaining("TypeScript failed"),
+    });
+    const page = await read<ActionPage>("/api/actions?failed=1");
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    const failed = detail.commands.find((command) => command.text.startsWith("git --no-optional-locks commit "));
+    expect(failed?.ok).toBe(false);
+    expect(failed?.output).toContain("Biome reported an error");
+    expect(failed?.output).toContain("TypeScript failed");
+    expect(failed?.output).not.toContain("\x1b");
+    expect(detail.commands.some((command) => command.text.endsWith(" push"))).toBe(false);
+  });
+
+  it("reports a refused push after committing the last change", async () => {
+    const clone = makeClone("app");
+    const { board, send, read } = appWith([clone]);
+    board.refreshLocal = async () => {
+      throw new Error("refresh failed");
+    };
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-push"), "#!/bin/sh\necho 'Push blocked' >&2\nexit 1\n", {
+      mode: 0o755,
+    });
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const response = await send("/api/git/commit", { path: clone, files: ["a.txt"], message: "second", push: true });
+
+    expect(response.status).toBe(500);
+    const head = sh(clone, "rev-parse", "HEAD");
+    expect(await response.json()).toMatchObject({
+      step: "push",
+      error: expect.stringContaining("Push blocked"),
+      localCommit: { branch: "main", head },
+    });
+    expect(sh(clone, "status", "--porcelain")).toBe("");
+    expect(sh(clone, "log", "-1", "--format=%s")).toBe("second");
+    const page = await read<ActionPage>("/api/actions?failed=1");
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.at(-1)).toMatchObject({ ok: false, output: expect.stringContaining("Push blocked") });
+    rmSync(path.join(clone, ".git", "hooks", "pre-push"));
+    sh(clone, "switch", "-c", "other");
+    const retry = { path: clone, retry: { branch: "main", head } };
+    expect(await (await send("/api/git/push", retry)).json()).toMatchObject({ recovered: false });
+    sh(clone, "switch", "main");
+    sh(clone, "commit", "--allow-empty", "-qm", "third");
+    expect(await (await send("/api/git/push", retry)).json()).toMatchObject({ recovered: true });
+    expect(sh(clone, "log", "-1", "--format=%s", "origin/main")).toBe("third");
+  });
+
+  it("runs pre-commit on the selected whole files without changing HEAD or staging", async () => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    const head = sh(clone, "rev-parse", "HEAD");
+    const hook = path.join(clone, ".git", "hooks", "pre-commit");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, "a.txt"), "staged portion\n");
+    writeFileSync(path.join(clone, "other.txt"), "staged separately\n");
+    sh(clone, "add", "a.txt", "other.txt");
+    writeFileSync(path.join(clone, "a.txt"), "whole working copy\n");
+    writeFileSync(path.join(clone, "new.txt"), "untracked\n");
+    writeFileSync(
+      hook,
+      "#!/bin/sh\nset -e\ngit diff --cached --name-only\ngit show :a.txt\necho 'applied a fix' > a.txt\ngit add a.txt\n",
+      { mode: 0o755 },
+    );
+
+    const body = { path: clone, files: ["a.txt", "new.txt"] };
+    const response = await send("/api/git/pre-commit", body);
+    expect(response.status).toBe(200);
+    const result = (await response.json()) as PreCommitResult;
+    expect(result).toEqual({ error: null, output: expect.stringContaining("a.txt\nnew.txt\nwhole working copy") });
+    expect(result.output).not.toContain("other.txt");
+    expect(sh(clone, "rev-parse", "HEAD")).toBe(head);
+    expect(sh(clone, "diff", "--cached", "--name-only")).toBe("a.txt\nother.txt");
+    expect(sh(clone, "show", ":a.txt")).toBe("staged portion");
+    expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("applied a fix\n");
+
+    writeFileSync(hook, "#!/bin/sh\necho 'check failed' >&2\nexit 1\n");
+    const failed = await send("/api/git/pre-commit", body);
+    expect(failed.status).toBe(200);
+    expect(await failed.json()).toMatchObject({
+      error: "check failed",
+      output: expect.stringContaining("check failed"),
+    });
+    expect(sh(clone, "rev-parse", "HEAD")).toBe(head);
+    const page = await read<ActionPage>("/api/actions?type=git.pre-commit");
+    expect(page.entries.map(({ status }) => status)).toEqual(["failed", "ok"]);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.at(-1)).toMatchObject({ ok: false, output: expect.stringContaining("check failed") });
+  });
+
+  it("returns output when a pre-commit hook removes the last change", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-commit"),
+      "#!/bin/sh\nset -e\ngit show HEAD:a.txt > a.txt\necho 'Restored a.txt'\n",
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const response = await send("/api/git/pre-commit", { path: clone, files: ["a.txt"] });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ error: null, output: expect.stringContaining("Restored a.txt") });
+    expect(sh(clone, "status", "--porcelain")).toBe("");
+  });
+
+  it("keeps unselected files out of the index when a directory replaces a selected deletion", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-status\n", {
+      mode: 0o755,
+    });
+    rmSync(path.join(clone, "a.txt"));
+    mkdirSync(path.join(clone, "a.txt"));
+    writeFileSync(path.join(clone, "a.txt", "unselected.txt"), "unselected\n");
+    const response = await send("/api/git/pre-commit", { path: clone, files: ["a.txt"] });
+    expect(await response.json()).toMatchObject({ error: null, output: expect.stringMatching(/D\ta\.txt$/) });
+  });
+
+  it.each(["source", "destination"])("excludes an ignored replacement at the rename %s from hooks", async (side) => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-status\n", {
+      mode: 0o755,
+    });
+    writeFileSync(path.join(clone, ".git", "info", "exclude"), "a.txt\nprivate.txt\n");
+    sh(clone, "mv", "a.txt", "b.txt");
+    if (side === "source") {
+      writeFileSync(path.join(clone, "a.txt"), "ignored replacement\n");
+    } else {
+      rmSync(path.join(clone, "b.txt"));
+      mkdirSync(path.join(clone, "b.txt"));
+      writeFileSync(path.join(clone, "b.txt", "private.txt"), "ignored replacement\n");
+    }
+
+    const response = await send("/api/git/pre-commit", { path: clone, files: ["b.txt"] });
+    const expected = side === "source" ? /\nR100\ta\.txt\tb\.txt$/ : /\nD\ta\.txt$/;
+    expect(await response.json()).toEqual({ error: null, output: expect.stringMatching(expected) });
+  });
+
+  it("refuses a selection shared by a deletion and an untracked replacement", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    sh(clone, "rm", "--cached", "a.txt");
+    writeFileSync(path.join(clone, "a.txt"), "untracked replacement\n");
+    const response = await send("/api/git/pre-commit", { path: clone, files: ["a.txt"] });
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("both deleted and untracked") });
+  });
+
+  it("checks force-staged files and excludes ignored descendants of selected folders", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-only\n", {
+      mode: 0o755,
+    });
+    writeFileSync(path.join(clone, ".git", "info", "exclude"), "*.ignore\n");
+    writeFileSync(path.join(clone, "force.ignore"), "force-staged\n");
+    sh(clone, "add", "-f", "--", "force.ignore");
+    mkdirSync(path.join(clone, "folder"));
+    writeFileSync(path.join(clone, "folder", "include.txt"), "selected\n");
+    writeFileSync(path.join(clone, "folder", "private.ignore"), "ignored\n");
+    const response = await send("/api/git/pre-commit", { path: clone, files: ["force.ignore", "folder/"] });
+    expect(await response.json()).toMatchObject({
+      error: null,
+      output: expect.stringMatching(/folder\/include\.txt\nforce\.ignore$/),
+    });
+  });
+
+  it("only includes new nonignored files when selecting an untracked folder", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    mkdirSync(path.join(clone, "dir"));
+    sh(clone, "mv", "a.txt", "dir/a.txt");
+    sh(clone, "commit", "-qm", "move into dir");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-status\n", {
+      mode: 0o755,
+    });
+    sh(clone, "rm", "--cached", "dir/a.txt");
+    writeFileSync(path.join(clone, "dir", "a.txt"), "ignored replacement\n");
+    writeFileSync(path.join(clone, "dir", "b.txt"), "selected\n");
+    const body = { path: clone, files: ["dir/"], message: "add b" };
+
+    const ambiguous = await send("/api/git/pre-commit", body);
+    expect(await ambiguous.json()).toMatchObject({ error: expect.stringContaining("both deleted and untracked") });
+    writeFileSync(path.join(clone, ".git", "info", "exclude"), "dir/a.txt\n");
+
+    const hooks = await send("/api/git/pre-commit", body);
+    const result = (await hooks.json()) as PreCommitResult;
+    expect(result.error).toBeNull();
+    expect(result.output.split("\n").filter((line) => line.includes("\t"))).toEqual(["A\tdir/b.txt"]);
+    expect((await send("/api/git/commit", body)).status).toBe(200);
+    expect(sh(clone, "show", "HEAD:dir/a.txt")).toBe("one");
+    expect(sh(clone, "show", "HEAD:dir/b.txt")).toBe("selected");
+    expect(sh(clone, "diff", "--cached", "--name-status")).toBe("D\tdir/a.txt");
+    expect(readFileSync(path.join(clone, "dir", "a.txt"), "utf8")).toBe("ignored replacement\n");
+  });
+
+  it.each(["deletion", "rename"])(
+    "commits exact paths when a staged %s replaces a file with a directory",
+    async (kind) => {
+      const clone = makeClone("app");
+      const { send } = appWith([clone]);
+      writeFileSync(path.join(clone, "other.txt"), "original\n");
+      sh(clone, "add", "other.txt");
+      sh(clone, "commit", "-qm", "add other");
+      sh(clone, "rm", "a.txt");
+      mkdirSync(path.join(clone, "a.txt"));
+      writeFileSync(path.join(clone, "a.txt", "chosen.txt"), kind === "rename" ? "one\n" : "chosen\n");
+      writeFileSync(path.join(clone, "a.txt", "unchecked.txt"), "unchecked\n");
+      writeFileSync(path.join(clone, "a.txt", "private.txt"), "ignored\n");
+      writeFileSync(path.join(clone, ".git", "info", "exclude"), "private.txt\n");
+      writeFileSync(path.join(clone, "other.txt"), "staged\n");
+      sh(clone, "add", "a.txt/chosen.txt", "a.txt/unchecked.txt", "other.txt");
+      const files = kind === "rename" ? ["a.txt/chosen.txt"] : ["a.txt", "a.txt/chosen.txt"];
+      const commit = (files: string[]) => send("/api/git/commit", { path: clone, files, message: "replace file" });
+
+      if (kind === "deletion") {
+        const childOnly = await commit(["a.txt/chosen.txt"]);
+        expect(await childOnly.json()).toMatchObject({ error: expect.stringContaining("Select the removal of a.txt") });
+      }
+      const response = await commit(files);
+      expect(await response.json()).toMatchObject({ ok: true });
+      expect(response.status).toBe(200);
+      expect(sh(clone, "ls-tree", "-r", "--name-only", "HEAD")).toBe("a.txt/chosen.txt\nother.txt");
+      expect(sh(clone, "diff", "--cached", "--name-status")).toBe("A\ta.txt/unchecked.txt\nM\tother.txt");
+      expect(readFileSync(path.join(clone, "a.txt", "private.txt"), "utf8")).toBe("ignored\n");
+    },
+  );
+
+  it.each(["commit", "pre-commit"])("bounds colored hook errors for %s", async (action) => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-commit"),
+      `#!/bin/sh\nprintf '\\033[31m${"x".repeat(17_000)} end\\033[0m\\n' >&2\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const response = await send(`/api/git/${action}`, { path: clone, files: ["a.txt"], message: "second" });
+    const large = (await response.json()) as { error: string };
+    expect(large.error.length).toBeLessThan(16_100);
+    expect(large.error).not.toContain("\x1b");
+    expect(large.error).toContain(" end");
+    const page = await read<ActionPage>(`/api/actions?type=git.${action}`);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.error).toBe(large.error);
+    expect(detail.commands.at(-1)?.output?.length).toBeLessThan(16_100);
+  });
+
+  it.each(["commit", "pre-commit"])("records output from a silent hook failure for %s", async (action) => {
+    const clone = makeClone("app");
+    const { send, read } = appWith([clone]);
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    const response = await send(`/api/git/${action}`, { path: clone, files: ["a.txt"], message: "second" });
+    expect(response.status).toBe(action === "commit" ? 500 : 200);
+    const page = await read<ActionPage>(`/api/actions?type=git.${action}`);
+    const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
+    expect(detail.commands.at(-1)?.output).toMatch(/failed with exit code 1/);
+    if (action === "pre-commit")
+      expect(await response.json()).toMatchObject({ output: detail.commands.at(-1)?.output });
+  });
+
+  it("keeps other Git writes out of the worktree until a failing hook exits", async () => {
+    const clone = makeClone("app");
+    const other = makeClone("other");
+    const { board, send } = appWith([clone, other], { githubClone: clone, config: { pullDefaultAfterMerge: true } });
+    const marker = path.join(clone, ".git", "hook-started");
+    const release = path.join(clone, ".git", "hook-release");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-commit"),
+      "#!/bin/sh\ntouch .git/hook-started\nwhile [ ! -f .git/hook-release ]; do sleep 0.05; done\nexit 1\n",
+      { mode: 0o755 },
+    );
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "gh"),
+      '#!/bin/sh\nif [ "$1" = pr ] && [ "$2" = checkout ]; then exec git switch -c checkout-topic; fi\nexit 1\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(path.join(clone, "new.txt"), "new\n");
+    sh(clone, "push", "-q", "origin", "HEAD:base");
+    const body = { path: clone, files: ["new.txt"], message: "second", push: false };
+    const switchRequest = { path: clone, branch: "topic", create: true };
+    const pending = send("/api/git/pre-commit", body);
+    try {
+      await vi.waitFor(() => readFileSync(marker), { timeout: 2_000 });
+      expect(await pullBaseAfterMerge(board, "o/r", "main")).toEqual({
+        note: expect.stringContaining("in progress"),
+        touched: [],
+      });
+      expect((await send("/api/git/commit", body)).status).toBe(400);
+      expect((await send("/api/git/pre-commit", body)).status).toBe(400);
+      const batch = await send("/api/git/commit-many", { items: [body] });
+      expect(
+        (await batch.text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toContainEqual(
+        expect.objectContaining({ failed: { step: "commit", error: expect.stringContaining("in progress") } }),
+      );
+      expect((await send("/api/git/switch", switchRequest)).status).toBe(400);
+      vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+      const requests = [
+        ["/api/git/merge-base", { path: clone, base: "base", head: sh(clone, "rev-parse", "HEAD") }],
+        ["/api/git/push", { path: clone }],
+        ["/api/git/pull", { path: clone }],
+        ["/api/pull/checkout", { slug: "o/r", number: 7 }],
+        ["/api/pull/create", { path: clone, base: "main", title: "Test" }],
+        ["/api/issue/start", { slug: "o/r", number: 7, worktree: clone, branch: "issue-topic" }],
+      ] as const;
+      const blocked = [];
+      for (const [url, input] of requests) {
+        const answer = await send(url, input);
+        blocked.push([url, answer.status, (await answer.json()).error]);
+      }
+      expect(blocked).toEqual(requests.map(([url]) => [url, 400, expect.stringContaining("in progress")]));
+      const pullAll = await send("/api/git/bulk", { action: "pull" });
+      expect(
+        (await pullAll.text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual(
+        expect.arrayContaining([
+          { result: { path: clone, name: "app", ok: false, message: expect.stringContaining("in progress") } },
+          { result: { path: other, name: "other", ok: true, message: expect.any(String) } },
+        ]),
+      );
+      expect((await send("/api/git/switch", { ...switchRequest, path: other })).status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+      writeFileSync(release, "");
+      await pending;
+    }
+    expect(await (await pending).json()).toMatchObject({ error: expect.stringContaining("exit code 1") });
+    expect((await send("/api/git/switch", switchRequest)).status).toBe(200);
+    expect(sh(clone, "branch", "--show-current")).toBe("topic");
+  });
+
+  it("keeps a switch out while a push is waiting on its hook", async () => {
+    const clone = makeClone("app");
+    const { send } = appWith([clone]);
+    writeFileSync(path.join(clone, "a.txt"), "two\n");
+    sh(clone, "commit", "-qam", "second");
+    sh(clone, "config", "core.hooksPath", ".git/hooks");
+    const marker = path.join(clone, ".git", "push-started");
+    const release = path.join(clone, ".git", "push-release");
+    writeFileSync(
+      path.join(clone, ".git", "hooks", "pre-push"),
+      "#!/bin/sh\ntouch .git/push-started\nwhile [ ! -f .git/push-release ]; do sleep 0.05; done\n",
+      { mode: 0o755 },
+    );
+    const switching = { path: clone, branch: "topic", create: true };
+    const pending = send("/api/git/push", { path: clone });
+    try {
+      await vi.waitFor(() => readFileSync(marker), { timeout: 2_000 });
+      expect((await send("/api/git/switch", switching)).status).toBe(400);
+      expect(sh(clone, "branch", "--show-current")).toBe("main");
+    } finally {
+      writeFileSync(release, "");
+      await pending;
+    }
+    expect((await pending).status).toBe(200);
+    expect((await send("/api/git/switch", switching)).status).toBe(200);
+  });
+
+  it.each(["manual", "automatic"])("keeps %s pruning out while a linked worktree is pushing", async (mode) => {
+    const clone = makeClone("app");
+    const linked = path.join(root, "feature");
+    sh(clone, "worktree", "add", "-qb", "feature", linked);
+    sh(linked, "commit", "-qm", "feature", "--allow-empty");
+    const sha = sh(linked, "rev-parse", "HEAD");
+    sh(clone, "merge", "--ff-only", "feature");
+    sh(clone, "push");
+    const { board, send } = appWith([clone], { githubClone: clone, config: { pruneAfterMerge: true } });
+    board.snapshot.local[0]?.worktrees.push({
+      path: linked,
+      branch: "feature",
+      head: sha,
+      upstream: null,
+      ahead: 1,
+      behind: 0,
+      changed: 0,
+      untracked: 0,
+      conflicted: 0,
+      isMain: false,
+    });
+    const hooks = path.join(clone, ".git", "hooks");
+    sh(clone, "config", "core.hooksPath", hooks);
+    writeFileSync(
+      path.join(hooks, "pre-push"),
+      '#!/bin/sh\ngitdir=$(git rev-parse --path-format=absolute --git-common-dir)\ntouch "$gitdir/push-started"\nwhile [ ! -f "$gitdir/push-release" ]; do sleep 0.05; done\n',
+      { mode: 0o755 },
+    );
+    const pending = send("/api/git/push", { path: linked });
+    try {
+      await vi.waitFor(() => readFileSync(path.join(clone, ".git", "push-started")), { timeout: 2_000 });
+      if (mode === "manual") {
+        const response = await send("/api/git/prune", { items: [{ clone, branch: "feature", sha }] });
+        expect(await response.text()).toContain("in progress");
+      } else {
+        expect(
+          await pruneAfterMerge(board, "o/r", sha, { headRef: "feature", baseRef: "main", crossRepository: false }),
+        ).toEqual({ note: expect.stringContaining("in progress"), touched: [] });
+      }
+      expect(sh(linked, "rev-parse", "HEAD")).toBe(sha);
+    } finally {
+      writeFileSync(path.join(clone, ".git", "push-release"), "");
+      await pending;
+    }
+    expect((await pending).status).toBe(200);
   });
 
   it("a refused action is recorded as failed with git's reason", async () => {

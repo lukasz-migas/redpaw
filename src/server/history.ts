@@ -41,22 +41,23 @@ const running = new AsyncLocalStorage<Running>();
 /**
  * Note a command that is starting, for the action running now. `describe` is only called inside
  * an action. `instructions` are the full instructions of an AI call, which its command line only
- * shows cut short. Returns what to call with the outcome once the command has finished.
+ * shows cut short. Returns what to call with the outcome and optional output once it finishes.
  */
-export function noteCommand(describe: () => string, instructions?: string): (ok: boolean) => void {
+export function noteCommand(describe: () => string, instructions?: string): (ok: boolean, output?: string) => void {
   const action = running.getStore();
   if (!action || action.done) return () => undefined;
   const command: ActionCommand = { text: describe(), ok: true, durationMs: 0 };
   if (instructions) command.instructions = instructions;
   action.commands.push(command);
   action.unfinished.set(command, performance.now());
-  return (ok) => {
+  return (ok, output) => {
     const started = action.unfinished.get(command);
     // a command that outlived its action was recorded as still running; that record stays
     if (action.done || started === undefined) return;
     action.unfinished.delete(command);
     command.ok = ok;
     command.durationMs = Math.round(performance.now() - started);
+    if (output) command.output = output;
   };
 }
 

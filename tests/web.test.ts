@@ -44,7 +44,7 @@ import {
   type TestReport,
   type WorktreeState,
 } from "../src/shared/types.ts";
-import { dayLabel, historyRows, whereOf } from "../src/web/actionHistory.ts";
+import { dayLabel, gitFailurePrompt, historyRows, whereOf } from "../src/web/actionHistory.ts";
 import {
   configChanges,
   isQueued,
@@ -2158,6 +2158,7 @@ describe("suggestedTitle", () => {
     expect(one("added", "docs/new.md")).toBe("Add new.md");
     expect(one("untracked", "assets/")).toBe("Add assets");
     expect(one("deleted", "old.txt")).toBe("Remove old.txt");
+    expect(one("deleted", "src/b.ts", "src/a.ts")).toBe("Remove a.ts");
     expect(one("renamed", "src/b.ts", "src/a.ts")).toBe("Rename a.ts to b.ts");
   });
 
@@ -2237,7 +2238,7 @@ describe("file list picking", () => {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
       ),
     ).replaceAll("<!-- -->", "");
     expect(html).toMatch(/role="listbox"[^>]*aria-multiselectable="true"/);
@@ -2265,13 +2266,39 @@ describe("file list picking", () => {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+        createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
       ),
     );
     expect(html).toContain("a.ts");
     expect(html).toContain("Changes could not be read");
     expect(html.match(/<button[^>]*aria-label="Review the changes with AI"[^>]*>/)?.[0]).toContain(' disabled=""');
     client.clear();
+  });
+
+  it("disables file actions while a previously visited file list is being refreshed", async () => {
+    const worktree = { path: "/r/app", head: "abc1234", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+    const client = new QueryClient();
+    const queryKey = ["changes", worktree.path, "abc1234:1:0:0"];
+    const files: FileChange[] = [{ path: "a.ts", kind: "modified", staged: false }];
+    client.setQueryData(queryKey, files);
+    const next = Promise.withResolvers<FileChange[]>();
+    const refetch = client.fetchQuery({ queryKey, queryFn: () => next.promise });
+    try {
+      const html = renderToString(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
+        ),
+      );
+      expect(html).toContain('aria-label="Include a.ts"');
+      expect(html.match(/<button[^>]*>Run pre-commit hooks<\/button>/)?.[0]).toContain(' disabled=""');
+      expect(html).toContain("Showing cached file list");
+    } finally {
+      next.resolve(files);
+      await refetch;
+      client.clear();
+    }
   });
 
   it("keeps the previous file list and its own diff after a failed read at a new stamp", async () => {
@@ -2301,7 +2328,7 @@ describe("file list picking", () => {
         createElement(
           QueryClientProvider,
           { client },
-          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
         ),
       );
     const failed = render();
@@ -2322,6 +2349,8 @@ describe("file list picking", () => {
     client.removeQueries({ queryKey: ["file-diff", path, "a.ts", "old:1:0:0:0"], exact: true });
     expect(render()).not.toContain("Showing cached diff");
 
+    // Model the completed read without starting another refresh on a new render.
+    client.setQueryDefaults(changesKey, { staleTime: Infinity });
     client.setQueryData(changesKey, [file("b.ts")]);
     client.setQueryData(["file-diff", path, "b.ts", "new:1:0:0:0"], { patch: "" });
     const recovered = render();
@@ -2349,7 +2378,7 @@ describe("file list picking", () => {
         createElement(
           QueryClientProvider,
           { client },
-          createElement(WorktreeChanges, { worktree, canPush: false, slug: null }),
+          createElement(WorktreeChanges, { worktree, canPush: false, slug: null, onOperation: () => undefined }),
         ),
       );
       expect(html).toContain(`aria-label="Commit title" value="Fix the parser"`);
@@ -3288,6 +3317,7 @@ describe("WorktreeRow", () => {
             now,
             commitsHref,
             branchCommitsHref,
+            onOperation: () => undefined,
             ...extra,
           }),
         ),
@@ -3307,6 +3337,81 @@ describe("WorktreeRow", () => {
 
   it("offers to switch or create a branch from the branch name", () => {
     expect(render(worktree)).toContain('title="Switch or create a branch"');
+  });
+
+  it.each([
+    { status: "passed", error: null },
+    { status: "failed", error: "check failed" },
+  ])("shows a dismissible result after a $status hook leaves the worktree clean", ({ status, error }) => {
+    const html = render(worktree, {
+      operation: {
+        kind: "hooks",
+        result: { error, output: "restored a.ts" },
+        files: ["src/app.ts"],
+        branch: "feature",
+        head: "abc1234",
+      },
+    });
+    expect(html).toContain(`Last pre-commit run ${status}`);
+    expect(html).toContain("restored a.ts");
+    if (error) {
+      expect(html).toContain(error);
+      expect(html).toContain("Copy AI prompt");
+    } else {
+      expect(html).not.toContain("Copy AI prompt");
+    }
+    expect(html).toContain("src/app.ts");
+    expect(html).toContain("on feature");
+    expect(html).toContain('aria-label="Dismiss result"');
+    expect(html).not.toContain("data-commit-form");
+  });
+
+  it("shows a dismissible error and terminal action when a push fails after the commit", () => {
+    const html = render(
+      { ...worktree, ahead: 1 },
+      {
+        operation: {
+          kind: "push-failed",
+          error: new RequestError("push rejected", 500),
+          localCommit: { branch: "main", head: "new-head" },
+          files: ["src/app.ts"],
+          branch: "main",
+          head: "old-head",
+        },
+      },
+    );
+    expect(html).toContain("Committed locally. Push failed");
+    expect(html).toContain("push rejected");
+    expect(html).toContain("View in history");
+    expect(html).toContain(">Open in terminal</button>");
+    expect(html).toContain('aria-label="Dismiss result"');
+    expect(html).not.toContain("data-commit-form");
+  });
+
+  it("keeps a failed commit labeled with its selection after a branch switch", () => {
+    const html = render(worktree, {
+      operation: {
+        kind: "commit-failed",
+        error: new RequestError("check failed", 500),
+        files: ["src/feature.ts"],
+        branch: "feature",
+        head: "old-head",
+      },
+    });
+    expect(html).toContain("on feature");
+    expect(html).toContain("src/feature.ts");
+    expect(html).toContain("View in history");
+    expect(html).not.toContain(">Open in terminal</button>");
+  });
+
+  it("keeps a successful commit and push dismissible once the worktree is clean", () => {
+    const html = render(worktree, {
+      operation: { kind: "committed", push: true, files: ["src/app.ts"], branch: "main", head: "old-head" },
+    });
+    expect(html).toContain("Committed and pushed");
+    expect(html).toContain("src/app.ts");
+    expect(html).toContain('aria-label="Dismiss result"');
+    expect(html).not.toContain("data-commit-form");
   });
 
   it("shows the branch as plain text when git could not read the worktree", () => {
@@ -3629,6 +3734,18 @@ describe("action history", () => {
   it("names where an entry ran, leaving out what is missing", () => {
     expect(whereOf({ repo: "o/r", branch: "main" })).toBe("o/r · main");
     expect(whereOf({ repo: "o/r", branch: null })).toBe("o/r");
+  });
+
+  it("includes the worktree and hook diagnostics as data in the prompt", () => {
+    const prompt = gitFailurePrompt(entry(1, at(8, 14), { path: "/repos/r/feature", branch: "feature" }), {
+      text: "git commit -m Update",
+      output: "Biome failed on src/example.ts",
+    });
+    const material = /<(git-output-[\d-]+)>\n([\s\S]+)\n<\/\1>$/.exec(prompt)?.[2];
+    expect(material).toContain("Worktree: /repos/r/feature");
+    expect(material).toContain("git commit -m Update");
+    expect(material).toContain("Biome failed on src/example.ts");
+    expect(prompt).toContain("Keep the Git hooks enabled");
   });
 });
 

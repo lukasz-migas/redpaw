@@ -8,6 +8,7 @@ import { parseCommitQuery } from "../../shared/commitSearch.ts";
 import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
   BulkEvent,
+  CommitCheckout,
   CommitDraft,
   CommitReview,
   LocalRepo,
@@ -29,7 +30,7 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
-import { hasCommit } from "../git.ts";
+import { git, hasCommit } from "../git.ts";
 import {
   bulk,
   bulkSize,
@@ -45,6 +46,7 @@ import {
   pull,
   pullBranch,
   push,
+  runPreCommit,
   switchBranch,
   worktreeBlob,
 } from "../gitActions.ts";
@@ -66,6 +68,7 @@ import {
   summarise,
   withUserInstructions,
 } from "../summaries.ts";
+import { WORKTREE_BUSY } from "../worktreeWrites.ts";
 import {
   attempt,
   blob,
@@ -83,7 +86,7 @@ import {
 /** Register the routes of local git. Every one names a worktree on the board. */
 export function gitRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, trackedSlug, record, history }: RouteContext,
+  { board, cache, ai, findWorktree, claimWorktree, withWorktree, trackedSlug, record, history }: RouteContext,
 ): void {
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
@@ -185,6 +188,17 @@ export function gitRoutes(
     }));
   });
 
+  /** Refresh even after a failure, since hooks can leave changes or a commit can precede a failed push. */
+  const writeWorktree = <T>(path: string, scope: "clone" | "worktree", work: () => Promise<T>): Promise<T> =>
+    withWorktree(path, async () => {
+      try {
+        return await work();
+      } finally {
+        // The board reports read failures separately from the result of the Git write.
+        await board.refreshLocal([path], scope).catch(() => undefined);
+      }
+    });
+
   /** Commit the chosen files, whole, and optionally push. */
   app.post("/api/git/commit", async (c) => {
     const body = await readBody(c);
@@ -197,27 +211,57 @@ export function gitRoutes(
       summary: `Committed "${headline(text)}"`,
       ...worktreeFields(found.repo, found.worktree),
     };
-    return attempt(c, 500, async () => {
-      try {
-        await record(c, fields, async (known) => {
+    let step: "commit" | "push" = "commit";
+    let localCommit: CommitCheckout | undefined;
+    try {
+      await writeWorktree(path, body.push === true ? "clone" : "worktree", () =>
+        record(c, fields, async (known) => {
           await commit(path, strings(body.files), text);
           if (body.push !== true) return;
+          step = "push";
+          const checkout = await Promise.all([
+            git(path, ["rev-parse", "--verify", "HEAD"]),
+            git(path, ["symbolic-ref", "-q", "HEAD"], { okCodes: [1] }),
+          ]).catch(() => null);
+          if (checkout) {
+            const [head, branch] = checkout;
+            localCommit = { head: head.trim(), branch: branch.trim().replace(/^refs\/heads\//, "") || null };
+          }
           await push(path);
           known.summary += " and pushed";
-        });
-      } finally {
-        // also after a failure: the commit may have landed before the push failed
-        await board.refreshLocal([path], body.push === true ? "clone" : "worktree");
-      }
-    });
+        }),
+      );
+      return c.json({ ok: true });
+    } catch (error) {
+      return c.json({ error: message(error), step, localCommit }, error instanceof Refusal ? 400 : 500);
+    }
+  });
+
+  /** Run the pre-commit hooks on selected files and refresh any changes the hooks made. */
+  app.post("/api/git/pre-commit", async (c) => {
+    const body = await readBody(c);
+    const found = findWorktree(body.path);
+    if (!found) return unknownWorktree(c);
+    const { path } = found.worktree;
+    const fields = {
+      type: "git.pre-commit" as const,
+      summary: "Ran pre-commit hooks",
+      ...worktreeFields(found.repo, found.worktree),
+    };
+    return attempt(c, 500, () =>
+      writeWorktree(path, "worktree", () =>
+        record(c, fields, async (known) => {
+          const result = await runPreCommit(path, strings(body.files));
+          known.error = result.error;
+          return result;
+        }),
+      ),
+    );
   });
 
   /** A full commit sha: 40 hex digits, or 64 in a SHA-256 repo. */
   const fullSha = (value: unknown): value is string =>
     typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
-
-  /** Worktrees a batch of "commit in several repos" has claimed and not finished yet. */
-  const committing = new Set<string>();
 
   /** An entry of "commit in several repos" with the types it needs, before it is checked further. */
   const wellFormed = (entry: unknown): entry is Record<string, unknown> & { path: string; files: unknown[] } => {
@@ -278,12 +322,11 @@ export function gitRoutes(
       });
     }
     // claimed now, so a second batch cannot start on one this batch has not reached yet
-    const claimed = new Set<string>();
+    const claimed = new Map<string, () => void>();
     for (const { item, problem } of planned) {
-      if (problem?.step !== "commit" && !committing.has(item.path)) {
-        committing.add(item.path);
-        claimed.add(item.path);
-      }
+      if (problem?.step === "commit") continue;
+      const release = claimWorktree(item.path);
+      if (release) claimed.set(item.path, release);
     }
     const batch = newBatch("Commit in several repos");
     c.header("Content-Type", "application/x-ndjson");
@@ -295,15 +338,16 @@ export function gitRoutes(
         // one at a time: worktrees of one repo share its refs and locks
         for (const { item, slug, problem } of planned) {
           let outcome: MultiCommitOutcome;
+          const release = claimed.get(item.path);
           if (problem?.step === "commit") {
             outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed: problem };
-          } else if (!claimed.has(item.path)) {
-            const failed = { step: "commit" as const, error: "Still running in another batch; refresh and look again" };
+          } else if (!release) {
+            const failed = { step: "commit" as const, error: WORKTREE_BUSY };
             outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
           } else {
             const found = findWorktree(item.path, false);
             if (!found || found.error) {
-              committing.delete(item.path);
+              release();
               claimed.delete(item.path);
               const failed = { step: "commit" as const, error: found?.error ?? "path is not a worktree on the board" };
               outcome = { path: item.path, commit: item.commit, pushed: false, pull: null, failed };
@@ -331,14 +375,14 @@ export function gitRoutes(
             });
             // the commit and push went ahead; the pull request that could not be asked for is what failed
             if (problem && !outcome.failed) outcome.failed = problem;
-            committing.delete(item.path);
+            release();
             claimed.delete(item.path);
           }
           if (outcome.pull) pullSlugs.push(outcome.pull.slug);
           await out.writeln(JSON.stringify(outcome));
         }
       } finally {
-        for (const path of claimed) committing.delete(path);
+        for (const release of claimed.values()) release();
         history.endBatch(batch);
       }
       // every outcome is sent; a failed refresh of the board only delays what it shows
@@ -469,22 +513,36 @@ export function gitRoutes(
     );
   });
 
-  const worktreeActions = { push, pull } as const;
   for (const name of ["push", "pull"] as const) {
     app.post(`/api/git/${name}`, async (c) => {
-      const found = findWorktree((await readBody(c)).path);
+      const body = await readBody(c);
+      const found = findWorktree(body.path);
       if (!found) return unknownWorktree(c);
+      const retry = body.retry as Partial<CommitCheckout> | undefined;
       const fields = {
         type: `git.${name}` as const,
         summary: `${name === "push" ? "Pushed" : "Pulled"} ${found.worktree.branch ?? "HEAD"}`,
         ...worktreeFields(found.repo, found.worktree),
       };
-      return attempt(c, 500, async () => {
-        await record(c, fields, async () => {
-          await worktreeActions[name](found.worktree.path);
-        });
-        await board.refreshLocal([found.worktree.path], "clone");
-      });
+      const path = found.worktree.path;
+      return attempt(c, 500, () =>
+        writeWorktree(path, "clone", () =>
+          record(c, fields, async () => {
+            if (name === "pull") {
+              await pull(path);
+              return;
+            }
+            const branch = await push(path);
+            if (!retry) return;
+            if (retry.branch !== branch || !fullSha(retry.head)) return { ok: true, recovered: false };
+            const recovered = await git(path, ["merge-base", "--is-ancestor", retry.head, "@{upstream}"]).then(
+              () => true,
+              () => false,
+            );
+            return { ok: true, recovered };
+          }),
+        ),
+      );
     });
   }
 
@@ -505,14 +563,10 @@ export function gitRoutes(
       ...worktreeFields(found.repo, found.worktree),
       branch,
     };
-    return attempt(c, 500, async () => {
-      try {
-        await record(c, fields, () => switchBranch(found.worktree.path, branch, create));
-      } finally {
-        // also after a failure: a post-checkout hook may fail after the switch
-        await board.refreshLocal([found.worktree.path], "worktree");
-      }
-    });
+    const path = found.worktree.path;
+    return attempt(c, 500, () =>
+      writeWorktree(path, "worktree", () => record(c, fields, () => switchBranch(path, branch, create))),
+    );
   });
 
   /**
@@ -535,14 +589,10 @@ export function gitRoutes(
       summary: `Merged origin/${base} into ${found.worktree.branch ?? "HEAD"}`,
       ...worktreeFields(found.repo, found.worktree),
     };
-    return attempt(c, 500, async () => {
-      try {
-        return await record(c, fields, () => mergeBaseInto(found.worktree.path, base, head));
-      } finally {
-        // the fetch moved origin's base branch for every worktree of the clone
-        await board.refreshLocal([found.worktree.path], "clone");
-      }
-    });
+    const path = found.worktree.path;
+    return attempt(c, 500, () =>
+      writeWorktree(path, "clone", () => record(c, fields, () => mergeBaseInto(path, base, head))),
+    );
   });
 
   /**
@@ -640,16 +690,19 @@ export function gitRoutes(
           action,
           repos,
           (result) => void send({ result }),
-          (repo, worktree, run) =>
-            record(
-              c,
-              {
-                type: `git.${action}`,
-                ...bulkFields(action, repo, worktree),
-                batch,
-              },
-              run,
-            ),
+          (repo, worktree, run) => {
+            const write = () =>
+              record(
+                c,
+                {
+                  type: `git.${action}`,
+                  ...bulkFields(action, repo, worktree),
+                  batch,
+                },
+                run,
+              );
+            return action === "pull" && worktree ? withWorktree(worktree.path, write) : write();
+          },
         );
       } finally {
         history.endBatch(batch);
@@ -770,7 +823,8 @@ export function gitRoutes(
                   }
                   if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
                   if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
-                  return pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
+                  const prune = () => pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
+                  return candidate.worktree ? withWorktree(candidate.worktree, prune) : prune();
                 });
                 report(item, true, done);
               } catch (error) {

@@ -3,9 +3,9 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { ago, RequestError } from "../api.ts";
+import { ago, post, RequestError } from "../api.ts";
 import type { Restored } from "../drafts.ts";
-import { openFailedHistory } from "../toast.ts";
+import { errorMessage, openFailedHistory, showToast } from "../toast.ts";
 
 const CONTROL =
   "w-full rounded-lg border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30";
@@ -58,6 +58,25 @@ export function ErrorText({
         </>
       )}
     </p>
+  );
+}
+
+/** Open the terminal chosen in settings in the worktree that needs attention. */
+export function OpenWorktreeTerminal({ path }: { path: string }) {
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="xs"
+      className="h-auto px-0"
+      onClick={() => {
+        post("/api/open", { path, target: "terminal" }).catch((error: unknown) =>
+          showToast("error", errorMessage(error)),
+        );
+      }}
+    >
+      Open in terminal
+    </Button>
   );
 }
 

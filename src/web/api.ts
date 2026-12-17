@@ -24,6 +24,7 @@ import type {
   BulkEvent,
   BulkResult,
   CacheStats,
+  CommitCheckout,
   CommitDetail,
   CommitLog,
   CommitRemote,
@@ -81,19 +82,25 @@ import {
 } from "./searchCache.ts";
 import { errorMessage, finishSteps, type Outcome, showProgress, showToast, timeOfDay, tracked } from "./toast.ts";
 
+type RequestFailure = { error?: string; step?: "commit" | "push"; localCommit?: CommitCheckout };
+
 /** The error of a request the server answered with a failure, with its HTTP status. */
 export class RequestError extends Error {
   readonly status: number;
+  readonly step: RequestFailure["step"];
+  readonly localCommit: CommitCheckout | undefined;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, failure?: RequestFailure | null) {
     super(message);
     this.status = status;
+    this.step = failure?.step;
+    this.localCommit = failure?.localCommit;
   }
 }
 
 /** The error of a failed answer: the server's message, else its status. */
-function requestError(response: Response, body: { error?: string } | null): RequestError {
-  return new RequestError(body?.error ?? `${response.status} ${response.statusText}`, response.status);
+function requestError(response: Response, body: RequestFailure | null): RequestError {
+  return new RequestError(body?.error ?? `${response.status} ${response.statusText}`, response.status, body);
 }
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -135,15 +142,20 @@ export async function postLines<T>(url: string, body: unknown, onLine: (line: T)
   if (pending.trim()) onLine(JSON.parse(pending) as T);
 }
 
-/**
- * Changed and untracked files of a worktree. `stamp` is anything that changes when the board sees
- * the worktree change (counts, HEAD), so the list is read again then.
- */
+/** Query options for changed and untracked files, keyed by worktree and revision. */
+export function changesQuery(path: string | null, stamp = "") {
+  return {
+    queryKey: ["changes", path, stamp],
+    queryFn: ({ signal }: QueryFunctionContext) =>
+      json<FileChange[]>(`/api/git/changes?path=${encodeURIComponent(path ?? "")}`, { signal }),
+    enabled: path !== null,
+  };
+}
+
+/** Changed and untracked files of a worktree, refreshed when `stamp` changes. */
 export function useChanges(path: string | null, stamp = "") {
   return useQuery({
-    queryKey: ["changes", path, stamp],
-    queryFn: () => json<FileChange[]>(`/api/git/changes?path=${encodeURIComponent(path ?? "")}`),
-    enabled: path !== null,
+    ...changesQuery(path, stamp),
     placeholderData: (previous, query) => (query?.queryKey[1] === path ? previous : undefined),
   });
 }

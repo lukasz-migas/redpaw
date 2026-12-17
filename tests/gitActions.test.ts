@@ -30,6 +30,7 @@ import {
   pullBranch,
   pullConflicts,
   push,
+  runPreCommit,
   startBranch,
   switchBranch,
   worktreeBlob,
@@ -37,6 +38,11 @@ import {
 import { worktreeDir } from "../src/shared/board.ts";
 
 describe("parseChanges", () => {
+  it("reports a copy as an addition without selecting the source", () => {
+    const output = "2 C. N... 100644 100644 100644 aaa aaa C100 copy.ts\0source.ts\0";
+    expect(parseChanges(output)).toEqual([{ path: "copy.ts", kind: "added", staged: true }]);
+  });
+
   it("reads every record type, including paths with spaces and renames", () => {
     const output = [
       "1 .M N... 100644 100644 100644 aaa bbb src/my file.ts",
@@ -475,6 +481,23 @@ describe("write actions on real repos", () => {
 
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+  it("reports the linked worktree that needs dependencies when its pre-commit hook refuses", async () => {
+    mkdirSync(path.join(root, "hook-test"));
+    const repo = clone(path.join("hook-test", "clone"));
+    const worktree = path.join(root, "hook-test", "linked worktree");
+    git(repo, "worktree", "add", "-b", "topic", worktree);
+    const hook = path.join(repo, ".git", "hooks", "pre-commit");
+    writeFileSync(hook, readFileSync(new URL("../.githooks/pre-commit", import.meta.url)), { mode: 0o755 });
+    // Linked worktrees have a .git file, so share the clone's hooks by absolute path.
+    git(repo, "config", "core.hooksPath", path.dirname(hook));
+    write(worktree, "a.txt", "two\n");
+
+    await expect(commit(worktree, ["a.txt"], "second")).rejects.toThrow(
+      /Run 'npm ci' in .*linked worktree, then retry the commit\./,
+    );
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+  });
+
   it("commits only the chosen files and leaves other staged work alone", async () => {
     write(app, "a.txt", "two\n");
     write(app, "new file.txt", "new\n");
@@ -502,6 +525,17 @@ describe("write actions on real repos", () => {
 
     expect(await listChanges(app)).toEqual([]);
     expect(git(app, "ls-files").split("\n").sort()).toEqual(["b.txt", "new file.txt"]);
+  });
+
+  it("refuses a partial commit that would re-add an ignored working copy", async () => {
+    const repo = clone(".ignored-removal");
+    const head = git(repo, "rev-parse", "HEAD");
+    write(repo, ".git/info/exclude", "a.txt\n");
+    git(repo, "rm", "--cached", "a.txt");
+    write(repo, "a.txt", "ignored working copy\n");
+    await expect(commit(repo, ["a.txt"], "remove from tracking")).rejects.toThrow("still exists on disk");
+    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+    expect(git(repo, "diff", "--cached", "--name-status")).toBe("D\ta.txt");
   });
 
   it("refuses files that are not changed, an empty selection and an empty message", async () => {
@@ -549,11 +583,13 @@ describe("write actions on real repos", () => {
     git(repo, "config", "commit.gpgsign", "false");
     write(repo, "clash.txt", "base\n");
     write(repo, "clean.txt", "base\n");
+    write(repo, "removed.txt", "base\n");
     git(repo, "add", ".");
     git(repo, "commit", "-m", "base");
     git(repo, "switch", "-q", "-c", "side");
     write(repo, "clash.txt", "side\n");
     write(repo, "clean.txt", "side\n");
+    git(repo, "rm", "removed.txt");
     git(repo, "commit", "-am", "on side");
     git(repo, "switch", "-q", "main");
     write(repo, "clash.txt", "main\n");
@@ -563,7 +599,16 @@ describe("write actions on real repos", () => {
     write(repo, "clash.txt", "resolved\n");
     git(repo, "add", "clash.txt"); // marked resolved, as an editor's merge tool does
     write(repo, "later.txt", "not part of the merge\n");
-    await commit(repo, ["clash.txt"], "merge side");
+    git(repo, "config", "core.hooksPath", ".git/hooks");
+    writeFileSync(path.join(repo, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-status\n", {
+      mode: 0o755,
+    });
+    const files = ["clash.txt", "removed.txt"];
+    expect(await runPreCommit(repo, files)).toMatchObject({
+      error: null,
+      output: expect.stringContaining("D\tremoved.txt"),
+    });
+    await commit(repo, files, "merge side");
 
     expect(git(repo, "log", "-1", "--format=%s")).toBe("merge side");
     expect(git(repo, "log", "-1", "--format=%P").split(" ")).toHaveLength(2);

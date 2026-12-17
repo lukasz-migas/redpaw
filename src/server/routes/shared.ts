@@ -22,6 +22,7 @@ import { type ActionFields, type ActionHistory, Refusal } from "../history.ts";
 import type { ReleaseRunner } from "../releaseRun.ts";
 import type { Remote } from "../remote.ts";
 import { Queued, RetryQueue, retryGitHub } from "../retryQueue.ts";
+import { claimWorktree, withWorktree } from "../worktreeWrites.ts";
 
 /** The services and board lookups every route module receives. */
 export interface RouteContext {
@@ -35,6 +36,10 @@ export interface RouteContext {
     dir: unknown,
     refuseUnreadable?: boolean,
   ) => { repo: LocalRepo; worktree: WorktreeState; error: string | undefined } | null;
+  /** Reserve a worktree for a batch, returning its release function or null if already claimed. */
+  claimWorktree: typeof claimWorktree;
+  /** Run one write under the worktree claim, refusing overlaps. */
+  withWorktree: typeof withWorktree;
   /** A repo's slug as GitHub spells it, if the repo is on the board. Requests never reach any other repo. */
   trackedSlug: (slug: unknown) => string | null;
   /** A repo on the board and a positive number, the shape of every run and job request. */
@@ -105,6 +110,8 @@ export function routeContext(
     remote,
     ai,
     findWorktree,
+    claimWorktree,
+    withWorktree,
     trackedSlug,
     numbered,
     pullTarget,

@@ -40,6 +40,7 @@ import { type HistoryRow, historyRows, whereOf } from "../actionHistory.ts";
 import { post, useActionDetail, useActionHistory, useSession } from "../api.ts";
 import { issueHref, pullHref, runHref } from "../route.ts";
 import { showToast } from "../toast.ts";
+import { CommandOutput } from "./CommandOutput.tsx";
 import { SELECT } from "./form.tsx";
 
 export const CATEGORY_ICON: Record<ActionCategory, LucideIcon> = {
@@ -155,6 +156,7 @@ export function EntryDetail({ id, indent }: { id: number; indent: boolean }) {
                       {durationOf(command.durationMs)}
                     </span>
                   </div>
+                  {command.output && <CommandOutput entry={data} command={command} className="mt-0.5 mb-1 ml-8" />}
                   {command.instructions && (
                     <details className="mt-0.5 mb-1 ml-8">
                       <summary className="cursor-pointer font-sans text-muted-foreground hover:text-foreground">
@@ -407,6 +409,7 @@ export function ActionHistoryDialog({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    if (target.closest("summary, textarea")) return;
     const typing = target === search.current;
     const control = /^(INPUT|SELECT|BUTTON|A)$/.test(target.tagName) && !typing;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {

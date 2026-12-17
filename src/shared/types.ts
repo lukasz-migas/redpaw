@@ -1193,6 +1193,18 @@ export interface FileChange {
   staged: boolean;
 }
 
+/** The result of running the worktree's pre-commit hooks on the selected files. */
+export interface PreCommitResult {
+  output: string;
+  error: string | null;
+}
+
+/** A local commit and the branch it was made on, if HEAD was attached. */
+export interface CommitCheckout {
+  head: string;
+  branch: string | null;
+}
+
 /** Most commits of a branch the commits tab lists. */
 export const MAX_COMMITS = 500;
 
