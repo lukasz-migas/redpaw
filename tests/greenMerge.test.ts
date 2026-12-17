@@ -137,6 +137,15 @@ describe("GreenMerger", () => {
     expect(writes).toEqual([]);
   });
 
+  it("explains how to proceed when a requested rerun has no failing checks", async () => {
+    const { github, writes } = fakeGitHub(read({ checks: "PENDING" }));
+    const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+    const rerun = vi.fn();
+    await expect(merger.set("Org/App", 7, HEAD, null, rerun)).rejects.toThrow(/unchecked/);
+    expect(rerun).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
   it("asks GitHub to auto-merge where branch protection waits, without keeping it", async () => {
     const { board } = fakeBoard(false);
     const { github, writes } = fakeGitHub(read({ autoMergeAllowed: true, mergeState: "BLOCKED", checks: "PENDING" }));

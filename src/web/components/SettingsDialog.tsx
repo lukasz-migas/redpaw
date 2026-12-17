@@ -432,8 +432,8 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
           Select rerunning failed workflows by default when enabling auto-merge
         </label>
         <p className="text-xs text-muted-foreground">
-          When selected, auto-merge requires failing checks and a failed GitHub Actions workflow for the commit. You can
-          change the choice in each confirmation dialog.
+          The rerun option is selected when the pull request shows failing checks. Rerunning requires a failed GitHub
+          Actions workflow for the commit. You can change the choice in each confirmation dialog.
         </p>
       </Group>
       <Group

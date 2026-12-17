@@ -230,7 +230,9 @@ export class GreenMerger {
     }
     if (beforeSet) {
       if (now.checks !== "FAILURE")
-        throw new Refusal("The checks are not failing; refresh the pull request before rerunning");
+        throw new Refusal(
+          "The checks are not failing. Try again with 'Rerun failed GitHub Actions workflows' unchecked.",
+        );
       await beforeSet();
     }
     if (useGitHub) {
