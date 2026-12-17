@@ -118,15 +118,21 @@ export function RepoGroupsButton({
 }) {
   const [name, setName] = useState("");
   const mine = groups.filter((group) => group.repos.includes(repoKey) || ownerEntryFor(group, repoKey));
+  const label = mine.length === 0 ? "Add to a group" : `Groups: ${mine.map((group) => group.name).join(", ")}`;
   const problem = name.trim() ? groupNameProblem(groups, name) : null;
   const toggle = (group: RepoGroup, member: boolean) =>
     onSave(groups.map((other) => (other === group ? withMember(group, repoKey, member) : other)));
   return (
     <Popover.Root onOpenChange={() => setName("")}>
       <Popover.Trigger asChild>
-        <Button variant="outline" size="sm" title={mine.map((group) => group.name).join(", ") || undefined}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={label}
+          title={label}
+          className={cn(mine.length > 0 && "text-foreground")}
+        >
           <Layers />
-          {mine.length === 0 ? "Add to group" : mine.length === 1 ? mine[0]?.name : `${mine.length} groups`}
         </Button>
       </Popover.Trigger>
       <Popover.Portal>

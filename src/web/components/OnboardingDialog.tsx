@@ -69,7 +69,7 @@ export const STEPS: Step[] = [
       },
       {
         icon: GitCommitHorizontal,
-        title: "Uncommitted or unpushed",
+        title: "Changes",
         text: "Every clone and worktree with changes that have not left your machine yet.",
       },
       {

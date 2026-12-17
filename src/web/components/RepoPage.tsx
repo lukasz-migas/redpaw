@@ -4,7 +4,7 @@
  */
 
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
-import { CirclePlus, ExternalLink, Eye, EyeOff, GitBranchMinus, Pin, RefreshCw } from "lucide-react";
+import { CirclePlus, CloudDownload, Eye, EyeOff, GitBranchMinus, RefreshCw } from "lucide-react";
 import { lazy, Suspense, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import { tracked } from "../toast.ts";
 import { IssuesTab, PullsTab } from "./BoardTabs.tsx";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
+import { GitHubLink } from "./GitHubLink.tsx";
 import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
@@ -71,7 +72,7 @@ const TAB_SHORTCUT = {
 } as const satisfies Record<RepoTab, ShortcutAction>;
 
 const TAB_LABEL: Record<RepoTab, string> = {
-  worktrees: "Worktrees and files",
+  worktrees: "Worktrees",
   commits: "Commits",
   pulls: "Pull requests",
   issues: "Issues",
@@ -218,8 +219,14 @@ export function RepoPage({
   const [committing, setCommitting] = useState(false);
   const back = <Breadcrumbs />;
   const refreshButton = (
-    <Button variant="outline" size="sm" disabled={readOnly || refresh.isPending} onClick={() => refresh.mutate()}>
-      <RefreshCw className={cn(refresh.isPending && "animate-spin")} /> Refresh repo
+    <Button
+      variant="outline"
+      size="sm"
+      title="Read this repository's local and GitHub state again"
+      disabled={readOnly || refresh.isPending}
+      onClick={() => refresh.mutate()}
+    >
+      <RefreshCw className={cn(refresh.isPending && "animate-spin")} /> Refresh
     </Button>
   );
   const githubStatus = slug && (
@@ -264,18 +271,56 @@ export function RepoPage({
     <article className="space-y-6">
       <header className="space-y-2">
         {back}
-        <h1 className="flex items-center gap-2 text-lg font-semibold">
-          <span className="truncate">
-            <span className="font-normal text-muted-foreground">{row.owner}/</span>
-            {row.name}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex min-w-0 items-center gap-1">
+            <h1 className="flex min-w-0 items-center gap-2 text-lg font-semibold">
+              <span className="truncate">
+                <span className="font-normal text-muted-foreground">{row.owner}/</span>
+                {row.name}
+              </span>
+              {remote && <ChecksLink repoKey={repoKey} state={remote.defaultBranchChecks} />}
+              {hidden && <Badge variant="outline">hidden</Badge>}
+            </h1>
+            <div className="flex shrink-0 items-center text-muted-foreground">
+              {remote && <GitHubLink href={remote.url} />}
+              {onSaveGroups && onEditGroups && (
+                <RepoGroupsButton repoKey={row.key} groups={groups} onSave={onSaveGroups} onEdit={onEditGroups} />
+              )}
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={hidden ? "Show on board" : "Hide from board"}
+                title={hidden ? "Show on board" : "Hide from board"}
+                onClick={onToggleHidden}
+              >
+                {hidden ? <Eye /> : <EyeOff />}
+              </Button>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 sm:ml-auto">
+            {refreshButton}
+            {local?.origin && !local.error && (
+              <Button
+                variant="outline"
+                size="sm"
+                title="Fetch from the remotes"
+                disabled={fetchRemotes.isPending}
+                onClick={() => fetchRemotes.mutate(local.path)}
+              >
+                <CloudDownload className={cn(fetchRemotes.isPending && "animate-pulse")} /> Fetch
+              </Button>
+            )}
+            {local?.origin && prunePaths.length > 0 && (
+              <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
+                <GitBranchMinus /> Prune
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate font-mono" title={local?.path}>
+            {local?.path ?? "Not cloned on this machine"}
           </span>
-          {remote && <ChecksLink repoKey={repoKey} state={remote.defaultBranchChecks} />}
-          {hidden && <Badge variant="outline">hidden</Badge>}
-        </h1>
-        <p className="truncate font-mono text-xs text-muted-foreground">
-          {local?.path ?? "Not cloned on this machine"}
-        </p>
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
           {local && (
             <ReadStatus
               label="Local Git"
@@ -287,42 +332,6 @@ export function RepoPage({
             />
           )}
           {githubStatus}
-        </div>
-        <div className="flex flex-wrap gap-2 pt-1">
-          {refreshButton}
-          {remote && (
-            <Button asChild variant="outline" size="sm">
-              <a href={remote.url} target="_blank" rel="noreferrer">
-                <ExternalLink /> GitHub
-              </a>
-            </Button>
-          )}
-          {local?.origin && !local.error && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={fetchRemotes.isPending}
-              onClick={() => fetchRemotes.mutate(local.path)}
-            >
-              <RefreshCw className={cn(fetchRemotes.isPending && "animate-spin")} /> Fetch
-            </Button>
-          )}
-          {local?.origin && prunePaths.length > 0 && (
-            <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
-              <GitBranchMinus /> Prune
-            </Button>
-          )}
-          {onGitHub && (
-            <Button variant="outline" size="sm" onClick={onPin}>
-              <Pin /> Pin workflow
-            </Button>
-          )}
-          {onSaveGroups && onEditGroups && (
-            <RepoGroupsButton repoKey={row.key} groups={groups} onSave={onSaveGroups} onEdit={onEditGroups} />
-          )}
-          <Button variant="ghost" size="sm" onClick={onToggleHidden}>
-            {hidden ? <Eye /> : <EyeOff />} {hidden ? "Show on board" : "Hide from board"}
-          </Button>
         </div>
         <ErrorText error={refresh.error} />
         {pruning && local && (
@@ -404,7 +413,7 @@ export function RepoPage({
 
       {shown === "actions" && remote && (
         <div role="tabpanel">
-          <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} />
+          <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} onPinWorkflow={onPin} />
         </div>
       )}
 
@@ -427,16 +436,7 @@ export function RepoPage({
             now={now}
             signedIn={signedIn}
             repo={remote.slug}
-            aside={
-              <a
-                className="text-xs text-muted-foreground hover:underline"
-                href={`${remote.url}/pulls`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                on GitHub
-              </a>
-            }
+            aside={<GitHubLink href={`${remote.url}/pulls`} label="Pull requests on GitHub" size="icon-xs" />}
           />
         </div>
       )}

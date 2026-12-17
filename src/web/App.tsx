@@ -6,6 +6,7 @@ import {
   CloudDownload,
   Eye,
   EyeOff,
+  FolderSync,
   Gauge,
   GitBranchMinus,
   History,
@@ -17,6 +18,7 @@ import {
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import {
   type ComponentType,
   lazy,
@@ -115,6 +117,12 @@ import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./s
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
 import { onOpenFailedHistory, showToast, timeOfDay } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
+
+/** The toolbar's menu of actions on every repository of the board, or of the group shown. */
+const MENU =
+  "z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-56 overflow-y-auto rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md";
+const MENU_ITEM =
+  "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 outline-none select-none data-highlighted:bg-muted data-disabled:opacity-50";
 
 /** Loaded on first use: the diff viewer they bring is far heavier than the rest of the app. */
 const PullPage = lazy(() => import("./components/PullPage.tsx").then((module) => ({ default: module.PullPage })));
@@ -635,45 +643,58 @@ function Board({
             >
               <CirclePlus />
             </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={group ? `Fetch the repositories of ${group.name}` : "Fetch all repositories"}
-              title={group ? `Fetch the repositories of ${group.name}` : "Fetch all repositories"}
-              disabled={bulkCount === 0}
-              onClick={() => setBulk("fetch")}
-            >
-              <CloudDownload />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={group ? `Pull the repositories of ${group.name}` : "Pull all repositories"}
-              title={group ? `Pull the repositories of ${group.name}` : "Pull all repositories"}
-              disabled={bulkCount === 0}
-              onClick={() => setBulk("pull")}
-            >
-              <ArrowDownToLine />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={group ? `Prune worktrees and branches of ${group.name}` : "Prune worktrees and branches"}
-              title={group ? `Prune worktrees and branches of ${group.name}` : "Prune worktrees and branches"}
-              disabled={bulkCount === 0 || prunePaths?.length === 0}
-              onClick={() => setPruning(true)}
-            >
-              <GitBranchMinus />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Action history"
-              title="Action history"
-              onClick={() => setHistoryOpen(true)}
-            >
-              <History />
-            </Button>
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="relative"
+                  aria-label={
+                    retryCount > 0 ? `Repository actions, ${retryCount} waiting to retry` : "Repository actions"
+                  }
+                  title="Fetch, pull and prune, operations and action history"
+                >
+                  <FolderSync />
+                  {retryCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
+                      {retryCount}
+                    </span>
+                  )}
+                </Button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content align="end" sideOffset={4} className={MENU}>
+                  <DropdownMenu.Label className="px-2 py-1 text-xs text-muted-foreground">
+                    {group ? `Repositories of ${group.name}` : "All repositories"}
+                  </DropdownMenu.Label>
+                  <DropdownMenu.Item className={MENU_ITEM} disabled={bulkCount === 0} onSelect={() => setBulk("fetch")}>
+                    <CloudDownload className="size-4" /> Fetch
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className={MENU_ITEM} disabled={bulkCount === 0} onSelect={() => setBulk("pull")}>
+                    <ArrowDownToLine className="size-4" /> Pull
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    className={MENU_ITEM}
+                    disabled={bulkCount === 0 || prunePaths?.length === 0}
+                    onSelect={() => setPruning(true)}
+                  >
+                    <GitBranchMinus className="size-4" /> Prune worktrees and branches
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Separator className="-mx-1 my-1 h-px bg-border" />
+                  <DropdownMenu.Item className={MENU_ITEM} onSelect={() => setOperationsOpen(true)}>
+                    <ListRestart className="size-4" /> Operations
+                    {retryCount > 0 && (
+                      <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+                        {retryCount} waiting to retry
+                      </span>
+                    )}
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className={MENU_ITEM} onSelect={() => setHistoryOpen(true)}>
+                    <History className="size-4" /> Action history
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
             {limit && (
               <Button
                 variant="ghost"
@@ -688,25 +709,6 @@ function Board({
                 <Gauge className="text-warn" />
               </Button>
             )}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="relative"
-              aria-label={retryCount > 0 ? `Operations, ${retryCount} waiting to retry` : "Operations"}
-              title={
-                retryCount > 0
-                  ? "Operations: bulk runs, recent outcomes, and GitHub writes waiting for a rate limit to reset"
-                  : "Operations: bulk runs and recent outcomes"
-              }
-              onClick={() => setOperationsOpen(true)}
-            >
-              <ListRestart />
-              {retryCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-foreground px-1 text-[11px] leading-4 font-medium tabular-nums text-background">
-                  {retryCount}
-                </span>
-              )}
-            </Button>
             <Button
               variant="ghost"
               size="icon-sm"

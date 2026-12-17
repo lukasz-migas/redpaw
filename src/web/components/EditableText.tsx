@@ -5,6 +5,7 @@
  */
 
 import { Pencil } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ShortcutAction } from "../../shared/types.ts";
@@ -107,11 +108,14 @@ export function EditableDescription({
   body,
   edit,
   shortcut = null,
+  title = "Description",
 }: {
   body: string;
   edit: TextEdit;
   /** A shortcut that starts editing, if the page has one. */
   shortcut?: ShortcutAction | null;
+  /** The section's title, "Description" unless the page puts its own control there. */
+  title?: ReactNode;
 }) {
   const [draft, setDraft] = useDraft(edit.draftKey, isEditDraft);
   const start = () => setDraft({ text: body, was: body });
@@ -123,7 +127,7 @@ export function EditableDescription({
   );
   if (draft === null) {
     return (
-      <Section title="Description" aside={button}>
+      <Section title={title} aside={button}>
         {body.trim() ? (
           <Markdown text={body} className="rounded-lg border bg-card px-3 py-2" />
         ) : (
@@ -133,7 +137,7 @@ export function EditableDescription({
     );
   }
   return (
-    <Section title="Description">
+    <Section title={title}>
       <MarkdownEditor
         label="Description"
         className="min-h-48"

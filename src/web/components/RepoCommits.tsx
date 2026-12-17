@@ -9,7 +9,6 @@ import {
   Check,
   ChevronRight,
   Copy,
-  ExternalLink,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -48,6 +47,7 @@ import { pullHref, type RepoParams } from "../route.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
 import { DIFF_STYLE_OPTIONS, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText } from "./form.tsx";
+import { GitHubLink } from "./GitHubLink.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
@@ -318,11 +318,12 @@ function CommitView({
           <span className="text-muted-foreground">(a merge, compared with its first parent)</span>
         )}
         {slug && !unpushed && (
-          <Button asChild variant="outline" size="xs" className="ml-auto">
-            <a href={`https://github.com/${slug}/commit/${detail.sha}`} target="_blank" rel="noreferrer">
-              <ExternalLink /> GitHub
-            </a>
-          </Button>
+          <GitHubLink
+            href={`https://github.com/${slug}/commit/${detail.sha}`}
+            label="Open the commit on GitHub"
+            size="icon-xs"
+            className="ml-auto"
+          />
         )}
       </div>
       {detail.files.length > 0 && (

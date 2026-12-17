@@ -2,6 +2,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { AI_PROVIDERS, type Summary, type SummaryKind } from "../../shared/types.ts";
 import { ago, post, summaryQueryKey, useConfig, useSummary } from "../api.ts";
@@ -35,6 +36,7 @@ export function SummaryPanel({
   step,
   subject,
   now,
+  title,
 }: {
   kind: SummaryKind;
   slug: string;
@@ -45,6 +47,8 @@ export function SummaryPanel({
   /** What a summary is made from: the head commit, "runId:attempt" or "jobId:step". A new one starts empty. */
   subject: string;
   now: number;
+  /** The section's title in place of the usual one, such as a control the page puts there. */
+  title?: ReactNode;
 }) {
   const client = useQueryClient();
   const config = useConfig();
@@ -63,7 +67,7 @@ export function SummaryPanel({
   const provider = AI_PROVIDERS[config.summaryAi.provider];
   return (
     <Section
-      title={TITLE[kind]}
+      title={title ?? TITLE[kind]}
       aside={
         <Button
           variant="ghost"

@@ -779,7 +779,7 @@ describe("board navigation", () => {
       }),
     );
     const sidebar = html.split("</aside>")[0];
-    expect(sidebar).toContain('aria-label="Uncommitted or unpushed" aria-description="124 items"');
+    expect(sidebar).toContain('aria-label="Changes" aria-description="124 items"');
     expect(sidebar).toContain('aria-label="Reviews" aria-description="1 item"');
     expect(sidebar).toContain(">99+</span>");
     expect(sidebar?.match(/aria-description=/g)).toHaveLength(2);
@@ -1207,7 +1207,13 @@ describe("Repository tab loading", () => {
       createElement(
         QueryClientProvider,
         { client: new QueryClient() },
-        createElement(RepoActions, { remote, now: 0, pinnedIds: new Set<string>(), onPin: () => {} }),
+        createElement(RepoActions, {
+          remote,
+          now: 0,
+          pinnedIds: new Set<string>(),
+          onPin: () => {},
+          onPinWorkflow: () => {},
+        }),
       ),
     );
     expect(html).toContain('href="https://github.com/Org/App/actions"');
@@ -1507,12 +1513,24 @@ describe("PullPage", () => {
     expect(draw(pull.files[1] as PullFile, [])).toContain("Reading picture");
   });
 
-  it("lists its commits, and links to the rest when there are more", () => {
+  it("lists its commits in the conversation, and links to the rest when there are more", () => {
     const html = render(pull);
-    expect(missing(html, ["Commits", "Add the thing", "abc1234", "pull/5/commits/abc1234def"])).toEqual([]);
+    expect(missing(html, ["Add the thing", "abc1234", "pull/5/commits/abc1234def"])).toEqual([]);
     expect(html.includes("Showing the last")).toBe(false);
     expect(render({ ...pull, commitCount: 120 })).toContain("Showing the last 1 of 120 commits");
-    expect(render({ ...pull, commits: [], commitCount: 0 })).toContain("No commits.");
+  });
+
+  it("folds a long run of one author's commits to its header line", () => {
+    const commits = Array.from({ length: 6 }, (_, index) => ({
+      ...(pull.commits[0] as PullDetail["commits"][number]),
+      sha: `sha${index}`,
+      subject: `Step ${index}`,
+    }));
+    const html = render({ ...pull, commits, commitCount: 6 });
+    expect(html).toMatch(/added (<!-- -->)?6(<!-- -->)? (<!-- -->)?commits/);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html.includes("Step 0")).toBe(false);
+    expect(render({ ...pull, commits: commits.slice(0, 5), commitCount: 5 })).toContain("Step 0");
   });
 
   it("puts commits and force pushes in the conversation, commits in a row by one author together", () => {

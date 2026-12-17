@@ -88,7 +88,7 @@ function WorkBadge({ count, className }: { count: number | undefined; className:
     <span
       aria-hidden
       className={cn(
-        "pointer-events-none absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.625rem] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar",
+        "pointer-events-none absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.625rem] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background",
         className,
       )}
     >
@@ -172,7 +172,7 @@ export function BoardNavigation({
     <>
       <aside
         className={cn(
-          "col-start-1 row-span-2 row-start-2 hidden border-r border-sidebar-border bg-sidebar lg:block",
+          "col-start-1 row-span-2 row-start-2 hidden border-r bg-background lg:block",
           collapsed ? "w-14" : "w-68",
         )}
       >
@@ -258,7 +258,7 @@ export function BoardNavigation({
 
       <nav
         aria-label="Board"
-        className="fixed inset-x-0 bottom-0 z-20 h-(--board-nav-height) border-t border-sidebar-border bg-sidebar pr-[max(.25rem,env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] pl-[max(.25rem,env(safe-area-inset-left))] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 h-(--board-nav-height) border-t bg-background/85 backdrop-blur pr-[max(.25rem,env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] pl-[max(.25rem,env(safe-area-inset-left))] lg:hidden"
       >
         <ul className="grid h-full grid-cols-5 gap-0.5 py-0.5">
           {PHONE_TABS.map((tab) => {

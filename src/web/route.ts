@@ -84,7 +84,7 @@ export type Tab = (typeof TABS)[number];
 /** The full names of the board views, shared by navigation and view landmarks. */
 export const TAB_LABEL: Record<Tab, string> = {
   attention: "Needs attention",
-  local: "Uncommitted or unpushed",
+  local: "Changes",
   reviews: "Reviews",
   pulls: "Pull requests",
   deps: "Dependency updates",
