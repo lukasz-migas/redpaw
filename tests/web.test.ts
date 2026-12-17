@@ -2346,7 +2346,7 @@ describe("file list picking", () => {
         ),
       );
       expect(html).toContain('aria-label="Include a.ts"');
-      expect(html.match(/<button[^>]*>Run pre-commit hooks<\/button>/)?.[0]).toContain(' disabled=""');
+      expect(html.match(/<button[^>]*aria-label="Run pre-commit hooks"[^>]*>/)?.[0]).toContain(' disabled=""');
       expect(html).toContain("Showing cached file list");
     } finally {
       next.resolve(files);

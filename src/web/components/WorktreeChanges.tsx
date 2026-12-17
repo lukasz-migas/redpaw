@@ -4,7 +4,7 @@
  */
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ScanSearch, Search, Sparkles } from "lucide-react";
+import { FishingHook, ScanSearch, Search, Sparkles } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -765,7 +765,7 @@ export function WorktreeChanges({
             <ReviewFindings review={review} onOpen={focus} />
           )}
           <ErrorText error={draft.error} history />
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex min-w-0 items-center gap-1">
             {aiOn && config && (
               <Button
                 variant="ghost"
@@ -782,7 +782,6 @@ export function WorktreeChanges({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="-ml-2 mr-auto"
                 disabled={chosen.length === 0 || review.isPending || !hasFreshFiles}
                 aria-label="Review the changes with AI"
                 title={`Review the selected files with ${AI_PROVIDERS[commitChoice(config).provider]} before committing: likely bugs, secrets, debug output, TODOs. Never blocks the commit`}
@@ -792,19 +791,21 @@ export function WorktreeChanges({
               </Button>
             )}
             <Button
-              variant="outline"
-              size="sm"
+              variant="ghost"
+              size="icon-sm"
+              className="mr-auto"
               disabled={!canRunHooks}
+              aria-label={hooks.isPending ? "Running pre-commit hooks" : "Run pre-commit hooks"}
               title="Run pre-commit hooks on the selected files. Hooks can apply fixes to the working tree."
               onClick={() => hooks.mutate(selection)}
             >
-              {hooks.isPending ? "Running hooks" : "Run pre-commit hooks"}
+              <FishingHook className={cn(hooks.isPending && "animate-pulse")} />
             </Button>
             {canPush && worktree.branch && (
               <Button
                 variant="outline"
                 size="sm"
-                className="min-w-0"
+                className="h-auto min-h-7 min-w-0 shrink whitespace-normal px-1.5 text-center leading-tight"
                 disabled={!ready}
                 onClick={() => save.mutate({ ...selection, push: true })}
               >
@@ -813,6 +814,7 @@ export function WorktreeChanges({
             )}
             <Button
               size="sm"
+              className="h-auto min-h-7 min-w-0 shrink whitespace-normal px-1.5 text-center leading-tight"
               disabled={!ready}
               onClick={() => save.mutate({ ...selection, push: false })}
               title="Commit (Cmd+Enter in the title)"

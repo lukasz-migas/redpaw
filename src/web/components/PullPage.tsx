@@ -920,7 +920,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             disabled={busy}
             title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
             onClick={() => {
-              setRerunFailed(rerunByDefault);
+              setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
               setAsking("merge-when-green");
             }}
           >
@@ -952,7 +952,7 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
             disabled={busy}
             title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
             onClick={() => {
-              setRerunFailed(rerunByDefault);
+              setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
               setAsking("auto-merge");
             }}
           >

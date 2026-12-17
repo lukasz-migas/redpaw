@@ -1353,7 +1353,7 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
             : "Merge it once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a page is open"
         }
         onClick={() => {
-          setRerunFailed(rerunByDefault);
+          setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
           setConfirming(true);
         }}
       >
