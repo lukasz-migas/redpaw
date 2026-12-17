@@ -72,6 +72,7 @@ import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
+import { PULL_ABOUT, PULL_TAB, setSetting, useSetting } from "../theme.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -212,13 +213,16 @@ function Title({ pull }: { pull: PullDetail }) {
   return <EditableTitle title={pull.title} number={pull.number} edit={usePullEdit(pull, "title")} />;
 }
 
-/** The description, and the AI summary in its place when that is picked and AI summaries are on. */
+/**
+ * The description, and the AI summary in its place when that is picked and AI summaries are on. Both
+ * stay mounted, so a description draft and a summary being written survive switching between them.
+ */
 function Description({ pull, now }: { pull: PullDetail; now: number }) {
   const edit = usePullEdit(pull, "body");
   const ai = (useConfig()?.summaryAi.provider ?? "none") !== "none";
-  const [shown, setShown] = useState<"description" | "summary">("description");
+  const shown = useSetting(PULL_ABOUT);
   if (!ai) return <EditableDescription body={pull.body} edit={edit} shortcut="pullEdit" />;
-  const title = (
+  const header = (
     <div className="flex items-center gap-2">
       <h2 className="sr-only">{shown === "summary" ? "AI summary" : "Description"}</h2>
       <Segmented
@@ -228,14 +232,25 @@ function Description({ pull, now }: { pull: PullDetail; now: number }) {
           { value: "description", label: "Description" },
           { value: "summary", label: "AI summary" },
         ]}
-        onChange={setShown}
+        onChange={(value) => setSetting(PULL_ABOUT, value)}
       />
     </div>
   );
-  return shown === "summary" ? (
-    <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} title={title} />
-  ) : (
-    <EditableDescription body={pull.body} edit={edit} shortcut="pullEdit" title={title} />
+  return (
+    <div>
+      <div hidden={shown !== "description"}>
+        <EditableDescription
+          body={pull.body}
+          edit={edit}
+          shortcut="pullEdit"
+          header={header}
+          onStart={() => setSetting(PULL_ABOUT, "description")}
+        />
+      </div>
+      <div hidden={shown !== "summary"}>
+        <SummaryPanel kind="pull" slug={pull.slug} id={pull.number} subject={pull.headSha} now={now} header={header} />
+      </div>
+    </div>
   );
 }
 
@@ -429,7 +444,9 @@ function CommitGroup({
   onPick: (sha: string) => void;
 }) {
   const count = entry.commits.length;
-  const [open, setOpen] = useState(() => count < FOLD_COMMITS || entry.commits.some((commit) => fresh.has(commit.sha)));
+  // folded or not by its size and new commits until the viewer picks, as a refresh can add to it
+  const [chosen, setOpen] = useState<boolean | null>(null);
+  const open = chosen ?? (count < FOLD_COMMITS || entry.commits.some((commit) => fresh.has(commit.sha)));
   return (
     <li className="space-y-0.5 px-3 text-xs text-muted-foreground">
       <button
@@ -458,7 +475,7 @@ function CommitGroup({
                 <button
                   type="button"
                   aria-pressed={picked}
-                  title={picked ? "Show all changes again" : "Show only the changes of this commit"}
+                  title={picked ? "Show all changes again" : `Show only the changes of this commit: ${commit.subject}`}
                   onClick={() => onPick(commit.sha)}
                   className="min-w-0 flex-1 cursor-pointer truncate text-left text-foreground hover:underline"
                 >
@@ -1249,7 +1266,8 @@ export function PullPage({
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
-  const [tab, setTab] = useState<"conversation" | "files">("conversation");
+  const tab = useSetting(PULL_TAB);
+  const setTab = (value: typeof tab) => setSetting(PULL_TAB, value);
   const route: Route = { page: "pull", slug, number };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -1262,10 +1280,9 @@ export function PullPage({
     );
   }
 
-  // picking a commit in the conversation shows its changes on the files tab
+  // picking a commit in the conversation, or showing all changes again, shows the files tab
   const pickScope = (next: DiffScope) => {
     setScope(next);
-    if (next.kind !== "commit") return;
     setTab("files");
     requestAnimationFrame(() => document.getElementById(TABS_ID)?.scrollIntoView({ block: "start" }));
   };

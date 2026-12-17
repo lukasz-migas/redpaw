@@ -1520,6 +1520,10 @@ describe("PullPage", () => {
     expect(render({ ...pull, commitCount: 120 })).toContain("Showing the last 1 of 120 commits");
   });
 
+  it("names the whole commit subject in the tooltip of its truncated line", () => {
+    expect(render(pull)).toContain('title="Show only the changes of this commit: Add the thing"');
+  });
+
   it("folds a long run of one author's commits to its header line", () => {
     const commits = Array.from({ length: 6 }, (_, index) => ({
       ...(pull.commits[0] as PullDetail["commits"][number]),
@@ -1897,6 +1901,10 @@ describe("IssuePage", () => {
       ),
     ).replaceAll("<!-- -->", "");
   };
+
+  it("keeps the conversation title a heading", () => {
+    expect(render(issue)).toMatch(/<h2[^>]*><span[^>]*>Conversation/);
+  });
 
   it("renders the description, timeline, side panel and actions", () => {
     const html = render(issue);

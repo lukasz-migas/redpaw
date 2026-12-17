@@ -108,17 +108,23 @@ export function EditableDescription({
   body,
   edit,
   shortcut = null,
-  title = "Description",
+  header,
+  onStart,
 }: {
   body: string;
   edit: TextEdit;
   /** A shortcut that starts editing, if the page has one. */
   shortcut?: ShortcutAction | null;
-  /** The section's title, "Description" unless the page puts its own control there. */
-  title?: ReactNode;
+  /** Drawn in place of the "Description" heading, such as a control the page puts there. */
+  header?: ReactNode;
+  /** Called when editing starts, by its button or shortcut. */
+  onStart?: () => void;
 }) {
   const [draft, setDraft] = useDraft(edit.draftKey, isEditDraft);
-  const start = () => setDraft({ text: body, was: body });
+  const start = () => {
+    setDraft({ text: body, was: body });
+    onStart?.();
+  };
   useShortcut(shortcut, () => edit.canEdit && draft === null && start());
   const button = edit.canEdit && (
     <Button variant="ghost" size="xs" onClick={start}>
@@ -127,7 +133,7 @@ export function EditableDescription({
   );
   if (draft === null) {
     return (
-      <Section title={title} aside={button}>
+      <Section title="Description" header={header} aside={button}>
         {body.trim() ? (
           <Markdown text={body} className="rounded-lg border bg-card px-3 py-2" />
         ) : (
@@ -137,7 +143,7 @@ export function EditableDescription({
     );
   }
   return (
-    <Section title={title}>
+    <Section title="Description" header={header}>
       <MarkdownEditor
         label="Description"
         className="min-h-48"

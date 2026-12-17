@@ -63,7 +63,7 @@ const MORE_TABS = TABS.filter((tab) => !Object.hasOwn(PHONE_LINKS, tab));
 const COLLAPSED_KEY = "redpaw-board-sidebar-collapsed";
 
 const LINK =
-  "rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-accent-foreground";
+  "rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active=true]:bg-accent data-[active=true]:font-medium data-[active=true]:text-accent-foreground";
 const PHONE_LINK = cn(LINK, "flex min-w-0 flex-col items-center justify-center gap-1 text-[0.6875rem] leading-none");
 
 function readCollapsed(): boolean {
@@ -291,10 +291,7 @@ export function BoardNavigation({
               <DropdownMenu.Trigger
                 aria-label={moreCurrent ? `More board views, current view ${moreCurrent}` : "More board views"}
                 data-active={moreCurrent !== null}
-                className={cn(
-                  PHONE_LINK,
-                  "aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground",
-                )}
+                className={cn(PHONE_LINK, "aria-expanded:bg-accent aria-expanded:text-accent-foreground")}
               >
                 <Ellipsis aria-hidden className="size-5 shrink-0" />
                 More

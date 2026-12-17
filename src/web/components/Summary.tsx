@@ -36,7 +36,7 @@ export function SummaryPanel({
   step,
   subject,
   now,
-  title,
+  header,
 }: {
   kind: SummaryKind;
   slug: string;
@@ -47,19 +47,21 @@ export function SummaryPanel({
   /** What a summary is made from: the head commit, "runId:attempt" or "jobId:step". A new one starts empty. */
   subject: string;
   now: number;
-  /** The section's title in place of the usual one, such as a control the page puts there. */
-  title?: ReactNode;
+  /** Drawn in place of the section's heading, such as a control the page puts there. */
+  header?: ReactNode;
 }) {
   const client = useQueryClient();
   const config = useConfig();
   const enabled = config !== undefined && config.summaryAi.provider !== "none";
   const saved = useSummary(kind, slug, subject, enabled);
   const write = useMutation({
-    mutationFn: () => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
-    onSuccess: (data) => client.setQueryData(summaryQueryKey(kind, slug, subject), data),
+    // the subject asked about rides with the request, so a reply that lands after the pull
+    // request moved on is kept for the commit it was about, not the new head
+    mutationFn: (_asked: string) => post<{ summary: Summary }>("/api/summary", { kind, slug, id, step }),
+    onSuccess: (data, asked) => client.setQueryData(summaryQueryKey(kind, slug, asked), data),
   });
   useShortcut("explainFailure", () => {
-    if (kind === "run" && enabled && !write.isPending) write.mutate();
+    if (kind === "run" && enabled && !write.isPending) write.mutate(subject);
   });
   if (!config || !enabled) return null;
 
@@ -67,14 +69,15 @@ export function SummaryPanel({
   const provider = AI_PROVIDERS[config.summaryAi.provider];
   return (
     <Section
-      title={title ?? TITLE[kind]}
+      title={TITLE[kind]}
+      header={header}
       aside={
         <Button
           variant="ghost"
           size="xs"
           disabled={write.isPending}
           title={`Sends ${SENT[kind]} to ${provider}${kind === "run" ? shortcutHint(config.shortcuts.explainFailure) : ""}`}
-          onClick={() => write.mutate()}
+          onClick={() => write.mutate(subject)}
         >
           <Sparkles /> {write.isPending ? "Writing" : summary ? "Write again" : ACTION[kind]}
         </Button>
