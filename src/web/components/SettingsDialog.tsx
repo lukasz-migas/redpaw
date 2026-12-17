@@ -250,6 +250,15 @@ const FAR_BEHIND: Record<string, string> = {
   "250": "250 commits",
 };
 
+const FETCH_MINUTES: Record<string, string> = {
+  "2": "2 minutes",
+  "5": "5 minutes",
+  "10": "10 minutes",
+  "15": "15 minutes",
+  "30": "30 minutes",
+  "60": "an hour",
+};
+
 const STALE_DAYS: Record<string, string> = {
   "7": "a week",
   "14": "2 weeks",
@@ -381,6 +390,34 @@ function GeneralSettings({ config, onSave }: CategoryProps) {
             onChange={(days) => onSave({ ...config, worktreeStaleDays: Number(days) })}
           />
         </div>
+      </Group>
+      <Group
+        title="Background fetch"
+        help="While a redpaw page is open, each clone is fetched in the background, so commits pushed from another device show as behind, ready to pull, and raise an alert. A repo whose default branch moves on GitHub is fetched within a few minutes, sooner than the interval. Hidden repos are left out, and a fetch that fails is tried again after half an hour."
+      >
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={config.autoFetch}
+            onChange={(event) => onSave({ ...config, autoFetch: event.target.checked })}
+          />
+          Fetch clones in the background
+        </label>
+        {config.autoFetch && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Choice<string>
+              label="Fetch each clone every"
+              value={String(config.autoFetchMinutes)}
+              // a number set in the config file by hand is offered too
+              choices={{
+                ...FETCH_MINUTES,
+                [String(config.autoFetchMinutes)]: `${config.autoFetchMinutes} minutes`,
+                ...FETCH_MINUTES,
+              }}
+              onChange={(minutes) => onSave({ ...config, autoFetchMinutes: Number(minutes) })}
+            />
+          </div>
+        )}
       </Group>
       <Group
         title="Pull requests"

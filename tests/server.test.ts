@@ -87,6 +87,8 @@ describe("normaliseConfig", () => {
       agent: "claude",
       agentRunInstructions: "",
       agentIssueInstructions: "",
+      autoFetch: true,
+      autoFetchMinutes: 5,
     });
     expect(normaliseConfig({ mergeWhenGreen: true }).mergeWhenGreen).toBe(true);
     expect(normaliseConfig({ mergeWhenGreen: "yes" }).mergeWhenGreen).toBe(false);
@@ -96,6 +98,19 @@ describe("normaliseConfig", () => {
     expect(normaliseConfig({ pullDefaultAfterMerge: "no" }).pullDefaultAfterMerge).toBe(true);
     expect(normaliseConfig({ pruneAfterMerge: true }).pruneAfterMerge).toBe(true);
     expect(normaliseConfig({ pruneAfterMerge: "yes" }).pruneAfterMerge).toBe(false);
+  });
+
+  it("fetches in the background every 5 minutes unless turned off, within 1 to 60 minutes", () => {
+    expect(normaliseConfig({})).toMatchObject({ autoFetch: true, autoFetchMinutes: 5 });
+    expect(normaliseConfig({ autoFetch: false, autoFetchMinutes: 15 })).toMatchObject({
+      autoFetch: false,
+      autoFetchMinutes: 15,
+    });
+    expect(normaliseConfig({ autoFetch: "no", autoFetchMinutes: 0 })).toMatchObject({
+      autoFetch: true,
+      autoFetchMinutes: 1,
+    });
+    expect(normaliseConfig({ autoFetchMinutes: 1.5 }).autoFetchMinutes).toBe(5);
   });
 
   it("keeps the worktree thresholds whole and in range", () => {

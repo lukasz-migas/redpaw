@@ -10,7 +10,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
-import { copyFile, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path, { win32 } from "node:path";
 import { worktreeDir } from "../shared/board.ts";
@@ -444,6 +444,18 @@ export async function pushTag(cwd: string, sha: string, tag: string): Promise<vo
 /** Fetch every remote of a repo. */
 export async function fetchRepo(cwd: string): Promise<void> {
   await write(cwd, ["fetch", "--all"]);
+}
+
+/**
+ * Fetch every remote of a repo in the background (ADR 0030). FETCH_HEAD keeps its content, since a
+ * command the user started may be about to read it (pullConflicts); only its time moves, which the
+ * release train shows as when the clone was last fetched.
+ */
+export async function backgroundFetch(cwd: string): Promise<void> {
+  await write(cwd, ["fetch", "--all", "--no-write-fetch-head"]);
+  const file = path.resolve(cwd, (await git(cwd, ["rev-parse", "--git-path", "FETCH_HEAD"])).trim());
+  const now = new Date();
+  await utimes(file, now, now).catch(() => undefined); // never fetched by hand: there is no FETCH_HEAD
 }
 
 /** Pull the current branch, only if that is a fast-forward. Returns git's one-line summary. */
