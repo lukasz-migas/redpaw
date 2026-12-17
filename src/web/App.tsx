@@ -211,11 +211,12 @@ const TAB_ACTIONS: Partial<Record<ShortcutAction, Tab>> = Object.fromEntries(
   Object.entries(TAB_SHORTCUT).map(([tab, action]) => [action, tab]),
 );
 
-/** True while the user is typing somewhere or a dialog is open, when single-key shortcuts must stay quiet. */
+/** True while the user is interacting with a field, menu or dialog that uses plain keys. */
 function shortcutsBlocked(target: EventTarget | null): boolean {
   if (document.querySelector('[role="dialog"]')) return true;
   return (
-    target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.matches("input, textarea, select") || target.closest('[role="menu"]') !== null)
   );
 }
 
@@ -532,6 +533,7 @@ function Board({
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   // folders to scan are set, the first scan is done, and they hold nothing: say why, not an empty board
   const nothingFound = config.roots.length > 0 && rows.length === 0 && snapshot.localAt !== null;
+  const showBoardNavigation = !unconfigured && !nothingFound;
   const searchKeys = config.shortcuts.search;
   // the key shown in the search box: a plain key such as "/" reads shorter than Cmd K
   const searchKey = searchKeys.find((combo) => !combo.includes("+")) ?? searchKeys[0];
@@ -553,7 +555,7 @@ function Board({
     <div
       className={cn(
         "grid min-h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto]",
-        !unconfigured &&
+        showBoardNavigation &&
           "pb-(--board-nav-height) [--board-nav-height:calc(3.5rem+env(safe-area-inset-bottom))] lg:[--board-nav-height:0px]",
       )}
     >
@@ -745,7 +747,7 @@ function Board({
       </header>
 
       <BoardSlugs value={boardSlugs}>
-        {!unconfigured && (
+        {showBoardNavigation && (
           <BoardNavigation
             current={route ? null : tab}
             counts={counts}
@@ -939,7 +941,7 @@ function Board({
       <footer
         className={cn(
           "col-span-2 row-start-3 border-t text-xs text-muted-foreground",
-          !unconfigured && "lg:col-span-1 lg:col-start-2",
+          showBoardNavigation && "lg:col-span-1 lg:col-start-2",
         )}
       >
         <div className="mx-auto flex max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4">

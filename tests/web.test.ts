@@ -784,6 +784,16 @@ describe("board navigation", () => {
     expect(sidebar).toContain(">99+</span>");
     expect(sidebar?.match(/aria-description=/g)).toHaveLength(2);
   });
+
+  it("announces pending work counts on the primary phone links", () => {
+    vi.stubGlobal("localStorage", { getItem: () => null });
+    const html = renderToString(
+      createElement(BoardNavigation, { current: "attention", counts: { attention: 2, issues: 0, repos: 7 } }),
+    );
+    const phone = html.split("</aside>")[1];
+    expect(phone).toContain('aria-label="Needs attention" aria-description="2 items"');
+    expect(phone?.match(/aria-description=/g)).toHaveLength(1);
+  });
 });
 
 describe("log search", () => {
@@ -3214,6 +3224,26 @@ describe("toasts", () => {
     expect(currentToasts()[0]).toMatchObject({ id, paused: true });
     releaseToast(id, "focus");
     vi.advanceTimersByTime(TOAST_MS);
+    expect(currentToasts()).toEqual([]);
+  });
+
+  it("keeps an offscreen result until it is visible and no longer focused", () => {
+    vi.useFakeTimers();
+    const id = showToast("loading", "Fetching");
+    holdToast(id, "visibility");
+    showToast("success", "Fetched", id);
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()[0]).toMatchObject({ id, kind: "success", paused: true });
+
+    holdToast(id, "focus");
+    releaseToast(id, "visibility");
+    vi.advanceTimersByTime(TOAST_MS * 2);
+    expect(currentToasts()[0]).toMatchObject({ id, paused: true });
+
+    releaseToast(id, "focus");
+    vi.advanceTimersByTime(TOAST_MS - 1);
+    expect(currentToasts()).toHaveLength(1);
+    vi.advanceTimersByTime(1);
     expect(currentToasts()).toEqual([]);
   });
 

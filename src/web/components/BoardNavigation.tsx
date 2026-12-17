@@ -17,7 +17,7 @@ import {
   TrainFront,
 } from "lucide-react";
 import { DropdownMenu, Tooltip } from "radix-ui";
-import { useLayoutEffect, useRef, useState } from "react";
+import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ShortcutAction, Shortcuts } from "../../shared/types.ts";
@@ -78,6 +78,36 @@ function hasPendingWork(tab: Tab, count: number | undefined): count is number {
   return count !== undefined && count > 0 && tab !== "repos" && tab !== "pins";
 }
 
+function describeCount(count: number | undefined): string | undefined {
+  return count === undefined ? undefined : `${count} ${count === 1 ? "item" : "items"}`;
+}
+
+function WorkBadge({ count, className }: { count: number | undefined; className: string }) {
+  if (count === undefined) return null;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "pointer-events-none absolute flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.625rem] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar",
+        className,
+      )}
+    >
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
+
+function scrollToDestination(event: MouseEvent<HTMLAnchorElement>): void {
+  if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const link = event.currentTarget;
+  if (link.getAttribute("aria-current") === "page") return;
+  const destination = link.hash;
+  // Let the link create the history entry before changing the scroll position.
+  requestAnimationFrame(() => {
+    if (location.hash === destination) window.scrollTo(0, 0);
+  });
+}
+
 function Count({ tab, value }: { tab: Tab; value: number | undefined }) {
   if (value === undefined) return null;
   return (
@@ -114,11 +144,18 @@ export function BoardNavigation({
     // Keep the selected link in view when the list scrolls in a short desktop window.
     const list = sidebarLinks.current;
     const link = currentLink.current;
-    if (!current || !list || !link || list.clientHeight === 0) return;
-    const bounds = list.getBoundingClientRect();
-    const item = link.getBoundingClientRect();
-    if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
-    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
+    if (!current || !list || !link) return;
+    const reveal = () => {
+      if (list.clientHeight === 0) return;
+      const bounds = list.getBoundingClientRect();
+      const item = link.getBoundingClientRect();
+      if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
+      else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
   }, [current, collapsed]);
 
   function toggle() {
@@ -167,11 +204,10 @@ export function BoardNavigation({
                   <a
                     ref={active ? currentLink : undefined}
                     href={lastTabHref(tab)}
+                    onClick={scrollToDestination}
                     aria-current={active ? "page" : undefined}
                     aria-label={collapsed ? label : undefined}
-                    aria-description={
-                      badgeCount === undefined ? undefined : `${badgeCount} ${badgeCount === 1 ? "item" : "items"}`
-                    }
+                    aria-description={describeCount(badgeCount)}
                     data-active={active}
                     className={cn(
                       LINK,
@@ -182,14 +218,7 @@ export function BoardNavigation({
                     )}
                   >
                     <Icon aria-hidden className="size-4 shrink-0" />
-                    {badgeCount !== undefined && (
-                      <span
-                        aria-hidden
-                        className="pointer-events-none absolute -right-1 top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[0.625rem] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar"
-                      >
-                        {badgeCount > 99 ? "99+" : badgeCount}
-                      </span>
-                    )}
+                    <WorkBadge count={badgeCount} className="-right-1 top-0.5" />
                     {!collapsed && (
                       <>
                         <span className="min-w-0 flex-1 leading-tight">{label}</span>
@@ -234,17 +263,24 @@ export function BoardNavigation({
         <ul className="grid h-full grid-cols-5 gap-0.5 py-0.5">
           {PHONE_TABS.map((tab) => {
             const Icon = TAB_ICON[tab];
+            const count = counts[tab];
+            const badgeCount = hasPendingWork(tab, count) ? count : undefined;
             const active = tab === current;
             return (
               <li key={tab} className="grid min-w-0">
                 <a
                   href={lastTabHref(tab)}
+                  onClick={scrollToDestination}
                   aria-label={TAB_LABEL[tab]}
+                  aria-description={describeCount(badgeCount)}
                   aria-current={active ? "page" : undefined}
                   data-active={active}
                   className={PHONE_LINK}
                 >
-                  <Icon aria-hidden className="size-5 shrink-0" />
+                  <span className="relative">
+                    <Icon aria-hidden className="size-5" />
+                    <WorkBadge count={badgeCount} className="-top-1 -right-2.5" />
+                  </span>
                   {PHONE_LINKS[tab]}
                 </a>
               </li>
@@ -269,7 +305,7 @@ export function BoardNavigation({
                   align="end"
                   sideOffset={8}
                   collisionPadding={8}
-                  className="z-40 max-h-(--radix-dropdown-menu-content-available-height) w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg lg:hidden"
+                  className="z-70 max-h-(--radix-dropdown-menu-content-available-height) w-64 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg lg:hidden"
                 >
                   {MORE_TABS.map((tab) => {
                     const Icon = TAB_ICON[tab];
@@ -278,6 +314,7 @@ export function BoardNavigation({
                       <DropdownMenu.Item key={tab} asChild>
                         <a
                           href={lastTabHref(tab)}
+                          onClick={scrollToDestination}
                           aria-current={active ? "page" : undefined}
                           data-active={active}
                           className={cn(

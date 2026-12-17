@@ -620,6 +620,9 @@
 
 /* The list row moved to with the keyboard (src/web/rowNav.ts), marked even where a row has no focus style of its own. */
 @layer components {
+  [data-row] {
+    scroll-margin-bottom: var(--board-nav-height, 0px);
+  }
   [data-row]:focus-visible {
     @apply bg-muted/60 outline-2 -outline-offset-2 outline-ring;
   }

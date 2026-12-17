@@ -5,8 +5,8 @@
  *
  * A "loading" toast stays until it is replaced; closing it, or newer toasts pushing it out, only
  * hides it while its work runs, and the outcome shows when the work ends. A success or info toast
- * closes by itself after a few seconds, its time standing still while the pointer is on it or it
- * has focus; a warning or an error stays until the user closes it.
+ * closes by itself after a few seconds, its time standing still while it is out of view, under the
+ * pointer or focused; a warning or an error stays until the user closes it.
  */
 
 import { useSyncExternalStore } from "react";
@@ -21,7 +21,7 @@ export interface Toast {
   progress?: { done: number; total: number | null };
   /** A warning or error of work the action history records, so the toast offers to open it. */
   history?: true;
-  /** A toast that closes by itself, held while the pointer is on it or it has focus. */
+  /** A toast that closes by itself, held by visibility, pointer or focus. */
   paused?: true;
 }
 
@@ -46,9 +46,9 @@ const listeners = new Set<() => void>();
 const timers = new Map<number, { handle: ReturnType<typeof setTimeout>; ends: number }>();
 /** Time left of toasts that close by themselves while they are held. */
 const left = new Map<number, number>();
-/** What holds a toast: the pointer on it, or focus in it. */
-export type Hold = "pointer" | "focus";
-/** Toasts the pointer is on or that have focus, with what holds each. */
+/** What holds a toast: clipping by the stack, the pointer on it, or focus in it. */
+export type Hold = "visibility" | "pointer" | "focus";
+/** Holds per toast, including loading toasts that may be replaced by a timed result. */
 const held = new Map<number, Set<Hold>>();
 /** Loading toasts hidden while their work runs; their progress stays hidden, their outcome shows. */
 const hidden = new Set<number>();
@@ -104,7 +104,7 @@ function put(toast: Toast): void {
   if (!keepTime) clearTimer(toast.id);
   if (toast.kind === "loading" && hidden.has(toast.id)) return;
   hidden.delete(toast.id);
-  // a toast that becomes one that closes by itself under the pointer waits until the pointer leaves
+  // a toast that becomes one that closes by itself while held waits for all its holds to clear
   const shown = closes && held.has(toast.id) ? withPaused(toast, true) : toast;
   const at = toasts.findIndex((other) => other.id === toast.id);
   const next = at === -1 ? [shown, ...toasts] : toasts.with(at, shown);
@@ -147,7 +147,7 @@ export function dismissToast(id: number): void {
   if (toasts.some((toast) => toast.id === id)) publish(toasts.filter((toast) => toast.id !== id));
 }
 
-/** The pointer is on the toast `id`, or it has focus: one that closes by itself waits. */
+/** Hold the toast `id` for `by`, pausing its dismissal timer. */
 export function holdToast(id: number, by: Hold): void {
   const holds = held.get(id);
   if (holds) {
@@ -163,8 +163,7 @@ export function holdToast(id: number, by: Hold): void {
 }
 
 /**
- * The pointer left the toast `id`, or it lost focus: once neither holds it, one that closes by
- * itself runs out the time it had left.
+ * Release the hold `by` on toast `id`. When its last hold clears, a timed toast uses the time left.
  */
 export function releaseToast(id: number, by: Hold): void {
   const holds = held.get(id);
