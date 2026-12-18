@@ -100,6 +100,7 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
             statusCheckRollup {
               state
               contexts(first: 100) {
+                totalCount
                 nodes {
                   __typename
                   ... on CheckRun { name status conclusion detailsUrl }
@@ -254,6 +255,7 @@ export function mapPull(
 ): PullDetail {
   const pull = repository.pullRequest;
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const checkNodes = rollup?.contexts?.nodes ?? [];
   const allowed = mergeMethodsOf(repository);
   const autoMethod = String(pull.autoMergeRequest?.mergeMethod ?? "").toLowerCase();
 
@@ -283,7 +285,8 @@ export function mapPull(
     mergeable: MERGEABLE.has(pull.mergeable) ? pull.mergeable : "UNKNOWN",
     reviewDecision: pull.reviewDecision ?? null,
     checks: checkState(rollup?.state),
-    checkRuns: (rollup?.contexts?.nodes ?? []).map(mapCheck),
+    checkRuns: checkNodes.map(mapCheck),
+    checkCount: rollup?.contexts?.totalCount ?? checkNodes.length,
     additions: pull.additions,
     deletions: pull.deletions,
     changedFiles: pull.changedFiles,

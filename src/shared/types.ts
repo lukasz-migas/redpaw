@@ -1622,6 +1622,8 @@ export interface PullDetail {
   reviewDecision: ReviewDecision;
   checks: CheckState;
   checkRuns: PullCheck[];
+  /** Total checks reported by GitHub, including checks outside the first page. */
+  checkCount?: number;
   additions: number;
   deletions: number;
   changedFiles: number;

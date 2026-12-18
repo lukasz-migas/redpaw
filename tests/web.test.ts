@@ -1484,6 +1484,19 @@ describe("PullPage", () => {
     expect(checks).toContain(`href="${jobUrl}"`);
   });
 
+  it("labels a partial checks list and exposes the overall status even when the listed checks passed", () => {
+    const partial = {
+      ...pull,
+      checkCount: 2,
+      checkRuns: [{ name: "passed build", status: "completed", conclusion: "success", url: null }],
+    };
+    const html = render(partial);
+    expect(html).toContain("Showing 1 of 2 checks.");
+    expect(html.match(/aria-label="Checks, overall status failure, 1 of 2 shown"/g)).toHaveLength(2);
+    expect(html).not.toContain("1 passed");
+    expect(html).toContain("passed build");
+  });
+
   it("colours its state as GitHub does, merged in the merged colour", () => {
     const badge = (html: string) => /<span[^>]*data-slot="badge"[^>]*>.*?<\/span>/s.exec(html)?.[0] ?? "";
     expect(badge(render({ ...pull, state: "MERGED" }))).toMatch(/text-merged.*merged/s);

@@ -1300,10 +1300,18 @@ export function PullPage({
   }
 
   const checksByTone = Map.groupBy(pull.checkRuns, runTone);
-  const checkSummary = CHECK_GROUPS.flatMap(([tone, label]) => {
-    const count = checksByTone.get(tone)?.length ?? 0;
-    return count > 0 ? [`${count} ${label}`] : [];
-  }).join(" · ");
+  const listedChecks = pull.checkRuns.length;
+  const checkCount = pull.checkCount ?? listedChecks;
+  const partialChecks = checkCount > listedChecks;
+  const checkSummary = partialChecks
+    ? `${listedChecks} of ${checkCount} shown`
+    : CHECK_GROUPS.flatMap(([tone, label]) => {
+        const count = checksByTone.get(tone)?.length ?? 0;
+        return count > 0 ? [`${count} ${label}`] : [];
+      }).join(" · ");
+  const checksLabel = ["Checks", pull.checks && `overall status ${pull.checks.toLowerCase()}`, checkSummary]
+    .filter(Boolean)
+    .join(", ");
   const showTab = (value: typeof tab) => {
     setTab(value);
     requestAnimationFrame(() => {
@@ -1337,6 +1345,7 @@ export function PullPage({
                 <Tabs.Trigger
                   key={name}
                   value={name}
+                  aria-label={name === "checks" ? checksLabel : undefined}
                   className="-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted/50 data-[state=active]:border-foreground data-[state=active]:font-medium data-[state=active]:text-foreground"
                 >
                   {PULL_TAB.labels[name]}
@@ -1388,6 +1397,7 @@ export function PullPage({
                   {checkSummary ? (
                     <Button
                       variant="outline"
+                      aria-label={checksLabel}
                       className="h-auto min-h-8 max-w-full justify-start py-1.5 text-left whitespace-normal"
                       onClick={() => showTab("checks")}
                     >
@@ -1432,7 +1442,15 @@ export function PullPage({
           <Tabs.Content value="files" forceMount hidden={tab !== "files"}>
             <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} />
           </Tabs.Content>
-          <Tabs.Content value="checks" forceMount hidden={tab !== "checks"}>
+          <Tabs.Content value="checks" forceMount hidden={tab !== "checks"} className="space-y-2">
+            {partialChecks && (
+              <p className="text-sm text-muted-foreground">
+                Showing {listedChecks} of {checkCount} checks.{" "}
+                <a href={pull.url} target="_blank" rel="noreferrer" className="underline">
+                  See the pull request on GitHub
+                </a>
+              </p>
+            )}
             <Checks slug={pull.slug} checks={CHECK_GROUPS.flatMap(([tone]) => checksByTone.get(tone) ?? [])} />
           </Tabs.Content>
         </Tabs.Root>
