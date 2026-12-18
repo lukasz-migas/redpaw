@@ -1459,6 +1459,44 @@ describe("PullPage", () => {
     expect(html.includes("reviewed")).toBe(false);
   });
 
+  it("puts the tabs first and keeps individual checks out of the conversation and diff", () => {
+    const jobUrl = "https://github.com/Org/App/actions/runs/42/job/21";
+    const html = render({
+      ...pull,
+      checkRuns: [
+        { name: "passed build", status: "completed", conclusion: "success", url: null },
+        { name: "queued lint", status: "queued", conclusion: null, url: null },
+        { name: "failed tests", status: "completed", conclusion: "failure", url: jobUrl },
+      ],
+    });
+    const [header = "", conversation = "", files = "", checks = ""] = html.split(/(?=<div[^>]*role="tabpanel")/);
+    expect(header).toMatch(/role="tablist".*Conversation.*Files changed.*Checks/s);
+    expect(header).toContain("1 failed · 1 pending · 1 passed");
+    expect(conversation).toMatch(/^<div[^>]*data-state="active"[^>]*>/);
+    expect(conversation).toContain("Review and merge");
+    expect(conversation).toContain("General remark");
+    expect(conversation).toContain("1 failed · 1 pending · 1 passed");
+    expect(files).toMatch(/^<div[^>]*hidden=""[^>]*>/);
+    expect(files).toContain("Filter files");
+    expect(`${conversation}${files}`).not.toContain("failed tests");
+    expect(checks).toMatch(/^<div[^>]*hidden=""[^>]*>.*failed tests.*queued lint.*passed build/s);
+    expect(checks).toContain('href="#/run/Org/App/42"');
+    expect(checks).toContain(`href="${jobUrl}"`);
+  });
+
+  it("labels a partial checks list and exposes the overall status even when the listed checks passed", () => {
+    const partial = {
+      ...pull,
+      checkCount: 2,
+      checkRuns: [{ name: "passed build", status: "completed", conclusion: "success", url: null }],
+    };
+    const html = render(partial);
+    expect(html).toContain("Showing 1 of 2 checks.");
+    expect(html.match(/aria-label="Checks, overall status failure, 1 of 2 shown"/g)).toHaveLength(2);
+    expect(html).not.toContain("1 passed");
+    expect(html).toContain("passed build");
+  });
+
   it("colours its state as GitHub does, merged in the merged colour", () => {
     const badge = (html: string) => /<span[^>]*data-slot="badge"[^>]*>.*?<\/span>/s.exec(html)?.[0] ?? "";
     expect(badge(render({ ...pull, state: "MERGED" }))).toMatch(/text-merged.*merged/s);

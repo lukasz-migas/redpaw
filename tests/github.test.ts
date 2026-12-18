@@ -983,6 +983,7 @@ describe("mapPull", () => {
               statusCheckRollup: {
                 state: "FAILURE",
                 contexts: {
+                  totalCount: 101,
                   nodes: [
                     {
                       __typename: "CheckRun",
@@ -1023,6 +1024,7 @@ describe("mapPull", () => {
       headSha: "f00",
       mergeable: "MERGEABLE",
       checks: "FAILURE",
+      checkCount: 101,
       mergeMethods: ["squash", "merge"],
     });
     expect(pull.checkRuns).toEqual([
