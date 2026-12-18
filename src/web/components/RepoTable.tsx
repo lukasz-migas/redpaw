@@ -3,6 +3,7 @@
  * repo groups; sorted by anything else it is one list. Collapses to two lines per repo at phone width.
  */
 
+import { useIsMutating, useMutation } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, CircleDot, EyeOff, GitPullRequest, Lock } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { cn } from "@/lib/utils";
@@ -10,9 +11,11 @@ import { localTotals, type RepoRow } from "../../shared/board.ts";
 import { inGroup } from "../../shared/groups.ts";
 import { HEALTH_LABEL, healthRank, healthSummary } from "../../shared/health.ts";
 import type { CheckState, RepoGroup, RepoHealth } from "../../shared/types.ts";
-import { ago, useHealth, useNow } from "../api.ts";
+import { ago, post, useHealth, useNow } from "../api.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
+import { tracked } from "../toast.ts";
 import { ChecksLink, HealthIcon, LocalSummary, StaleMark } from "./status.tsx";
+import { Button } from "./ui/button.tsx";
 
 export type SortKey = "name" | "local" | "ci" | "pulls" | "issues" | "health" | "commit";
 export interface Sort {
@@ -163,6 +166,54 @@ function Age({ iso }: { iso: string }) {
   return ago(iso, useNow());
 }
 
+function PullButton({
+  path,
+  branch,
+  repo,
+  diverged,
+}: {
+  path: string;
+  branch: string;
+  repo: string;
+  diverged: boolean;
+}) {
+  const name = `${branch} in ${repo}`;
+  const mutationKey = ["repo-row-pull", path];
+  // A repo can appear in more than one group. Every copy of the row shows the pending pull.
+  const pending = useIsMutating({ mutationKey, exact: true }) > 0;
+  const pull = useMutation({
+    mutationKey,
+    mutationFn: () =>
+      tracked(() => post("/api/git/pull", { path, expectedBranch: branch }), `Pulling ${name}`, `Pulled ${name}`, {
+        history: true,
+      }),
+  });
+  const label = pending ? "Pulling" : "Pull";
+  return (
+    <span className="flex flex-col items-end gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        className="pointer-coarse:h-11"
+        aria-label={`${label} ${name}`}
+        disabled={pending || diverged}
+        onClick={() => pull.mutate()}
+      >
+        <ArrowDown /> {label}
+      </Button>
+      {diverged && (
+        <span
+          className="text-right text-xs text-muted-foreground"
+          title="Both the local branch and its upstream have new commits"
+        >
+          Branch has diverged
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** Memoised: a row re-renders only when its own data changes, as the board keeps unchanged rows (`reuseRows`). */
 const Row = memo(function Row({
   row,
@@ -176,16 +227,13 @@ const Row = memo(function Row({
   health?: RepoHealth;
 }) {
   const main = row.local?.worktrees.find((worktree) => worktree.isMain) ?? row.local?.worktrees[0];
+  const pullBranch = main?.upstream && main.behind > 0 && !main.error && !row.local?.error ? main.branch : null;
   return (
-    <li>
+    <li className={cn(COLUMNS, "hover:bg-muted/50 focus-within:bg-muted/50", hidden && "opacity-50")}>
       <a
         href={repoHref(row.key)}
         data-row={row.remote?.url ?? ""}
-        className={cn(
-          COLUMNS,
-          "w-full py-2 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50",
-          hidden && "opacity-50",
-        )}
+        className="col-span-full row-start-1 row-end-3 grid grid-cols-subgrid grid-rows-subgrid items-center py-2 md:row-end-2"
       >
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="truncate text-sm font-medium">
@@ -202,7 +250,7 @@ const Row = memo(function Row({
             </span>
           )}
         </span>
-        <span className="order-3 col-span-2 md:order-none md:col-span-1">
+        <span className={cn("order-3 col-span-2 md:order-none md:col-span-1", pullBranch && "pr-24")}>
           {row.local ? (
             <LocalSummary local={row.local} />
           ) : (
@@ -230,6 +278,12 @@ const Row = memo(function Row({
           {row.local?.lastCommit ? <Age iso={row.local.lastCommit.date} /> : ""}
         </span>
       </a>
+      {main && pullBranch && (
+        // Share the Local cell with the row link without nesting a button inside a link.
+        <span className="z-10 col-start-1 col-end-3 row-start-2 w-20 justify-self-end py-2 md:col-start-2 md:row-start-1">
+          <PullButton path={main.path} branch={pullBranch} repo={row.name} diverged={main.ahead > 0} />
+        </span>
+      )}
     </li>
   );
 });

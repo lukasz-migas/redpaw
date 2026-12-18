@@ -108,7 +108,7 @@ import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
 import { recognised } from "../src/web/components/RepoHealth.tsx";
 import { leaveTabHref, refreshRepoPage } from "../src/web/components/RepoPage.tsx";
-import { queryOfSort, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
+import { queryOfSort, RepoTable, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
 import { LogTail, matchingLines, RunPage } from "../src/web/components/RunPage.tsx";
 import { StateBadge } from "../src/web/components/releaseState.tsx";
@@ -2171,6 +2171,64 @@ describe("repo table sorting", () => {
       "clean",
       "unchecked",
     ]);
+  });
+});
+
+describe("repo table pull", () => {
+  const main: WorktreeState = {
+    path: "/r/app",
+    branch: "topic",
+    head: "abc123",
+    upstream: "origin/topic",
+    ahead: 0,
+    behind: 0,
+    changed: 0,
+    untracked: 0,
+    conflicted: 0,
+    isMain: true,
+  };
+
+  function render(status: Partial<WorktreeState>): string {
+    const row: RepoRow = {
+      key: "org/app",
+      owner: "Org",
+      name: "app",
+      remote: null,
+      local: {
+        path: main.path,
+        name: "app",
+        origin: true,
+        slug: "Org/App",
+        lastCommit: null,
+        worktrees: [
+          { ...main, path: "/r/app-side", branch: "side", upstream: "origin/side", behind: 2, isMain: false },
+          { ...main, ...status },
+        ],
+      },
+    };
+    return renderToString(
+      createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        createElement(RepoTable, { rows: [row], hidden: new Set<string>() }),
+      ),
+    );
+  }
+
+  it("shows a separate Pull button only when the displayed branch is behind its upstream", () => {
+    const button = /<button\b[^>]*aria-label="Pull topic in app"[^>]*>/;
+    const behind = render({ behind: 1 });
+    expect(behind.match(button)?.[0]).toBeDefined();
+    expect(behind.match(button)?.[0]).not.toContain(' disabled=""');
+    expect(behind).toMatch(/<\/a>.*<button\b[^>]*aria-label="Pull topic in app"/s);
+    expect(render({})).not.toMatch(button);
+    expect(render({ behind: 1, upstream: null })).not.toMatch(button);
+  });
+
+  it("explains why a diverged branch cannot be pulled from the row", () => {
+    const diverged = render({ ahead: 1, behind: 1 });
+    expect(diverged).toMatch(/<button\b[^>]*aria-label="Pull topic in app"[^>]* disabled=""/);
+    expect(diverged).toContain("Branch has diverged");
   });
 });
 

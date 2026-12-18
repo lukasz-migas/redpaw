@@ -47,9 +47,9 @@ const WRITE_ENV = {
 };
 
 /** Run a git write. A timeout stops its hooks with it (see `group` in git.ts). */
-function write(cwd: string, args: string[]): Promise<string> {
+function write(cwd: string, args: string[], expectedBranch?: string): Promise<string> {
   const timeout = args[0] === "commit" || args[0] === "push" ? HOOKED_TIMEOUT_MS : WRITE_TIMEOUT_MS;
-  return git(cwd, args, { timeout, env: WRITE_ENV, group: true });
+  return git(cwd, args, { timeout, env: WRITE_ENV, group: true, expectedBranch });
 }
 
 /** Everything after the first `count` space-separated fields. Paths may contain spaces. */
@@ -464,9 +464,9 @@ export async function backgroundFetch(cwd: string): Promise<void> {
   await utimes(file, now, now).catch(() => undefined); // never fetched by hand: there is no FETCH_HEAD
 }
 
-/** Pull the current branch, only if that is a fast-forward. Returns git's one-line summary. */
-export async function pull(cwd: string): Promise<string> {
-  const output = await write(cwd, ["pull", "--ff-only"]);
+/** Fast-forward the current branch, checking its name when supplied. Returns git's one-line summary. */
+export async function pull(cwd: string, expectedBranch?: string): Promise<string> {
+  const output = await write(cwd, ["pull", "--ff-only"], expectedBranch);
   return (
     output
       .split("\n")

@@ -6,7 +6,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { IdleDefaultBranch, LocalRepo, RootStatus, WorktreeState } from "../shared/types.ts";
-import { commandText, noteCommand } from "./history.ts";
+import { commandText, noteCommand, Refusal } from "./history.ts";
 
 /** Git processes that work on local files only, at once. */
 const MAX_LOCAL_PROCESSES = 8;
@@ -261,7 +261,8 @@ function hookedOutput(outcome: Outcome): string | undefined {
  * commands that talk to a remote. `okCodes` lists exit codes that still count as success, such
  * as 1 from `git diff --no-index` when the files differ. `group` stops git's hooks with it on a
  * timeout (see runGit); writes use it. Commands that talk to a remote always run as a group,
- * with networkEnv. `onOutput` receives bounded terminal output from commands that run hooks.
+ * with networkEnv. `expectedBranch` guards a pull against checkout changes while waiting for its
+ * network slot. `onOutput` receives bounded terminal output from commands that run hooks.
  */
 export async function git(
   cwd: string,
@@ -272,6 +273,7 @@ export async function git(
     okCodes?: number[];
     group?: boolean;
     onOutput?: (output: string) => void;
+    expectedBranch?: string;
   } = {},
 ): Promise<string> {
   const command = subcommand(args);
@@ -282,12 +284,19 @@ export async function git(
   const hooked = HOOKED_COMMANDS.has(command);
   const pool = hooked ? hookedPool : network ? networkPool : localPool;
   return pool.run(async () => {
+    const env = network ? await networkEnv(cwd, options.env) : options.env;
+    const { expectedBranch } = options;
+    if (command === "pull" && expectedBranch !== undefined) {
+      const head = await git(cwd, ["symbolic-ref", "-q", "HEAD"], { okCodes: [1] });
+      if (head.trim() !== `refs/heads/${expectedBranch}`)
+        throw new Refusal(`The worktree is no longer on ${expectedBranch}`);
+    }
     const done = noteCommand(() => commandText("git", ["--no-optional-locks", ...args]));
     const timeout = options.timeout ?? GIT_TIMEOUT_MS;
     const outcome = await runGit(cwd, args, {
       timeout,
       maxBuffer: 16 * 1024 * 1024,
-      env: network ? await networkEnv(cwd, options.env) : options.env,
+      env,
       // without a terminal, and a timeout stops ssh too, which would hold git's output open
       group: options.group ?? network,
     });

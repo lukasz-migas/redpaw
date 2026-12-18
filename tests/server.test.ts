@@ -19,6 +19,8 @@ import { createApp } from "../src/server/app.ts";
 import { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
+import { Pool } from "../src/server/git.ts";
+import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
@@ -1884,15 +1886,84 @@ describe("bulk actions", () => {
 
 describe("local actions", () => {
   let root: string;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
   beforeEach(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-actions-")));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it("pulls only the branch the board names after a background fetch", async () => {
+    git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
+    git(root, "clone", "-q", "upstream.git", "publisher");
+    const publisher = path.join(root, "publisher");
+    git(publisher, "config", "user.name", "Test");
+    git(publisher, "config", "user.email", "test@example.com");
+    git(publisher, "config", "commit.gpgsign", "false");
+    git(publisher, "commit", "--allow-empty", "-qm", "Initial");
+    git(publisher, "push", "-q", "origin", "HEAD:main", "HEAD:topic");
+    git(root, "clone", "-q", "upstream.git", "app");
+    const clone = path.join(root, "app");
+    git(clone, "switch", "-q", "--track", "origin/topic");
+    const initial = git(clone, "rev-parse", "HEAD");
+
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ repos: [clone] }), cache, noCi);
+    const app = createApp(board, cache, noCi, noRemote());
+    const current = () => board.snapshot.local[0]?.worktrees[0];
+    const pull = (expectedBranch: string) =>
+      app.request(
+        "/api/git/pull",
+        {
+          method: "POST",
+          headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
+          body: JSON.stringify({ path: clone, expectedBranch }),
+        },
+        LOCAL,
+      );
+
+    await board.run("local");
+    expect(current()).toMatchObject({ branch: "topic", behind: 0 });
+    git(publisher, "commit", "--allow-empty", "-qm", "Incoming");
+    git(publisher, "push", "-q", "origin", "HEAD:main", "HEAD:topic");
+    const runs = vi.spyOn(Pool.prototype, "run");
+    const network = await backgroundFetch(clone)
+      .then(() => runs.mock.contexts[0] as Pool)
+      .finally(() => runs.mockRestore());
+    await board.run("local");
+    expect(current()).toMatchObject({ branch: "topic", behind: 1 });
+    expect(git(clone, "rev-parse", "HEAD")).toBe(initial);
+
+    const slot = Promise.withResolvers<void>();
+    const run = network.run.bind(network);
+    const waitForSlot = vi.spyOn(network, "run").mockImplementationOnce(async (job) => {
+      await slot.promise;
+      return run(job);
+    });
+    const pending = pull("topic");
+    try {
+      await vi.waitFor(() => expect(waitForSlot).toHaveBeenCalledOnce());
+      git(clone, "switch", "-q", "main");
+    } finally {
+      slot.resolve();
+      waitForSlot.mockRestore();
+    }
+    const stale = await pending;
+    expect(stale.status).toBe(400);
+    expect(await stale.json()).toEqual({ error: "The worktree is no longer on topic" });
+    expect(git(clone, "rev-parse", "HEAD")).toBe(initial);
+    expect(current()).toMatchObject({ branch: "main", behind: 1 });
+
+    git(clone, "switch", "-q", "topic");
+    const success = await pull("topic");
+    expect(success.status).toBe(200);
+    expect(current()).toMatchObject({ branch: "topic", behind: 0 });
+    expect(git(clone, "rev-parse", "HEAD")).toBe(git(publisher, "rev-parse", "HEAD"));
+    expect(git(clone, "rev-parse", "main")).toBe(initial);
+  });
+
   // a full rescan after each action is what issue 40 removed; this fails if a route goes back to it
   it("refresh only the worktree or clone they touched, never the whole board", async () => {
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
     git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
     git(root, "clone", "-q", "upstream.git", "app");
     const clone = path.join(root, "app");

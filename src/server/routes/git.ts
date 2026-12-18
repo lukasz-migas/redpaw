@@ -567,22 +567,28 @@ export function gitRoutes(
       const found = findWorktree(body.path);
       if (!found) return unknownWorktree(c);
       const retry = body.retry as Partial<CommitCheckout> | undefined;
+      const expectedBranch = name === "pull" ? body.expectedBranch : undefined;
+      if (expectedBranch !== undefined && (typeof expectedBranch !== "string" || !expectedBranch)) {
+        return c.json({ error: "expectedBranch must be a branch name" }, 400);
+      }
+      const branch = expectedBranch ?? found.worktree.branch;
       const fields = {
         type: `git.${name}` as const,
-        summary: `${name === "push" ? "Pushed" : "Pulled"} ${found.worktree.branch ?? "HEAD"}`,
+        summary: `${name === "push" ? "Pushed" : "Pulled"} ${branch ?? "HEAD"}`,
         ...worktreeFields(found.repo, found.worktree),
+        branch,
       };
       const path = found.worktree.path;
       return attempt(c, 500, () =>
         writeWorktree(path, "clone", () =>
           record(c, fields, async () => {
             if (name === "pull") {
-              await pull(path);
+              await pull(path, expectedBranch);
               return;
             }
-            const branch = await push(path);
+            const pushedBranch = await push(path);
             if (!retry) return;
-            if (retry.branch !== branch || !fullSha(retry.head)) return { ok: true, recovered: false };
+            if (retry.branch !== pushedBranch || !fullSha(retry.head)) return { ok: true, recovered: false };
             const recovered = await git(path, ["merge-base", "--is-ancestor", retry.head, "@{upstream}"]).then(
               () => true,
               () => false,
