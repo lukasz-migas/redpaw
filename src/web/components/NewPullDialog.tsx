@@ -19,6 +19,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
+import { useAiFlash } from "../aiFlash.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
 import { isText, useDraft, worktreeDraftKey } from "../drafts.ts";
 import { navigate, pullHref } from "../route.ts";
@@ -104,6 +105,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   const draftKey = `${worktreeDraftKey("new-pull", path)}:${data?.head ?? ""}`;
   const [title, setTitle, titleRestored] = useDraft(`${draftKey}:title`, isText);
   const [body, setBody, bodyRestored] = useDraft(`${draftKey}:body`, isText);
+  const { flashing, flash, clear } = useAiFlash();
   // opened elsewhere, such as on GitHub: nothing is left to create from the draft
   const existing = data?.existing !== null && data?.existing !== undefined;
   useEffect(() => {
@@ -125,6 +127,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   const shownBody = body ?? (data ? defaultPullBody(data) : "");
 
   const write = useMutation({
+    onMutate: () => clear("draft"),
     mutationFn: () =>
       post<{ title: string; body: string; provider: string }>("/api/pull/draft", {
         path,
@@ -132,6 +135,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
         base: data?.base,
       }),
     onSuccess: (answer) => {
+      flash("draft");
       setTitle(answer.title);
       // the draft knows nothing of the linked issue, so its "Closes #N" is kept
       setBody(withCloses(answer.body, data?.closes ?? null));
@@ -321,7 +325,12 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             />
             <Field label="Title">
               <div className="flex gap-1">
-                <Input value={shownTitle} onChange={(event) => setTitle(event.target.value)} autoFocus />
+                <Input
+                  className={write.isPending ? "ai-writing" : flashing.has("draft") ? "ai-written" : undefined}
+                  value={shownTitle}
+                  onChange={(event) => setTitle(event.target.value)}
+                  autoFocus
+                />
                 {aiOn && (
                   <Button
                     type="button"
@@ -341,6 +350,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               <MarkdownEditor
                 label={`Description (markdown${body === null ? bodySource(data) : ""})`}
                 className="min-h-40 font-mono text-xs"
+                activityClassName={write.isPending ? "ai-writing" : flashing.has("draft") ? "ai-written" : undefined}
                 value={shownBody}
                 onChange={setBody}
                 images={false}

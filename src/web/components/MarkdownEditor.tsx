@@ -13,9 +13,17 @@ const EDITOR_MODES = [
 ];
 
 /** How `text` will look once posted, or a note that there is nothing to show. */
-export function MarkdownPreview({ text, images = true }: { text: string; images?: boolean }) {
+export function MarkdownPreview({
+  text,
+  images = true,
+  className,
+}: {
+  text: string;
+  images?: boolean;
+  className?: string;
+}) {
   return (
-    <div className="min-h-24 rounded-lg border px-3 py-2">
+    <div className={cn("min-h-24 rounded-lg border px-3 py-2", className)}>
       {text.trim() ? (
         <Markdown text={text} images={images} />
       ) : (
@@ -40,6 +48,7 @@ export function MarkdownEditor({
   onKeyDown,
   images = true,
   className,
+  activityClassName,
   ref,
   ...props
 }: Omit<ComponentProps<"textarea">, "value" | "onChange" | "onKeyDown" | "ref"> & {
@@ -48,6 +57,7 @@ export function MarkdownEditor({
   onChange: (value: string) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
   images?: boolean;
+  activityClassName?: string;
   ref?: Ref<HTMLTextAreaElement>;
 }) {
   const [preview, setPreview] = useState(false);
@@ -77,14 +87,14 @@ export function MarkdownEditor({
           }}
         />
       </div>
-      {preview && <MarkdownPreview text={value} images={images} />}
+      {preview && <MarkdownPreview text={value} images={images} className={activityClassName} />}
       <MentionTextarea
         {...props}
         slug={slug}
         ref={setBox}
         aria-label={label}
         // hidden from sight and from Tab while previewing, but focusable from code, which goes back to Write
-        className={cn(TEXTAREA, className, preview && "sr-only")}
+        className={cn(TEXTAREA, className, !preview && activityClassName, preview && "sr-only")}
         tabIndex={preview ? -1 : props.tabIndex}
         value={value}
         onChange={onChange}

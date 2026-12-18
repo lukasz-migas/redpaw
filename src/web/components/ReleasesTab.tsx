@@ -30,6 +30,7 @@ import {
   type ReleaseState,
   type RepoGroup,
 } from "../../shared/types.ts";
+import { useAiFlash } from "../aiFlash.ts";
 import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
 import { isText, useDraft } from "../drafts.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
@@ -102,9 +103,14 @@ export function ReleaseCard({
   // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
   const fetchTags = useFetchReleases();
   const fetchClone = fetchTags.mutate;
+  const { flashing, flash, clear } = useAiFlash();
   const rewrite = useMutation({
+    onMutate: () => clear("notes"),
     mutationFn: () => post<{ summary: string }>("/api/releases/changelog", { key: release.key }),
-    onSuccess: (data) => setNotes(data.summary),
+    onSuccess: (data) => {
+      setNotes(data.summary);
+      flash("notes");
+    },
   });
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const [confirming, setConfirming] = useState(false);
@@ -294,6 +300,9 @@ export function ReleaseCard({
                 <MarkdownEditor
                   label="Release notes"
                   className="min-h-40 font-mono text-xs"
+                  activityClassName={
+                    rewrite.isPending ? "ai-writing" : flashing.has("notes") ? "ai-written" : undefined
+                  }
                   value={notes}
                   onChange={setNotes}
                   images={false}

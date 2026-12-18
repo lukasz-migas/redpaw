@@ -31,6 +31,7 @@ import {
   type MultiCommitOutcome,
   type NewPull,
 } from "../../shared/types.ts";
+import { useAiFlash } from "../aiFlash.ts";
 import { changesQuery, post, postLines, useConfig } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
@@ -283,6 +284,7 @@ function WorktreePick({
   choice,
   shared,
   drafting,
+  drafted,
   draftError,
   onDraft,
   onChange,
@@ -295,6 +297,7 @@ function WorktreePick({
   shared: string;
   /** Whether AI is writing this worktree's message. */
   drafting: boolean;
+  drafted: boolean;
   /** Why AI could not write the message, if it failed. */
   draftError?: string;
   /** Write this worktree's message with AI; absent when AI commit messages are off. */
@@ -356,7 +359,7 @@ function WorktreePick({
                   : (hint ??
                     "Own commit message for this repo (optional): a title, then a blank line and a description")
               }
-              className={cn(TEXTAREA, "min-h-14 text-xs", drafting && "animate-pulse")}
+              className={cn(TEXTAREA, "min-h-14 text-xs", drafting ? "ai-writing" : drafted && "ai-written")}
               disabled={drafting}
               value={pick.message}
               onChange={(message) => onChange({ ...pick, message })}
@@ -425,6 +428,7 @@ export function MultiCommitDialog({
   const [answered, setAnswered] = useState(0);
   // worktrees whose message AI is writing, and why a draft failed
   const [drafting, setDrafting] = useState<ReadonlySet<string>>(new Set());
+  const { flashing: drafted, flash, clear } = useAiFlash();
   const [draftErrors, setDraftErrors] = useState<Record<string, string>>({});
   const started = batch.length > 0;
   const confirming = reviewedSelection !== null;
@@ -467,6 +471,7 @@ export function MultiCommitDialog({
   const draftMessages = async (targets: DraftTarget[]) => {
     const started = session.current;
     const paths = targets.map((target) => target.path);
+    for (const path of paths) clear(path);
     setDrafting((previous) => new Set([...previous, ...paths]));
     setDraftErrors((previous) =>
       Object.fromEntries(Object.entries(previous).filter(([path]) => !paths.includes(path))),
@@ -498,6 +503,7 @@ export function MultiCommitDialog({
         }));
       } else {
         const { message } = outcome;
+        flash(path);
         setPicks((previous) => {
           const current = previous[path];
           return current ? { ...previous, [path]: { ...current, message } } : previous;
@@ -545,6 +551,7 @@ export function MultiCommitDialog({
     // drafts still running belong to the opening before
     session.current++;
     setDrafting(new Set());
+    for (const path of drafted) clear(path);
     if (!open) return;
     const all = commitCandidates(rows);
     setCandidates(preset ? all.filter((candidate) => candidate.path === preset.path) : all);
@@ -617,6 +624,7 @@ export function MultiCommitDialog({
                     choice={choices[candidate.path]}
                     shared={commitMessage(title, body)}
                     drafting={drafting.has(candidate.path)}
+                    drafted={drafted.has(candidate.path)}
                     draftError={draftErrors[candidate.path]}
                     onDraft={
                       aiOn
@@ -628,14 +636,15 @@ export function MultiCommitDialog({
                           }
                         : undefined
                     }
-                    onChange={(pick) =>
+                    onChange={(pick) => {
+                      if (!pick) clear(candidate.path);
                       setPicks((previous) => {
                         const next = { ...previous };
                         if (pick) next[candidate.path] = pick;
                         else delete next[candidate.path];
                         return next;
-                      })
-                    }
+                      });
+                    }}
                   />
                 ))}
               </ul>
