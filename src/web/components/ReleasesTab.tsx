@@ -294,6 +294,7 @@ export function ReleaseCard({
                 <MarkdownEditor
                   label="Release notes"
                   className="min-h-40 font-mono text-xs"
+                  activityClassName={rewrite.isPending ? "ai-writing" : rewrite.isSuccess ? "ai-written" : undefined}
                   value={notes}
                   onChange={setNotes}
                   images={false}

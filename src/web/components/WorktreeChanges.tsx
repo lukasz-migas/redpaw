@@ -768,6 +768,7 @@ export function WorktreeChanges({
           />
           <Input
             value={title}
+            className={draft.isPending ? "ai-writing" : draft.isSuccess ? "ai-written" : undefined}
             disabled={save.isPending}
             onChange={(event) => setTitle(event.target.value)}
             placeholder={hint ?? "Commit title"}
@@ -779,7 +780,7 @@ export function WorktreeChanges({
           />
           <MentionTextarea
             slug={slug}
-            className={cn(TEXTAREA, "min-h-28")}
+            className={cn(TEXTAREA, "min-h-28", draft.isPending ? "ai-writing" : draft.isSuccess && "ai-written")}
             value={body}
             disabled={save.isPending}
             onChange={setBody}

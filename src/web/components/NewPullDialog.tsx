@@ -321,7 +321,12 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             />
             <Field label="Title">
               <div className="flex gap-1">
-                <Input value={shownTitle} onChange={(event) => setTitle(event.target.value)} autoFocus />
+                <Input
+                  className={write.isPending ? "ai-writing" : write.isSuccess ? "ai-written" : undefined}
+                  value={shownTitle}
+                  onChange={(event) => setTitle(event.target.value)}
+                  autoFocus
+                />
                 {aiOn && (
                   <Button
                     type="button"
@@ -341,6 +346,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               <MarkdownEditor
                 label={`Description (markdown${body === null ? bodySource(data) : ""})`}
                 className="min-h-40 font-mono text-xs"
+                activityClassName={write.isPending ? "ai-writing" : write.isSuccess ? "ai-written" : undefined}
                 value={shownBody}
                 onChange={setBody}
                 images={false}
