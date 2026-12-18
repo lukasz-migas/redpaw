@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,11 +104,13 @@ describe("readLocalRepos", () => {
     git(app, "commit", "-m", "first");
     git(app, "push", "-u", "origin", "HEAD:main");
     git(app, "remote", "set-url", "origin", "git@github.com:Owner/App.git");
-    // main worktree: one unpushed commit, one modified file, one untracked file
+    // main worktree: one unpushed commit, one modified file, two untracked files in a new directory
     writeFileSync(path.join(app, "a.txt"), "two\n");
     git(app, "commit", "-am", "second");
     writeFileSync(path.join(app, "a.txt"), "three\n");
-    writeFileSync(path.join(app, "new.txt"), "x\n");
+    mkdirSync(path.join(app, "web", "frontend"), { recursive: true });
+    writeFileSync(path.join(app, "web", "index.html"), "x\n");
+    writeFileSync(path.join(app, "web", "frontend", "app.ts"), "y\n");
     // linked worktree outside the root, on a branch with no upstream and one commit of its own
     const linked = path.join(root, "elsewhere", "app-agent");
     git(app, "worktree", "add", "-b", "agent", linked, "origin/main");
@@ -139,7 +141,7 @@ describe("readLocalRepos", () => {
       ahead: 1,
       behind: 0,
       changed: 1,
-      untracked: 1,
+      untracked: 2,
     });
     const agent = app.worktrees.find((worktree) => !worktree.isMain)!;
     // no upstream: unpushed work is still counted against the remotes

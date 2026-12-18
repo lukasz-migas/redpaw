@@ -634,9 +634,9 @@ describe("routes record actions", () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining("both deleted and untracked") });
   });
 
-  it("checks force-staged files and excludes ignored descendants of selected folders", async () => {
+  it("lists individual untracked files and checks only selected files, including force-staged files", async () => {
     const clone = makeClone("app");
-    const { send } = appWith([clone]);
+    const { read, send } = appWith([clone]);
     sh(clone, "config", "core.hooksPath", ".git/hooks");
     writeFileSync(path.join(clone, ".git", "hooks", "pre-commit"), "#!/bin/sh\ngit diff --cached --name-only\n", {
       mode: 0o755,
@@ -644,17 +644,26 @@ describe("routes record actions", () => {
     writeFileSync(path.join(clone, ".git", "info", "exclude"), "*.ignore\n");
     writeFileSync(path.join(clone, "force.ignore"), "force-staged\n");
     sh(clone, "add", "-f", "--", "force.ignore");
-    mkdirSync(path.join(clone, "folder"));
-    writeFileSync(path.join(clone, "folder", "include.txt"), "selected\n");
-    writeFileSync(path.join(clone, "folder", "private.ignore"), "ignored\n");
-    const response = await send("/api/git/pre-commit", { path: clone, files: ["force.ignore", "folder/"] });
+    mkdirSync(path.join(clone, "web", "frontend"), { recursive: true });
+    writeFileSync(path.join(clone, "web", "frontend", "index.html"), "selected\n");
+    writeFileSync(path.join(clone, "web", "frontend", "app.ts"), "unchecked\n");
+    writeFileSync(path.join(clone, "web", "frontend", "private.ignore"), "ignored\n");
+    expect(await read(`/api/git/changes?path=${encodeURIComponent(clone)}`)).toEqual([
+      { path: "force.ignore", kind: "added", staged: true },
+      { path: "web/frontend/app.ts", kind: "untracked", staged: false },
+      { path: "web/frontend/index.html", kind: "untracked", staged: false },
+    ]);
+    const response = await send("/api/git/pre-commit", {
+      path: clone,
+      files: ["force.ignore", "web/frontend/index.html"],
+    });
     expect(await response.json()).toMatchObject({
       error: null,
-      output: expect.stringMatching(/folder\/include\.txt\nforce\.ignore$/),
+      output: expect.stringMatching(/\nforce\.ignore\nweb\/frontend\/index\.html$/),
     });
   });
 
-  it("only includes new nonignored files when selecting an untracked folder", async () => {
+  it("commits a selected file beside an ignored replacement without re-adding the replacement", async () => {
     const clone = makeClone("app");
     const { send } = appWith([clone]);
     mkdirSync(path.join(clone, "dir"));
@@ -667,10 +676,7 @@ describe("routes record actions", () => {
     sh(clone, "rm", "--cached", "dir/a.txt");
     writeFileSync(path.join(clone, "dir", "a.txt"), "ignored replacement\n");
     writeFileSync(path.join(clone, "dir", "b.txt"), "selected\n");
-    const body = { path: clone, files: ["dir/"], message: "add b" };
-
-    const ambiguous = await send("/api/git/pre-commit", body);
-    expect(await ambiguous.json()).toMatchObject({ error: expect.stringContaining("both deleted and untracked") });
+    const body = { path: clone, files: ["dir/b.txt"], message: "add b" };
     writeFileSync(path.join(clone, ".git", "info", "exclude"), "dir/a.txt\n");
 
     const hooks = await send("/api/git/pre-commit", body);

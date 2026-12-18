@@ -3442,6 +3442,12 @@ describe("WorktreeRow", () => {
     expect(render(worktree)).toContain('title="Switch or create a branch"');
   });
 
+  it("shows untracked files in green and tracked changes in amber", () => {
+    const html = render({ ...worktree, changed: 2, untracked: 5 });
+    expect(html).toMatch(/title="5 untracked files" class="[^"]*\btext-ok\b/);
+    expect(html).toMatch(/title="2 changed files not committed" class="[^"]*\btext-warn\b/);
+  });
+
   it.each([
     { status: "passed", error: null },
     { status: "failed", error: "check failed" },

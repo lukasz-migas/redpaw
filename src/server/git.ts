@@ -524,7 +524,7 @@ interface WorktreeRead {
 
 async function readWorktree(worktreePath: string, isMain: boolean, hasRemote: boolean): Promise<WorktreeRead> {
   try {
-    const output = await git(worktreePath, ["status", "--porcelain=v2", "--branch"]);
+    const output = await git(worktreePath, ["status", "--porcelain=v2", "--branch", "--untracked-files=all"]);
     const status = parseStatus(output);
     if (!status.upstream && status.head && hasRemote) {
       // No upstream to compare with (typical for agent worktrees): count commits on no remote at all.
