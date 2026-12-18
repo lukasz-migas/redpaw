@@ -191,12 +191,13 @@ export function RunMark({ slug, run }: { slug: string; run: RunSummary }) {
   );
 }
 
-function Chip({ title, tone, children }: { title: string; tone?: "warn" | "info"; children: ReactNode }) {
+function Chip({ title, tone, children }: { title: string; tone?: "ok" | "warn" | "info"; children: ReactNode }) {
   return (
     <span
       title={title}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 font-mono text-[0.7rem] leading-none tabular-nums",
+        tone === "ok" && "border-ok/30 bg-ok/10 text-ok",
         tone === "warn" && "border-warn/30 bg-warn/10 text-warn",
         tone === "info" && "border-info/30 bg-info/10 text-info",
         !tone && "text-muted-foreground",
@@ -223,7 +224,7 @@ export function WorkChips({
         </Chip>
       )}
       {untracked > 0 && (
-        <Chip tone="warn" title={`${untracked} untracked file${untracked === 1 ? "" : "s"}`}>
+        <Chip tone="ok" title={`${untracked} untracked file${untracked === 1 ? "" : "s"}`}>
           <FilePlus className="size-3" />
           {untracked}
         </Chip>

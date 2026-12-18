@@ -87,7 +87,7 @@ describe("fileDiff", () => {
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "first");
   });
 
-  it("shows staged and unstaged changes together, and untracked files and folders as added", async () => {
+  it("shows tracked changes and diffs each untracked file on its own", async () => {
     write("a.txt", "two\n");
     write("new.txt", "fresh\n");
     mkdirSync(path.join(dir, "notes"));
@@ -97,7 +97,7 @@ describe("fileDiff", () => {
     expect(modified).toContain("-one");
     expect(modified).toContain("+two");
     expect(await fileDiff(dir, "new.txt")).toContain("+fresh");
-    expect(await fileDiff(dir, "notes/")).toMatch(/notes\/x\.md[\s\S]*\+x/);
+    expect(await fileDiff(dir, "notes/x.md")).toMatch(/notes\/x\.md[\s\S]*\+x/);
   });
 
   it("refuses a path that is not a change", async () => {
@@ -551,17 +551,27 @@ describe("write actions on real repos", () => {
     await commit(app, ["b.txt"], "third");
   });
 
-  it("commits an untracked folder and treats pattern characters in names literally", async () => {
+  it("commits one file in a new directory and treats pattern characters in names literally", async () => {
     mkdirSync(path.join(app, "docs"));
     write(app, "docs/guide.md", "guide\n");
+    write(app, "docs/notes.md", "notes\n");
     write(app, "odd[1]*.txt", "odd\n");
     write(app, "odd1x.txt", "would match odd[1]*.txt as a pattern\n");
-    expect((await listChanges(app)).map((change) => change.path)).toEqual(["docs/", "odd[1]*.txt", "odd1x.txt"]);
+    expect((await listChanges(app)).map((change) => change.path)).toEqual([
+      "docs/guide.md",
+      "docs/notes.md",
+      "odd[1]*.txt",
+      "odd1x.txt",
+    ]);
 
-    await commit(app, ["docs/", "odd[1]*.txt"], "folder and odd name");
+    await commit(app, ["docs/guide.md", "odd[1]*.txt"], "folder and odd name");
 
     expect(committedFiles(app)).toEqual(["docs/guide.md", "odd[1]*.txt"]);
-    expect(await listChanges(app)).toEqual([{ path: "odd1x.txt", kind: "untracked", staged: false }]);
+    expect(await listChanges(app)).toEqual([
+      { path: "docs/notes.md", kind: "untracked", staged: false },
+      { path: "odd1x.txt", kind: "untracked", staged: false },
+    ]);
+    rmSync(path.join(app, "docs/notes.md"));
     rmSync(path.join(app, "odd1x.txt"));
   });
 

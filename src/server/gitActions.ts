@@ -95,9 +95,9 @@ export function parseChanges(output: string): FileChange[] {
   return changes.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** Changed and untracked paths of a worktree. */
+/** Changed and untracked paths of a worktree, including individual files in new directories. */
 export async function listChanges(cwd: string): Promise<FileChange[]> {
-  return parseChanges(await git(cwd, ["status", "--porcelain=v2", "-z"]));
+  return parseChanges(await git(cwd, ["status", "--porcelain=v2", "-z", "--untracked-files=all"]));
 }
 
 /** Untracked files of an untracked folder shown in one diff, at most. */
@@ -119,6 +119,12 @@ async function untrackedFiles(cwd: string, file: string): Promise<string[]> {
 export async function fileDiff(cwd: string, file: string): Promise<string> {
   const change = (await listChanges(cwd)).find((entry) => entry.path === file);
   if (!change) throw new Error(`Not a changed file: ${file}`);
+  return diffForChange(cwd, change);
+}
+
+/** Diff a change already read from this worktree by `listChanges`. */
+export async function diffForChange(cwd: string, change: FileChange): Promise<string> {
+  const file = change.path;
   if (change.kind === "untracked") {
     const files = (await untrackedFiles(cwd, file)).slice(0, MAX_FOLDER_FILES);
     const patches = await Promise.all(

@@ -38,6 +38,7 @@ import {
   bulk,
   bulkSize,
   commit,
+  diffForChange,
   fetchRepo,
   fileDiff,
   listChanges,
@@ -451,7 +452,7 @@ export function gitRoutes(
     const files: CommitFile[] = [];
     let room = COMMIT_DIFF_BUDGET;
     for (const change of changes) {
-      const patch = room > 0 ? await fileDiff(path, change.path) : null;
+      const patch = room > 0 ? await diffForChange(path, change) : null;
       if (patch && patch.length <= room) room -= patch.length; // one that does not fit is left out, the rest may fit
       files.push({ path: change.path, kind: change.kind, patch });
     }
