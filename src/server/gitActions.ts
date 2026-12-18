@@ -892,8 +892,12 @@ async function openLinuxTerminal(dir: string, app: TerminalId): Promise<void> {
 /** Open a worktree in the server's file manager. */
 export async function openFileManager(dir: string): Promise<void> {
   if (process.platform === "darwin") return runLauncher("open", [dir]);
-  if (process.platform === "win32") return launchDetached("explorer.exe", [dir], dir);
-  return launchDetached("xdg-open", [dir], dir);
+  if (process.platform === "win32") {
+    return launchDetached(win32.join(process.env.SystemRoot ?? "C:\\Windows", "explorer.exe"), [dir], dir);
+  }
+  const launcher = linuxExecutable("xdg-open");
+  if (!launcher) throw new Error("Could not find xdg-open. Install it to open the file manager.");
+  return runLauncher(launcher, [dir]);
 }
 
 /** Open a worktree in the chosen editor or terminal on the server's machine. */
