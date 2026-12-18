@@ -648,7 +648,7 @@ export function WorktreeChanges({
     <div
       ref={form}
       data-commit-form
-      className="grid overflow-hidden rounded-lg border bg-card md:grid-cols-[min(var(--file-list-width),50%)_minmax(0,1fr)]"
+      className="grid overflow-hidden rounded-lg border bg-card md:grid-cols-[min(calc(var(--file-list-width)+2rem),50%)_minmax(0,1fr)]"
     >
       <div className="flex min-w-0 flex-col border-b md:border-r md:border-b-0">
         <div className="space-y-2 border-b p-2">
@@ -790,7 +790,7 @@ export function WorktreeChanges({
             <ReviewFindings review={review} onOpen={focus} />
           )}
           <ErrorText error={draft.error} history />
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
             {aiOn && config && (
               <Button
                 variant="ghost"
@@ -827,18 +827,15 @@ export function WorktreeChanges({
               <FishingHook className={cn(hooks.isPending && "animate-pulse")} />
             </Button>
             {canPush && worktree.branch && (
-              <div className="flex min-w-0 shrink">
+              <div className="flex shrink-0">
                 <Button
                   variant="outline"
                   size="sm"
-                  className={cn(
-                    "h-auto min-h-7 min-w-0 shrink whitespace-normal px-1.5 text-center leading-tight",
-                    pullBase && "rounded-r-none",
-                  )}
+                  className={cn("px-1.5", pullBase && "rounded-r-none")}
                   disabled={!ready}
                   onClick={() => save.mutate({ ...selection, push: true })}
                 >
-                  Commit and push
+                  Commit &amp; push
                 </Button>
                 {pullBase && (
                   <DropdownMenu.Root>
@@ -846,7 +843,7 @@ export function WorktreeChanges({
                       <Button
                         variant="outline"
                         size="icon-sm"
-                        className="h-auto min-h-7 w-6 rounded-l-none border-l-0"
+                        className="w-6 rounded-l-none border-l-0"
                         disabled={!ready}
                         aria-label="More commit actions"
                       >
@@ -870,7 +867,7 @@ export function WorktreeChanges({
             )}
             <Button
               size="sm"
-              className="h-auto min-h-7 min-w-0 shrink whitespace-normal px-1.5 text-center leading-tight"
+              className="px-1.5"
               disabled={!ready}
               onClick={() => save.mutate({ ...selection, push: false })}
               title="Commit (Cmd+Enter in the title)"
