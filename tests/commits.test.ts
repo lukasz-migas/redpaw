@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   branchStats,
+  CommitHistoryChanged,
   commitBlob,
   commitDetail,
   commitFileDiff,
@@ -183,8 +184,43 @@ describe("commit history of a real repo", () => {
       }
       const firstPage = await listCommits(dir, 2, false, options);
       expect(firstPage).toEqual({ commits: commits.slice(0, 2), more: true });
+      const after = firstPage.commits.at(-1)?.sha ?? "";
+      const nextPage = await listCommits(dir, 2, false, { ...options, page: { offset: 2, after } });
+      expect(nextPage).toEqual({ commits: commits.slice(2), more: false });
+
+      git(dir, "branch", "-f", "graph-fixture", make("New tip", older, merge));
+      await expect(listCommits(dir, 2, false, { ...options, page: { offset: 2, after } })).rejects.toThrow(
+        CommitHistoryChanged,
+      );
     } finally {
       git(dir, "branch", "-D", "graph-fixture");
+    }
+  });
+
+  it("reads beyond 500 commits and stops at the end of history", async () => {
+    const ref = "long-history";
+    const count = 505;
+    const input = Array.from({ length: count }, (_, index) => {
+      const subject = `Commit ${index + 1}`;
+      return `commit refs/heads/${ref}\ncommitter Tester <tester@x> ${1700000000 + index} +0000\ndata ${subject.length}\n${subject}\n`;
+    }).join("");
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: dir, input, stdio: "pipe" });
+    try {
+      const first = await listCommits(dir, 500, false, { ref });
+      expect(first.commits).toHaveLength(500);
+      expect(first.more).toBe(true);
+      const after = first.commits.at(-1)?.sha ?? "";
+      const older = await listCommits(dir, 50, false, { ref, page: { offset: 500, after } });
+      expect(older.commits.map(({ subject }) => subject)).toEqual([
+        "Commit 5",
+        "Commit 4",
+        "Commit 3",
+        "Commit 2",
+        "Commit 1",
+      ]);
+      expect(older.more).toBe(false);
+    } finally {
+      git(dir, "branch", "-D", ref);
     }
   });
 
@@ -341,6 +377,16 @@ describe("searching and pictures in a real repo", () => {
     expect(await subjects("until:2000-01-01")).toEqual([]);
     // a search that looks like a flag is only text
     expect(await subjects('"--all"')).toEqual([]);
+  });
+
+  it("paginates search matches, skipping matching commits only", async () => {
+    const query = parseCommitQuery("author:Bo");
+    const first = await listCommits(dir, 2, false, { query });
+    expect(first.more).toBe(true);
+    const after = first.commits.at(-1)?.sha ?? "";
+    const older = await listCommits(dir, 2, false, { query, page: { offset: 2, after } });
+    expect(older.commits.map(({ subject }) => subject)).toEqual(["Rename logo", "Fix the Parser"]);
+    expect(older.more).toBe(false);
   });
 
   it("reads another branch or every branch, and refuses unknown ones", async () => {

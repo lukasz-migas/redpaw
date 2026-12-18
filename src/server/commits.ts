@@ -5,7 +5,15 @@
 
 import { ALL_BRANCHES, type CommitQuery, isEmptyQuery } from "../shared/commitSearch.ts";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
-import type { BranchStats, CommitDetail, CommitFile, CommitLog, CommitSummary, RepoRefs } from "../shared/types.ts";
+import type {
+  BranchStats,
+  CommitDetail,
+  CommitFile,
+  CommitLog,
+  CommitPageStart,
+  CommitSummary,
+  RepoRefs,
+} from "../shared/types.ts";
 import { git, gitBytes } from "./git.ts";
 
 /** Separators git puts between fields and between records; they never occur in names or refs. */
@@ -195,31 +203,45 @@ export function searchArgs(query: CommitQuery): { flags: string[]; paths: string
   return { flags, paths: query.paths };
 }
 
+/** The requested page no longer follows the one the client already has. */
+export class CommitHistoryChanged extends Error {
+  constructor() {
+    super("Commit history changed. Reload history to continue.");
+  }
+}
+
 /**
- * The newest `limit` commits of the worktree's HEAD, or of `ref` (a branch the repo has, or
+ * A page of `limit` commits of the worktree's HEAD, or of `ref` (a branch the repo has, or
  * ALL_BRANCHES), that match `query`, leaving out those on `exclude` (a full ref the server chose,
  * such as the default branch). With `hasRemote`, commits on no remote are marked unpushed.
  * Plain history is in topological order so every child precedes its parents. A query that is a
  * sha gives that one commit, and is searched for in the messages when no commit has it.
+ * For later pages, verify the previous page's last commit in the same Git walk.
  */
 export async function listCommits(
   cwd: string,
   limit: number,
   hasRemote: boolean,
-  { query, ref, exclude }: { query?: CommitQuery; ref?: string; exclude?: string } = {},
+  { query, ref, exclude, page }: { query?: CommitQuery; ref?: string; exclude?: string; page?: CommitPageStart } = {},
 ): Promise<CommitLog> {
-  if (!(await hasHead(cwd))) return { commits: [], more: false };
+  if (!(await hasHead(cwd))) {
+    if (page) throw new CommitHistoryChanged();
+    return { commits: [], more: false };
+  }
   let revision = ["HEAD"];
   // not "--all", which also walks the stash and notes, whose commits are on no branch
   if (ref === ALL_BRANCHES) revision = ["--branches", "--remotes", "HEAD"];
   else if (ref) {
     const refs = await listRefs(cwd);
-    if (!refs.local.includes(ref) && !refs.remote.includes(ref)) throw new Error(`No such branch: ${ref}`);
+    if (!refs.local.includes(ref) && !refs.remote.includes(ref)) {
+      if (page) throw new CommitHistoryChanged();
+      throw new Error(`No such branch: ${ref}`);
+    }
     revision = ["--end-of-options", ref];
   }
   // a "^ref" is a revision too, so it can follow "--end-of-options"
   if (exclude) revision = [...revision, `^${exclude}`];
-  let max = limit + 1;
+  let max = limit + (page ? 2 : 1);
   let flags: string[] = [];
   let paths: string[] = [];
   const sha = query?.sha ? await resolveCommit(cwd, query.sha).catch(() => null) : null;
@@ -244,6 +266,7 @@ export async function listCommits(
         // a merge counts what it changed against its first parent, as the commit view shows it
         "--diff-merges=first-parent",
         `--max-count=${max}`,
+        ...(page ? [`--skip=${page.offset - 1}`] : []),
         ...flags,
         ...revision,
         "--",
@@ -259,6 +282,7 @@ export async function listCommits(
       : new Set<string>(),
   ]);
   const commits = parseLog(log).map((commit) => ({ ...commit, unpushed: unpushed.has(commit.sha) }));
+  if (page && commits.shift()?.sha !== page.after) throw new CommitHistoryChanged();
   return { commits: commits.slice(0, limit), more: commits.length > limit };
 }
 

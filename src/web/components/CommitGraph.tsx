@@ -10,17 +10,32 @@ const COLORS = ["info", "ok", "bad", "merged", "warn", "series-5"];
 
 const laneX = (lane: number): number => INSET + lane * LANE_WIDTH;
 
+/** First position in an ordered run whose value is at or above the threshold. */
+function lowerBound(length: number, value: (index: number) => number, threshold: number): number {
+  let low = 0;
+  let high = length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (value(middle) < threshold) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 function paint(
   ctx: CanvasRenderingContext2D,
   graph: CommitGraphLayout,
-  rows: { y: number; merge: boolean; open: boolean }[],
+  items: HTMLCollection,
+  center: (index: number) => number,
   colors: string[],
   background: string,
-  bounds: { left: number; right: number; top: number; bottom: number; end: number },
+  bounds: { left: number; right: number; top: number; bottom: number; end: number; openRow: number },
 ): void {
-  const { left, right, top, bottom, end } = bounds;
+  const { left, right, top, bottom, end, openRow } = bounds;
   const firstLane = Math.max(0, Math.floor((left - INSET) / LANE_WIDTH));
   const lastLane = Math.min(graph.lanes.length - 1, Math.ceil((right - INSET) / LANE_WIDTH));
+  const firstRow = lowerBound(graph.rows.length, center, top - TURN);
+  const pastLastRow = lowerBound(graph.rows.length, center, bottom + 10);
   const color = (lane: number): string => colors[lane % colors.length] ?? background;
 
   ctx.lineWidth = 2;
@@ -28,10 +43,14 @@ function paint(
   for (let lane = firstLane; lane <= lastLane; lane += 1) {
     const x = laneX(lane);
     ctx.beginPath();
-    for (const span of graph.lanes[lane] ?? []) {
-      const from = (rows[span.from]?.y ?? 0) + (span.straight ? 0 : TURN);
+    const spans = graph.lanes[lane] ?? [];
+    const start = lowerBound(spans.length, (index) => spans[index]?.to ?? graph.rows.length, firstRow);
+    for (let index = start; index < spans.length; index += 1) {
+      const span = spans[index];
+      if (!span || span.from >= pastLastRow) break;
+      const from = center(span.from) + (span.straight ? 0 : TURN);
       // Extend past the clip at the end of a partial log, keeping the continuation flush with the border.
-      const to = rows[span.to]?.y ?? end + 2;
+      const to = span.to < graph.rows.length ? center(span.to) : end + 2;
       if (from <= bottom && to >= top) {
         ctx.moveTo(x, Math.max(from, top - 2));
         ctx.lineTo(x, Math.min(to, bottom + 2));
@@ -41,19 +60,25 @@ function paint(
     ctx.stroke();
   }
 
-  for (const [index, row] of graph.rows.entries()) {
-    const position = rows[index];
-    if (!position) continue;
-    const { y, merge, open } = position;
-    if (y + TURN < top || y - 9 > bottom) continue;
+  for (let index = firstRow; index < pastLastRow; index += 1) {
+    const row = graph.rows[index];
+    const item = items.item(index);
+    if (!row || !item) continue;
+    const y = center(index);
+    const merge = item.hasAttribute("data-merge");
+    const open = index === openRow;
     const x = laneX(row.lane);
     for (const edge of row.edges) {
       const from = laneX(edge.from);
       const target = laneX(edge.to);
       if (Math.max(from, target) < left || Math.min(from, target) > right) continue;
+      const middle = y + TURN / 2;
+      const bendRadius = Math.min(TURN / 2, Math.abs(target - from) / 2);
       ctx.beginPath();
       ctx.moveTo(from, y);
-      ctx.bezierCurveTo(from + (target - from) * 0.72, y, target, y + 3, target, y + TURN);
+      ctx.arcTo(from, middle, target, middle, bendRadius);
+      ctx.arcTo(target, middle, target, y + TURN, bendRadius);
+      ctx.lineTo(target, y + TURN);
       ctx.strokeStyle = color(Math.max(edge.from, edge.to));
       if (edge.boundary) ctx.setLineDash([2, 4]);
       ctx.stroke();
@@ -87,11 +112,11 @@ function paint(
 /** The commit list and its graph gutter, painted only across the visible part of the list. */
 export function CommitGraph({
   graph,
-  opened,
+  openRow,
   children,
 }: {
   graph: CommitGraphLayout | null;
-  opened: string | null;
+  openRow: number;
   children: ReactNode;
 }) {
   const list = useRef<HTMLUListElement>(null);
@@ -111,7 +136,7 @@ export function CommitGraph({
     const ctx = surface?.getContext("2d");
     if (!graph || !container || !element || !surface || !ctx) return;
 
-    let rows: { y: number; merge: boolean; open: boolean }[] = [];
+    let rowHalf = 0;
     let colors: string[] = [];
     let background = "";
     let frame = 0;
@@ -143,12 +168,22 @@ export function CommitGraph({
         (-left * pixelWidth) / gutter,
         (-top * pixelHeight) / height,
       );
-      paint(ctx, graph, rows, colors, background, {
+      // Read only list-item boxes, so offscreen row contents can stay skipped by the browser.
+      const centers = new Map<number, number>();
+      const center = (index: number): number => {
+        const cached = centers.get(index);
+        if (cached !== undefined) return cached;
+        const y = (element.children.item(index)?.getBoundingClientRect().top ?? rect.top) - rect.top + rowHalf;
+        centers.set(index, y);
+        return y;
+      };
+      paint(ctx, graph, element.children, center, colors, background, {
         left,
         right: left + gutter,
         top,
         bottom,
         end: container.clientHeight,
+        openRow,
       });
     };
     const schedule = () => {
@@ -161,16 +196,7 @@ export function CommitGraph({
       schedule();
     };
     const measure = () => {
-      const top = container.getBoundingClientRect().top;
-      rows = Array.from(element.children, (item) => {
-        const summary = item.firstElementChild;
-        const rect = summary?.getBoundingClientRect();
-        return {
-          y: rect ? rect.top - top + rect.height / 2 : 0,
-          merge: item.hasAttribute("data-merge"),
-          open: opened !== null && item.hasAttribute("data-open"),
-        };
-      });
+      rowHalf = (element.firstElementChild?.firstElementChild?.getBoundingClientRect().height ?? 0) / 2;
       setWidth(container.clientWidth);
       schedule();
     };
@@ -191,7 +217,7 @@ export function CommitGraph({
       window.removeEventListener("resize", measure);
       repaint.current = () => {};
     };
-  }, [graph, opened, total]);
+  }, [graph, openRow, total]);
 
   useLayoutEffect(() => {
     offset.current = Math.min(position, steps);

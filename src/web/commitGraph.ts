@@ -18,7 +18,7 @@ interface Edge {
 
 export interface CommitGraphLayout {
   rows: { lane: number; edges: Edge[] }[];
-  /** Vertical runs stored by lane, so very wide histories can be clipped before painting. */
+  /** Vertical runs in row order per lane, for finding the visible portion without scanning the history. */
   lanes: Span[][];
 }
 

@@ -25,16 +25,11 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { ALL_BRANCHES, parseCommitQuery } from "../../shared/commitSearch.ts";
 import { imageType } from "../../shared/files.ts";
-import {
-  type CommitFile,
-  type CommitPull,
-  type CommitRemote,
-  type LocalRepo,
-  MAX_COMMITS,
-} from "../../shared/types.ts";
+import type { CommitFile, CommitPull, CommitRemote, LocalRepo } from "../../shared/types.ts";
 import {
   ago,
   openAtLine,
+  RequestError,
   useBranchStats,
   useCommit,
   useCommitDiff,
@@ -56,7 +51,7 @@ import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon } from "./status.tsx";
 import { KIND, PatchView } from "./WorktreeChanges.tsx";
 
-/** Commits added by each "show more". */
+/** Commits read at a time as the list approaches its end. */
 const PAGE = 50;
 
 /** Waiting time after the last key press before a search runs. */
@@ -417,23 +412,47 @@ export function RepoCommits({
   /** Change the address; `replace` for changes back should skip, such as typing. */
   onParams: (next: RepoParams, replace?: boolean) => void;
 }) {
-  const [limit, setLimit] = useState(PAGE);
   const q = params.q ?? "";
   const [draft, setDraft] = useState(q);
   const worktreePath = params.worktree ?? repo.path;
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
   const branchOnly = params.branchOnly === "1";
-  const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "", q, params.ref ?? "", branchOnly);
+  const { log, restart } = useCommits(
+    worktree?.path ?? null,
+    PAGE,
+    worktree?.head ?? "",
+    q,
+    params.ref ?? "",
+    branchOnly,
+  );
+  const { data, fetchNextPage, hasNextPage, isFetching, isError } = log;
+  const commits = useMemo(() => data?.pages.flatMap((page) => page.commits) ?? [], [data]);
+  const lastPage = data?.pages.at(-1);
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const target = end.current;
+    if (!target || !lastPage?.more || isFetching || isError || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) void fetchNextPage({ cancelRefetch: false });
+      },
+      { rootMargin: "400px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [fetchNextPage, isError, isFetching, lastPage]);
+
   const base = useBranchStats(worktree ?? null).data?.base ?? null;
   const refs = useRefs(worktree?.path ?? null, worktree?.head ?? "");
-  const pushed = (log.data?.commits ?? []).filter((commit) => !commit.unpushed).map((commit) => commit.sha);
+  const pushed = useMemo(() => commits.filter((commit) => !commit.unpushed).map((commit) => commit.sha), [commits]);
   const remote = useCommitRemote(githubSlug, pushed);
   const query = parseCommitQuery(q);
   const searching = q.trim() !== "";
   const graph = useMemo(
-    () => (!searching && log.data ? layoutCommitGraph(log.data.commits, log.data.more) : null),
-    [searching, log.data],
+    () => (!searching && commits.length ? layoutCommitGraph(commits, hasNextPage) : null),
+    [searching, commits, hasNextPage],
   );
+  const historyChanged = log.isFetchNextPageError && log.error instanceof RequestError && log.error.status === 409;
 
   // the search runs a moment after typing stops, and back skips the steps in between
   const latestOnParams = useRef(onParams);
@@ -450,11 +469,10 @@ export function RepoCommits({
   useEffect(() => setDraft(q), [q]);
 
   if (!worktree) return <p className="text-sm text-muted-foreground">This repository has no worktree to read.</p>;
-  const commits = log.data?.commits ?? [];
   const opened = params.commit ?? null;
-  const isOpened = (sha: string) => opened !== null && opened.length >= 7 && sha.startsWith(opened);
+  const openRow = opened !== null && opened.length >= 7 ? commits.findIndex(({ sha }) => sha.startsWith(opened)) : -1;
   // a linked commit that is not in the list, such as one from another branch or further back
-  const linked = opened && log.data && !commits.some((commit) => isOpened(commit.sha)) ? opened : null;
+  const linked = opened && log.data && openRow === -1 ? opened : null;
   const setOpened = (sha: string | null) => onParams({ commit: sha ?? undefined }, true);
 
   return (
@@ -466,7 +484,6 @@ export function RepoCommits({
             choices={worktreeChoices(repo)}
             value={worktree.path}
             onChoose={(path) => {
-              setLimit(PAGE);
               onParams({ worktree: path === repo.path ? undefined : path, commit: undefined, ref: undefined });
             }}
             className="w-full sm:w-64"
@@ -484,7 +501,6 @@ export function RepoCommits({
           ]}
           value={params.ref ?? ""}
           onChoose={(ref) => {
-            setLimit(PAGE);
             onParams({ ref: ref || undefined, commit: undefined });
           }}
           className="w-full sm:w-56"
@@ -497,7 +513,6 @@ export function RepoCommits({
             aria-pressed={branchOnly}
             title={`Show only the commits ${base ?? "the default branch"} does not have`}
             onClick={() => {
-              setLimit(PAGE);
               onParams({ branchOnly: branchOnly ? undefined : "1", commit: undefined });
             }}
           >
@@ -544,11 +559,11 @@ export function RepoCommits({
           {problem}
         </p>
       ))}
-      {query.code && log.isFetching && (
+      {query.code && isFetching && !log.isFetchingNextPage && (
         <p className="text-xs text-muted-foreground">Searching the changes of every commit, which takes a while.</p>
       )}
       {log.isLoading && <ListLoading label="Loading commits" />}
-      <ErrorText error={log.error} />
+      {!log.isFetchNextPageError && <ErrorText error={log.error} />}
       {log.data && commits.length === 0 && (
         <p className="text-sm text-muted-foreground">
           {searching
@@ -561,7 +576,7 @@ export function RepoCommits({
       {searching && commits.length > 0 && (
         <p className="text-xs text-muted-foreground">
           {commits.length}
-          {log.data?.more ? "+" : ""} matching commit{commits.length === 1 && !log.data?.more ? "" : "s"}
+          {hasNextPage ? "+" : ""} matching commit{commits.length === 1 && !hasNextPage ? "" : "s"}
         </p>
       )}
       {linked && (
@@ -586,16 +601,17 @@ export function RepoCommits({
         </div>
       )}
       {commits.length > 0 && (
-        <CommitGraph key={`${worktree.path}:${params.ref ?? ""}:${branchOnly}`} graph={graph} opened={opened}>
-          {commits.map((commit) => {
-            const isOpen = isOpened(commit.sha);
+        <CommitGraph key={`${worktree.path}:${params.ref ?? ""}:${branchOnly}`} graph={graph} openRow={openRow}>
+          {commits.map((commit, index) => {
+            const isOpen = index === openRow;
             const info = remote[commit.sha];
             return (
               <li
                 key={commit.sha}
                 data-merge={commit.parents.length > 1 ? "" : undefined}
-                data-open={isOpen ? "" : undefined}
-                className={cn(isOpen && "bg-muted/35")}
+                className={cn(
+                  isOpen ? "bg-muted/35" : "[content-visibility:auto] [contain-intrinsic-block-size:3.5rem]",
+                )}
               >
                 {/* the pull request links sit beside the row's button, since a link cannot be inside one */}
                 <div className="flex items-center hover:bg-muted/50">
@@ -604,7 +620,7 @@ export function RepoCommits({
                     aria-expanded={isOpen}
                     data-row={githubSlug ? `https://github.com/${githubSlug}/commit/${commit.sha}` : ""}
                     onClick={() => setOpened(isOpen ? null : commit.sha)}
-                    className="flex min-h-14 min-w-0 flex-1 items-center gap-2 py-2 pr-3 pl-[calc(var(--commit-graph-width)+0.75rem)] text-left outline-none focus-visible:bg-muted/50"
+                    className="flex h-14 min-w-0 flex-1 items-center gap-2 py-2 pr-3 pl-[calc(var(--commit-graph-width)+0.75rem)] text-left outline-none focus-visible:bg-muted/50"
                   >
                     <ChevronRight
                       className={cn(
@@ -677,18 +693,27 @@ export function RepoCommits({
           })}
         </CommitGraph>
       )}
-      {log.data?.more && limit < MAX_COMMITS && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={log.isFetching}
-          onClick={() => setLimit((old) => Math.min(MAX_COMMITS, old + PAGE))}
-        >
-          {log.isFetching ? "Reading" : searching ? "Show more matches" : "Show older commits"}
-        </Button>
-      )}
-      {log.data?.more && commits.length === MAX_COMMITS && !searching && (
-        <p className="text-xs text-muted-foreground">Showing {MAX_COMMITS} commits. Search to find older commits.</p>
+      {hasNextPage && (
+        <div ref={end} className="space-y-2">
+          {log.isFetchNextPageError && <ErrorText error={log.error} />}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={isFetching}
+            onClick={() => {
+              if (historyChanged) void restart();
+              else void fetchNextPage({ cancelRefetch: false });
+            }}
+          >
+            {isFetching
+              ? "Reading"
+              : historyChanged
+                ? "Reload history"
+                : searching
+                  ? "Show more matches"
+                  : "Show older commits"}
+          </Button>
+        </div>
       )}
     </div>
   );
