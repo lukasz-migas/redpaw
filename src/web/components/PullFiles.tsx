@@ -325,7 +325,7 @@ function ToggleButton({
 }) {
   return (
     <Button
-      variant={on ? "secondary" : "outline"}
+      variant="toggle"
       size="xs"
       aria-pressed={on}
       aria-label={label}

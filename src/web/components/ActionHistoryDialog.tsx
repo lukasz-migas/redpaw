@@ -528,15 +528,13 @@ export function ActionHistoryDialog({
               </option>
             ))}
           </select>
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <input type="checkbox" checked={failed} onChange={(event) => setFailed(event.target.checked)} />
+          <Button type="button" variant="toggle" size="xs" aria-pressed={failed} onClick={() => setFailed(!failed)}>
             Failed only
-          </label>
+          </Button>
           {kind === "" && (
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <input type="checkbox" checked={hideAi} onChange={(event) => setHideAi(event.target.checked)} />
+            <Button type="button" variant="toggle" size="xs" aria-pressed={hideAi} onClick={() => setHideAi(!hideAi)}>
               Hide AI
-            </label>
+            </Button>
           )}
           <div className={cn("ml-auto items-center gap-1", local ? "flex" : "hidden")}>
             {confirmClear ? (

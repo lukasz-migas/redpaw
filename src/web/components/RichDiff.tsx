@@ -6,6 +6,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { imageType, type RichKind, richKind } from "../../shared/files.ts";
@@ -307,10 +308,9 @@ function NotebookDiff({ before, after, text }: { before: string | null; after: s
   const items = foldSame(notebookDiff(old.cells, now.cells), 1);
   return (
     <div className="space-y-1 p-3">
-      <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <input type="checkbox" checked={details} onChange={(event) => setDetails(event.target.checked)} />
+      <Button type="button" variant="toggle" size="xs" aria-pressed={details} onClick={() => setDetails(!details)}>
         Show execution counts and metadata
-      </label>
+      </Button>
       {items.map((item, index) =>
         item.kind === "folded" ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: cells have no identity besides their place

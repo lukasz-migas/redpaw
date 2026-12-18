@@ -92,7 +92,7 @@ export function MineToggles({ fields, onChange }: { fields: FilterFields; onChan
             key={field}
             type="button"
             size="xs"
-            variant={on ? "secondary" : "ghost"}
+            variant="toggle"
             aria-pressed={on}
             className={TOUCH}
             onClick={() => onChange({ [field]: on ? "" : "@me" })}
@@ -149,16 +149,17 @@ function NoneBox({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:min-h-11">
-      <input
-        type="checkbox"
-        className="size-4 cursor-pointer accent-primary"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
+    <Button
+      type="button"
+      variant="toggle"
+      size="xs"
+      className={TOUCH}
+      aria-pressed={checked}
+      onClick={() => onChange(!checked)}
+    >
       <Icon aria-hidden className="size-3.5" />
       {label}
-    </label>
+    </Button>
   );
 }
 

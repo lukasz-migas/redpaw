@@ -263,7 +263,7 @@ export function AttentionTab({
                 key={reason}
                 type="button"
                 size="xs"
-                variant={scope.reasons.includes(reason) ? "secondary" : "ghost"}
+                variant="toggle"
                 aria-pressed={scope.reasons.includes(reason)}
                 onClick={() => toggleReason(reason)}
               >
@@ -275,7 +275,7 @@ export function AttentionTab({
           <Button
             type="button"
             size="xs"
-            variant={scope.unseen ? "secondary" : "ghost"}
+            variant="toggle"
             aria-pressed={scope.unseen}
             onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
           >

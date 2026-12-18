@@ -445,10 +445,15 @@ export function PlanDialog({
             ]}
             onChange={setSort}
           />
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <input type="checkbox" checked={hideQuiet} onChange={(event) => setHideQuiet(event.target.checked)} />
+          <Button
+            type="button"
+            variant="toggle"
+            size="xs"
+            aria-pressed={hideQuiet}
+            onClick={() => setHideQuiet(!hideQuiet)}
+          >
             Hide repos with nothing since their tag
-          </label>
+          </Button>
         </div>
         <ul className="max-h-[50dvh] divide-y overflow-y-auto rounded-lg border">
           {shown.length === 0 && (
