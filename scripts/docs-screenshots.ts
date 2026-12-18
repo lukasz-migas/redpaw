@@ -27,12 +27,16 @@ const captures: Capture[] = [
     ready: "Commit 3 files",
     prepared: "Boolean(document.querySelector('diffs-container')?.shadowRoot?.querySelector('pre'))",
   },
-  { name: "reviews", route: pull, ready: "Conversation" },
+  { name: "reviews", route: pull, ready: "Review and merge" },
   {
     name: "diffs",
     route: pull,
-    ready: "Side by side",
-    prepare: `(() => {
+    ready: "Files changed",
+    prepare: `(async () => {
+      const tab = [...document.querySelectorAll('[role="tab"]')].find((item) => item.textContent.startsWith("Files changed"));
+      if (!tab) return false;
+      tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+      await new Promise(requestAnimationFrame);
       const button = [...document.querySelectorAll("button")].find((item) => item.textContent.trim() === "Side by side");
       const expand = document.querySelector('button[aria-label="Expand all"]');
       if (!button || !expand) return false;
@@ -43,7 +47,7 @@ const captures: Capture[] = [
     prepared: `(() => {
       const heading = [...document.querySelectorAll("h2")].find((item) => item.textContent.startsWith("Files changed"));
       const split = [...document.querySelectorAll('button[aria-pressed="true"]')].some((item) => item.textContent.trim() === "Side by side");
-      if (!heading || !split || !document.querySelector('diffs-container')?.shadowRoot?.querySelector('pre')) return false;
+      if (!heading || heading.closest('[hidden]') || !split || !document.querySelector('diffs-container')?.shadowRoot?.querySelector('pre')) return false;
       scrollTo(0, heading.getBoundingClientRect().top + scrollY - 65);
       return true;
     })()`,

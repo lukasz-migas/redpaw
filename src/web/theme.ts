@@ -133,13 +133,6 @@ export const COMMIT_GRAPH: Setting<"shown" | "hidden"> = {
   fallback: "shown",
 };
 
-/** The tab a pull request page opens on, as last picked on any pull request. */
-export const PULL_TAB: Setting<"conversation" | "files" | "checks"> = {
-  key: "redpaw-pull-tab",
-  labels: { conversation: "Conversation", files: "Files changed", checks: "Checks" },
-  fallback: "conversation",
-};
-
 /** What a pull request page shows at its top while AI summaries are on, as last picked. */
 export const PULL_ABOUT: Setting<"description" | "summary"> = {
   key: "redpaw-pull-about",
