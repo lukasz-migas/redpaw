@@ -583,14 +583,7 @@ export function gitRoutes(
         writeWorktree(path, "clone", () =>
           record(c, fields, async () => {
             if (name === "pull") {
-              if (expectedBranch !== undefined) {
-                // The board row can be stale. Check the checkout while holding the worktree claim.
-                const head = await git(path, ["symbolic-ref", "-q", "HEAD"], { okCodes: [1] });
-                if (head.trim() !== `refs/heads/${expectedBranch}`) {
-                  throw new Refusal(`The worktree is no longer on ${expectedBranch}`);
-                }
-              }
-              await pull(path);
+              await pull(path, expectedBranch);
               return;
             }
             const pushedBranch = await push(path);

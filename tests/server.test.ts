@@ -19,6 +19,7 @@ import { createApp } from "../src/server/app.ts";
 import { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
+import { Pool } from "../src/server/git.ts";
 import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
@@ -1925,13 +1926,29 @@ describe("local actions", () => {
     expect(current()).toMatchObject({ branch: "topic", behind: 0 });
     git(publisher, "commit", "--allow-empty", "-qm", "Incoming");
     git(publisher, "push", "-q", "origin", "HEAD:main", "HEAD:topic");
-    await backgroundFetch(clone);
+    const runs = vi.spyOn(Pool.prototype, "run");
+    const network = await backgroundFetch(clone)
+      .then(() => runs.mock.contexts[0] as Pool)
+      .finally(() => runs.mockRestore());
     await board.run("local");
     expect(current()).toMatchObject({ branch: "topic", behind: 1 });
     expect(git(clone, "rev-parse", "HEAD")).toBe(initial);
 
-    git(clone, "switch", "-q", "main");
-    const stale = await pull("topic");
+    const slot = Promise.withResolvers<void>();
+    const run = network.run.bind(network);
+    const waitForSlot = vi.spyOn(network, "run").mockImplementationOnce(async (job) => {
+      await slot.promise;
+      return run(job);
+    });
+    const pending = pull("topic");
+    try {
+      await vi.waitFor(() => expect(waitForSlot).toHaveBeenCalledOnce());
+      git(clone, "switch", "-q", "main");
+    } finally {
+      slot.resolve();
+      waitForSlot.mockRestore();
+    }
+    const stale = await pending;
     expect(stale.status).toBe(400);
     expect(await stale.json()).toEqual({ error: "The worktree is no longer on topic" });
     expect(git(clone, "rev-parse", "HEAD")).toBe(initial);
