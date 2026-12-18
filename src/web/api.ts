@@ -27,6 +27,7 @@ import type {
   CommitCheckout,
   CommitDetail,
   CommitLog,
+  CommitPageStart,
   CommitRemote,
   Config,
   DepUpdates,
@@ -171,18 +172,32 @@ export function useFileDiff(path: string, file: string | null, stamp = "") {
 }
 
 /**
- * The newest `limit` commits of a worktree's branch, or of `ref`, that match the search `q`; read
- * again when `stamp` (its HEAD) changes.
+ * Pages of a worktree's history or search results, starting over when its HEAD or filters change.
  */
 export function useCommits(path: string | null, limit: number, stamp = "", q = "", ref = "", branchOnly = false) {
-  const query = new URLSearchParams({ path: path ?? "", limit: String(limit), q, ref });
-  if (branchOnly) query.set("branchOnly", "1");
-  return useQuery({
-    queryKey: ["commits", path, limit, stamp, q, ref, branchOnly],
-    queryFn: () => json<CommitLog>(`/api/git/commits?${query}`),
+  const client = useQueryClient();
+  const queryKey = ["commits", path, limit, stamp, q, ref, branchOnly];
+  const log = useInfiniteQuery({
+    queryKey,
+    queryFn: ({ pageParam, signal }) => {
+      const query = new URLSearchParams({ path: path ?? "", limit: String(limit), q, ref });
+      if (branchOnly) query.set("branchOnly", "1");
+      if (pageParam) {
+        query.set("offset", String(pageParam.offset));
+        query.set("after", pageParam.after);
+      }
+      return json<CommitLog>(`/api/git/commits?${query}`, { signal });
+    },
+    initialPageParam: null as CommitPageStart | null,
+    getNextPageParam: (last, _pages, start) => {
+      const after = last.commits.at(-1)?.sha;
+      return last.more && after ? { offset: (start?.offset ?? 0) + last.commits.length, after } : undefined;
+    },
     enabled: path !== null,
-    placeholderData: (previous) => previous,
+    retry: (count, error) => count < 1 && !(error instanceof RequestError && error.status === 409),
+    staleTime: 60_000,
   });
+  return { log, restart: () => client.resetQueries({ queryKey, exact: true }) };
 }
 
 /** Branch names of a worktree's repo, for the branch picker of the commits tab. */

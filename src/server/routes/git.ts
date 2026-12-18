@@ -25,6 +25,7 @@ import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import {
   branchStats,
+  CommitHistoryChanged,
   commitBlob,
   commitDetail,
   commitFileDiff,
@@ -112,23 +113,35 @@ export function gitRoutes(
     return (slug && board.snapshot.remote[slug]?.defaultBranch) || null;
   };
 
-  /** The newest commits of a worktree's branch; with `branchOnly=1`, only those not on the default branch. */
+  /** A page of a worktree's history; with `branchOnly=1`, only commits absent from the default branch. */
   app.get("/api/git/commits", async (c) => {
     const found = findWorktree(c.req.query("path"));
     if (!found) return unknownWorktree(c);
     const limit = Math.min(MAX_COMMITS, Math.max(1, Math.floor(Number(c.req.query("limit"))) || 50));
+    const offset = Number(c.req.query("offset") ?? 0);
+    const after = c.req.query("after") ?? "";
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      (offset > 0 ? !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(after) : after)
+    ) {
+      return c.json({ error: "An older page requires a positive offset and the previous commit's full SHA" }, 400);
+    }
     const query = parseCommitQuery(c.req.query("q") ?? "");
     const ref = c.req.query("ref") || undefined;
     const cwd = found.worktree.path;
-    return attempt(c, 500, async () => {
+    try {
       let exclude: string | undefined;
       if (c.req.query("branchOnly") === "1") {
         const base = await defaultBase(cwd, knownDefault(found.repo));
         if (!base) throw new Error("This repository has no default branch to compare with");
         exclude = base.ref;
       }
-      return listCommits(cwd, limit, found.repo.origin, { query, ref, exclude });
-    });
+      const page = offset > 0 ? { offset, after } : undefined;
+      return c.json(await listCommits(cwd, limit, found.repo.origin, { query, ref, exclude, page }));
+    } catch (error) {
+      return c.json({ error: message(error) }, error instanceof CommitHistoryChanged ? 409 : 500);
+    }
   });
 
   /** Branch names of a worktree's repo, for the branch picker of the commits tab. */

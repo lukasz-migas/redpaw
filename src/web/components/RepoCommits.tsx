@@ -9,6 +9,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  GitFork,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -17,7 +18,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,16 +26,11 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { ALL_BRANCHES, parseCommitQuery } from "../../shared/commitSearch.ts";
 import { imageType } from "../../shared/files.ts";
-import {
-  type CommitFile,
-  type CommitPull,
-  type CommitRemote,
-  type LocalRepo,
-  MAX_COMMITS,
-} from "../../shared/types.ts";
+import type { CommitFile, CommitPull, CommitRemote, LocalRepo } from "../../shared/types.ts";
 import {
   ago,
   openAtLine,
+  RequestError,
   useBranchStats,
   useCommit,
   useCommitDiff,
@@ -43,8 +39,11 @@ import {
   useRefs,
   worktreeBlobUrl,
 } from "../api.ts";
+import { layoutCommitGraph } from "../commitGraph.ts";
 import { pullHref, type RepoParams } from "../route.ts";
+import { COMMIT_GRAPH, setSetting, useSetting } from "../theme.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
+import { CommitGraph } from "./CommitGraph.tsx";
 import { DIFF_STYLE_OPTIONS, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
@@ -54,7 +53,7 @@ import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon } from "./status.tsx";
 import { KIND, PatchView } from "./WorktreeChanges.tsx";
 
-/** Commits added by each "show more". */
+/** Commits read at a time as the list approaches its end. */
 const PAGE = 50;
 
 /** Waiting time after the last key press before a search runs. */
@@ -415,19 +414,48 @@ export function RepoCommits({
   /** Change the address; `replace` for changes back should skip, such as typing. */
   onParams: (next: RepoParams, replace?: boolean) => void;
 }) {
-  const [limit, setLimit] = useState(PAGE);
   const q = params.q ?? "";
   const [draft, setDraft] = useState(q);
   const worktreePath = params.worktree ?? repo.path;
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
   const branchOnly = params.branchOnly === "1";
-  const log = useCommits(worktree?.path ?? null, limit, worktree?.head ?? "", q, params.ref ?? "", branchOnly);
+  const { log, restart } = useCommits(
+    worktree?.path ?? null,
+    PAGE,
+    worktree?.head ?? "",
+    q,
+    params.ref ?? "",
+    branchOnly,
+  );
+  const { data, fetchNextPage, hasNextPage, isFetching, isError } = log;
+  const commits = useMemo(() => data?.pages.flatMap((page) => page.commits) ?? [], [data]);
+  const lastPage = data?.pages.at(-1);
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const target = end.current;
+    if (!target || !lastPage?.more || isFetching || isError || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) void fetchNextPage({ cancelRefetch: false });
+      },
+      { rootMargin: "400px" },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [fetchNextPage, isError, isFetching, lastPage]);
+
   const base = useBranchStats(worktree ?? null).data?.base ?? null;
   const refs = useRefs(worktree?.path ?? null, worktree?.head ?? "");
-  const pushed = (log.data?.commits ?? []).filter((commit) => !commit.unpushed).map((commit) => commit.sha);
+  const pushed = useMemo(() => commits.filter((commit) => !commit.unpushed).map((commit) => commit.sha), [commits]);
   const remote = useCommitRemote(githubSlug, pushed);
   const query = parseCommitQuery(q);
   const searching = q.trim() !== "";
+  const showGraph = useSetting(COMMIT_GRAPH) === "shown" && !searching;
+  const graph = useMemo(
+    () => (showGraph && commits.length ? layoutCommitGraph(commits, hasNextPage) : null),
+    [showGraph, commits, hasNextPage],
+  );
+  const historyChanged = log.isFetchNextPageError && log.error instanceof RequestError && log.error.status === 409;
 
   // the search runs a moment after typing stops, and back skips the steps in between
   const latestOnParams = useRef(onParams);
@@ -444,11 +472,10 @@ export function RepoCommits({
   useEffect(() => setDraft(q), [q]);
 
   if (!worktree) return <p className="text-sm text-muted-foreground">This repository has no worktree to read.</p>;
-  const commits = log.data?.commits ?? [];
   const opened = params.commit ?? null;
-  const isOpened = (sha: string) => opened !== null && opened.length >= 7 && sha.startsWith(opened);
+  const openRow = opened !== null && opened.length >= 7 ? commits.findIndex(({ sha }) => sha.startsWith(opened)) : -1;
   // a linked commit that is not in the list, such as one from another branch or further back
-  const linked = opened && log.data && !commits.some((commit) => isOpened(commit.sha)) ? opened : null;
+  const linked = opened && log.data && openRow === -1 ? opened : null;
   const setOpened = (sha: string | null) => onParams({ commit: sha ?? undefined }, true);
 
   return (
@@ -460,7 +487,6 @@ export function RepoCommits({
             choices={worktreeChoices(repo)}
             value={worktree.path}
             onChoose={(path) => {
-              setLimit(PAGE);
               onParams({ worktree: path === repo.path ? undefined : path, commit: undefined, ref: undefined });
             }}
             className="w-full sm:w-64"
@@ -478,7 +504,6 @@ export function RepoCommits({
           ]}
           value={params.ref ?? ""}
           onChoose={(ref) => {
-            setLimit(PAGE);
             onParams({ ref: ref || undefined, commit: undefined });
           }}
           className="w-full sm:w-56"
@@ -491,46 +516,67 @@ export function RepoCommits({
             aria-pressed={branchOnly}
             title={`Show only the commits ${base ?? "the default branch"} does not have`}
             onClick={() => {
-              setLimit(PAGE);
               onParams({ branchOnly: branchOnly ? undefined : "1", commit: undefined });
             }}
           >
             Not in {base ?? "the default branch"}
           </Button>
         )}
-        <div className="relative min-w-48 flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") onParams({ q: draft || undefined, commit: undefined }, true);
-              else if (event.key === "Escape" && draft) {
-                event.stopPropagation();
-                setDraft("");
-              }
-            }}
-            placeholder="Search messages, a sha, or author: path: code: since: until:"
-            title={
-              "Words search commit messages. Narrow with author:name, path:src/file, code:text (added or removed), " +
-              'since:2w, until:2026-11-01. Quote values with spaces: author:"Ann Lee". A sha opens that commit.'
-            }
-            aria-label="Search commits"
-            className="h-8 pr-8 pl-8"
-          />
-          {draft && (
-            <button
-              type="button"
-              aria-label="Clear the search"
-              onClick={() => {
-                setDraft("");
-                onParams({ q: undefined, commit: undefined }, true);
+        <div className="flex min-w-0 flex-1 basis-64 items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") onParams({ q: draft || undefined, commit: undefined }, true);
+                else if (event.key === "Escape" && draft) {
+                  event.stopPropagation();
+                  setDraft("");
+                }
               }}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
+              placeholder="Search messages, a sha, or author: path: code: since: until:"
+              title={
+                "Words search commit messages. Narrow with author:name, path:src/file, code:text (added or removed), " +
+                'since:2w, until:2026-11-01. Quote values with spaces: author:"Ann Lee". A sha opens that commit.'
+              }
+              aria-label="Search commits"
+              className="h-8 pr-8 pl-8"
+            />
+            {draft && (
+              <button
+                type="button"
+                aria-label="Clear the search"
+                onClick={() => {
+                  setDraft("");
+                  onParams({ q: undefined, commit: undefined }, true);
+                }}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <label
+            title={searching ? "Clear the search to use the Git graph" : "Show Git graph"}
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-50 sm:w-auto sm:px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11",
+              showGraph
+                ? "border-info/30 bg-info/10 text-info hover:bg-info/15"
+                : "text-muted-foreground hover:bg-muted",
+            )}
+          >
+            <input
+              type="checkbox"
+              aria-label="Show Git graph"
+              className="sr-only"
+              checked={showGraph}
+              disabled={searching}
+              onChange={(event) => setSetting(COMMIT_GRAPH, event.currentTarget.checked ? "shown" : "hidden")}
+            />
+            <GitFork aria-hidden="true" className="size-4" />
+            <span className="hidden sm:inline">Graph</span>
+          </label>
         </div>
       </div>
       {query.problems.map((problem) => (
@@ -538,11 +584,11 @@ export function RepoCommits({
           {problem}
         </p>
       ))}
-      {query.code && log.isFetching && (
+      {query.code && isFetching && !log.isFetchingNextPage && (
         <p className="text-xs text-muted-foreground">Searching the changes of every commit, which takes a while.</p>
       )}
       {log.isLoading && <ListLoading label="Loading commits" />}
-      <ErrorText error={log.error} />
+      {!log.isFetchNextPageError && <ErrorText error={log.error} />}
       {log.data && commits.length === 0 && (
         <p className="text-sm text-muted-foreground">
           {searching
@@ -555,7 +601,7 @@ export function RepoCommits({
       {searching && commits.length > 0 && (
         <p className="text-xs text-muted-foreground">
           {commits.length}
-          {log.data?.more ? "+" : ""} matching commit{commits.length === 1 && !log.data?.more ? "" : "s"}
+          {hasNextPage ? "+" : ""} matching commit{commits.length === 1 && !hasNextPage ? "" : "s"}
         </p>
       )}
       {linked && (
@@ -580,12 +626,18 @@ export function RepoCommits({
         </div>
       )}
       {commits.length > 0 && (
-        <ul className="divide-y rounded-lg border">
-          {commits.map((commit) => {
-            const isOpen = isOpened(commit.sha);
+        <CommitGraph key={`${worktree.path}:${params.ref ?? ""}:${branchOnly}`} graph={graph} openRow={openRow}>
+          {commits.map((commit, index) => {
+            const isOpen = index === openRow;
             const info = remote[commit.sha];
             return (
-              <li key={commit.sha} className={cn(isOpen && "bg-muted/20")}>
+              <li
+                key={commit.sha}
+                data-merge={commit.parents.length > 1 ? "" : undefined}
+                className={cn(
+                  isOpen ? "bg-muted/35" : "[content-visibility:auto] [contain-intrinsic-block-size:3.5rem]",
+                )}
+              >
                 {/* the pull request links sit beside the row's button, since a link cannot be inside one */}
                 <div className="flex items-center hover:bg-muted/50">
                   <button
@@ -593,27 +645,34 @@ export function RepoCommits({
                     aria-expanded={isOpen}
                     data-row={githubSlug ? `https://github.com/${githubSlug}/commit/${commit.sha}` : ""}
                     onClick={() => setOpened(isOpen ? null : commit.sha)}
-                    className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left outline-none focus-visible:bg-muted/50"
+                    className="flex h-14 min-w-0 flex-1 items-center gap-2 py-2 pr-3 pl-[calc(var(--commit-graph-width)+0.75rem)] text-left outline-none focus-visible:bg-muted/50"
                   >
                     <ChevronRight
                       className={cn(
-                        "mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
                         isOpen && "rotate-90",
                       )}
                     />
                     {githubSlug && (
-                      <span className="mt-px flex size-4 shrink-0">{info && <CheckIcon state={info.checks} />}</span>
+                      <span className="flex size-4 shrink-0">{info && <CheckIcon state={info.checks} />}</span>
                     )}
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-2 text-sm">
                         <span className="truncate">
                           <Highlight text={commit.subject} term={query.text} />
                         </span>
-                        {commit.refs.map((ref) => (
-                          <Badge key={ref} variant="outline" className="shrink-0 font-mono">
-                            {ref}
-                          </Badge>
-                        ))}
+                        {commit.refs.length > 0 && (
+                          <span
+                            className="flex max-w-1/2 shrink-0 gap-1 overflow-hidden"
+                            title={commit.refs.join(", ")}
+                          >
+                            {commit.refs.map((ref) => (
+                              <Badge key={ref} variant="outline" className="shrink-0 font-mono">
+                                {ref}
+                              </Badge>
+                            ))}
+                          </span>
+                        )}
                         {commit.unpushed && (
                           <Badge variant="outline" className="shrink-0 text-warn">
                             not pushed
@@ -642,30 +701,44 @@ export function RepoCommits({
                   )}
                 </div>
                 {isOpen && (
-                  <CommitView
-                    path={worktree.path}
-                    sha={commit.sha}
-                    unpushed={commit.unpushed}
-                    slug={repo.slug}
-                    githubSlug={githubSlug}
-                    remote={info}
-                    now={now}
-                  />
+                  <div className="pl-(--commit-graph-width)">
+                    <CommitView
+                      path={worktree.path}
+                      sha={commit.sha}
+                      unpushed={commit.unpushed}
+                      slug={repo.slug}
+                      githubSlug={githubSlug}
+                      remote={info}
+                      now={now}
+                    />
+                  </div>
                 )}
               </li>
             );
           })}
-        </ul>
+        </CommitGraph>
       )}
-      {log.data?.more && limit < MAX_COMMITS && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={log.isFetching}
-          onClick={() => setLimit((old) => Math.min(MAX_COMMITS, old + PAGE))}
-        >
-          {log.isFetching ? "Reading" : searching ? "Show more matches" : "Show older commits"}
-        </Button>
+      {hasNextPage && (
+        <div ref={end} className="space-y-2">
+          {log.isFetchNextPageError && <ErrorText error={log.error} />}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={isFetching}
+            onClick={() => {
+              if (historyChanged) void restart();
+              else void fetchNextPage({ cancelRefetch: false });
+            }}
+          >
+            {isFetching
+              ? "Reading"
+              : historyChanged
+                ? "Reload history"
+                : searching
+                  ? "Show more matches"
+                  : "Show older commits"}
+          </Button>
+        </div>
       )}
     </div>
   );

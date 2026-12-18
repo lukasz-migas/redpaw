@@ -1209,7 +1209,7 @@ export interface CommitCheckout {
   branch: string | null;
 }
 
-/** Most commits of a branch the commits tab lists. */
+/** Most commits allowed in one history or commit-info request. */
 export const MAX_COMMITS = 500;
 
 /** One commit in the history of a worktree's branch. */
@@ -1234,10 +1234,16 @@ export interface CommitSummary {
   deletions: number;
 }
 
-/** The newest commits of a branch, and whether older ones were left out. */
+/** One page of a branch's history, and whether there are older commits. */
 export interface CommitLog {
   commits: CommitSummary[];
   more: boolean;
+}
+
+/** Position of the next page, checked against the last commit of the previous one. */
+export interface CommitPageStart {
+  offset: number;
+  after: string;
 }
 
 /** Branch names of a repo, for the branch picker of the commits tab. */
