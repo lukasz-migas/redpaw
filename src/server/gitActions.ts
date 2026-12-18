@@ -119,6 +119,12 @@ async function untrackedFiles(cwd: string, file: string): Promise<string[]> {
 export async function fileDiff(cwd: string, file: string): Promise<string> {
   const change = (await listChanges(cwd)).find((entry) => entry.path === file);
   if (!change) throw new Error(`Not a changed file: ${file}`);
+  return diffForChange(cwd, change);
+}
+
+/** Diff a change already read from this worktree by `listChanges`. */
+export async function diffForChange(cwd: string, change: FileChange): Promise<string> {
+  const file = change.path;
   if (change.kind === "untracked") {
     const files = (await untrackedFiles(cwd, file)).slice(0, MAX_FOLDER_FILES);
     const patches = await Promise.all(

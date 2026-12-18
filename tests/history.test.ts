@@ -997,10 +997,19 @@ describe("routes record actions", () => {
 
   it("records an AI commit message with the git commands that read the diffs, filterable by its type", async () => {
     const clone = makeClone("app");
-    const ai: AiProvider = { label: "Test model", complete: async () => "Add a greeting\n\nSays hello." };
+    const complete = vi.fn<AiProvider["complete"]>(async () => "Add a greeting\n\nSays hello.");
+    const ai: AiProvider = { label: "Test model", complete };
     const { send, read } = appWith([clone], { config: normaliseConfig({ commitAi: { provider: "claude" } }), ai });
     writeFileSync(path.join(clone, "a.txt"), "two\n");
-    expect((await send("/api/git/commit-message", { path: clone, files: ["a.txt"] })).status).toBe(200);
+    mkdirSync(path.join(clone, "web"));
+    writeFileSync(path.join(clone, "web", "index.html"), "hello\n");
+    writeFileSync(path.join(clone, "web", "app.ts"), "export {};\n");
+    const files = ["a.txt", "web/index.html", "web/app.ts"];
+    expect((await send("/api/git/commit-message", { path: clone, files })).status).toBe(200);
+    const material = complete.mock.calls[0]?.[1];
+    expect(material).toContain("\n+two\n");
+    expect(material).toContain("\n+hello\n");
+    expect(material).toContain("\n+export {};\n");
     await send("/api/git/fetch", { path: clone });
 
     const page = await read<ActionPage>("/api/actions?type=ai.commit-message");
@@ -1016,7 +1025,12 @@ describe("routes record actions", () => {
     expect((await read<ActionPage>("/api/actions?category=ai")).entries).toHaveLength(1);
     expect((await read<ActionPage>("/api/actions?except=ai")).entries.map((item) => item.type)).toEqual(["git.fetch"]);
     const detail = await read<ActionDetail>(`/api/actions/detail?id=${page.entries[0]?.id}`);
-    expect(detail.commands.some((command) => command.text.includes(" diff "))).toBe(true);
+    expect(
+      detail.commands.filter((command) => command.text.startsWith("git --no-optional-locks status ")),
+    ).toHaveLength(1);
+    expect(detail.commands.filter((command) => command.text.startsWith("git --no-optional-locks diff "))).toHaveLength(
+      3,
+    );
   });
 
   it("does not record an AI request refused before anything was sent", async () => {
