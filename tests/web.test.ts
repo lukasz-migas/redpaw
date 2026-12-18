@@ -3538,6 +3538,10 @@ describe("WorktreeRow", () => {
     expect(render(worktree)).toContain('title="Switch or create a branch"');
   });
 
+  it("offers to open a worktree in the file manager", () => {
+    expect(render(feature)).toContain('aria-label="Open in file manager"');
+  });
+
   it("shows untracked files in green and tracked changes in amber", () => {
     const html = render({ ...worktree, changed: 2, untracked: 5 });
     expect(html).toMatch(/title="5 untracked files" class="[^"]*\btext-ok\b/);

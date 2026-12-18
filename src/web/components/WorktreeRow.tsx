@@ -10,6 +10,7 @@ import {
   ArrowUp,
   ChevronsUpDown,
   Code,
+  FolderOpen,
   GitBranchMinus,
   GitPullRequestArrow,
   Terminal,
@@ -87,7 +88,7 @@ export function WorktreeRow({
       retry,
     }: {
       url: string;
-      target?: "editor" | "terminal";
+      target?: "editor" | "terminal" | "file manager";
       retry?: Extract<WorktreeOperation, { kind: "push-failed" }>;
     }) => {
       const [busy, done] =
@@ -96,7 +97,7 @@ export function WorktreeRow({
           : url === "/api/git/pull"
             ? [`Pulling ${name}`, `Pulled ${name}`]
             : [`Opening ${name} in the ${target}`, `Opened ${name} in the ${target}`];
-      // opening an editor or terminal is not in the action history
+      // opening an app is not in the action history
       return tracked(
         () => post<{ recovered?: boolean }>(url, { path: worktree.path, target, retry: retry?.localCommit }),
         busy,
@@ -225,6 +226,16 @@ export function WorktreeRow({
             </Button>
           )}
           <span className="ml-auto flex gap-1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Open in file manager"
+              title="Open in file manager"
+              disabled={action.isPending}
+              onClick={() => action.mutate({ url: "/api/open", target: "file manager" })}
+            >
+              <FolderOpen />
+            </Button>
             <Button
               variant="ghost"
               size="icon-xs"

@@ -3,7 +3,7 @@ import { accessSync, constants, globSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openAtLine, openIn } from "../src/server/gitActions.ts";
+import { openAtLine, openFileManager, openIn } from "../src/server/gitActions.ts";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -29,6 +29,54 @@ afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform });
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+});
+
+describe("opening the file manager", () => {
+  it("uses the system Explorer instead of an executable in the worktree", async () => {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    vi.mocked(spawn).mockImplementation(() => child());
+    const dir = String.raw`D:\worktree`;
+    await openFileManager(dir);
+    expect(spawn).toHaveBeenCalledWith(String.raw`C:\Windows\explorer.exe`, [dir], expect.any(Object));
+  });
+
+  it("reports a Linux file manager launcher failure", async () => {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    vi.stubEnv("PATH", "/usr/bin");
+    vi.mocked(statSync).mockReturnValue({ isFile: () => true } as ReturnType<typeof statSync>);
+    vi.mocked(accessSync).mockImplementation(() => undefined);
+    vi.mocked(execFile).mockImplementation((_command, _args, _options, callback) => {
+      callback?.(Object.assign(new Error("No handler"), { cmd: "xdg-open" }), "", "No handler");
+      return child();
+    });
+    vi.mocked(spawn).mockImplementation(() => child());
+    await expect(openFileManager("/worktree")).rejects.toThrow("No handler");
+  });
+
+  it.each([
+    ["darwin", "open"],
+    ["win32", String.raw`C:\Windows\explorer.exe`],
+    ["linux", "/usr/bin/xdg-open"],
+  ])("opens the worktree on %s", async (system, command) => {
+    Object.defineProperty(process, "platform", { value: system });
+    vi.stubEnv("SystemRoot", String.raw`C:\Windows`);
+    vi.stubEnv("PATH", "/usr/bin");
+    vi.mocked(statSync).mockReturnValue({ isFile: () => true } as ReturnType<typeof statSync>);
+    vi.mocked(accessSync).mockImplementation(() => undefined);
+    const dir = "/worktrees/test & build";
+    vi.mocked(execFile).mockImplementation((_command, _args, _options, callback) => {
+      callback?.(null, "", "");
+      return child();
+    });
+    vi.mocked(spawn).mockImplementation(() => child());
+    await openFileManager(dir);
+    if (system !== "win32") {
+      expect(execFile).toHaveBeenCalledWith(command, [dir], expect.any(Object), expect.any(Function));
+    } else {
+      expect(spawn).toHaveBeenCalledWith(command, [dir], { cwd: dir, detached: true, stdio: "ignore" });
+    }
+  });
 });
 
 describe("opening apps on Windows", () => {
