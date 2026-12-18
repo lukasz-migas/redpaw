@@ -512,7 +512,7 @@ export function RepoCommits({
           <Button
             type="button"
             size="xs"
-            variant={branchOnly ? "secondary" : "ghost"}
+            variant="toggle"
             aria-pressed={branchOnly}
             title={`Show only the commits ${base ?? "the default branch"} does not have`}
             onClick={() => {
@@ -562,7 +562,7 @@ export function RepoCommits({
             className={cn(
               "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-50 sm:w-auto sm:px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11",
               showGraph
-                ? "border-info/30 bg-info/10 text-info hover:bg-info/15"
+                ? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
                 : "text-muted-foreground hover:bg-muted",
             )}
           >

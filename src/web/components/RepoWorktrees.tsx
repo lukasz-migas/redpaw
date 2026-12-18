@@ -152,7 +152,7 @@ export function RepoWorktrees({
           <Button
             type="button"
             size="xs"
-            variant={hideClean ? "secondary" : "ghost"}
+            variant="toggle"
             aria-pressed={hideClean}
             title="Hide worktrees with nothing to commit, push or pull"
             onClick={() => setParams({ hideClean: hideClean ? undefined : "1" })}

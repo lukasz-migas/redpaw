@@ -241,10 +241,15 @@ function GroupEditor({
             aria-label="Filter repositories to add"
             className="h-7 max-w-64 text-xs"
           />
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <input type="checkbox" checked={onlyMembers} onChange={(event) => setOnlyMembers(event.target.checked)} />
+          <Button
+            type="button"
+            variant="toggle"
+            size="xs"
+            aria-pressed={onlyMembers}
+            onClick={() => setOnlyMembers(!onlyMembers)}
+          >
             Only in this group
-          </label>
+          </Button>
         </div>
         <ul className="max-h-72 divide-y overflow-y-auto rounded-lg border">
           {listed.map((row) => {
