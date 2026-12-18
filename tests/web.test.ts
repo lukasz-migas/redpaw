@@ -1076,7 +1076,7 @@ describe("RunPage", () => {
 });
 
 describe("Repository tab loading", () => {
-  it("shows commit placeholders while keeping the search and branch controls available", () => {
+  it("shows commit placeholders with the branch, search and graph controls", () => {
     const repo: LocalRepo = {
       name: "app",
       path: "/r/app",
@@ -1107,6 +1107,9 @@ describe("Repository tab loading", () => {
     );
     expect(html).toContain('aria-label="Branch"');
     expect(html).toContain('aria-label="Search commits"');
+    expect(html).toMatch(
+      /aria-label="Search commits".*<input type="checkbox" aria-label="Show Git graph"[^>]*checked=""/,
+    );
     expect(html).toMatch(/role="status"[^>]*>.*Loading commits/);
     expect(html).not.toContain("No commits yet.");
   });

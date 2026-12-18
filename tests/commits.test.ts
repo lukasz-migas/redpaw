@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   branchStats,
+  CommitHistoryChanged,
   commitBlob,
   commitDetail,
   commitFileDiff,
@@ -144,6 +145,83 @@ describe("commit history of a real repo", () => {
     git(empty, "init", "-q");
     expect(await listCommits(empty, 10, false)).toEqual({ commits: [], more: false });
     rmSync(empty, { recursive: true, force: true });
+  });
+
+  it("keeps children above their parents even when a merge predates one parent", async () => {
+    const tree = git(dir, "rev-parse", "HEAD^{tree}");
+    const make = (subject: string, date: string, ...parents: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "commit.gpgsign=false", "commit-tree", tree, "-m", subject, ...parents.flatMap((sha) => ["-p", sha])],
+        {
+          cwd: dir,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Tester",
+            GIT_COMMITTER_NAME: "Tester",
+            GIT_AUTHOR_EMAIL: "tester@x",
+            GIT_COMMITTER_EMAIL: "tester@x",
+            GIT_AUTHOR_DATE: date,
+            GIT_COMMITTER_DATE: date,
+          },
+        },
+      )
+        .toString()
+        .trim();
+    const older = "2026-01-01T00:00:00Z";
+    const base = git(dir, "rev-parse", "HEAD~1");
+    const main = make("Main line", older, base);
+    const side = make("Side line with a fast clock", "2099-01-01T00:00:00Z", base);
+    const merge = make("Merge", older, main, side);
+    git(dir, "branch", "graph-fixture", merge);
+    try {
+      const options = { ref: "graph-fixture" };
+      const { commits } = await listCommits(dir, 10, false, options);
+      const positions = new Map(commits.map(({ sha }, index) => [sha, index]));
+      expect(commits[0]).toMatchObject({ sha: merge, parents: [main, side] });
+      for (const [index, commit] of commits.entries()) {
+        for (const parent of commit.parents) expect(positions.get(parent)).toBeGreaterThan(index);
+      }
+      const firstPage = await listCommits(dir, 2, false, options);
+      expect(firstPage).toEqual({ commits: commits.slice(0, 2), more: true });
+      const after = firstPage.commits.at(-1)?.sha ?? "";
+      const nextPage = await listCommits(dir, 2, false, { ...options, page: { offset: 2, after } });
+      expect(nextPage).toEqual({ commits: commits.slice(2), more: false });
+
+      git(dir, "branch", "-f", "graph-fixture", make("New tip", older, merge));
+      await expect(listCommits(dir, 2, false, { ...options, page: { offset: 2, after } })).rejects.toThrow(
+        CommitHistoryChanged,
+      );
+    } finally {
+      git(dir, "branch", "-D", "graph-fixture");
+    }
+  });
+
+  it("reads beyond 500 commits and stops at the end of history", async () => {
+    const ref = "long-history";
+    const count = 505;
+    const input = Array.from({ length: count }, (_, index) => {
+      const subject = `Commit ${index + 1}`;
+      return `commit refs/heads/${ref}\ncommitter Tester <tester@x> ${1700000000 + index} +0000\ndata ${subject.length}\n${subject}\n`;
+    }).join("");
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: dir, input, stdio: "pipe" });
+    try {
+      const first = await listCommits(dir, 500, false, { ref });
+      expect(first.commits).toHaveLength(500);
+      expect(first.more).toBe(true);
+      const after = first.commits.at(-1)?.sha ?? "";
+      const older = await listCommits(dir, 50, false, { ref, page: { offset: 500, after } });
+      expect(older.commits.map(({ subject }) => subject)).toEqual([
+        "Commit 5",
+        "Commit 4",
+        "Commit 3",
+        "Commit 2",
+        "Commit 1",
+      ]);
+      expect(older.more).toBe(false);
+    } finally {
+      git(dir, "branch", "-D", ref);
+    }
   });
 
   it("counts the commits of HEAD and compares them with origin's copy of the default branch", async () => {
@@ -299,6 +377,16 @@ describe("searching and pictures in a real repo", () => {
     expect(await subjects("until:2000-01-01")).toEqual([]);
     // a search that looks like a flag is only text
     expect(await subjects('"--all"')).toEqual([]);
+  });
+
+  it("paginates search matches, skipping matching commits only", async () => {
+    const query = parseCommitQuery("author:Bo");
+    const first = await listCommits(dir, 2, false, { query });
+    expect(first.more).toBe(true);
+    const after = first.commits.at(-1)?.sha ?? "";
+    const older = await listCommits(dir, 2, false, { query, page: { offset: 2, after } });
+    expect(older.commits.map(({ subject }) => subject)).toEqual(["Rename logo", "Fix the Parser"]);
+    expect(older.more).toBe(false);
   });
 
   it("reads another branch or every branch, and refuses unknown ones", async () => {
