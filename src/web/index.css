@@ -666,12 +666,39 @@
   }
 }
 
+@keyframes ai-sheen {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .ai-writing,
+  .ai-written {
+    background-image: linear-gradient(
+      105deg,
+      transparent 30%,
+      color-mix(in oklch, var(--primary) 5%, transparent) 43%,
+      color-mix(in oklch, var(--primary) 16%, transparent) 50%,
+      color-mix(in oklch, var(--primary) 5%, transparent) 57%,
+      transparent 70%
+    );
+    background-size: 250% 100%;
+    background-repeat: no-repeat;
+  }
+
   .ai-writing {
-    animation: ai-writing 2s ease-in-out infinite;
+    animation:
+      ai-writing 2s ease-in-out infinite,
+      ai-sheen 2.8s ease-in-out infinite;
   }
   .ai-written {
-    animation: ai-written 1.5s ease-out;
+    animation:
+      ai-written 1.5s ease-out,
+      ai-sheen 1.5s ease-out;
   }
 }
 
