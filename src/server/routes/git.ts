@@ -44,6 +44,7 @@ import {
   listChanges,
   mergeBaseInto,
   openAtLine,
+  openFileManager,
   openIn,
   openWithFiles,
   pruneBranch,
@@ -901,16 +902,17 @@ export function gitRoutes(
   });
 
   /**
-   * Open a worktree in the editor or terminal chosen in the settings. The editor can also be given
+   * Open a worktree in the file manager or the editor or terminal chosen in the settings. The editor can also be given
    * `files` of the worktree to open, such as the ones a pull request conflicts on.
    */
   app.post("/api/open", async (c) => {
     const body = await readBody(c);
     const found = findWorktree(body.path);
     if (!found) return unknownWorktree(c);
-    if (body.target !== "editor" && body.target !== "terminal") {
-      return c.json({ error: "target must be editor or terminal" }, 400);
+    if (body.target !== "editor" && body.target !== "terminal" && body.target !== "file manager") {
+      return c.json({ error: "target must be editor, terminal or file manager" }, 400);
     }
+    if (body.target === "file manager") return attempt(c, 500, () => openFileManager(found.worktree.path));
     const files = Array.isArray(body.files) ? body.files.filter((file) => typeof file === "string") : [];
     if (body.target === "editor" && files.length > 0) {
       return attempt(c, 500, () => openWithFiles(found.worktree.path, files, board.config.editor));

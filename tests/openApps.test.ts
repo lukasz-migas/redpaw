@@ -3,7 +3,7 @@ import { accessSync, constants, globSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openAtLine, openIn } from "../src/server/gitActions.ts";
+import { openAtLine, openFileManager, openIn } from "../src/server/gitActions.ts";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -29,6 +29,28 @@ afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform });
   vi.unstubAllEnvs();
   vi.resetAllMocks();
+});
+
+describe("opening the file manager", () => {
+  it.each([
+    ["darwin", "open"],
+    ["win32", "explorer.exe"],
+    ["linux", "xdg-open"],
+  ])("opens the worktree on %s", async (system, command) => {
+    Object.defineProperty(process, "platform", { value: system });
+    const dir = "/worktrees/test & build";
+    vi.mocked(execFile).mockImplementation((_command, _args, _options, callback) => {
+      callback?.(null, "", "");
+      return child();
+    });
+    vi.mocked(spawn).mockImplementation(() => child());
+    await openFileManager(dir);
+    if (system === "darwin") {
+      expect(execFile).toHaveBeenCalledWith(command, [dir], expect.any(Object), expect.any(Function));
+    } else {
+      expect(spawn).toHaveBeenCalledWith(command, [dir], { cwd: dir, detached: true, stdio: "ignore" });
+    }
+  });
 });
 
 describe("opening apps on Windows", () => {

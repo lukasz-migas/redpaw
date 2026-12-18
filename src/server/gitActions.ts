@@ -889,6 +889,13 @@ async function openLinuxTerminal(dir: string, app: TerminalId): Promise<void> {
   throw new Error("Could not find a Linux terminal. Install a terminal emulator or configure xdg-terminal-exec.");
 }
 
+/** Open a worktree in the server's file manager. */
+export async function openFileManager(dir: string): Promise<void> {
+  if (process.platform === "darwin") return runLauncher("open", [dir]);
+  if (process.platform === "win32") return launchDetached("explorer.exe", [dir], dir);
+  return launchDetached("xdg-open", [dir], dir);
+}
+
 /** Open a worktree in the chosen editor or terminal on the server's machine. */
 export async function openIn(dir: string, app: EditorId | TerminalId): Promise<void> {
   if (process.platform === "darwin") return runLauncher("open", ["-a", MAC_APP[app], dir]);
