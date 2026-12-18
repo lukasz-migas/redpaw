@@ -681,6 +681,14 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .ai-writing:focus-visible,
+  .ai-written:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
 @keyframes toast-time {
   from {
     transform: scaleX(1);

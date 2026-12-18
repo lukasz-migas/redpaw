@@ -24,6 +24,7 @@ import {
   type ReviewFinding,
   type WorktreeState,
 } from "../../shared/types.ts";
+import { useAiFlash } from "../aiFlash.ts";
 import { openAtLine, post, RequestError, useChanges, useConfig, useFileDiff, worktreeBlobUrl } from "../api.ts";
 import { useTextDraft, worktreeDraftKey } from "../drafts.ts";
 import { stepRow } from "../rowNav.ts";
@@ -541,10 +542,13 @@ export function WorktreeChanges({
   const config = useConfig();
   const aiOn = config !== undefined && commitChoice(config).provider !== "none";
   const form = useRef<HTMLDivElement>(null);
+  const { flashing, flash, clear } = useAiFlash();
   const draft = useMutation({
+    onMutate: () => clear("draft"),
     mutationFn: () =>
       post<CommitDraft>("/api/git/commit-message", { path: worktree.path, files: chosen.map((file) => file.path) }),
     onSuccess: (message) => {
+      flash("draft");
       setTitle(message.title);
       setBody(message.body);
     },
@@ -768,7 +772,7 @@ export function WorktreeChanges({
           />
           <Input
             value={title}
-            className={draft.isPending ? "ai-writing" : draft.isSuccess ? "ai-written" : undefined}
+            className={draft.isPending ? "ai-writing" : flashing.has("draft") ? "ai-written" : undefined}
             disabled={save.isPending}
             onChange={(event) => setTitle(event.target.value)}
             placeholder={hint ?? "Commit title"}
@@ -780,7 +784,7 @@ export function WorktreeChanges({
           />
           <MentionTextarea
             slug={slug}
-            className={cn(TEXTAREA, "min-h-28", draft.isPending ? "ai-writing" : draft.isSuccess && "ai-written")}
+            className={cn(TEXTAREA, "min-h-28", draft.isPending ? "ai-writing" : flashing.has("draft") && "ai-written")}
             value={body}
             disabled={save.isPending}
             onChange={setBody}
