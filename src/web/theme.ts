@@ -126,6 +126,13 @@ export const PULL_FILE_TREE: Setting<"shown" | "hidden"> = {
   fallback: "shown",
 };
 
+/** Whether the repository Commits tab displays its Git graph. */
+export const COMMIT_GRAPH: Setting<"shown" | "hidden"> = {
+  key: "redpaw-commit-graph",
+  labels: { shown: "Shown", hidden: "Hidden" },
+  fallback: "shown",
+};
+
 /** The tab a pull request page opens on, as last picked on any pull request. */
 export const PULL_TAB: Setting<"conversation" | "files"> = {
   key: "redpaw-pull-tab",

@@ -9,6 +9,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  GitFork,
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
@@ -40,6 +41,7 @@ import {
 } from "../api.ts";
 import { layoutCommitGraph } from "../commitGraph.ts";
 import { pullHref, type RepoParams } from "../route.ts";
+import { COMMIT_GRAPH, setSetting, useSetting } from "../theme.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
 import { CommitGraph } from "./CommitGraph.tsx";
 import { DIFF_STYLE_OPTIONS, type DiffStyle, useDiffStyle } from "./Diff.tsx";
@@ -448,9 +450,10 @@ export function RepoCommits({
   const remote = useCommitRemote(githubSlug, pushed);
   const query = parseCommitQuery(q);
   const searching = q.trim() !== "";
+  const showGraph = useSetting(COMMIT_GRAPH) === "shown" && !searching;
   const graph = useMemo(
-    () => (!searching && commits.length ? layoutCommitGraph(commits, hasNextPage) : null),
-    [searching, commits, hasNextPage],
+    () => (showGraph && commits.length ? layoutCommitGraph(commits, hasNextPage) : null),
+    [showGraph, commits, hasNextPage],
   );
   const historyChanged = log.isFetchNextPageError && log.error instanceof RequestError && log.error.status === 409;
 
@@ -519,39 +522,61 @@ export function RepoCommits({
             Not in {base ?? "the default branch"}
           </Button>
         )}
-        <div className="relative min-w-48 flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") onParams({ q: draft || undefined, commit: undefined }, true);
-              else if (event.key === "Escape" && draft) {
-                event.stopPropagation();
-                setDraft("");
-              }
-            }}
-            placeholder="Search messages, a sha, or author: path: code: since: until:"
-            title={
-              "Words search commit messages. Narrow with author:name, path:src/file, code:text (added or removed), " +
-              'since:2w, until:2026-11-01. Quote values with spaces: author:"Ann Lee". A sha opens that commit.'
-            }
-            aria-label="Search commits"
-            className="h-8 pr-8 pl-8"
-          />
-          {draft && (
-            <button
-              type="button"
-              aria-label="Clear the search"
-              onClick={() => {
-                setDraft("");
-                onParams({ q: undefined, commit: undefined }, true);
+        <div className="flex min-w-0 flex-1 basis-64 items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") onParams({ q: draft || undefined, commit: undefined }, true);
+                else if (event.key === "Escape" && draft) {
+                  event.stopPropagation();
+                  setDraft("");
+                }
               }}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
+              placeholder="Search messages, a sha, or author: path: code: since: until:"
+              title={
+                "Words search commit messages. Narrow with author:name, path:src/file, code:text (added or removed), " +
+                'since:2w, until:2026-11-01. Quote values with spaces: author:"Ann Lee". A sha opens that commit.'
+              }
+              aria-label="Search commits"
+              className="h-8 pr-8 pl-8"
+            />
+            {draft && (
+              <button
+                type="button"
+                aria-label="Clear the search"
+                onClick={() => {
+                  setDraft("");
+                  onParams({ q: undefined, commit: undefined }, true);
+                }}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <label
+            title={searching ? "Clear the search to use the Git graph" : "Show Git graph"}
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-50 sm:w-auto sm:px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11",
+              showGraph
+                ? "border-info/30 bg-info/10 text-info hover:bg-info/15"
+                : "text-muted-foreground hover:bg-muted",
+            )}
+          >
+            <input
+              type="checkbox"
+              aria-label="Show Git graph"
+              className="sr-only"
+              checked={showGraph}
+              disabled={searching}
+              onChange={(event) => setSetting(COMMIT_GRAPH, event.currentTarget.checked ? "shown" : "hidden")}
+            />
+            <GitFork aria-hidden="true" className="size-4" />
+            <span className="hidden sm:inline">Graph</span>
+          </label>
         </div>
       </div>
       {query.problems.map((problem) => (
