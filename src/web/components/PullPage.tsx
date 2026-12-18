@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type ReactElement, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -74,7 +75,7 @@ import { useTextDraft } from "../drafts.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { useShortcut } from "../shortcuts.ts";
-import { PULL_ABOUT, PULL_TAB, setSetting, useSetting } from "../theme.ts";
+import { PULL_ABOUT, setSetting, useSetting } from "../theme.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -802,7 +803,15 @@ function ConflictHelp({ pull, local }: { pull: PullDetail; local: LocalRepo | nu
   );
 }
 
-function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | null }) {
+function Actions({
+  pull,
+  clonePath,
+  onShowConversation,
+}: {
+  pull: PullDetail;
+  clonePath: string | null;
+  onShowConversation: () => void;
+}) {
   const client = useQueryClient();
   const pullKey = pullKeyOf(pull);
   // whether GitHub can merge it is asked again when the merge is confirmed
@@ -822,8 +831,9 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   const offerDelete = !pull.crossRepository && !pull.deleteBranchOnMerge && pull.can.push;
   const box = useRef<HTMLTextAreaElement>(null);
   useShortcut("pullComment", () => {
-    setSetting(PULL_TAB, "conversation");
-    requestAnimationFrame(() => box.current?.focus());
+    // Show the conversation panel before focusing the comment box.
+    flushSync(onShowConversation);
+    box.current?.focus();
   });
   const act = usePullAct(pull, clonePath);
   const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
@@ -1270,6 +1280,9 @@ function PullPicker({ pull, kind }: { pull: PullDetail; kind: "reviewers" | "ass
   );
 }
 
+const PULL_TAB_LABELS = { conversation: "Conversation", files: "Files changed", checks: "Checks" };
+type PullTab = keyof typeof PULL_TAB_LABELS;
+
 export function PullPage({
   slug,
   number,
@@ -1285,8 +1298,7 @@ export function PullPage({
   const { data: pull, error, isLoading } = usePull(slug, number);
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
   const tabBar = useRef<HTMLDivElement>(null);
-  const tab = useSetting(PULL_TAB);
-  const setTab = (value: typeof tab) => setSetting(PULL_TAB, value);
+  const [tab, setTab] = useState<PullTab>("conversation");
   const route: Route = { page: "pull", slug, number };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -1312,7 +1324,7 @@ export function PullPage({
   const checksLabel = ["Checks", pull.checks && `overall status ${pull.checks.toLowerCase()}`, checkSummary]
     .filter(Boolean)
     .join(", ");
-  const showTab = (value: typeof tab) => {
+  const showTab = (value: PullTab) => {
     setTab(value);
     requestAnimationFrame(() => {
       tabBar.current?.scrollIntoView({ block: "start" });
@@ -1338,7 +1350,7 @@ export function PullPage({
           </div>
         </header>
 
-        <Tabs.Root value={tab} onValueChange={(value) => setTab(value as typeof tab)} className="space-y-4">
+        <Tabs.Root value={tab} onValueChange={(value) => setTab(value as PullTab)} className="space-y-4">
           <div ref={tabBar} className="-mx-4 scroll-mt-16 overflow-x-auto px-4">
             <Tabs.List aria-label="Pull request" className="flex min-w-max gap-1 border-b">
               {(["conversation", "files", "checks"] as const).map((name) => (
@@ -1348,7 +1360,7 @@ export function PullPage({
                   aria-label={name === "checks" ? checksLabel : undefined}
                   className="-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted/50 data-[state=active]:border-foreground data-[state=active]:font-medium data-[state=active]:text-foreground"
                 >
-                  {PULL_TAB.labels[name]}
+                  {PULL_TAB_LABELS[name]}
                   {name === "files" && (
                     <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">
                       {pull.changedFiles}
@@ -1377,7 +1389,12 @@ export function PullPage({
                 {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
                 {pull.state === "OPEN" ? (
                   <Section title="Review and merge">
-                    <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
+                    <Actions
+                      key={pull.headSha}
+                      pull={pull}
+                      clonePath={local?.path ?? null}
+                      onShowConversation={() => setTab("conversation")}
+                    />
                   </Section>
                 ) : (
                   <Finished pull={pull} />

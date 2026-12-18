@@ -5,7 +5,7 @@ import {
   isDarkTheme,
   isNamedTheme,
   PALETTE,
-  PULL_TAB,
+  PULL_ABOUT,
   readSetting,
   setSetting,
   THEMES,
@@ -93,10 +93,10 @@ describe("settings", () => {
     };
     vi.stubGlobal("localStorage", { getItem: blocked, setItem: blocked, removeItem: blocked });
     try {
-      setSetting(PULL_TAB, "files");
-      expect(readSetting(PULL_TAB)).toBe("files");
-      setSetting(PULL_TAB, "conversation");
-      expect(readSetting(PULL_TAB)).toBe("conversation");
+      setSetting(PULL_ABOUT, "summary");
+      expect(readSetting(PULL_ABOUT)).toBe("summary");
+      setSetting(PULL_ABOUT, "description");
+      expect(readSetting(PULL_ABOUT)).toBe("description");
     } finally {
       vi.unstubAllGlobals();
     }
@@ -110,9 +110,9 @@ describe("settings", () => {
       removeItem: (key: string) => stored.delete(key),
     });
     try {
-      setSetting(PULL_TAB, "files");
-      stored.set(PULL_TAB.key, "conversation"); // another tab
-      expect(readSetting(PULL_TAB)).toBe("conversation");
+      setSetting(PULL_ABOUT, "summary");
+      stored.set(PULL_ABOUT.key, "description"); // another tab
+      expect(readSetting(PULL_ABOUT)).toBe("description");
     } finally {
       vi.unstubAllGlobals();
     }

@@ -685,57 +685,60 @@ export function WorktreeChanges({
           tabIndex={0}
           title="Arrows move, Shift or Cmd/Ctrl picks several, Space or Enter checks or unchecks the picked files, double-click opens a file in the editor"
           onKeyDown={onListKey}
-          className="max-h-80 overflow-y-auto py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="flex-auto overflow-y-auto py-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
         >
-          {visible.map((file, index) => (
-            // biome-ignore lint/a11y/useKeyWithClickEvents: keys are handled by the list, which holds the focus
-            <div
-              key={file.path}
-              id={rowId(index)}
-              role="option"
-              aria-selected={highlighted(file.path)}
-              tabIndex={-1}
-              onClick={(event) => {
-                pick(file.path, { range: event.shiftKey, add: event.metaKey || event.ctrlKey });
-                event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus();
-              }}
-              onDoubleClick={() => openFile(file)}
-              className={cn(
-                "flex cursor-default items-center gap-2 px-2 select-none hover:bg-muted/50",
-                highlighted(file.path) && "bg-muted",
-                open?.path === file.path && "shadow-[inset_2px_0_0_var(--color-ring)]",
-              )}
-            >
-              <input
-                type="checkbox"
+          {/* Cap the rows' contribution to the panel height while letting the listbox fill the available space. */}
+          <div className="max-h-80">
+            {visible.map((file, index) => (
+              // biome-ignore lint/a11y/useKeyWithClickEvents: keys are handled by the list, which holds the focus
+              <div
+                key={file.path}
+                id={rowId(index)}
+                role="option"
+                aria-selected={highlighted(file.path)}
                 tabIndex={-1}
-                aria-label={`Include ${changedPath(file)}`}
-                checked={!excluded.has(file.path)}
-                disabled={file.kind === "conflicted"}
-                onClick={(event) => event.stopPropagation()}
-                onChange={() => toggle(file.path)}
-              />
-              <span
-                className="flex min-w-0 flex-1 items-center gap-2 py-1"
-                title={file.kind === "renamed" && file.from ? `${file.from} to ${file.path}` : changedPath(file)}
+                onClick={(event) => {
+                  pick(file.path, { range: event.shiftKey, add: event.metaKey || event.ctrlKey });
+                  event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus();
+                }}
+                onDoubleClick={() => openFile(file)}
+                className={cn(
+                  "flex cursor-default items-center gap-2 px-2 select-none hover:bg-muted/50",
+                  highlighted(file.path) && "bg-muted",
+                  open?.path === file.path && "shadow-[inset_2px_0_0_var(--color-ring)]",
+                )}
               >
+                <input
+                  type="checkbox"
+                  tabIndex={-1}
+                  aria-label={`Include ${changedPath(file)}`}
+                  checked={!excluded.has(file.path)}
+                  disabled={file.kind === "conflicted"}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={() => toggle(file.path)}
+                />
                 <span
-                  role="img"
-                  aria-label={file.kind}
-                  className={cn("w-3 shrink-0 text-center font-mono text-xs", KIND[file.kind].className)}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-1"
+                  title={file.kind === "renamed" && file.from ? `${file.from} to ${file.path}` : changedPath(file)}
                 >
-                  {KIND[file.kind].letter}
+                  <span
+                    role="img"
+                    aria-label={file.kind}
+                    className={cn("w-3 shrink-0 text-center font-mono text-xs", KIND[file.kind].className)}
+                  >
+                    {KIND[file.kind].letter}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs" dir="rtl">
+                    {/* rtl keeps the file name visible and cuts the folders instead */}
+                    <bdi>{changedPath(file)}</bdi>
+                  </span>
                 </span>
-                <span className="min-w-0 flex-1 truncate font-mono text-xs" dir="rtl">
-                  {/* rtl keeps the file name visible and cuts the folders instead */}
-                  <bdi>{changedPath(file)}</bdi>
-                </span>
-              </span>
-            </div>
-          ))}
-          {visible.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No files match.</p>}
+              </div>
+            ))}
+            {visible.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No files match.</p>}
+          </div>
         </div>
-        <div className="mt-auto space-y-2 border-t p-2">
+        <div className="space-y-2 border-t p-2">
           {conflicted && (
             <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
           )}
