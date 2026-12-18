@@ -146,6 +146,48 @@ describe("commit history of a real repo", () => {
     rmSync(empty, { recursive: true, force: true });
   });
 
+  it("keeps children above their parents even when a merge predates one parent", async () => {
+    const tree = git(dir, "rev-parse", "HEAD^{tree}");
+    const make = (subject: string, date: string, ...parents: string[]) =>
+      execFileSync(
+        "git",
+        ["-c", "commit.gpgsign=false", "commit-tree", tree, "-m", subject, ...parents.flatMap((sha) => ["-p", sha])],
+        {
+          cwd: dir,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Tester",
+            GIT_COMMITTER_NAME: "Tester",
+            GIT_AUTHOR_EMAIL: "tester@x",
+            GIT_COMMITTER_EMAIL: "tester@x",
+            GIT_AUTHOR_DATE: date,
+            GIT_COMMITTER_DATE: date,
+          },
+        },
+      )
+        .toString()
+        .trim();
+    const older = "2026-01-01T00:00:00Z";
+    const base = git(dir, "rev-parse", "HEAD~1");
+    const main = make("Main line", older, base);
+    const side = make("Side line with a fast clock", "2099-01-01T00:00:00Z", base);
+    const merge = make("Merge", older, main, side);
+    git(dir, "branch", "graph-fixture", merge);
+    try {
+      const options = { ref: "graph-fixture" };
+      const { commits } = await listCommits(dir, 10, false, options);
+      const positions = new Map(commits.map(({ sha }, index) => [sha, index]));
+      expect(commits[0]).toMatchObject({ sha: merge, parents: [main, side] });
+      for (const [index, commit] of commits.entries()) {
+        for (const parent of commit.parents) expect(positions.get(parent)).toBeGreaterThan(index);
+      }
+      const firstPage = await listCommits(dir, 2, false, options);
+      expect(firstPage).toEqual({ commits: commits.slice(0, 2), more: true });
+    } finally {
+      git(dir, "branch", "-D", "graph-fixture");
+    }
+  });
+
   it("counts the commits of HEAD and compares them with origin's copy of the default branch", async () => {
     // main is one commit ahead of origin/main, which the base is
     expect(await branchStats(dir, null)).toEqual({

@@ -179,9 +179,12 @@ export function useCommits(path: string | null, limit: number, stamp = "", q = "
   if (branchOnly) query.set("branchOnly", "1");
   return useQuery({
     queryKey: ["commits", path, limit, stamp, q, ref, branchOnly],
-    queryFn: () => json<CommitLog>(`/api/git/commits?${query}`),
+    queryFn: ({ signal }) => json<CommitLog>(`/api/git/commits?${query}`, { signal }),
     enabled: path !== null,
-    placeholderData: (previous) => previous,
+    placeholderData: (previous, oldQuery) => {
+      const key = oldQuery?.queryKey;
+      return key?.[1] === path && key[4] === q && key[5] === ref && key[6] === branchOnly ? previous : undefined;
+    },
   });
 }
 

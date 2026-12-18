@@ -199,8 +199,8 @@ export function searchArgs(query: CommitQuery): { flags: string[]; paths: string
  * The newest `limit` commits of the worktree's HEAD, or of `ref` (a branch the repo has, or
  * ALL_BRANCHES), that match `query`, leaving out those on `exclude` (a full ref the server chose,
  * such as the default branch). With `hasRemote`, commits on no remote are marked unpushed.
- * A query that is a sha gives that one commit, and is searched for in the messages when no commit
- * has it. A repo without commits has an empty history.
+ * Plain history is in topological order so every child precedes its parents. A query that is a
+ * sha gives that one commit, and is searched for in the messages when no commit has it.
  */
 export async function listCommits(
   cwd: string,
@@ -237,6 +237,7 @@ export async function listCommits(
       cwd,
       [
         "log",
+        ...(!query || isEmptyQuery(query) ? ["--topo-order"] : []),
         `--format=${LOG_FORMAT}`,
         "--shortstat",
         "-M",

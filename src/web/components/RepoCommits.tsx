@@ -17,7 +17,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,8 +43,10 @@ import {
   useRefs,
   worktreeBlobUrl,
 } from "../api.ts";
+import { layoutCommitGraph } from "../commitGraph.ts";
 import { pullHref, type RepoParams } from "../route.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
+import { CommitGraph } from "./CommitGraph.tsx";
 import { DIFF_STYLE_OPTIONS, type DiffStyle, useDiffStyle } from "./Diff.tsx";
 import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
@@ -428,6 +430,10 @@ export function RepoCommits({
   const remote = useCommitRemote(githubSlug, pushed);
   const query = parseCommitQuery(q);
   const searching = q.trim() !== "";
+  const graph = useMemo(
+    () => (!searching && log.data ? layoutCommitGraph(log.data.commits, log.data.more) : null),
+    [searching, log.data],
+  );
 
   // the search runs a moment after typing stops, and back skips the steps in between
   const latestOnParams = useRef(onParams);
@@ -580,12 +586,17 @@ export function RepoCommits({
         </div>
       )}
       {commits.length > 0 && (
-        <ul className="divide-y rounded-lg border">
+        <CommitGraph key={`${worktree.path}:${params.ref ?? ""}:${branchOnly}`} graph={graph} opened={opened}>
           {commits.map((commit) => {
             const isOpen = isOpened(commit.sha);
             const info = remote[commit.sha];
             return (
-              <li key={commit.sha} className={cn(isOpen && "bg-muted/20")}>
+              <li
+                key={commit.sha}
+                data-merge={commit.parents.length > 1 ? "" : undefined}
+                data-open={isOpen ? "" : undefined}
+                className={cn(isOpen && "bg-muted/35")}
+              >
                 {/* the pull request links sit beside the row's button, since a link cannot be inside one */}
                 <div className="flex items-center hover:bg-muted/50">
                   <button
@@ -593,27 +604,34 @@ export function RepoCommits({
                     aria-expanded={isOpen}
                     data-row={githubSlug ? `https://github.com/${githubSlug}/commit/${commit.sha}` : ""}
                     onClick={() => setOpened(isOpen ? null : commit.sha)}
-                    className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2 text-left outline-none focus-visible:bg-muted/50"
+                    className="flex min-h-14 min-w-0 flex-1 items-center gap-2 py-2 pr-3 pl-[calc(var(--commit-graph-width)+0.75rem)] text-left outline-none focus-visible:bg-muted/50"
                   >
                     <ChevronRight
                       className={cn(
-                        "mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
                         isOpen && "rotate-90",
                       )}
                     />
                     {githubSlug && (
-                      <span className="mt-px flex size-4 shrink-0">{info && <CheckIcon state={info.checks} />}</span>
+                      <span className="flex size-4 shrink-0">{info && <CheckIcon state={info.checks} />}</span>
                     )}
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex items-center gap-2 text-sm">
                         <span className="truncate">
                           <Highlight text={commit.subject} term={query.text} />
                         </span>
-                        {commit.refs.map((ref) => (
-                          <Badge key={ref} variant="outline" className="shrink-0 font-mono">
-                            {ref}
-                          </Badge>
-                        ))}
+                        {commit.refs.length > 0 && (
+                          <span
+                            className="flex max-w-1/2 shrink-0 gap-1 overflow-hidden"
+                            title={commit.refs.join(", ")}
+                          >
+                            {commit.refs.map((ref) => (
+                              <Badge key={ref} variant="outline" className="shrink-0 font-mono">
+                                {ref}
+                              </Badge>
+                            ))}
+                          </span>
+                        )}
                         {commit.unpushed && (
                           <Badge variant="outline" className="shrink-0 text-warn">
                             not pushed
@@ -642,20 +660,22 @@ export function RepoCommits({
                   )}
                 </div>
                 {isOpen && (
-                  <CommitView
-                    path={worktree.path}
-                    sha={commit.sha}
-                    unpushed={commit.unpushed}
-                    slug={repo.slug}
-                    githubSlug={githubSlug}
-                    remote={info}
-                    now={now}
-                  />
+                  <div className="pl-(--commit-graph-width)">
+                    <CommitView
+                      path={worktree.path}
+                      sha={commit.sha}
+                      unpushed={commit.unpushed}
+                      slug={repo.slug}
+                      githubSlug={githubSlug}
+                      remote={info}
+                      now={now}
+                    />
+                  </div>
                 )}
               </li>
             );
           })}
-        </ul>
+        </CommitGraph>
       )}
       {log.data?.more && limit < MAX_COMMITS && (
         <Button
@@ -666,6 +686,9 @@ export function RepoCommits({
         >
           {log.isFetching ? "Reading" : searching ? "Show more matches" : "Show older commits"}
         </Button>
+      )}
+      {log.data?.more && commits.length === MAX_COMMITS && !searching && (
+        <p className="text-xs text-muted-foreground">Showing {MAX_COMMITS} commits. Search to find older commits.</p>
       )}
     </div>
   );
