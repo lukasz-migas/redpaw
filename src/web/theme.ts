@@ -134,9 +134,9 @@ export const COMMIT_GRAPH: Setting<"shown" | "hidden"> = {
 };
 
 /** The tab a pull request page opens on, as last picked on any pull request. */
-export const PULL_TAB: Setting<"conversation" | "files"> = {
+export const PULL_TAB: Setting<"conversation" | "files" | "checks"> = {
   key: "redpaw-pull-tab",
-  labels: { conversation: "Conversation", files: "Files changed" },
+  labels: { conversation: "Conversation", files: "Files changed", checks: "Checks" },
   fallback: "conversation",
 };
 

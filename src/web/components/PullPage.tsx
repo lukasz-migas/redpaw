@@ -1,6 +1,6 @@
 /**
- * One pull request on one page: description or AI summary, review actions, checks, and the
- * conversation and full diff on tabs. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
+ * One pull request on one page, with tabs for the conversation and review actions, the full diff,
+ * and checks. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
  */
 
 import { type QueryClient, useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -28,6 +28,7 @@ import {
   Trash2,
   TriangleAlert,
 } from "lucide-react";
+import { Tabs } from "radix-ui";
 import { type ReactElement, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ import { atPullHead } from "../../shared/board.ts";
 import type {
   LocalRepo,
   MergeMethod,
+  PullCheck,
   PullCommit,
   PullConflicts,
   PullDetail,
@@ -331,48 +333,52 @@ function pullInWords(pull: PullDetail): string {
   return `"${pull.title}" (${pull.headRef} into ${pull.baseRef} in ${pull.slug})`;
 }
 
-function Checks({ pull }: { pull: PullDetail }) {
-  if (pull.checkRuns.length === 0) return <p className="text-sm text-muted-foreground">No checks.</p>;
-  const failed = pull.checkRuns.filter((check) => runTone(check) === "bad").length;
-  const running = pull.checkRuns.filter((check) => runTone(check) === "busy").length;
+/** Display order and summary labels for the check outcomes. */
+const CHECK_GROUPS = [
+  ["bad", "failed"],
+  ["busy", "pending"],
+  ["ok", "passed"],
+  ["off", "other"],
+] as const;
+
+/** The jobs reported for this pull request, with links to their run and upstream check. */
+function Checks({ slug, checks }: { slug: string; checks: PullCheck[] }) {
+  if (checks.length === 0) return <p className="text-sm text-muted-foreground">No checks.</p>;
   return (
-    <details open={failed > 0} className="rounded-lg border bg-card">
-      <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm">
-        <CheckIcon state={pull.checks} />
-        {pull.checkRuns.length} checks
-        {failed > 0 && `, ${failed} failed`}
-        {running > 0 && `, ${running} running`}
-      </summary>
-      <ul className="divide-y border-t">
-        {pull.checkRuns.map((check) => {
-          // a check that is a GitHub Actions job opens the page of its run, with logs and test results
-          const runId = runIdOf(check.url);
-          return (
-            <li key={`${check.name} ${check.url}`} className="flex items-center gap-2 px-3 py-1.5 text-sm">
-              <ToneIcon tone={runTone(check)} label={runLabel(check)} />
-              {runId ? (
-                <a href={runHref(pull.slug, runId)} className="min-w-0 flex-1 truncate hover:underline">
-                  {check.name}
-                </a>
-              ) : (
-                <span className="min-w-0 flex-1 truncate">{check.name}</span>
-              )}
-              <span className="text-xs text-muted-foreground">{runLabel(check)}</span>
-              {check.url && (
-                <a href={check.url} target="_blank" rel="noreferrer" aria-label={`Open ${check.name} on GitHub`}>
-                  <ExternalLink className="size-3.5 text-muted-foreground hover:text-foreground" />
-                </a>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </details>
+    <ul className="divide-y rounded-lg border bg-card">
+      {checks.map((check) => {
+        const runId = runIdOf(check.url);
+        const label = runLabel(check);
+        return (
+          <li key={`${check.name} ${check.url}`} className="flex items-start gap-2 px-3 py-2 text-sm">
+            <span className="mt-0.5 flex shrink-0" aria-hidden="true">
+              <ToneIcon tone={runTone(check)} label={label} />
+            </span>
+            {runId ? (
+              <a href={runHref(slug, runId)} className="min-w-0 flex-1 wrap-anywhere hover:underline">
+                {check.name}
+              </a>
+            ) : (
+              <span className="min-w-0 flex-1 wrap-anywhere">{check.name}</span>
+            )}
+            <span className="text-xs leading-5 text-muted-foreground">{label}</span>
+            {check.url && (
+              <a
+                href={check.url}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={`Open ${check.name} on GitHub`}
+                className="mt-0.5 shrink-0"
+              >
+                <ExternalLink className="size-3.5 text-muted-foreground hover:text-foreground" />
+              </a>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
-
-/** The element id of the conversation and files tabs, which picking a commit scrolls to. */
-const TABS_ID = "pull-tabs";
 
 /** The commits one author added in a row start folded from this many, unless one is new to the viewer. */
 const FOLD_COMMITS = 6;
@@ -515,7 +521,7 @@ function CommitGroup({
 
 /**
  * The comments, reviews, commits and force pushes in time order. Picking a commit shows only its
- * changes in the files below; picking it again shows all of them. Commits since the viewer's last
+ * changes in the Files changed tab; picking it again shows all of them. Commits since the viewer's last
  * review are marked new.
  */
 function Conversation({
@@ -815,7 +821,10 @@ function Actions({ pull, clonePath }: { pull: PullDetail; clonePath: string | nu
   // someone who may push can delete it
   const offerDelete = !pull.crossRepository && !pull.deleteBranchOnMerge && pull.can.push;
   const box = useRef<HTMLTextAreaElement>(null);
-  useShortcut("pullComment", () => box.current?.focus());
+  useShortcut("pullComment", () => {
+    setSetting(PULL_TAB, "conversation");
+    requestAnimationFrame(() => box.current?.focus());
+  });
   const act = usePullAct(pull, clonePath);
   const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
   const green = useGreenMerges().get(greenMergeKey(pull.slug, pull.number));
@@ -1275,6 +1284,7 @@ export function PullPage({
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
+  const tabBar = useRef<HTMLDivElement>(null);
   const tab = useSetting(PULL_TAB);
   const setTab = (value: typeof tab) => setSetting(PULL_TAB, value);
   const route: Route = { page: "pull", slug, number };
@@ -1289,11 +1299,17 @@ export function PullPage({
     );
   }
 
-  // picking a commit in the conversation, or showing all changes again, shows the files tab
-  const pickScope = (next: DiffScope) => {
-    setScope(next);
-    setTab("files");
-    requestAnimationFrame(() => document.getElementById(TABS_ID)?.scrollIntoView({ block: "start" }));
+  const checksByTone = Map.groupBy(pull.checkRuns, runTone);
+  const checkSummary = CHECK_GROUPS.flatMap(([tone, label]) => {
+    const count = checksByTone.get(tone)?.length ?? 0;
+    return count > 0 ? [`${count} ${label}`] : [];
+  }).join(" · ");
+  const showTab = (value: typeof tab) => {
+    setTab(value);
+    requestAnimationFrame(() => {
+      tabBar.current?.scrollIntoView({ block: "start" });
+      tabBar.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+    });
   };
 
   return (
@@ -1314,88 +1330,112 @@ export function PullPage({
           </div>
         </header>
 
-        {pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && <ConflictHelp pull={pull} local={local} />}
-
-        <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
-          <div className="min-w-0 space-y-6">
-            <Description pull={pull} now={now} />
-            {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
-            {pull.state === "OPEN" ? (
-              <Section title="Review and merge">
-                <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
-              </Section>
-            ) : (
-              <Finished pull={pull} />
-            )}
-          </div>
-          <aside className="space-y-6">
-            <Section title="Checks">
-              <Checks pull={pull} />
-            </Section>
-            <PullPicker pull={pull} kind="reviewers" />
-            <PullPicker pull={pull} kind="assignees" />
-            <PullPicker pull={pull} kind="labels" />
-            <Section title="Closes">
-              {pull.closingIssues.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No linked issues.</p>
-              ) : (
-                <ul className="space-y-1 text-sm">
-                  {pull.closingIssues.map((issue) => (
-                    <li key={issue.url} className="flex items-start gap-1.5">
-                      <CircleDot
-                        className={cn("mt-0.5 size-3.5 shrink-0", issue.state === "OPEN" ? "text-ok" : "text-merged")}
-                        aria-label={issue.state.toLowerCase()}
-                      />
-                      <span className="min-w-0">
-                        <LinkTo link={issue} />
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Section>
-          </aside>
-        </div>
-
-        <div id={TABS_ID} className="scroll-mt-16 space-y-4">
-          <div className="-mx-4 overflow-x-auto px-4">
-            <div role="tablist" aria-label="Pull request" className="flex min-w-max gap-1 border-b">
-              {(
-                [
-                  ["conversation", "Conversation", null],
-                  ["files", "Files changed", pull.changedFiles],
-                ] as const
-              ).map(([name, label, count]) => (
-                <button
+        <Tabs.Root value={tab} onValueChange={(value) => setTab(value as typeof tab)} className="space-y-4">
+          <div ref={tabBar} className="-mx-4 scroll-mt-16 overflow-x-auto px-4">
+            <Tabs.List aria-label="Pull request" className="flex min-w-max gap-1 border-b">
+              {(["conversation", "files", "checks"] as const).map((name) => (
+                <Tabs.Trigger
                   key={name}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === name}
-                  aria-controls={`${TABS_ID}-${name}`}
-                  onClick={() => setTab(name)}
-                  className={cn(
-                    "-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm whitespace-nowrap outline-none focus-visible:bg-muted/50",
-                    tab === name
-                      ? "border-foreground font-medium text-foreground"
-                      : "border-transparent text-muted-foreground hover:text-foreground",
-                  )}
+                  value={name}
+                  className="-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted/50 data-[state=active]:border-foreground data-[state=active]:font-medium data-[state=active]:text-foreground"
                 >
-                  {label}
-                  {count !== null && (
-                    <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">{count}</span>
+                  {PULL_TAB.labels[name]}
+                  {name === "files" && (
+                    <span className="rounded-full px-1.5 text-xs tabular-nums text-muted-foreground">
+                      {pull.changedFiles}
+                    </span>
                   )}
-                </button>
+                  {name === "checks" && checkSummary && (
+                    <>
+                      <span className="flex" aria-hidden="true">
+                        <CheckIcon state={pull.checks} className="size-3.5" />
+                      </span>
+                      <span className="sr-only text-xs tabular-nums text-muted-foreground sm:not-sr-only">
+                        {checkSummary}
+                      </span>
+                    </>
+                  )}
+                </Tabs.Trigger>
               ))}
+            </Tabs.List>
+          </div>
+          {/* Keep drafts, file filters and expanded diffs mounted while another tab is open. */}
+          <Tabs.Content value="conversation" forceMount hidden={tab !== "conversation"} className="space-y-6">
+            {pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && <ConflictHelp pull={pull} local={local} />}
+            <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
+              <div className="min-w-0 space-y-6">
+                <Description pull={pull} now={now} />
+                {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
+                {pull.state === "OPEN" ? (
+                  <Section title="Review and merge">
+                    <Actions key={pull.headSha} pull={pull} clonePath={local?.path ?? null} />
+                  </Section>
+                ) : (
+                  <Finished pull={pull} />
+                )}
+                <Conversation
+                  pull={pull}
+                  now={now}
+                  scope={scope}
+                  onScope={(next) => {
+                    setScope(next);
+                    showTab("files");
+                  }}
+                />
+              </div>
+              <aside className="space-y-6">
+                <Section title="Checks">
+                  {checkSummary ? (
+                    <Button
+                      variant="outline"
+                      className="h-auto min-h-8 max-w-full justify-start py-1.5 text-left whitespace-normal"
+                      onClick={() => showTab("checks")}
+                    >
+                      <span className="flex" aria-hidden="true">
+                        <CheckIcon state={pull.checks} />
+                      </span>
+                      {checkSummary}
+                      <ChevronRight className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">No checks.</p>
+                  )}
+                </Section>
+                <PullPicker pull={pull} kind="reviewers" />
+                <PullPicker pull={pull} kind="assignees" />
+                <PullPicker pull={pull} kind="labels" />
+                <Section title="Closes">
+                  {pull.closingIssues.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No linked issues.</p>
+                  ) : (
+                    <ul className="space-y-1 text-sm">
+                      {pull.closingIssues.map((issue) => (
+                        <li key={issue.url} className="flex items-start gap-1.5">
+                          <CircleDot
+                            className={cn(
+                              "mt-0.5 size-3.5 shrink-0",
+                              issue.state === "OPEN" ? "text-ok" : "text-merged",
+                            )}
+                            aria-label={issue.state.toLowerCase()}
+                          />
+                          <span className="min-w-0">
+                            <LinkTo link={issue} />
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Section>
+              </aside>
             </div>
-          </div>
-          {/* both stay mounted, so the files keep their filters and folds while the conversation shows */}
-          <div role="tabpanel" id={`${TABS_ID}-conversation`} hidden={tab !== "conversation"}>
-            <Conversation pull={pull} now={now} scope={scope} onScope={pickScope} />
-          </div>
-          <div role="tabpanel" id={`${TABS_ID}-files`} hidden={tab !== "files"}>
+          </Tabs.Content>
+          <Tabs.Content value="files" forceMount hidden={tab !== "files"}>
             <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} />
-          </div>
-        </div>
+          </Tabs.Content>
+          <Tabs.Content value="checks" forceMount hidden={tab !== "checks"}>
+            <Checks slug={pull.slug} checks={CHECK_GROUPS.flatMap(([tone]) => checksByTone.get(tone) ?? [])} />
+          </Tabs.Content>
+        </Tabs.Root>
       </article>
     </MarkdownRepo>
   );
