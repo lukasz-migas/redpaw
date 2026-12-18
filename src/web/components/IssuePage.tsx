@@ -477,14 +477,18 @@ export function IssuePage({
       <article className="space-y-6">
         <header className="space-y-2">
           {back}
-          <Title issue={issue} />
+          <div className="flex min-w-0 items-start gap-1">
+            <div className="min-w-0">
+              <Title issue={issue} />
+            </div>
+            <GitHubLink href={issue.url} />
+          </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <StateBadge issue={issue} />
             <span>
               {issue.slug}: opened by {issue.author ?? "unknown"} {ago(issue.createdAt, now)} ago, updated{" "}
               {ago(issue.updatedAt, now)} ago
             </span>
-            <GitHubLink href={issue.url} size="icon-xs" className="ml-auto" />
           </div>
         </header>
 

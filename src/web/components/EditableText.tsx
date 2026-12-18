@@ -58,7 +58,7 @@ export function EditableTitle({ title, number, edit }: { title: string; number: 
   if (draft === null) {
     return (
       <h1 className="flex items-start gap-2 text-lg font-semibold leading-snug">
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0 flex-1 break-words">
           {title} <span className="font-normal text-muted-foreground">#{number}</span>
         </span>
         {edit.canEdit && (
@@ -84,7 +84,7 @@ export function EditableTitle({ title, number, edit }: { title: string; number: 
         }}
       >
         <Input
-          className="min-w-0 flex-1"
+          className="min-w-0 flex-1 basis-48"
           value={draft.text}
           onChange={(event) => setDraft({ ...draft, text: event.target.value })}
           onKeyDown={(event) => event.key === "Escape" && setDraft(null)}

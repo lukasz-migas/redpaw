@@ -699,9 +699,12 @@ export function RunPage({
     <article className="space-y-6">
       <header className="space-y-2">
         {back}
-        <h1 className="text-lg font-semibold leading-snug">
-          {run.run.title} <span className="font-normal text-muted-foreground">#{run.run.runNumber}</span>
-        </h1>
+        <div className="flex min-w-0 items-start gap-1">
+          <h1 className="min-w-0 text-lg font-semibold leading-snug break-words">
+            {run.run.title} <span className="font-normal text-muted-foreground">#{run.run.runNumber}</span>
+          </h1>
+          <GitHubLink href={run.run.url} />
+        </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span className="flex items-center gap-1">
             <ToneIcon tone={tone} label={runLabel(run.run)} className="size-3.5" />
@@ -718,7 +721,6 @@ export function RunPage({
             at <span className="font-mono">{run.run.sha}</span>, {run.run.event}
             {run.attempt > 1 && `, attempt ${run.attempt}`}, updated {ago(run.run.updatedAt, now)} ago
           </span>
-          <GitHubLink href={run.run.url} size="icon-xs" className="ml-auto" />
         </div>
         <RunActions
           run={run}

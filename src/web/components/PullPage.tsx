@@ -1337,7 +1337,12 @@ export function PullPage({
       <article className="space-y-6">
         <header className="space-y-2">
           {back}
-          <Title pull={pull} />
+          <div className="flex min-w-0 items-start gap-1">
+            <div className="min-w-0">
+              <Title pull={pull} />
+            </div>
+            <GitHubLink href={pull.url} />
+          </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <StateBadge pull={pull} />
             <span>
@@ -1346,7 +1351,6 @@ export function PullPage({
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
             {pull.mergeable === "CONFLICTING" && <ConflictBadge pull={pull} local={local} />}
-            <GitHubLink href={pull.url} size="icon-xs" className="ml-auto" />
           </div>
         </header>
 
