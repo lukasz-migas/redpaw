@@ -172,12 +172,15 @@ export function BoardNavigation({
     <>
       <aside
         className={cn(
-          "col-start-1 row-span-2 row-start-2 hidden border-r bg-background lg:block",
+          "col-start-1 row-span-2 row-start-2 hidden min-w-0 border-r bg-background motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-in-out lg:block",
           collapsed ? "w-14" : "w-68",
         )}
       >
-        <nav aria-label="Board" className="sticky top-12 flex max-h-[calc(100dvh-3rem)] flex-col gap-1 py-2">
-          <div className={cn("flex shrink-0 px-2", collapsed ? "justify-center" : "justify-end")}>
+        <nav
+          aria-label="Board"
+          className="sticky top-12 flex max-h-[calc(100dvh-3rem)] flex-col gap-1 overflow-hidden py-2"
+        >
+          <div className="flex shrink-0 justify-end px-2">
             <Button
               type="button"
               variant="ghost"
@@ -221,7 +224,7 @@ export function BoardNavigation({
                     <WorkBadge count={badgeCount} className="-right-1 top-0.5" />
                     {!collapsed && (
                       <>
-                        <span className="min-w-0 flex-1 leading-tight">{label}</span>
+                        <span className="min-w-0 flex-1 truncate leading-tight">{label}</span>
                         <Count tab={tab} value={count} />
                         <ShortcutKey combo={shortcut} does="open this view" />
                       </>
