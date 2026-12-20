@@ -17,13 +17,12 @@ import {
   TrainFront,
 } from "lucide-react";
 import { DropdownMenu, Tooltip } from "radix-ui";
-import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { ShortcutAction, Shortcuts } from "../../shared/types.ts";
 import { lastTabHref, TAB_LABEL, TABS, type Tab } from "../route.ts";
 import { formatCombo } from "../shortcuts.ts";
-import { ShortcutKey } from "./ShortcutKey.tsx";
 
 const TAB_ICON: Record<Tab, LucideIcon> = {
   attention: CircleAlert,
@@ -61,10 +60,14 @@ const PHONE_LINKS = {
 const PHONE_TABS = TABS.filter((tab): tab is keyof typeof PHONE_LINKS => Object.hasOwn(PHONE_LINKS, tab));
 const MORE_TABS = TABS.filter((tab) => !Object.hasOwn(PHONE_LINKS, tab));
 const COLLAPSED_KEY = "redpaw-board-sidebar-collapsed";
+const SECTION_START: Partial<Record<Tab, string>> = { pulls: "Browse", pins: "Monitor" };
 
 const LINK =
-  "rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active=true]:bg-accent data-[active=true]:font-medium data-[active=true]:text-accent-foreground";
-const PHONE_LINK = cn(LINK, "flex min-w-0 flex-col items-center justify-center gap-1 text-[0.6875rem] leading-none");
+  "rounded-md text-muted-foreground outline-none hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active=true]:bg-accent data-[active=true]:font-semibold data-[active=true]:text-accent-foreground";
+const PHONE_LINK = cn(
+  LINK,
+  "flex min-w-0 flex-col items-center justify-center gap-1 border-b-2 border-b-transparent pt-0.5 text-[0.6875rem] leading-none data-[active=true]:border-b-current",
+);
 
 function readCollapsed(): boolean {
   try {
@@ -108,18 +111,9 @@ function scrollToDestination(event: MouseEvent<HTMLAnchorElement>): void {
   });
 }
 
-function Count({ tab, value }: { tab: Tab; value: number | undefined }) {
-  if (value === undefined) return null;
-  return (
-    <span
-      className={cn(
-        "shrink-0 rounded-full bg-muted px-1.5 text-xs tabular-nums",
-        hasPendingWork(tab, value) ? "text-foreground" : "text-muted-foreground",
-      )}
-    >
-      {value}
-    </span>
-  );
+function Count({ value }: { value: number | undefined }) {
+  if (!value) return null;
+  return <span className="shrink-0 text-xs font-medium tabular-nums">{value}</span>;
 }
 
 /** Links to every board view from the shared layout. Detail pages have no current board link. */
@@ -172,19 +166,21 @@ export function BoardNavigation({
     <>
       <aside
         className={cn(
-          "col-start-1 row-span-2 row-start-2 hidden min-w-0 border-r bg-background motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-in-out lg:block",
-          collapsed ? "w-14" : "w-68",
+          "col-start-1 row-span-2 row-start-2 hidden min-w-0 border-r border-sidebar-border bg-sidebar text-sidebar-foreground motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-in-out lg:block",
+          collapsed ? "w-16" : "w-60",
         )}
       >
         <nav
           aria-label="Board"
-          className="sticky top-12 flex max-h-[calc(100dvh-3rem)] flex-col gap-1 overflow-hidden py-2"
+          className="sticky top-(--board-header-height) flex max-h-[calc(100dvh-var(--board-header-height))] flex-col gap-2 overflow-hidden py-3"
         >
-          <div className="flex shrink-0 justify-end px-2">
+          <div className={cn("flex shrink-0 items-center px-2.5", collapsed ? "justify-center" : "justify-between")}>
+            {!collapsed && <span className="ps-2.5 text-xs font-medium">Work queue</span>}
             <Button
               type="button"
               variant="ghost"
               size="icon-lg"
+              className="hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:border-sidebar-ring focus-visible:ring-sidebar-ring aria-expanded:bg-transparent aria-expanded:text-sidebar-foreground aria-expanded:hover:bg-sidebar-accent dark:hover:bg-sidebar-accent"
               aria-label={toggleLabel}
               aria-expanded={!collapsed}
               aria-controls="board-sidebar-links"
@@ -195,7 +191,7 @@ export function BoardNavigation({
             </Button>
           </div>
           <Tooltip.Provider delayDuration={250}>
-            <ul ref={sidebarLinks} id="board-sidebar-links" className="min-h-0 space-y-0.5 overflow-y-auto px-2">
+            <ul ref={sidebarLinks} id="board-sidebar-links" className="min-h-0 space-y-0.5 overflow-y-auto px-2.5">
               {TABS.map((tab) => {
                 const label = TAB_LABEL[tab];
                 const Icon = TAB_ICON[tab];
@@ -203,6 +199,7 @@ export function BoardNavigation({
                 const badgeCount = collapsed && hasPendingWork(tab, count) ? count : undefined;
                 const shortcut = shortcuts?.[TAB_SHORTCUT[tab]][0];
                 const active = tab === current;
+                const section = SECTION_START[tab];
                 const link = (
                   <a
                     ref={active ? currentLink : undefined}
@@ -211,47 +208,57 @@ export function BoardNavigation({
                     aria-current={active ? "page" : undefined}
                     aria-label={collapsed ? label : undefined}
                     aria-description={describeCount(badgeCount)}
+                    title={!collapsed && shortcut ? `Press ${formatCombo(shortcut)} to open this view` : undefined}
                     data-active={active}
                     className={cn(
-                      LINK,
-                      "flex min-h-9 items-center",
-                      collapsed
-                        ? "relative justify-center"
-                        : "gap-2.5 px-2.5 py-1.5 text-sm [&>kbd]:max-w-24 [&>kbd]:truncate",
+                      "relative flex min-h-10 items-center rounded-md border-s-2 border-s-transparent outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring data-[active=true]:border-s-current data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:text-sidebar-accent-foreground",
+                      collapsed ? "justify-center pe-0.5" : "gap-2.5 px-2.5 py-1.5 text-sm",
                     )}
                   >
                     <Icon aria-hidden className="size-4 shrink-0" />
-                    <WorkBadge count={badgeCount} className="-right-1 top-0.5" />
+                    <WorkBadge count={badgeCount} className="right-px top-px ring-sidebar" />
                     {!collapsed && (
                       <>
                         <span className="min-w-0 flex-1 truncate leading-tight">{label}</span>
-                        <Count tab={tab} value={count} />
-                        <ShortcutKey combo={shortcut} does="open this view" />
+                        <Count value={count} />
                       </>
                     )}
                   </a>
                 );
                 return (
-                  <li key={tab}>
-                    {collapsed ? (
-                      <Tooltip.Root>
-                        <Tooltip.Trigger asChild>{link}</Tooltip.Trigger>
-                        <Tooltip.Portal>
-                          <Tooltip.Content
-                            side="right"
-                            sideOffset={10}
-                            className="z-40 flex items-center gap-2 rounded-md border bg-popover px-2.5 py-1.5 text-sm text-popover-foreground shadow-md"
-                          >
-                            {label}
-                            <Count tab={tab} value={count} />
-                            {shortcut && <kbd className="text-xs text-muted-foreground">{formatCombo(shortcut)}</kbd>}
-                          </Tooltip.Content>
-                        </Tooltip.Portal>
-                      </Tooltip.Root>
-                    ) : (
-                      link
+                  <Fragment key={tab}>
+                    {section && (
+                      <li
+                        aria-hidden
+                        className={cn(
+                          "mx-2.5 mt-3 border-t border-sidebar-border text-xs font-medium",
+                          collapsed ? "pt-1" : "pt-3 pb-1",
+                        )}
+                      >
+                        {!collapsed && section}
+                      </li>
                     )}
-                  </li>
+                    <li>
+                      {collapsed ? (
+                        <Tooltip.Root>
+                          <Tooltip.Trigger asChild>{link}</Tooltip.Trigger>
+                          <Tooltip.Portal>
+                            <Tooltip.Content
+                              side="right"
+                              sideOffset={10}
+                              className="z-40 flex items-center gap-2 rounded-md border bg-popover px-2.5 py-1.5 text-sm text-popover-foreground shadow-md"
+                            >
+                              {label}
+                              <Count value={count} />
+                              {shortcut && <kbd className="text-xs text-muted-foreground">{formatCombo(shortcut)}</kbd>}
+                            </Tooltip.Content>
+                          </Tooltip.Portal>
+                        </Tooltip.Root>
+                      ) : (
+                        link
+                      )}
+                    </li>
+                  </Fragment>
                 );
               })}
             </ul>
@@ -261,7 +268,7 @@ export function BoardNavigation({
 
       <nav
         aria-label="Board"
-        className="fixed inset-x-0 bottom-0 z-20 h-(--board-nav-height) border-t bg-background/85 backdrop-blur pr-[max(.25rem,env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] pl-[max(.25rem,env(safe-area-inset-left))] lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 h-(--board-nav-height) border-t bg-card pr-[max(.25rem,env(safe-area-inset-right))] pb-[env(safe-area-inset-bottom)] pl-[max(.25rem,env(safe-area-inset-left))] lg:hidden"
       >
         <ul className="grid h-full grid-cols-5 gap-0.5 py-0.5">
           {PHONE_TABS.map((tab) => {
@@ -324,7 +331,7 @@ export function BoardNavigation({
                         >
                           <Icon aria-hidden className="size-4 shrink-0" />
                           <span className="flex-1">{TAB_LABEL[tab]}</span>
-                          <Count tab={tab} value={counts[tab]} />
+                          <Count value={counts[tab]} />
                         </a>
                       </DropdownMenu.Item>
                     );

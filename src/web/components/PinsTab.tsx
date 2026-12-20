@@ -82,7 +82,7 @@ function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemo
                       <ToneIcon tone={runTone(job)} label={runLabel(job)} className="size-3" />
                       <span className="truncate">
                         {job.name}
-                        {step && <span className="text-muted-foreground/60">: {step.name}</span>}
+                        {step && <span className="text-muted-foreground">: {step.name}</span>}
                       </span>
                     </li>
                   );

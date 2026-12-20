@@ -38,7 +38,7 @@ function Segmented<T extends string | boolean>({
       aria-label={label}
       data-slot="segmented"
       className={cn(
-        "inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border bg-background p-0.5 dark:bg-input/30",
+        "inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-input bg-background p-0.5",
         className,
       )}
     >

@@ -245,7 +245,7 @@ export function RepoPage({
         {back}
         {slug ? (
           <>
-            <h1 className="text-lg font-semibold">{slug}</h1>
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">{slug}</h1>
             <div className="flex flex-wrap items-center gap-3">
               {refreshButton}
               {githubStatus}
@@ -273,7 +273,7 @@ export function RepoPage({
         {back}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="flex min-w-0 items-center gap-1">
-            <h1 className="flex min-w-0 items-center gap-2 text-lg font-semibold">
+            <h1 className="flex min-w-0 items-center gap-2 text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">
               <span className="truncate">
                 <span className="font-normal text-muted-foreground">{row.owner}/</span>
                 {row.name}

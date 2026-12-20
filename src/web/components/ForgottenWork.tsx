@@ -53,14 +53,15 @@ export function ForgottenWork({ now, group = null }: { now: number; group?: Repo
   const repos = (forgotten.data ?? []).filter((repo) => !group || inGroup(group, keyOf(repo)));
   if (repos.length === 0) return null;
   return (
-    <section className="overflow-hidden rounded-lg border bg-card">
-      <h3 className="flex items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
-        <Hourglass className="size-3.5" /> Forgotten work
-      </h3>
-      <ul className="divide-y">
+    <section className="min-w-0 space-y-2">
+      <h2 className="flex min-h-9 items-center text-base font-semibold tracking-tight">Forgotten work</h2>
+      <ul className="divide-y overflow-hidden rounded-lg border bg-card">
         {repos.map((repo) => (
           <li key={repo.path}>
-            <a href={repoHref(keyOf(repo))} className="block space-y-0.5 px-3 py-2 text-sm hover:bg-muted/50">
+            <a
+              href={repoHref(keyOf(repo))}
+              className="block min-h-11 space-y-0.5 px-3 py-2.5 text-sm hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4"
+            >
               <span className="block truncate font-medium">{repo.slug ?? repo.name}</span>
               {forgottenLines(repo, now).map((line) => {
                 const Icon = ICON[line.kind as keyof typeof ICON];

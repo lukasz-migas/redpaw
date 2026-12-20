@@ -36,7 +36,7 @@ const TONE_CLASS: Record<Tone, string> = {
   ok: "text-ok",
   bad: "text-bad",
   busy: "text-warn",
-  off: "text-muted-foreground/60",
+  off: "text-muted-foreground",
 };
 
 export function checkTone(state: CheckState): Tone {
@@ -76,7 +76,7 @@ const HEALTH_ICON: Record<HealthStatus, { icon: typeof CircleCheck; className: s
   pass: { icon: CircleCheck, className: "text-ok" },
   warn: { icon: TriangleAlert, className: "text-warn" },
   fail: { icon: CircleX, className: "text-bad" },
-  "n/a": { icon: CircleDashed, className: "text-muted-foreground/60" },
+  "n/a": { icon: CircleDashed, className: "text-muted-foreground" },
 };
 
 /** The outcome of a repo health check (ADR 0023), as an icon with a label. */
@@ -260,7 +260,7 @@ export function LocalSummary({ local }: { local: LocalRepo }) {
           {local.worktrees.length}
         </Chip>
       )}
-      {clean && extraWorktrees <= 0 && <span className="text-xs text-muted-foreground/60">clean</span>}
+      {clean && extraWorktrees <= 0 && <span className="text-xs text-muted-foreground">clean</span>}
     </span>
   );
 }

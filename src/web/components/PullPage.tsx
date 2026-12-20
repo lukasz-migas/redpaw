@@ -1355,7 +1355,7 @@ export function PullPage({
         </header>
 
         <Tabs.Root value={tab} onValueChange={(value) => setTab(value as PullTab)} className="space-y-4">
-          <div ref={tabBar} className="-mx-4 scroll-mt-16 overflow-x-auto px-4">
+          <div ref={tabBar} className="-mx-4 scroll-mt-(--board-header-height) overflow-x-auto px-4">
             <Tabs.List aria-label="Pull request" className="flex min-w-max gap-1 border-b">
               {(["conversation", "files", "checks"] as const).map((name) => (
                 <Tabs.Trigger

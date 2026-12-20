@@ -434,7 +434,7 @@ function Job({ slug, job, now }: { slug: string; job: JobSummary; now: number })
                     </span>
                   )}
                   {entry.startedAt && entry.completedAt && (
-                    <span className="shrink-0 text-muted-foreground/70">
+                    <span className="shrink-0 text-muted-foreground">
                       {ago(entry.startedAt, Date.parse(entry.completedAt))}
                     </span>
                   )}
@@ -700,7 +700,7 @@ export function RunPage({
       <header className="space-y-2">
         {back}
         <div className="flex min-w-0 items-start gap-1">
-          <h1 className="min-w-0 text-lg font-semibold leading-snug break-words">
+          <h1 className="min-w-0 text-2xl leading-tight font-semibold tracking-tight break-words sm:text-3xl">
             {run.run.title} <span className="font-normal text-muted-foreground">#{run.run.runNumber}</span>
           </h1>
           <GitHubLink href={run.run.url} />
