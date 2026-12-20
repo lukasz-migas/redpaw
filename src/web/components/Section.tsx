@@ -16,9 +16,9 @@ export function Section({
   children: ReactNode;
 }) {
   return (
-    <section className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        {header ?? <h2 className="text-sm font-medium text-muted-foreground">{title}</h2>}
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {header ?? <h2 className="text-base font-semibold tracking-tight">{title}</h2>}
         {aside}
       </div>
       {children}

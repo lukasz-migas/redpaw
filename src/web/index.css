@@ -55,6 +55,21 @@
 }
 
 :root,
+[data-theme] {
+  /* Inputs need a stronger edge than the separators between rows and panels. */
+  --input: color-mix(in oklab, var(--muted-foreground) 78%, var(--card));
+  /* Resolve against the colours of each theme, including nested previews. */
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--foreground);
+}
+
+:root,
 [data-theme="light"] {
   /* widths of the page and of the file list next to a diff; the settings can change them (src/web/theme.ts) */
   --page-width: 80rem;
@@ -70,21 +85,20 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.53 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  /* status colours, toned to sit in the neutral palette; as text they reach 4.5:1 on the page */
-  --ok: oklch(0.53 0.12 160);
-  --bad: oklch(0.55 0.19 27);
-  --warn: oklch(0.56 0.12 70);
-  --info: oklch(0.54 0.12 245);
-  --merged: oklch(0.53 0.17 295);
+  /* Status colours also serve as text on tinted badges. */
+  --ok: oklch(0.475 0.105 160);
+  --bad: oklch(0.5 0.18 27);
+  --warn: oklch(0.48 0.1 70);
+  --info: oklch(0.48 0.12 245);
+  --merged: oklch(0.49 0.16 295);
   /* the orange of the paw, for the rare brand mark */
   --brand: oklch(0.66 0.17 42);
   --destructive: var(--bad);
   --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: var(--muted-foreground);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -98,14 +112,6 @@
   --series-5: #ee7fac;
   --series-6: #008a17;
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
 }
 
 .dark,
@@ -125,15 +131,14 @@
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --ok: oklch(0.74 0.13 160);
-  --bad: oklch(0.7 0.16 24);
+  --bad: oklch(0.77 0.14 24);
   --warn: oklch(0.8 0.13 80);
-  --info: oklch(0.74 0.11 240);
-  --merged: oklch(0.72 0.14 295);
+  --info: oklch(0.77 0.11 240);
+  --merged: oklch(0.77 0.12 295);
   --brand: oklch(0.7 0.16 42);
   --destructive: var(--bad);
   --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --ring: var(--muted-foreground);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -145,14 +150,6 @@
   --series-4: #d28e05;
   --series-5: #e24d8b;
   --series-6: #0aac23;
-  --sidebar: oklch(0.255 0.008 255);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.335 0.011 255);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
 }
 
 /*
@@ -160,27 +157,61 @@
  * The second selector of each tints the Light and Dark preview cards in the settings too.
  */
 
-/* Redpaw tints light only; in dark it keeps the neutral colours of .dark above */
+/* Redpaw uses warm paper for the work area and pine for the navigation. */
 :root:not(.dark)[data-palette="redpaw"],
 [data-theme="light"][data-palette="redpaw"] {
-  --background: #fff7eb;
-  --foreground: #29251f;
-  --card: #fffbf3;
+  --background: #f7f3eb;
+  --foreground: #242b26;
+  --card: #fffcf6;
   --card-foreground: var(--foreground);
   --popover: var(--card);
   --popover-foreground: var(--foreground);
-  --primary: #a33415;
-  --primary-foreground: #fff7eb;
-  --secondary: #f5e9d8;
+  --primary: #a43d23;
+  --primary-foreground: #fffaf3;
+  --secondary: #ede7db;
   --secondary-foreground: var(--foreground);
   --muted: var(--secondary);
-  --muted-foreground: #584c40;
-  --warn: oklch(0.52 0.12 70);
-  --accent: #d7e4db;
-  --accent-foreground: #173b33;
-  --border: #cabbab;
+  --muted-foreground: #605c52;
+  --accent: #e2ebe2;
+  --accent-foreground: #1b3c32;
+  --border: #dcd3c5;
   --input: #93816f;
-  --ring: #185e4c;
+  --ring: #286250;
+  --sidebar: #1c322b;
+  --sidebar-foreground: #d3e0d5;
+  --sidebar-primary: #ffb59c;
+  --sidebar-accent: #304940;
+  --sidebar-accent-foreground: #fcf7ed;
+  --sidebar-border: #3a5148;
+  --sidebar-ring: var(--sidebar-primary);
+}
+
+:root.dark[data-palette="redpaw"],
+[data-theme="dark"][data-palette="redpaw"] {
+  --background: #1b211e;
+  --foreground: #f0ede3;
+  --card: #242c27;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #ffb59c;
+  --primary-foreground: #2c1d17;
+  --secondary: #2c362e;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: #bac1b5;
+  --accent: #35483e;
+  --accent-foreground: var(--foreground);
+  --border: #3b4840;
+  --input: #748278;
+  --ring: #a0c5af;
+  --sidebar: #152b24;
+  --sidebar-foreground: #c4d7c9;
+  --sidebar-primary: var(--primary);
+  --sidebar-accent: #2b4539;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: #344e41;
+  --sidebar-ring: var(--sidebar-primary);
 }
 
 :root[data-palette="slate"],
@@ -200,7 +231,6 @@
   --accent: oklch(0.94 0.018 255);
   --accent-foreground: oklch(0.25 0.018 255);
   --border: oklch(0.91 0.012 255);
-  --input: oklch(0.91 0.012 255);
   --ring: oklch(0.62 0.091 255);
 }
 
@@ -221,7 +251,6 @@
   --accent: oklch(0.29 0.03 255);
   --accent-foreground: oklch(0.96 0.006 255);
   --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.6 0.091 255);
 }
 
@@ -242,7 +271,6 @@
   --accent: oklch(0.94 0.021 45);
   --accent-foreground: oklch(0.25 0.021 45);
   --border: oklch(0.91 0.014 45);
-  --input: oklch(0.91 0.014 45);
   --ring: oklch(0.62 0.112 38);
 }
 
@@ -263,7 +291,6 @@
   --accent: oklch(0.29 0.035 45);
   --accent-foreground: oklch(0.96 0.007 45);
   --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.6 0.112 38);
 }
 
@@ -275,7 +302,7 @@
   --card-foreground: oklch(0.21 0.018 155);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.21 0.018 155);
-  --primary: oklch(0.5 0.11 155);
+  --primary: oklch(0.49 0.11 155);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.955 0.012 155);
   --secondary-foreground: oklch(0.25 0.018 155);
@@ -284,7 +311,6 @@
   --accent: oklch(0.94 0.018 155);
   --accent-foreground: oklch(0.25 0.018 155);
   --border: oklch(0.91 0.012 155);
-  --input: oklch(0.91 0.012 155);
   --ring: oklch(0.62 0.077 155);
 }
 
@@ -305,7 +331,6 @@
   --accent: oklch(0.29 0.03 155);
   --accent-foreground: oklch(0.96 0.006 155);
   --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.6 0.077 155);
 }
 
@@ -321,16 +346,8 @@
   --secondary: var(--muted);
   --secondary-foreground: var(--foreground);
   --accent-foreground: var(--foreground);
-  --input: var(--border);
   --ring: var(--primary);
   --destructive: var(--bad);
-  --sidebar: var(--card);
-  --sidebar-foreground: var(--foreground);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: var(--accent);
-  --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: var(--border);
   --sidebar-ring: var(--primary);
   --chart-1: var(--primary);
   --chart-2: var(--info);
@@ -364,7 +381,7 @@
   --muted: #313244;
   --accent: #45475a;
   --border: #313244;
-  --muted-foreground: #a6adc8;
+  --muted-foreground: #b4bcd7;
   --primary: #cba6f7;
   --primary-foreground: #1e1e2e;
   --ok: #a6e3a1;
@@ -382,14 +399,14 @@
   --muted: #383a4a;
   --accent: #44475a;
   --border: #44475a;
-  --muted-foreground: #a4abcd;
-  --primary: #bd93f9;
+  --muted-foreground: #b7bedc;
+  --primary: #cda6ff;
   --primary-foreground: #282a36;
   --ok: #50fa7b;
-  --bad: #ff5555;
+  --bad: #ffa8a8;
   --warn: #f1fa8c;
   --info: #8be9fd;
-  --merged: #ff79c6;
+  --merged: #ffa3d9;
   --brand: #ffb86c;
 }
 
@@ -400,14 +417,14 @@
   --muted: #3c3836;
   --accent: #504945;
   --border: #3c3836;
-  --muted-foreground: #a89984;
+  --muted-foreground: #c9b99f;
   --primary: #fabd2f;
   --primary-foreground: #282828;
-  --ok: #b8bb26;
-  --bad: #fb4934;
+  --ok: #c5cb43;
+  --bad: #ffa08e;
   --warn: #fabd2f;
-  --info: #83a598;
-  --merged: #d3869b;
+  --info: #a0c5b6;
+  --merged: #e9a9bd;
   --brand: #fe8019;
 }
 
@@ -418,14 +435,14 @@
   --muted: #3e3d32;
   --accent: #49483e;
   --border: #3e3d32;
-  --muted-foreground: #a59f85;
+  --muted-foreground: #bfba9f;
   --primary: #a6e22e;
   --primary-foreground: #272822;
   --ok: #a6e22e;
-  --bad: #f92672;
+  --bad: #ff9bbb;
   --warn: #e6db74;
   --info: #66d9ef;
-  --merged: #ae81ff;
+  --merged: #c6a7ff;
   --brand: #fd971f;
 }
 
@@ -436,14 +453,14 @@
   --muted: #3b4252;
   --accent: #434c5e;
   --border: #434c5e;
-  --muted-foreground: #aeb7c8;
-  --primary: #88c0d0;
+  --muted-foreground: #bac5d6;
+  --primary: #a1d4e1;
   --primary-foreground: #2e3440;
-  --ok: #a3be8c;
-  --bad: #e07b85;
-  --warn: #ebcb8b;
-  --info: #81a1c1;
-  --merged: #b48ead;
+  --ok: #c8deb7;
+  --bad: #ffccd1;
+  --warn: #f3daa4;
+  --info: #c1ddf5;
+  --merged: #ecd0e8;
   --brand: #d08770;
 }
 
@@ -454,14 +471,14 @@
   --muted: #333842;
   --accent: #3e4451;
   --border: #3e4451;
-  --muted-foreground: #9aa1ad;
-  --primary: #61afef;
+  --muted-foreground: #b0b8c6;
+  --primary: #79bef2;
   --primary-foreground: #282c34;
-  --ok: #98c379;
-  --bad: #e06c75;
+  --ok: #a5cd88;
+  --bad: #fca0a8;
   --warn: #e5c07b;
-  --info: #56b6c2;
-  --merged: #c678dd;
+  --info: #74cdd6;
+  --merged: #e0a6ef;
   --brand: #d19a66;
 }
 
@@ -477,10 +494,10 @@
   --primary: #f09a72;
   --primary-foreground: #331b13;
   --ok: oklch(0.74 0.13 160);
-  --bad: oklch(0.7 0.16 24);
+  --bad: oklch(0.77 0.14 24);
   --warn: oklch(0.8 0.13 80);
   --info: oklch(0.74 0.11 240);
-  --merged: oklch(0.72 0.14 295);
+  --merged: oklch(0.77 0.12 295);
   --brand: oklch(0.7 0.16 42);
 }
 
@@ -491,14 +508,14 @@
   --muted: #eee8d5;
   --accent: #e6dfc8;
   --border: #e3dcc6;
-  --muted-foreground: #5f6f74;
-  --primary: #1d6fa8;
+  --muted-foreground: #53636a;
+  --primary: #185b8b;
   --primary-foreground: #fdf6e3;
-  --ok: #5f6c00;
-  --bad: #c62a27;
-  --warn: #8f6b00;
-  --info: #1d6fa8;
-  --merged: #6c71c4;
+  --ok: #525e00;
+  --bad: #af2525;
+  --warn: #765800;
+  --info: var(--primary);
+  --merged: #594da9;
   --brand: #cb4b16;
 }
 
@@ -513,10 +530,10 @@
   --primary: #ff7edb;
   --primary-foreground: #262335;
   --ok: #72f1b8;
-  --bad: #fe4450;
+  --bad: #ff92a3;
   --warn: #fede5d;
   --info: #36f9f6;
-  --merged: #b893ce;
+  --merged: #c9a8e0;
   --brand: #f97e72;
 }
 
@@ -531,7 +548,7 @@
   --primary: #7aa2f7;
   --primary-foreground: #1a1b26;
   --ok: #9ece6a;
-  --bad: #f7768e;
+  --bad: #ff849c;
   --warn: #e0af68;
   --info: #7dcfff;
   --merged: #bb9af7;
@@ -548,6 +565,12 @@
   }
   .dark {
     color-scheme: dark;
+  }
+  :is(a[href], button, summary, select, label[for], input[type="checkbox"], input[type="radio"]) {
+    cursor: pointer;
+  }
+  :is(button, select, input):disabled {
+    cursor: not-allowed;
   }
   /* checkboxes in the neutral colours of the buttons instead of the browser's blue */
   input[type="checkbox"],
@@ -621,6 +644,7 @@
 /* The list row moved to with the keyboard (src/web/rowNav.ts), marked even where a row has no focus style of its own. */
 @layer components {
   [data-row] {
+    scroll-margin-top: var(--board-header-height, 0px);
     scroll-margin-bottom: var(--board-nav-height, 0px);
   }
   [data-row]:focus-visible {

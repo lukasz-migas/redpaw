@@ -105,6 +105,7 @@ import {
   parseRoute,
   rememberTab,
   setHashQuery,
+  TAB_LABEL,
   type Tab,
   useGroup,
   useHashQuery,
@@ -272,6 +273,18 @@ function Board({
   const route = useRoute();
   const tab = useTab();
   const dark = useDark();
+  const measureHeader = useCallback((header: HTMLElement | null) => {
+    const board = header?.parentElement;
+    if (!header || !board) return;
+
+    // The sticky toolbar can wrap as its controls or the text size change.
+    const measure = () =>
+      board.style.setProperty("--board-header-height", `${header.getBoundingClientRect().height}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(header, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   // the category the settings open on, when opened to edit the repo groups
@@ -571,55 +584,61 @@ function Board({
   return (
     <div
       className={cn(
-        "grid min-h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto]",
+        "grid min-h-dvh grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr_auto] [--board-header-height:7rem] sm:[--board-header-height:3.75rem]",
         showBoardNavigation &&
           "pb-(--board-nav-height) [--board-nav-height:calc(3.5rem+env(safe-area-inset-bottom))] lg:[--board-nav-height:0px]",
       )}
     >
-      <header className="sticky top-0 z-30 col-span-2 row-start-1 border-b bg-background/85 backdrop-blur lg:h-12">
-        {/* from md up three columns, so the search sits in the middle; a side that needs more room pushes it over */}
-        <div className="mx-auto grid max-w-(--page-width) grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-2 py-1 sm:flex sm:gap-3 sm:px-4 sm:py-2 md:grid md:grid-cols-[1fr_auto_1fr] lg:h-full">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <h1 className="shrink-0 text-sm font-semibold tracking-tight">
-              <a href={withQuery("#/", { group: group?.name })} className="flex items-center gap-2">
-                {/* the icon of the theme the page shows, which can differ from the system's */}
-                <img src={dark ? "/favicon.svg" : "/favicon-light.svg"} alt="" className="size-6" />
-                {/* on phones the icon alone, so the buttons fit */}
-                <span className="sr-only sm:not-sr-only">{APP_NAME}</span>
-              </a>
-            </h1>
-            {!unconfigured && (
-              <GroupPicker
-                groups={config.groups}
-                current={group}
-                counts={groupCounts}
-                total={shown.length}
-                open={groupMenuOpen}
-                shortcut={shortcutHint(pickGroupKeys)}
-                onOpenChange={setGroupMenuOpen}
-                onPick={(name) => navigate(groupHref(name))}
-                onEdit={editGroups}
+      <header ref={measureHeader} className="sticky top-0 z-30 col-span-2 row-start-1 border-b bg-card">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-3 sm:min-h-[calc(3.75rem-1px)] sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-4 lg:gap-x-6 lg:px-6">
+          <div className="flex min-w-0 items-center gap-2 py-1 sm:gap-3">
+            <a
+              href={withQuery("#/", { group: group?.name })}
+              className="flex min-h-11 shrink-0 items-center gap-2 rounded-md text-lg leading-none font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <img
+                src={dark ? "/favicon.svg" : "/favicon-light.svg"}
+                alt=""
+                width={30}
+                height={30}
+                className="size-7"
               />
+              {APP_NAME}
+            </a>
+            {!unconfigured && (
+              <div className="min-w-0 border-s ps-2 sm:ps-3">
+                <GroupPicker
+                  groups={config.groups}
+                  current={group}
+                  counts={groupCounts}
+                  total={shown.length}
+                  open={groupMenuOpen}
+                  shortcut={shortcutHint(pickGroupKeys)}
+                  onOpenChange={setGroupMenuOpen}
+                  onPick={(name) => navigate(groupHref(name))}
+                  onEdit={editGroups}
+                />
+              </div>
             )}
-            <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-              {group ? `${grouped.length} of ${shown.length}` : shown.length} repositories
-              {snapshot.viewer && `, signed in as ${snapshot.viewer}`}
-            </span>
           </div>
           <button
             type="button"
             onClick={() => setPaletteOpen(true)}
-            className="ml-auto flex h-8 items-center gap-2 rounded-lg border bg-muted/40 px-2.5 text-sm text-muted-foreground hover:text-foreground sm:w-56 md:ml-0 md:w-[clamp(14rem,34vw,32rem)]"
+            className="mx-auto flex h-11 w-11 min-w-0 max-w-md items-center justify-center gap-2 rounded-lg border border-input bg-background text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring sm:h-9 sm:w-full sm:justify-start sm:px-3"
             aria-label="Search"
             title={`Search${searchKeys.length > 0 ? ` (${searchKeys.map(formatCombo).join(" or ")})` : ""}`}
           >
-            <Search className="size-4" />
-            <span className="hidden truncate sm:inline">Search repositories, pull requests, issues</span>
+            <Search aria-hidden className="size-4 shrink-0" />
+            <span className="hidden truncate sm:inline">
+              Search<span className="hidden lg:inline"> repositories, pull requests, issues</span>
+            </span>
             {searchKey && (
-              <kbd className="ml-auto hidden rounded border px-1 text-[11px] sm:inline">{formatCombo(searchKey)}</kbd>
+              <kbd className="ml-auto hidden shrink-0 rounded border px-1.5 font-sans text-xs md:inline">
+                {formatCombo(searchKey)}
+              </kbd>
             )}
           </button>
-          <div className="flex min-w-0 items-center justify-between gap-0.5 max-sm:col-span-2 max-sm:overflow-x-auto sm:justify-end sm:gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between max-sm:col-span-2 max-sm:border-t max-sm:py-0.5 max-sm:[&_button]:size-11 sm:justify-end sm:gap-0.5 sm:[&_button]:size-8">
             <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground max-sm:shrink-0 max-sm:gap-1">
               {!connected && (
                 <span className="flex items-center gap-1 text-warn" title="Reconnecting">
@@ -627,7 +646,7 @@ function Board({
                   <span className="sr-only sm:not-sr-only">reconnecting</span>
                 </span>
               )}
-              <span className="hidden truncate xl:inline" title="Time since the last successful update">
+              <span className="hidden truncate 2xl:inline" title="Time since the last successful update">
                 GitHub {ago(snapshot.remoteAt, now)}, local {ago(snapshot.localAt, now)}
               </span>
               <Button
@@ -639,7 +658,7 @@ function Board({
                 disabled={refreshing}
                 onClick={refresh}
               >
-                <RefreshCw className={cn(refreshing && "animate-spin")} />
+                <RefreshCw className={cn(refreshing && "motion-safe:animate-spin")} />
               </Button>
             </span>
             <Button
@@ -765,7 +784,7 @@ function Board({
             shortcuts={shortcutPage === "repo" ? undefined : shortcuts}
           />
         )}
-        <main className="col-start-2 row-start-2 mx-auto w-full min-w-0 max-w-(--page-width) space-y-6 px-4 py-6">
+        <main className="col-start-2 row-start-2 mx-auto w-full min-w-0 max-w-(--page-width) space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           {readOnly && (
             <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
@@ -851,6 +870,16 @@ function Board({
             <NothingFoundPanel readOnly={readOnly} onChoose={() => setSettingsOpen(true)} />
           ) : (
             <>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b pb-4 sm:pb-5">
+                <h1 className="text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">{TAB_LABEL[tab]}</h1>
+                <p className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
+                  <span>
+                    {group ? `${grouped.length} of ${shown.length}` : shown.length}{" "}
+                    {shown.length === 1 ? "repository" : "repositories"}
+                  </span>
+                  {snapshot.viewer && <span>Signed in as {snapshot.viewer}</span>}
+                </p>
+              </div>
               {groupName && !group && (
                 <Notice>
                   There is no repository group named "{groupName}", so every repository is shown.
@@ -874,7 +903,7 @@ function Board({
                 </Notice>
               )}
               {tab === "attention" && (
-                <div className="space-y-4">
+                <div className="space-y-6">
                   <AttentionTab
                     attention={attention}
                     rows={grouped}
@@ -901,7 +930,7 @@ function Board({
                 </Suspense>
               )}
               {tab === "repos" && (
-                <section aria-label="Repositories" className="space-y-2">
+                <section aria-label="Repository list" className="space-y-3">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     <FilterBox value={filter} onChange={(q) => setHashQuery({ q })} label="Filter repositories" />
                     {hidden.size > 0 && (
@@ -955,7 +984,7 @@ function Board({
           showBoardNavigation && "lg:col-span-1 lg:col-start-2",
         )}
       >
-        <div className="mx-auto flex max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-1 px-4 py-4">
+        <div className="mx-auto flex max-w-(--page-width) flex-wrap items-center gap-x-4 gap-y-2 px-4 py-4 sm:px-6 lg:px-8">
           <span>
             {APP_NAME} {__APP_VERSION__}
           </span>

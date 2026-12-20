@@ -118,7 +118,7 @@ export function SetupPanel({
   return (
     <section className="mx-auto max-w-lg space-y-5 rounded-lg border bg-card p-6">
       <div className="space-y-1 text-center">
-        <h2 className="font-medium">Add your repositories</h2>
+        <h1 className="text-2xl font-semibold tracking-tight">Add your repositories</h1>
         <p className="text-sm text-muted-foreground">
           Point {APP_NAME} at a folder of clones, or add repositories one by one.
         </p>
@@ -198,7 +198,9 @@ export function NothingFoundPanel({
   return (
     <section className="mx-auto max-w-lg space-y-4 rounded-lg border bg-card p-6">
       <div className="space-y-1 text-center">
-        <h2 className="font-medium">{pending ? "Reading your repositories..." : "No repositories found"}</h2>
+        <h1 className="text-2xl font-semibold tracking-tight">
+          {pending ? "Reading your repositories..." : "No repositories found"}
+        </h1>
         <p className="text-sm text-muted-foreground">
           {APP_NAME} adds every git repository directly inside the folders to scan.
         </p>

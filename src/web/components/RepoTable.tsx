@@ -128,7 +128,7 @@ function HealthCell({ health, compact, className }: { health?: RepoHealth; compa
     return (
       <span
         title={health?.error ? `Health could not be read: ${health.error}` : undefined}
-        className={cn("justify-center text-xs text-muted-foreground/60", className)}
+        className={cn("justify-center text-xs text-muted-foreground", className)}
       >
         -
       </span>
@@ -229,21 +229,21 @@ const Row = memo(function Row({
   const main = row.local?.worktrees.find((worktree) => worktree.isMain) ?? row.local?.worktrees[0];
   const pullBranch = main?.upstream && main.behind > 0 && !main.error && !row.local?.error ? main.branch : null;
   return (
-    <li className={cn(COLUMNS, "hover:bg-muted/50 focus-within:bg-muted/50", hidden && "opacity-50")}>
+    <li className={cn(COLUMNS, "hover:bg-accent/60 focus-within:bg-accent/60")}>
       <a
         href={repoHref(row.key)}
         data-row={row.remote?.url ?? ""}
-        className="col-span-full row-start-1 row-end-3 grid grid-cols-subgrid grid-rows-subgrid items-center py-2 md:row-end-2"
+        className="col-span-full row-start-1 row-end-3 grid min-h-11 grid-cols-subgrid grid-rows-subgrid items-center py-2.5 md:row-end-2"
       >
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-sm font-medium">
+          <span className={cn("truncate text-sm font-medium", hidden && "text-muted-foreground")}>
             {withOwner && <span className="font-normal text-muted-foreground">{row.owner}/</span>}
             {row.name}
           </span>
           {row.remote?.isPrivate && (
-            <Lock className="size-3 shrink-0 self-center text-muted-foreground/60" aria-label="Private" />
+            <Lock className="size-3 shrink-0 self-center text-muted-foreground" aria-label="Private" />
           )}
-          {hidden && <EyeOff className="size-3 shrink-0 self-center text-muted-foreground/60" aria-label="Hidden" />}
+          {hidden && <EyeOff className="size-3 shrink-0 self-center text-muted-foreground" aria-label="Hidden" />}
           {main && (
             <span className="truncate font-mono text-xs text-muted-foreground">
               {main.branch ?? `detached ${main.head ?? ""}`}
@@ -254,7 +254,7 @@ const Row = memo(function Row({
           {row.local ? (
             <LocalSummary local={row.local} />
           ) : (
-            <span className="text-xs text-muted-foreground/60">not cloned</span>
+            <span className="text-xs text-muted-foreground">not cloned</span>
           )}
         </span>
         <span className="flex items-center justify-end gap-2">
@@ -267,7 +267,7 @@ const Row = memo(function Row({
               <Count icon={CircleDot} value={row.remote.issueCount} label="open issues" />
             </>
           ) : (
-            <span className="text-xs text-muted-foreground/60">{row.local?.slug ? "loading" : "local only"}</span>
+            <span className="text-xs text-muted-foreground">{row.local?.slug ? "loading" : "local only"}</span>
           )}
         </span>
         <HealthCell health={health} className="hidden md:flex" />
@@ -354,7 +354,7 @@ export const RepoTable = memo(function RepoTable({
       {error && (
         <p className="border-b px-3 py-1.5 text-xs text-bad">Health checks could not be read: {error.message}</p>
       )}
-      <div className={cn(COLUMNS, "hidden border-b py-1.5 text-xs text-muted-foreground md:grid")}>
+      <div className={cn(COLUMNS, "hidden border-b py-2.5 text-xs font-medium text-muted-foreground md:grid")}>
         <SortButton {...heading} column="name" label="name">
           Repository
         </SortButton>
@@ -382,9 +382,10 @@ export const RepoTable = memo(function RepoTable({
       {sections.map((section) => (
         <section key={section.id}>
           {grouped && (
-            <h3 className="border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
-              {section.title} <span className="text-muted-foreground/60">{section.rows.length}</span>
-            </h3>
+            <h2 className="flex items-center gap-2 border-b bg-muted/55 px-3 py-2 text-xs font-semibold text-foreground">
+              {section.title}{" "}
+              <span className="font-normal text-muted-foreground tabular-nums">{section.rows.length}</span>
+            </h2>
           )}
           <ul className="divide-y border-b last:border-b-0">
             {section.rows.map((row) => (

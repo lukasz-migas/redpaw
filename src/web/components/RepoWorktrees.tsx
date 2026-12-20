@@ -304,11 +304,11 @@ function IdleDefaultRow({
         <span className="ml-auto flex items-center gap-1">
           <WorkChips changed={0} untracked={0} ahead={branch.ahead} behind={branch.behind} />
           {branch.ahead === 0 && branch.behind === 0 && !unfetched && (
-            <span className="text-xs text-muted-foreground/60">up to date</span>
+            <span className="text-xs text-muted-foreground">up to date</span>
           )}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground/70">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
         <span>{branch.upstream ? `tracks ${branch.upstream}` : "no upstream branch"}</span>
         <span className="font-mono">{branch.head}</span>
         {unfetched && (

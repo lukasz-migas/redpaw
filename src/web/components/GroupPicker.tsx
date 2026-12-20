@@ -56,14 +56,14 @@ export function GroupPicker({
         <Button
           variant={current ? "secondary" : "ghost"}
           size="sm"
-          className="max-w-32 sm:max-w-44"
+          className="min-h-11 max-w-full text-muted-foreground sm:min-h-9 sm:max-w-36 xl:max-w-48"
           aria-label={`Repository group: ${label}`}
           title={`Show one group of repositories${shortcut}`}
         >
-          <Layers />
+          <Layers aria-hidden />
           {/* on phones the icon alone until a group is picked, so the header's buttons fit */}
           <span className={cn("truncate", !current && "sr-only sm:not-sr-only")}>{label}</span>
-          <ChevronDown className="text-muted-foreground" />
+          <ChevronDown aria-hidden />
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>

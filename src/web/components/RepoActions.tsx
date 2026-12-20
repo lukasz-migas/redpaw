@@ -91,7 +91,7 @@ export function RepoActions({
   const runs = useRepoRuns(remote.slug);
   const refresh = () => void client.invalidateQueries({ queryKey: repoRunsKey(remote.slug) });
   return (
-    <div id={ACTIONS_ID} className="scroll-mt-16">
+    <div id={ACTIONS_ID} className="scroll-mt-(--board-header-height)">
       <Section
         title="Actions"
         aside={

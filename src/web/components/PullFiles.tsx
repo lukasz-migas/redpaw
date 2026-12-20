@@ -102,7 +102,7 @@ function FileTree({
   return (
     <nav
       aria-label="Changed files"
-      className="sticky top-16 max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-lg border bg-card py-1 text-xs"
+      className="sticky top-[calc(var(--board-header-height)+0.25rem)] max-h-[calc(100dvh-var(--board-header-height)-1.25rem)] overflow-y-auto rounded-lg border bg-card py-1 text-xs"
     >
       {filesByFolder(files).map(([folder, inFolder]) => (
         <div key={folder}>
@@ -206,13 +206,13 @@ export const FileDiff = memo(function FileDiff({
       id={fileAnchor(file.path)}
       open={open}
       onToggle={(event) => onToggle(file.path, event.currentTarget.open)}
-      className="scroll-mt-16 overflow-hidden rounded-lg border bg-card"
+      className="scroll-mt-(--board-header-height) overflow-hidden rounded-lg border bg-card"
     >
       {/* a row for j and k, which move to the next and previous file; o opens it on GitHub */}
       <summary
         data-row={file.url}
         data-row-align="start"
-        className="flex scroll-mt-16 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-sm"
+        className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-sm"
       >
         <span className="min-w-0 truncate font-mono text-xs" title={file.path}>
           {file.from && <span className="text-muted-foreground">{file.from} to </span>}
@@ -454,7 +454,7 @@ export function PullFiles({
     <Section
       title={
         <>
-          Files changed <span className="text-muted-foreground/60">{pull.changedFiles}</span>{" "}
+          Files changed <span className="text-muted-foreground">{pull.changedFiles}</span>{" "}
           <span className="font-mono normal-case tracking-normal">
             <span className="text-ok">+{pull.additions}</span> <span className="text-bad">-{pull.deletions}</span>
           </span>

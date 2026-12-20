@@ -1204,10 +1204,10 @@ function ThemePreview({ theme, name }: { theme: Exclude<ThemeChoice, "system">; 
         ))}
       </div>
       <div className="flex min-h-0 flex-1">
-        <div className="flex w-1/5 flex-col gap-1 bg-muted px-1.5 py-2">
-          <span className="h-1 rounded-full bg-primary" />
-          <span className="h-1 rounded-full bg-muted-foreground/50" />
-          <span className="h-1 rounded-full bg-muted-foreground/50" />
+        <div className="flex w-1/5 flex-col gap-1 border-e border-sidebar-border bg-sidebar px-1.5 py-2">
+          <span className="h-1 rounded-full bg-sidebar-primary" />
+          <span className="h-1 rounded-full bg-sidebar-foreground/50" />
+          <span className="h-1 rounded-full bg-sidebar-foreground/50" />
         </div>
         <div className="flex flex-1 flex-col gap-1 px-2 py-2">
           <span className="h-1 w-3/4 rounded-full bg-foreground/70" />
@@ -1235,7 +1235,7 @@ function ThemeCards({ value, onChange }: { value: ThemeChoice; onChange: (theme:
           title={name}
           onClick={() => onChange(id)}
           className={cn(
-            "overflow-hidden rounded-lg border outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+            "overflow-hidden rounded-lg border outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
             id === value ? "ring-2 ring-primary ring-offset-2 ring-offset-background" : "hover:border-ring",
           )}
         >

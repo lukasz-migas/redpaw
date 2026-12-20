@@ -22,7 +22,7 @@ export const STATE: Record<
   blocked: { label: "blocked by upstream", variant: "secondary", icon: OctagonPause, tone: "text-warn" },
   failing: { label: "CI failing", variant: "destructive", icon: CircleX, tone: "text-bad" },
   released: { label: "released", variant: "outline", icon: PackageCheck, tone: "text-muted-foreground" },
-  unknown: { label: "unknown", variant: "outline", icon: CircleQuestionMark, tone: "text-muted-foreground/60" },
+  unknown: { label: "unknown", variant: "outline", icon: CircleQuestionMark, tone: "text-muted-foreground" },
 };
 
 /** The states in the order the filter offers them, and the plan sorts by. */

@@ -150,14 +150,14 @@ export function WorktreeRow({
         <span className="ml-auto flex items-center gap-1">
           <WorkChips {...worktree} changed={worktree.changed + worktree.conflicted} />
           {!hasLocalWork(worktree) && worktree.behind === 0 && (
-            <span className="text-xs text-muted-foreground/60">clean</span>
+            <span className="text-xs text-muted-foreground">clean</span>
           )}
         </span>
       </div>
       <div className="truncate font-mono text-xs text-muted-foreground" title={worktree.path}>
         {worktree.path}
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground/70">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
         <span>
           {worktree.error ??
             (worktree.upstream ? `tracks ${worktree.upstream}` : repo.origin ? "no upstream branch" : "no remote")}
@@ -183,7 +183,7 @@ export function WorktreeRow({
         )}
       </div>
       {stats?.last && (
-        <div className="truncate text-xs text-muted-foreground/70" title={stats.last.subject}>
+        <div className="truncate text-xs text-muted-foreground" title={stats.last.subject}>
           last commit {ago(stats.last.date, now)} ago: {stats.last.subject}
         </div>
       )}

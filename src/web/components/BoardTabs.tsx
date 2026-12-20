@@ -8,7 +8,6 @@ import {
   Check,
   CircleCheck,
   CircleDot,
-  CircleX,
   Eye,
   FolderGit2,
   FunnelX,
@@ -17,7 +16,6 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
-  Inbox,
   type LucideIcon,
   Search,
   Timer,
@@ -90,22 +88,22 @@ import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
-function List({ icon: Icon, title, children }: { icon?: LucideIcon; title?: string; children: ReactNode }) {
+function List({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
   return (
-    <section className="overflow-hidden rounded-lg border bg-card">
+    <section className="min-w-0 space-y-2">
       {title && (
-        <h3 className="flex items-center gap-1.5 border-b bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
-          {Icon && <Icon className="size-3.5" />}
-          {title}
-        </h3>
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-2">
+          <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+          {aside}
+        </div>
       )}
-      <ul className="divide-y">{children}</ul>
+      <ul className="@container/list divide-y overflow-hidden rounded-lg border bg-card">{children}</ul>
     </section>
   );
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{children}</p>;
+  return <p className="rounded-lg border bg-card px-4 py-6 text-sm text-muted-foreground">{children}</p>;
 }
 
 /**
@@ -129,12 +127,12 @@ function Item({
 }) {
   const external = !href.startsWith("#");
   return (
-    <li className="flex items-center">
+    <li className={cn("flex items-center", trail && "max-sm:flex-wrap")}>
       {lead}
       <a
         href={href}
         data-row={github ?? ""}
-        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm hover:bg-muted/50"
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-accent/60 sm:px-4"
         {...(external ? { target: "_blank", rel: "noreferrer" } : {})}
       >
         {children}
@@ -148,8 +146,10 @@ function Item({
 function Lines({ title, detail }: { title: ReactNode; detail: ReactNode }) {
   return (
     <span className="min-w-0 flex-1">
-      <span className="block truncate">{title}</span>
-      <span className="block truncate text-xs text-muted-foreground">{detail}</span>
+      <span className="block leading-snug max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate">{title}</span>
+      <span className="mt-0.5 block text-xs text-muted-foreground max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate">
+        {detail}
+      </span>
     </span>
   );
 }
@@ -224,14 +224,17 @@ export function AttentionTab({
     if (config) saveConfig({ ...config, attentionFilters });
   };
   const unseen = shown.inbox.filter(({ item }) => isUnseen(item, seen)).map(({ item }) => item);
+  const hasInbox = shown.inbox.length > 0;
+  const hasRepoWork = shown.failingCi.length > 0 || shown.myPulls.length > 0;
   const toggleReason = (reason: InboxReason) =>
     setScope({
       ...scope,
       reasons: scope.reasons.includes(reason) ? scope.reasons.filter((r) => r !== reason) : [...scope.reasons, reason],
     });
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <div className="@container space-y-5">
+      <fieldset className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        <legend className="sr-only">Attention filters</legend>
         <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
         <Segmented
           label="Saved filters"
@@ -264,6 +267,7 @@ export function AttentionTab({
                 type="button"
                 size="xs"
                 variant="toggle"
+                className={TOUCH}
                 aria-pressed={scope.reasons.includes(reason)}
                 onClick={() => toggleReason(reason)}
               >
@@ -276,6 +280,7 @@ export function AttentionTab({
             type="button"
             size="xs"
             variant="toggle"
+            className={TOUCH}
             aria-pressed={scope.unseen}
             onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
           >
@@ -289,60 +294,62 @@ export function AttentionTab({
             onSave={(name) => saveFilters([...saved, { name, ...scope }])}
           />
         )}
-      </div>
-      {shown.failingCi.length + shown.myPulls.length + shown.inbox.length === 0 ? (
-        <Empty>Nothing needs you right now</Empty>
+      </fieldset>
+      {!hasInbox && !hasRepoWork ? (
+        <Empty>{sameScope(scope, EVERYTHING) ? "Nothing needs you right now" : "No items match these filters"}</Empty>
       ) : (
-        <>
-          {shown.inbox.length > 0 && (
-            <section className="overflow-hidden rounded-lg border bg-card">
-              <h3 className="flex items-center gap-1.5 border-b bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
-                <Inbox className="size-3.5" />
-                For you
-                {unseen.length > 0 && (
-                  <Button type="button" size="xs" variant="ghost" className="ml-auto" onClick={() => markSeen(unseen)}>
-                    <Check /> Mark {unseen.length} seen
+        <div className={cn("grid items-start gap-5", hasInbox && hasRepoWork && "@min-[54rem]:grid-cols-[3fr_2fr]")}>
+          {hasInbox && (
+            <List
+              title="Inbox"
+              aside={
+                unseen.length > 0 && (
+                  <Button type="button" size="sm" variant="ghost" className={TOUCH} onClick={() => markSeen(unseen)}>
+                    <Check aria-hidden /> Mark {unseen.length} seen
                   </Button>
-                )}
-              </h3>
-              <ul className="divide-y">
-                {shown.inbox.map(({ item }) => (
-                  <InboxRow
-                    key={item.url}
-                    item={item}
-                    isNew={isUnseen(item, seen)}
-                    now={now}
-                    onSeen={() => markSeen([item])}
-                  />
-                ))}
-              </ul>
-            </section>
-          )}
-          {shown.failingCi.length > 0 && (
-            <List icon={CircleX} title="Failing on default branch">
-              {shown.failingCi.map((row) => (
-                <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
-                  <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
-                  <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
-                </Item>
+                )
+              }
+            >
+              {shown.inbox.map(({ item }) => (
+                <InboxRow
+                  key={item.url}
+                  item={item}
+                  isNew={isUnseen(item, seen)}
+                  now={now}
+                  onSeen={() => markSeen([item])}
+                />
               ))}
             </List>
           )}
-          {shown.myPulls.length > 0 && (
-            <List icon={GitPullRequest} title="Your pull requests">
-              {shown.myPulls.map(({ row, pull, reason }) => (
-                <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
-                  <CheckIcon state={pull.checks} />
-                  <Lines
-                    title={pull.title}
-                    detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
-                  />
-                  <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
-                </Item>
-              ))}
-            </List>
+          {hasRepoWork && (
+            <div className="min-w-0 space-y-5">
+              {shown.failingCi.length > 0 && (
+                <List title="Failing on default branch">
+                  {shown.failingCi.map((row) => (
+                    <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
+                      <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
+                      <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
+                    </Item>
+                  ))}
+                </List>
+              )}
+              {shown.myPulls.length > 0 && (
+                <List title="Your pull requests">
+                  {shown.myPulls.map(({ row, pull, reason }) => (
+                    <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
+                      <CheckIcon state={pull.checks} />
+                      <Lines
+                        title={pull.title}
+                        detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
+                      />
+                      <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
+                    </Item>
+                  ))}
+                </List>
+              )}
+            </div>
           )}
-        </>
+        </div>
       )}
       {leftOut > 0 && (
         <p className="text-xs text-muted-foreground">
@@ -362,27 +369,32 @@ export function AttentionTab({
 function InboxRow({ item, isNew, now, onSeen }: { item: InboxItem; isNew: boolean; now: number; onSeen: () => void }) {
   const Icon = item.kind === "pull" ? GitPullRequest : CircleDot;
   return (
-    <li className="flex items-center hover:bg-muted/50">
+    <li className="flex items-center hover:bg-accent/60 focus-within:bg-accent/60">
       <a
         href={item.kind === "pull" ? pullHref(item.slug, item.number) : issueHref(item.slug, item.number)}
         data-row={item.url}
         onClick={onSeen}
-        className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left text-sm"
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left text-sm sm:px-4"
       >
-        <span className={cn("size-1.5 shrink-0 rounded-full", isNew ? "bg-blue-500" : "bg-transparent")}>
+        <span className={cn("size-1.5 shrink-0 rounded-full", isNew && "bg-primary")}>
           {isNew && <span className="sr-only">Changed since you last saw it</span>}
         </span>
-        <Icon className="size-4 shrink-0 text-green-600" aria-label={item.kind === "pull" ? "Pull request" : "Issue"} />
-        <Lines
-          title={<span className={cn(isNew && "font-medium")}>{item.title}</span>}
-          detail={`${item.slug} #${item.number} by ${item.author ?? "unknown"}, updated ${ago(item.updatedAt, now)} ago`}
+        <Icon
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-label={item.kind === "pull" ? "Pull request" : "Issue"}
         />
-        <span className="hidden shrink-0 gap-1 sm:flex">
-          {item.reasons.map((reason) => (
-            <Badge key={reason} variant="outline">
-              {INBOX_REASONS[reason]}
-            </Badge>
-          ))}
+        <span className="flex min-w-0 flex-1 flex-col gap-y-1 @min-[32rem]/list:flex-row @min-[32rem]/list:items-center @min-[32rem]/list:gap-x-2.5">
+          <Lines
+            title={<span className={cn(isNew && "font-medium")}>{item.title}</span>}
+            detail={`${item.slug} #${item.number} by ${item.author ?? "unknown"}, updated ${ago(item.updatedAt, now)} ago`}
+          />
+          {item.reasons.length > 0 && (
+            <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground @min-[32rem]/list:max-w-1/2">
+              {item.reasons.map((reason) => (
+                <span key={reason}>{INBOX_REASONS[reason]}</span>
+              ))}
+            </span>
+          )}
         </span>
       </a>
       {isNew && (
@@ -390,7 +402,7 @@ function InboxRow({ item, isNew, now, onSeen }: { item: InboxItem; isNew: boolea
           type="button"
           size="icon-xs"
           variant="ghost"
-          className="mr-2"
+          className="mr-2 size-8 text-muted-foreground pointer-coarse:size-11"
           aria-label={`Mark ${item.slug} #${item.number} seen`}
           title="Mark seen"
           onClick={onSeen}
@@ -607,13 +619,13 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
 /** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
-    open: <CircleDot aria-hidden className="size-3 shrink-0 text-green-600" />,
+    open: <CircleDot aria-hidden className="size-3 shrink-0 text-ok" />,
     closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-merged" />,
   },
   pulls: {
-    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-green-600" />,
+    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-ok" />,
     merged: <GitMerge aria-hidden className="size-3 shrink-0 text-merged" />,
-    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-red-600" />,
+    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-bad" />,
   },
 };
 
@@ -1205,7 +1217,7 @@ function IssueList({ issues, now, ticks }: { issues: FoundIssue[]; now: number; 
           }
         >
           {issue.state === "open" ? (
-            <CircleDot className="size-4 shrink-0 text-green-600" aria-label="Open" />
+            <CircleDot className="size-4 shrink-0 text-ok" aria-label="Open" />
           ) : (
             <CircleCheck className="size-4 shrink-0 text-merged" aria-label="Closed" />
           )}
@@ -1223,12 +1235,12 @@ function IssueList({ issues, now, ticks }: { issues: FoundIssue[]; now: number; 
 function PullStateIcon({ pull }: { pull: FoundPull }) {
   if (pull.state === "merged") return <GitMerge className="size-4 shrink-0 text-merged" aria-label="Merged" />;
   if (pull.state === "closed") {
-    return <GitPullRequestClosed className="size-4 shrink-0 text-red-600" aria-label="Closed" />;
+    return <GitPullRequestClosed className="size-4 shrink-0 text-bad" aria-label="Closed" />;
   }
   if (pull.isDraft) {
     return <GitPullRequestDraft className="size-4 shrink-0 text-muted-foreground" aria-label="Draft" />;
   }
-  return <GitPullRequest className="size-4 shrink-0 text-green-600" aria-label="Open" />;
+  return <GitPullRequest className="size-4 shrink-0 text-ok" aria-label="Open" />;
 }
 
 /** What a row's own buttons do to one of the viewer's pull requests, with their toasts. */
@@ -1409,7 +1421,7 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
         const merging = greenMerges.get(key)?.state === "waiting";
         const nudges = polled && mine ? pullNudges(polled, behind[key] ?? null, now, merging) : [];
         const trail = polled && (mine || mergeWhenGreen) && (
-          <span className="mr-3 flex shrink-0 items-center gap-1">
+          <span className="flex shrink-0 flex-wrap items-center gap-1 max-sm:w-full max-sm:px-3 max-sm:pb-2 sm:mr-3">
             {mine && <MyPullActions slug={pull.slug} pull={polled} behind={behind[key] ?? null} />}
             {mergeWhenGreen && <AutoMerge slug={pull.slug} pull={polled} merge={greenMerges.get(key)} />}
           </span>

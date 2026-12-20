@@ -53,11 +53,12 @@ describe("themes", () => {
     for (const theme of named) expect(css).toContain(`[data-theme="${theme}"] {`);
   });
 
-  it("keeps the neutral dark colours for the Redpaw palette", () => {
+  it("applies the Redpaw palette to both the page and settings previews in light and dark", () => {
     const css = readFileSync(new URL("../src/web/index.css", import.meta.url), "utf8");
     expect(css).toContain(':root:not(.dark)[data-palette="redpaw"],');
-    expect(css).not.toContain('.dark[data-palette="redpaw"]');
-    expect(css).not.toContain('[data-theme="dark"][data-palette="redpaw"]');
+    expect(css).toContain('[data-theme="light"][data-palette="redpaw"] {');
+    expect(css).toContain(':root.dark[data-palette="redpaw"],');
+    expect(css).toContain('[data-theme="dark"][data-palette="redpaw"] {');
   });
 
   it("uses the default palette before paint and respects saved palettes and named themes", () => {

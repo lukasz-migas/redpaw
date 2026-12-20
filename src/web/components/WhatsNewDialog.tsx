@@ -288,7 +288,7 @@ function DayTab({
         <span className="flex items-center gap-2 text-sm font-medium whitespace-nowrap">
           {shortDate(entry.day)}
           {entry.fresh && (
-            <span className="rounded-full bg-brand/15 px-1.5 text-[0.6875rem] leading-4 font-medium text-brand">
+            <span className="rounded-full bg-brand/15 px-1.5 text-[0.6875rem] leading-4 font-medium text-foreground">
               New
             </span>
           )}

@@ -57,7 +57,7 @@ export function EditableTitle({ title, number, edit }: { title: string; number: 
   };
   if (draft === null) {
     return (
-      <h1 className="flex items-start gap-2 text-lg font-semibold leading-snug">
+      <h1 className="flex items-start gap-2 text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">
         <span className="min-w-0 flex-1 break-words">
           {title} <span className="font-normal text-muted-foreground">#{number}</span>
         </span>
