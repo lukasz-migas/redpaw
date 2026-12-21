@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { hasLocalWork } from "../../shared/board.ts";
 import type { BranchStats, LocalRepo, PruneCandidate, PullSummary, WorktreeState } from "../../shared/types.ts";
-import { ago, post, RequestError, useChanges } from "../api.ts";
+import { ago, post, RequestError } from "../api.ts";
 import { forgetWorktreeDrafts } from "../drafts.ts";
 import { pullHref } from "../route.ts";
 import { tracked } from "../toast.ts";
@@ -32,7 +32,7 @@ import { CommandOutput } from "./CommandOutput.tsx";
 import { ConflictBanner } from "./ConflictBanner.tsx";
 import { ErrorText, OpenWorktreeTerminal } from "./form.tsx";
 import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
-import { WorktreeChanges, type WorktreeOperation, worktreeChangesStamp } from "./WorktreeChanges.tsx";
+import { WorktreeChanges, type WorktreeOperation } from "./WorktreeChanges.tsx";
 
 /** Ask an agent to safely finish an interrupted Git operation or reconcile a diverged worktree. */
 export function worktreeConflictPrompt({
@@ -134,15 +134,29 @@ export function WorktreeRow({
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
   const conflicted = worktree.conflicted > 0;
   const diverged = Boolean(worktree.branch && worktree.upstream && worktree.ahead > 0 && worktree.behind > 0);
-  const changes = useChanges(conflicted && !worktree.error ? worktree.path : null, worktreeChangesStamp(worktree));
-  const conflictFiles =
-    changes.isPlaceholderData || changes.error
-      ? undefined
-      : changes.data?.filter((file) => file.kind === "conflicted").map((file) => file.path);
   // committed or discarded outside redpaw: a message written for those changes is done with
   useEffect(() => {
     if (!dirty && !worktree.error) forgetWorktreeDrafts(worktree.path, ["commit", "commit-many"]);
   }, [dirty, worktree.error, worktree.path]);
+
+  const conflictHelp = (files?: string[]) => (
+    <ConflictBanner path={worktree.path} files={files} where={worktree.path} prompt={worktreeConflictPrompt(worktree)}>
+      {conflicted ? (
+        <>
+          This worktree has{" "}
+          <span title={files?.length ? files.join("\n") : undefined}>
+            {worktree.conflicted} conflicting {worktree.conflicted === 1 ? "file" : "files"}
+          </span>
+          .
+        </>
+      ) : (
+        <>
+          <span className="font-mono">{worktree.branch}</span> has diverged from{" "}
+          <span className="font-mono">{worktree.upstream}</span>. A fast-forward pull is unavailable.
+        </>
+      )}
+    </ConflictBanner>
+  );
 
   return (
     <li className="space-y-2 px-3 py-3">
@@ -285,29 +299,7 @@ export function WorktreeRow({
           </span>
         </div>
       )}
-      {!worktree.error && (conflicted || diverged) && (
-        <ConflictBanner
-          path={worktree.path}
-          files={conflictFiles}
-          where={worktree.path}
-          prompt={worktreeConflictPrompt(worktree)}
-        >
-          {conflicted ? (
-            <>
-              This worktree has{" "}
-              <span title={conflictFiles?.length ? conflictFiles.join("\n") : undefined}>
-                {worktree.conflicted} conflicting {worktree.conflicted === 1 ? "file" : "files"}
-              </span>
-              .
-            </>
-          ) : (
-            <>
-              <span className="font-mono">{worktree.branch}</span> has diverged from{" "}
-              <span className="font-mono">{worktree.upstream}</span>. A fast-forward pull is unavailable.
-            </>
-          )}
-        </ConflictBanner>
-      )}
+      {!worktree.error && diverged && !conflicted && conflictHelp()}
       {dirty && !worktree.error && (
         <WorktreeChanges
           worktree={worktree}
@@ -315,6 +307,7 @@ export function WorktreeRow({
           pullBase={pullBase}
           slug={repo.slug}
           onOperation={onOperation}
+          renderConflictHelp={conflicted ? conflictHelp : undefined}
         />
       )}
       {operation && operation.kind !== "running" && (

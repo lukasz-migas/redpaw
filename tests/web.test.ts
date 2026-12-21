@@ -3565,7 +3565,7 @@ describe("WorktreeRow", () => {
 
   it("shows unresolved files in the affected worktree, even with a detached HEAD", () => {
     const state = { ...feature, branch: null, upstream: null, changed: 1, conflicted: 1 };
-    const client = new QueryClient();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
     client.setQueryData<FileChange[]>(
       ["changes", state.path, "abc1234:1:0:1"],
       [
@@ -3578,6 +3578,33 @@ describe("WorktreeRow", () => {
     expect(html).toContain('title="Open /r/app-feature"');
     expect(html).toContain("Copy AI prompt");
     expect(html).not.toContain("has diverged from");
+  });
+
+  it("refreshes the conflict banner with the file list at the same worktree status", async () => {
+    const state = { ...worktree, conflicted: 1 };
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const queryKey = ["changes", state.path, "abc1234:0:0:1"];
+    const conflict = (path: string): FileChange => ({ path, kind: "conflicted", staged: false });
+    client.setQueryData(queryKey, [conflict("first.ts")]);
+    expect(render(state, {}, client)).toMatch(/title="first\.ts">1<!-- --> conflicting/);
+
+    const next = Promise.withResolvers<FileChange[]>();
+    const refetch = client.fetchQuery({ queryKey, queryFn: () => next.promise, staleTime: 0 });
+    try {
+      const refreshing = render(state, {}, client);
+      expect(refreshing).toContain('aria-label="Include first.ts"');
+      expect(refreshing).toContain("Copy AI prompt");
+      expect(refreshing).not.toMatch(/title="first\.ts">1<!-- --> conflicting/);
+    } finally {
+      next.resolve([conflict("next.ts")]);
+      await refetch;
+    }
+
+    const refreshed = render(state, {}, client);
+    expect(refreshed).toContain('aria-label="Include next.ts"');
+    expect(refreshed).toMatch(/title="next\.ts">1<!-- --> conflicting/);
+    expect(refreshed).not.toContain("first.ts");
+    client.clear();
   });
 
   it("gives the agent the local worktree and the right Git state", () => {

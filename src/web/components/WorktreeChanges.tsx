@@ -6,7 +6,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, FishingHook, ScanSearch, Search, Sparkles } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
@@ -383,17 +383,13 @@ export type WorktreeOperation =
   | ({ kind: "hook-request-failed"; error: Error } & OperationSelection)
   | ({ kind: "hooks"; result: PreCommitResult } & OperationSelection);
 
-/** The snapshot fields that trigger a fresh read of the worktree's changed files. */
-export function worktreeChangesStamp(worktree: WorktreeState): string {
-  return `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
-}
-
 export function WorktreeChanges({
   worktree,
   canPush,
   pullBase,
   slug,
   onOperation,
+  renderConflictHelp,
 }: {
   worktree: WorktreeState;
   /** The repo has a remote to push to. */
@@ -403,8 +399,10 @@ export function WorktreeChanges({
   /** The repo on GitHub, whose issues and pull requests "#" in the description lists. */
   slug: string | null;
   onOperation: (operation: WorktreeOperation | null) => void;
+  /** Show the conflict banner, with paths only when the file list is fresh. */
+  renderConflictHelp?: (files?: string[]) => ReactNode;
 }) {
-  const stamp = worktreeChangesStamp(worktree);
+  const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const listId = useId();
   const focusCount = useFocusCount();
   // A new key starts a fresh read even when the first request is still in flight.
@@ -650,10 +648,23 @@ export function WorktreeChanges({
       {shownFiles && !hasFreshFiles && <p className="text-xs text-warn">Showing cached file list</p>}
     </>
   );
-  if (!shownFiles && changes.isLoading) return <p className="text-sm text-muted-foreground">Reading changes</p>;
-  if (files.length === 0) return readStatus;
+  const conflictHelp = renderConflictHelp?.(
+    hasFreshFiles ? currentFiles.filter((file) => file.kind === "conflicted").map((file) => file.path) : undefined,
+  );
+  if (files.length === 0) {
+    return (
+      <>
+        {conflictHelp}
+        {!shownFiles && changes.isLoading ? (
+          <p className="text-sm text-muted-foreground">Reading changes</p>
+        ) : (
+          readStatus
+        )}
+      </>
+    );
+  }
 
-  return (
+  const changesForm = (
     <div
       ref={form}
       data-commit-form
@@ -917,5 +928,11 @@ export function WorktreeChanges({
         )}
       </div>
     </div>
+  );
+  return (
+    <>
+      {conflictHelp}
+      {changesForm}
+    </>
   );
 }
