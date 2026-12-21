@@ -97,6 +97,10 @@ type SearchItem = {
   pull_request?: { merged_at: string | null };
 };
 
+/** Results GitHub returns per search page, and how many pages one search reads (a longer range can have more than 100). */
+const SEARCH_PAGE = 100;
+const MAX_SEARCH_PAGES = 5;
+
 /** The GitHub searches behind each kind, and which date of a result counts. */
 function searches(viewer: string, range: string) {
   return [
@@ -149,8 +153,17 @@ export async function myGitHubActivity(
   const items: ActivityItem[] = [];
   // one after another, as searches are sent anyway, so a failure stops the rest
   for (const search of searches(viewer, `${searchBound(from, "00:00:00")}..${searchBound(to, "23:59:59")}`)) {
-    const body = await restGet(cache, `/search/issues?per_page=100&q=${encodeURIComponent(search.q)}`);
-    for (const item of (body?.items ?? []) as SearchItem[]) {
+    const found: SearchItem[] = [];
+    for (let page = 1; page <= MAX_SEARCH_PAGES; page++) {
+      const body = await restGet(
+        cache,
+        `/search/issues?per_page=${SEARCH_PAGE}&page=${page}&q=${encodeURIComponent(search.q)}`,
+      );
+      const results = (body?.items ?? []) as SearchItem[];
+      found.push(...results);
+      if (results.length < SEARCH_PAGE) break;
+    }
+    for (const item of found) {
       items.push({
         kind: search.kind,
         repo: item.repository_url.replace(/^https:\/\/api\.github\.com\/repos\//, ""),
@@ -197,11 +210,15 @@ export function byDate(items: ActivityItem[]): ActivityItem[] {
   return [...items].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
 }
 
-/** The timeline as plain lines, oldest first and dated by local day, for an AI standup. */
-export function standupMaterial(items: ActivityItem[], from: string, to: string): string {
+/**
+ * The timeline as plain lines, oldest first and dated by local day, for an AI standup. `since` (ms)
+ * is where the window starts when that is mid-day.
+ */
+export function standupMaterial(items: ActivityItem[], from: string, to: string, since: number | null = null): string {
   const lines = [...items].reverse().map((item) => {
     const ref = item.number ? `#${item.number}` : (item.sha?.slice(0, 7) ?? "");
     return `${localDate(new Date(item.date))} ${item.kind} ${item.repo} ${ref}: ${item.title}`;
   });
-  return [`Activity from ${from} to ${to}:`, ...lines].join("\n");
+  const start = since === null ? from : `${localDate(new Date(since))} ${new Date(since).toTimeString().slice(0, 5)}`;
+  return [`Activity from ${start} to ${to}:`, ...lines].join("\n");
 }

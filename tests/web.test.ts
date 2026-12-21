@@ -59,7 +59,7 @@ import {
   takeStreamSnapshot,
 } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
-import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
+import { ActivityTab, activityPreset, activityRange } from "../src/web/components/ActivityTab.tsx";
 import { BoardNavigation } from "../src/web/components/BoardNavigation.tsx";
 import { PullsTab, searchFieldsOfQuery, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import {
@@ -1237,6 +1237,15 @@ describe("ActivityTab", () => {
     expect(range("from=2026-11-30&to=2026-11-01")).toEqual(range(""));
     expect(range("from=nope&to=2026-11-01")).toEqual(range(""));
     expect(range("period=forever")).toEqual(range(""));
+  });
+
+  it("names a preset only when the address gives no dates, so typed dates are never trimmed", () => {
+    const preset = (query: string) => activityPreset(new URLSearchParams(query));
+    expect(preset("")).toBe("24h");
+    expect(preset("period=30d")).toBe("30d");
+    expect(preset("period=forever")).toBe("24h");
+    expect(preset("from=2026-12-08&to=2026-12-09")).toBeNull();
+    expect(preset("from=2026-12-09&to=2026-12-08")).toBe("24h");
   });
 
   it("keeps the date controls available and announces that results are loading", () => {

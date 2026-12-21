@@ -60,7 +60,7 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
     const since = typeof body.since === "number" && Number.isFinite(body.since) ? body.since : null;
     const fields = {
       type: "ai.standup" as const,
-      summary: `Standup for ${from === to ? from : `${from} to ${to}`}${group ? ` (${group.name})` : ""} by ${provider.label}`,
+      summary: `Standup for ${since !== null ? "the past 24 hours" : from === to ? from : `${from} to ${to}`}${group ? ` (${group.name})` : ""} by ${provider.label}`,
     };
     return attempt(c, 502, () =>
       record(c, fields, async () => {
@@ -69,7 +69,7 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
         );
         if (items.length === 0) throw new Refusal("There is no activity to write about");
         const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
-        const summary = await provider.complete(instructions, standupMaterial(items, from, to));
+        const summary = await provider.complete(instructions, standupMaterial(items, from, to, since));
         return { summary: summary.trim(), provider: provider.label };
       }),
     );

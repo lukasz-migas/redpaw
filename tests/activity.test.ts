@@ -65,6 +65,14 @@ describe("activity ranges and grouping", () => {
     expect(presetStart("7d", today)).toBeNull();
   });
 
+  it("says in the standup material where a window that starts mid-day begins", () => {
+    const since = new Date(2026, 2, 3, 15, 30).getTime();
+    expect(standupMaterial([], "2026-03-03", "2026-03-04", since)).toContain(
+      "Activity from 2026-03-03 15:30 to 2026-03-04",
+    );
+    expect(standupMaterial([], "2026-03-03", "2026-03-04")).toContain("Activity from 2026-03-03 to 2026-03-04");
+  });
+
   it("accepts ordered dates at most two months apart", () => {
     expect(validRange("2026-03-01", "2026-03-04")).toBe(true);
     expect(validRange("2026-03-04", "2026-03-04")).toBe(true);
@@ -216,6 +224,22 @@ describe("recentGitHubActivity", () => {
 });
 
 describe("summarizeActivity", () => {
+  it("plots a window that starts mid-day by hour, from the hour it starts in", () => {
+    const since = new Date(2026, 2, 3, 15, 30).getTime();
+    const summary = summarizeActivity(
+      [item({ date: "2026-03-03T16:10:00" }), item({ date: "2026-03-04T09:30:00" })],
+      "2026-03-03",
+      "2026-03-04",
+      since,
+    );
+    expect(summary.unit).toBe("hour");
+    expect(summary.timeline).toHaveLength(24);
+    expect(summary.timeline[0]?.key).toBe("15");
+    expect(summary.timeline.at(-1)?.key).toBe("14");
+    expect(summary.timeline.find((bar) => bar.key === "16")?.total).toBe(1);
+    expect(summary.timeline.find((bar) => bar.key === "09")?.total).toBe(1);
+  });
+
   it("totals each kind, the lines and pushed commits, and fills every day of the range", () => {
     const summary = summarizeActivity(
       [
@@ -307,6 +331,33 @@ describe("ActivitySummaryPanel", () => {
 });
 
 describe("myGitHubActivity", () => {
+  it("reads further pages while a search comes back full", async () => {
+    const pages: string[] = [];
+    const result = (number: number) => ({
+      title: `Pull ${number}`,
+      number,
+      html_url: `https://github.com/org/app/pull/${number}`,
+      repository_url: "https://api.github.com/repos/org/app",
+      created_at: "2026-03-03T10:00:00Z",
+      updated_at: "2026-03-03T10:00:00Z",
+      closed_at: null,
+    });
+    vi.stubGlobal("fetch", async (url: string) => {
+      const params = new URL(url).searchParams;
+      const page = Number(params.get("page"));
+      const opened = (params.get("q") ?? "").includes("created:") && (params.get("q") ?? "").includes("is:pr");
+      if (opened) pages.push(String(page));
+      const count = opened ? (page === 1 ? 100 : 30) : 0;
+      return new Response(JSON.stringify({ items: Array.from({ length: count }, (_, i) => result(page * 1000 + i)) }), {
+        status: 200,
+      });
+    });
+    const items = await myGitHubActivity(new Cache(":memory:"), "me", "2026-03-02", "2026-03-04");
+    vi.unstubAllGlobals();
+    expect(pages).toEqual(["1", "2"]);
+    expect(items.filter((entry) => entry.kind === "pull-opened")).toHaveLength(130);
+  });
+
   it("asks the search API for each kind and dates each result by what happened", async () => {
     const queries: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {

@@ -113,9 +113,9 @@ export interface ActivitySummary {
   pushed: number;
   additions: number;
   deletions: number;
-  /** "hour" when the range is a single day. */
+  /** "hour" when the range is a single day or a window of 24 hours. */
   unit: "day" | "hour";
-  /** Every day from `from` to `to`, or every hour of the one day, in order, empty ones too. */
+  /** Every day from `from` to `to`, or every hour of the one day or window, in order, empty ones too. */
   timeline: ActivityBar[];
   /** Most active first, at most MAX_SUMMARY_REPOS and an "Other" row for the rest. */
   repos: ActivityBar[];
@@ -134,13 +134,22 @@ function add(bar: ActivityBar, kind: ActivityKind): void {
   bar.total += 1;
 }
 
-/** Count `items` by kind, by day (by hour for a single day) and by repo, local time. */
-export function summarizeActivity(items: ActivityItem[], from: string, to: string): ActivitySummary {
-  const unit = from === to ? "hour" : "day";
+/**
+ * Count `items` by kind, by day (by hour for a single day) and by repo, local time. With `since`
+ * (ms) the window is the 24 hours from then, by hour, starting at the hour `since` falls in.
+ */
+export function summarizeActivity(
+  items: ActivityItem[],
+  from: string,
+  to: string,
+  since: number | null = null,
+): ActivitySummary {
+  const unit = from === to || since !== null ? "hour" : "day";
   const timeline = new Map<string, ActivityBar>();
   if (unit === "hour") {
-    for (let hour = 0; hour < 24; hour++) {
-      const key = String(hour).padStart(2, "0");
+    const first = since === null ? 0 : new Date(since).getHours();
+    for (let step = 0; step < 24; step++) {
+      const key = String((first + step) % 24).padStart(2, "0");
       timeline.set(key, emptyBar(key));
     }
   } else {
