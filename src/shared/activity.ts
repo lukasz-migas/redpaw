@@ -2,14 +2,13 @@
 
 import type { ActivityItem, ActivityKind } from "./types.ts";
 
-export const ACTIVITY_PRESETS = ["today", "yesterday", "week", "last-week"] as const;
+export const ACTIVITY_PRESETS = ["24h", "7d", "30d"] as const;
 export type ActivityPreset = (typeof ACTIVITY_PRESETS)[number];
 
 export const ACTIVITY_PRESET_LABEL: Record<ActivityPreset, string> = {
-  today: "Today",
-  yesterday: "Yesterday",
-  week: "This week",
-  "last-week": "Last week",
+  "24h": "Past 24 hours",
+  "7d": "7 days",
+  "30d": "30 days",
 };
 
 export const ACTIVITY_KIND_LABEL: Record<ActivityKind, string> = {
@@ -33,19 +32,18 @@ function shifted(date: Date, days: number): Date {
   return copy;
 }
 
-/** The first and last day of a preset, local time; weeks start on Monday. */
+/**
+ * The first and last day of a preset, local time. The days that hold the window, so the past 24
+ * hours are yesterday and today; `presetStart` trims them to the moment.
+ */
 export function presetRange(preset: ActivityPreset, today: Date): { from: string; to: string } {
-  const monday = shifted(today, -((today.getDay() + 6) % 7));
-  switch (preset) {
-    case "today":
-      return { from: localDate(today), to: localDate(today) };
-    case "yesterday":
-      return { from: localDate(shifted(today, -1)), to: localDate(shifted(today, -1)) };
-    case "week":
-      return { from: localDate(monday), to: localDate(today) };
-    case "last-week":
-      return { from: localDate(shifted(monday, -7)), to: localDate(shifted(monday, -1)) };
-  }
+  const days = { "24h": 1, "7d": 6, "30d": 29 }[preset];
+  return { from: localDate(shifted(today, -days)), to: localDate(today) };
+}
+
+/** When a preset starts, in ms, when that is before the start of its first day (the past 24 hours). */
+export function presetStart(preset: ActivityPreset, now: Date): number | null {
+  return preset === "24h" ? now.getTime() - 86_400_000 : null;
 }
 
 export interface ActivityDay {

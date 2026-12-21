@@ -26,6 +26,7 @@ import {
   activityMarkdown,
   groupActivity,
   presetRange,
+  presetStart,
   summarizeActivity,
 } from "../../shared/activity.ts";
 import { activityInGroup } from "../../shared/groups.ts";
@@ -81,14 +82,14 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
 
 /**
  * The days the address of the activity tab asks for: `from` and `to` when both are dates in order,
- * otherwise the `period` preset, today when there is none.
+ * otherwise the `period` preset, the past 24 hours when there is none.
  */
 export function activityRange(query: URLSearchParams, today: Date): { from: string; to: string } {
   const from = query.get("from");
   const to = query.get("to");
   const date = /^\d{4}-\d{2}-\d{2}$/;
   if (from && to && date.test(from) && date.test(to) && from <= to) return { from, to };
-  return presetRange(ACTIVITY_PRESETS.find((name) => name === query.get("period")) ?? "today", today);
+  return presetRange(ACTIVITY_PRESETS.find((name) => name === query.get("period")) ?? "24h", today);
 }
 
 /**
@@ -103,19 +104,27 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
   const activity = useActivity(range.from, range.to);
   const standup = useMutation({
     mutationFn: () =>
-      post<{ summary: string; provider: string }>("/api/activity/standup", { ...range, group: group?.name ?? null }),
+      post<{ summary: string; provider: string }>("/api/activity/standup", {
+        ...range,
+        since,
+        group: group?.name ?? null,
+      }),
   });
   const choose = (next: { period?: ActivityPreset; from?: string; to?: string }) => {
     // a start typed after the end (or the other way round) swaps them, rather than being dropped
     const [from, to] = next.from && next.to && next.from > next.to ? [next.to, next.from] : [next.from, next.to];
-    setHashQuery({ period: next.period === "today" ? undefined : next.period, from, to });
+    setHashQuery({ period: next.period === "24h" ? undefined : next.period, from, to });
     standup.reset();
   };
   const preset = ACTIVITY_PRESETS.find((name) => {
     const candidate = presetRange(name, new Date());
     return candidate.from === range.from && candidate.to === range.to;
   });
-  const items = activityInGroup(activity.data?.items ?? [], group);
+  // the past 24 hours start mid-day, so the days that hold them are trimmed to the moment
+  const since = preset ? presetStart(preset, new Date()) : null;
+  const items = activityInGroup(activity.data?.items ?? [], group).filter(
+    (item) => since === null || Date.parse(item.date) >= since,
+  );
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const github = !activity.data?.problems.some((problem) => problem.startsWith("GitHub"));
 

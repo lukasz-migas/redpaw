@@ -16,7 +16,13 @@ import {
   validRange,
 } from "../src/server/activity.ts";
 import { Cache } from "../src/server/config.ts";
-import { activityMarkdown, groupActivity, presetRange, summarizeActivity } from "../src/shared/activity.ts";
+import {
+  activityMarkdown,
+  groupActivity,
+  presetRange,
+  presetStart,
+  summarizeActivity,
+} from "../src/shared/activity.ts";
 import type { ActivityItem, LocalRepo } from "../src/shared/types.ts";
 import { ActivitySummaryPanel, niceTicks } from "../src/web/components/ActivitySummary.tsx";
 
@@ -48,13 +54,15 @@ describe("activity ranges and grouping", () => {
   // a Wednesday
   const today = new Date(2026, 2, 4, 15);
 
-  it("turns presets into local date ranges with weeks from Monday", () => {
-    expect(presetRange("today", today)).toEqual({ from: "2026-03-04", to: "2026-03-04" });
-    expect(presetRange("yesterday", today)).toEqual({ from: "2026-03-03", to: "2026-03-03" });
-    expect(presetRange("week", today)).toEqual({ from: "2026-03-02", to: "2026-03-04" });
-    expect(presetRange("last-week", today)).toEqual({ from: "2026-02-23", to: "2026-03-01" });
-    // a Sunday still belongs to the week that started on Monday
-    expect(presetRange("week", new Date(2026, 2, 8))).toEqual({ from: "2026-03-02", to: "2026-03-08" });
+  it("turns presets into local date ranges ending today", () => {
+    expect(presetRange("24h", today)).toEqual({ from: "2026-03-03", to: "2026-03-04" });
+    expect(presetRange("7d", today)).toEqual({ from: "2026-02-26", to: "2026-03-04" });
+    expect(presetRange("30d", today)).toEqual({ from: "2026-02-03", to: "2026-03-04" });
+  });
+
+  it("starts the past 24 hours a day before now, and the others at the start of a day", () => {
+    expect(presetStart("24h", today)).toBe(new Date(2026, 2, 3, 15).getTime());
+    expect(presetStart("7d", today)).toBeNull();
   });
 
   it("accepts ordered dates at most two months apart", () => {
