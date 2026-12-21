@@ -6,7 +6,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, FishingHook, ScanSearch, Search, Sparkles } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
@@ -389,6 +389,7 @@ export function WorktreeChanges({
   pullBase,
   slug,
   onOperation,
+  renderConflictHelp,
 }: {
   worktree: WorktreeState;
   /** The repo has a remote to push to. */
@@ -398,6 +399,8 @@ export function WorktreeChanges({
   /** The repo on GitHub, whose issues and pull requests "#" in the description lists. */
   slug: string | null;
   onOperation: (operation: WorktreeOperation | null) => void;
+  /** Show the conflict banner, with paths only when the file list is fresh. */
+  renderConflictHelp?: (files?: string[]) => ReactNode;
 }) {
   const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
   const listId = useId();
@@ -645,10 +648,23 @@ export function WorktreeChanges({
       {shownFiles && !hasFreshFiles && <p className="text-xs text-warn">Showing cached file list</p>}
     </>
   );
-  if (!shownFiles && changes.isLoading) return <p className="text-sm text-muted-foreground">Reading changes</p>;
-  if (files.length === 0) return readStatus;
+  const conflictHelp = renderConflictHelp?.(
+    hasFreshFiles ? currentFiles.filter((file) => file.kind === "conflicted").map((file) => file.path) : undefined,
+  );
+  if (files.length === 0) {
+    return (
+      <>
+        {conflictHelp}
+        {!shownFiles && changes.isLoading ? (
+          <p className="text-sm text-muted-foreground">Reading changes</p>
+        ) : (
+          readStatus
+        )}
+      </>
+    );
+  }
 
-  return (
+  const changesForm = (
     <div
       ref={form}
       data-commit-form
@@ -739,7 +755,7 @@ export function WorktreeChanges({
           </div>
         </div>
         <div className="space-y-2 border-t p-2">
-          {conflicted && (
+          {conflicted && worktree.conflicted === 0 && (
             <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
           )}
           {added.length > 0 && (
@@ -912,5 +928,11 @@ export function WorktreeChanges({
         )}
       </div>
     </div>
+  );
+  return (
+    <>
+      {conflictHelp}
+      {changesForm}
+    </>
   );
 }

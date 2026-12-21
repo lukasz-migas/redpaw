@@ -123,7 +123,7 @@ import {
   toggleIncluded,
   WorktreeChanges,
 } from "../src/web/components/WorktreeChanges.tsx";
-import { WorktreeRow } from "../src/web/components/WorktreeRow.tsx";
+import { WorktreeRow, worktreeConflictPrompt } from "../src/web/components/WorktreeRow.tsx";
 import {
   boardHref,
   canGoBack,
@@ -3500,11 +3500,15 @@ describe("WorktreeRow", () => {
   const commitsHref = repoHref("org/app", { tab: "commits", worktree: "/r/app" });
   const branchCommitsHref = repoHref("org/app", { tab: "commits", worktree: "/r/app", branchOnly: "1" });
   const now = Date.parse("2026-12-09T12:00:00Z");
-  const render = (state: WorktreeState, extra: Partial<Parameters<typeof WorktreeRow>[0]> = {}) =>
+  const render = (
+    state: WorktreeState,
+    extra: Partial<Parameters<typeof WorktreeRow>[0]> = {},
+    client = new QueryClient(),
+  ) =>
     renderToString(
       createElement(
         QueryClientProvider,
-        { client: new QueryClient() },
+        { client },
         createElement(
           "ul",
           null,
@@ -3540,6 +3544,77 @@ describe("WorktreeRow", () => {
 
   it("offers to open a worktree in the file manager", () => {
     expect(render(feature)).toContain('aria-label="Open in file manager"');
+  });
+
+  it("offers conflict help when main diverges from its upstream", () => {
+    const html = render({ ...worktree, ahead: 1, behind: 2 });
+    for (const label of [
+      "has diverged from",
+      "origin/main",
+      " Editor</button>",
+      " Terminal</button>",
+      "Copy AI prompt",
+    ]) {
+      expect(html).toContain(label);
+    }
+    const pullButton = html.match(/<button\b[^>]*>(?:(?!<\/button>).)*?Pull<\/button>/)?.[0];
+    expect(pullButton).toContain('disabled=""');
+    expect(render({ ...worktree, behind: 2 })).not.toContain("Copy AI prompt");
+    expect(render({ ...worktree, ahead: 1 })).not.toContain("Copy AI prompt");
+  });
+
+  it("shows unresolved files in the affected worktree, even with a detached HEAD", () => {
+    const state = { ...feature, branch: null, upstream: null, changed: 1, conflicted: 1 };
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData<FileChange[]>(
+      ["changes", state.path, "abc1234:1:0:1"],
+      [
+        { path: "src/app.ts", kind: "conflicted", staged: false },
+        { path: "src/other.ts", kind: "modified", staged: false },
+      ],
+    );
+    const html = render(state, {}, client);
+    expect(html).toMatch(/title="src\/app.ts">1<!-- --> conflicting <!-- -->file/);
+    expect(html).toContain('title="Open /r/app-feature"');
+    expect(html).toContain("Copy AI prompt");
+    expect(html).not.toContain("has diverged from");
+  });
+
+  it("refreshes the conflict banner with the file list at the same worktree status", async () => {
+    const state = { ...worktree, conflicted: 1 };
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const queryKey = ["changes", state.path, "abc1234:0:0:1"];
+    const conflict = (path: string): FileChange => ({ path, kind: "conflicted", staged: false });
+    client.setQueryData(queryKey, [conflict("first.ts")]);
+    expect(render(state, {}, client)).toMatch(/title="first\.ts">1<!-- --> conflicting/);
+
+    const next = Promise.withResolvers<FileChange[]>();
+    const refetch = client.fetchQuery({ queryKey, queryFn: () => next.promise, staleTime: 0 });
+    try {
+      const refreshing = render(state, {}, client);
+      expect(refreshing).toContain('aria-label="Include first.ts"');
+      expect(refreshing).toContain("Copy AI prompt");
+      expect(refreshing).not.toMatch(/title="first\.ts">1<!-- --> conflicting/);
+    } finally {
+      next.resolve([conflict("next.ts")]);
+      await refetch;
+    }
+
+    const refreshed = render(state, {}, client);
+    expect(refreshed).toContain('aria-label="Include next.ts"');
+    expect(refreshed).toMatch(/title="next\.ts">1<!-- --> conflicting/);
+    expect(refreshed).not.toContain("first.ts");
+    client.clear();
+  });
+
+  it("gives the agent the local worktree and the right Git state", () => {
+    const diverged = worktreeConflictPrompt(worktree);
+    for (const detail of ['"/r/app"', 'branch "main"', 'upstream "origin/main"', "stop before pushing"]) {
+      expect(diverged).toContain(detail);
+    }
+    const unresolved = worktreeConflictPrompt({ ...worktree, conflicted: 1 });
+    expect(unresolved).toContain("Inspect the operation in progress");
+    expect(unresolved).not.toContain("have diverged");
   });
 
   it("shows untracked files in green and tracked changes in amber", () => {

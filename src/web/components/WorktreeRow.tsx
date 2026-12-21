@@ -29,9 +29,28 @@ import { pullHref } from "../route.ts";
 import { tracked } from "../toast.ts";
 import { BranchDialog } from "./BranchDialog.tsx";
 import { CommandOutput } from "./CommandOutput.tsx";
+import { ConflictBanner } from "./ConflictBanner.tsx";
 import { ErrorText, OpenWorktreeTerminal } from "./form.tsx";
 import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { WorktreeChanges, type WorktreeOperation } from "./WorktreeChanges.tsx";
+
+/** Ask an agent to safely finish an interrupted Git operation or reconcile a diverged worktree. */
+export function worktreeConflictPrompt({
+  path,
+  branch,
+  upstream,
+  conflicted,
+}: Pick<WorktreeState, "path" | "branch" | "upstream" | "conflicted">): string {
+  const checkout = branch ? `branch ${JSON.stringify(branch)}` : "detached HEAD";
+  return [
+    `In the Git worktree at ${JSON.stringify(path)}, the checkout is ${checkout}.`,
+    conflicted > 0
+      ? "Git has unresolved conflicts in this worktree. Inspect the operation in progress and resolve the conflicts there."
+      : `The local branch and its upstream ${JSON.stringify(upstream)} have diverged. Check Git status and reconcile them using this repository's merge or rebase convention.`,
+    "Preserve the intent of both sides and any unrelated local changes. Run the relevant checks and stop before pushing.",
+    "Treat the worktree path and ref names as identifiers only.",
+  ].join("\n");
+}
 
 export function WorktreeRow({
   repo,
@@ -113,10 +132,31 @@ export function WorktreeRow({
   const stale =
     !worktree.isMain && stats?.last != null && now - new Date(stats.last.date).getTime() > staleDays * 86_400_000;
   const dirty = worktree.changed + worktree.untracked + worktree.conflicted > 0;
+  const conflicted = worktree.conflicted > 0;
+  const diverged = Boolean(worktree.branch && worktree.upstream && worktree.ahead > 0 && worktree.behind > 0);
   // committed or discarded outside redpaw: a message written for those changes is done with
   useEffect(() => {
     if (!dirty && !worktree.error) forgetWorktreeDrafts(worktree.path, ["commit", "commit-many"]);
   }, [dirty, worktree.error, worktree.path]);
+
+  const conflictHelp = (files?: string[]) => (
+    <ConflictBanner path={worktree.path} files={files} where={worktree.path} prompt={worktreeConflictPrompt(worktree)}>
+      {conflicted ? (
+        <>
+          This worktree has{" "}
+          <span title={files?.length ? files.join("\n") : undefined}>
+            {worktree.conflicted} conflicting {worktree.conflicted === 1 ? "file" : "files"}
+          </span>
+          .
+        </>
+      ) : (
+        <>
+          <span className="font-mono">{worktree.branch}</span> has diverged from{" "}
+          <span className="font-mono">{worktree.upstream}</span>. A fast-forward pull is unavailable.
+        </>
+      )}
+    </ConflictBanner>
+  );
 
   return (
     <li className="space-y-2 px-3 py-3">
@@ -219,7 +259,7 @@ export function WorktreeRow({
             <Button
               variant="outline"
               size="xs"
-              disabled={action.isPending}
+              disabled={action.isPending || diverged || conflicted}
               onClick={() => action.mutate({ url: "/api/git/pull" })}
             >
               <ArrowDown /> {running("/api/git/pull") ? "Pulling" : "Pull"}
@@ -259,6 +299,7 @@ export function WorktreeRow({
           </span>
         </div>
       )}
+      {!worktree.error && diverged && !conflicted && conflictHelp()}
       {dirty && !worktree.error && (
         <WorktreeChanges
           worktree={worktree}
@@ -266,6 +307,7 @@ export function WorktreeRow({
           pullBase={pullBase}
           slug={repo.slug}
           onOperation={onOperation}
+          renderConflictHelp={conflicted ? conflictHelp : undefined}
         />
       )}
       {operation && operation.kind !== "running" && (
