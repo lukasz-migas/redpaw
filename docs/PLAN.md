@@ -323,7 +323,7 @@ My day and my week:
 
 - [x] A timeline across every repo: my commits (local history, all branches, by my git email),
       pull requests I opened, merged or reviewed, issues I opened or closed (GitHub search API)
-- [x] Today, yesterday, this week, or a date range; grouped by day, then repo
+- [x] The past 24 hours, 7 days, 30 days, or a date range; grouped by day, then repo
 - [x] "Write a standup": an AI summary (done, in progress, waiting on others) to copy as markdown;
       replaces the daily digest that was in "Later"
 - [x] Summary cards and plots above the timeline (#27): commits (and how many are pushed), lines

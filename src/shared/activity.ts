@@ -2,14 +2,13 @@
 
 import type { ActivityItem, ActivityKind } from "./types.ts";
 
-export const ACTIVITY_PRESETS = ["today", "yesterday", "week", "last-week"] as const;
+export const ACTIVITY_PRESETS = ["24h", "7d", "30d"] as const;
 export type ActivityPreset = (typeof ACTIVITY_PRESETS)[number];
 
 export const ACTIVITY_PRESET_LABEL: Record<ActivityPreset, string> = {
-  today: "Today",
-  yesterday: "Yesterday",
-  week: "This week",
-  "last-week": "Last week",
+  "24h": "Past 24 hours",
+  "7d": "7 days",
+  "30d": "30 days",
 };
 
 export const ACTIVITY_KIND_LABEL: Record<ActivityKind, string> = {
@@ -33,19 +32,18 @@ function shifted(date: Date, days: number): Date {
   return copy;
 }
 
-/** The first and last day of a preset, local time; weeks start on Monday. */
+/**
+ * The first and last day of a preset, local time. The days that hold the window, so the past 24
+ * hours are yesterday and today; `presetStart` trims them to the moment.
+ */
 export function presetRange(preset: ActivityPreset, today: Date): { from: string; to: string } {
-  const monday = shifted(today, -((today.getDay() + 6) % 7));
-  switch (preset) {
-    case "today":
-      return { from: localDate(today), to: localDate(today) };
-    case "yesterday":
-      return { from: localDate(shifted(today, -1)), to: localDate(shifted(today, -1)) };
-    case "week":
-      return { from: localDate(monday), to: localDate(today) };
-    case "last-week":
-      return { from: localDate(shifted(monday, -7)), to: localDate(shifted(monday, -1)) };
-  }
+  const days = { "24h": 1, "7d": 6, "30d": 29 }[preset];
+  return { from: localDate(shifted(today, -days)), to: localDate(today) };
+}
+
+/** When a preset starts, in ms, when that is before the start of its first day (the past 24 hours). */
+export function presetStart(preset: ActivityPreset, now: Date): number | null {
+  return preset === "24h" ? now.getTime() - 86_400_000 : null;
 }
 
 export interface ActivityDay {
@@ -115,9 +113,9 @@ export interface ActivitySummary {
   pushed: number;
   additions: number;
   deletions: number;
-  /** "hour" when the range is a single day. */
+  /** "hour" when the range is a single day or a window of 24 hours. */
   unit: "day" | "hour";
-  /** Every day from `from` to `to`, or every hour of the one day, in order, empty ones too. */
+  /** Every day from `from` to `to`, or every hour of the one day or window, in order, empty ones too. */
   timeline: ActivityBar[];
   /** Most active first, at most MAX_SUMMARY_REPOS and an "Other" row for the rest. */
   repos: ActivityBar[];
@@ -136,13 +134,22 @@ function add(bar: ActivityBar, kind: ActivityKind): void {
   bar.total += 1;
 }
 
-/** Count `items` by kind, by day (by hour for a single day) and by repo, local time. */
-export function summarizeActivity(items: ActivityItem[], from: string, to: string): ActivitySummary {
-  const unit = from === to ? "hour" : "day";
+/**
+ * Count `items` by kind, by day (by hour for a single day) and by repo, local time. With `since`
+ * (ms) the window is the 24 hours from then, by hour, starting at the hour `since` falls in.
+ */
+export function summarizeActivity(
+  items: ActivityItem[],
+  from: string,
+  to: string,
+  since: number | null = null,
+): ActivitySummary {
+  const unit = from === to || since !== null ? "hour" : "day";
   const timeline = new Map<string, ActivityBar>();
   if (unit === "hour") {
-    for (let hour = 0; hour < 24; hour++) {
-      const key = String(hour).padStart(2, "0");
+    const first = since === null ? 0 : new Date(since).getHours();
+    for (let step = 0; step < 24; step++) {
+      const key = String((first + step) % 24).padStart(2, "0");
       timeline.set(key, emptyBar(key));
     }
   } else {

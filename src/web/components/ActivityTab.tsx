@@ -26,6 +26,7 @@ import {
   activityMarkdown,
   groupActivity,
   presetRange,
+  presetStart,
   summarizeActivity,
 } from "../../shared/activity.ts";
 import { activityInGroup } from "../../shared/groups.ts";
@@ -79,16 +80,27 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   );
 }
 
-/**
- * The days the address of the activity tab asks for: `from` and `to` when both are dates in order,
- * otherwise the `period` preset, today when there is none.
- */
-export function activityRange(query: URLSearchParams, today: Date): { from: string; to: string } {
+/** The dates the address of the activity tab gives: `from` and `to` when both are dates in order. */
+function typedRange(query: URLSearchParams): { from: string; to: string } | null {
   const from = query.get("from");
   const to = query.get("to");
   const date = /^\d{4}-\d{2}-\d{2}$/;
-  if (from && to && date.test(from) && date.test(to) && from <= to) return { from, to };
-  return presetRange(ACTIVITY_PRESETS.find((name) => name === query.get("period")) ?? "today", today);
+  return from && to && date.test(from) && date.test(to) && from <= to ? { from, to } : null;
+}
+
+/**
+ * The preset the address of the activity tab names, the past 24 hours when it names none; null when
+ * it gives dates, which are used as they are.
+ */
+export function activityPreset(query: URLSearchParams): ActivityPreset | null {
+  if (typedRange(query)) return null;
+  return ACTIVITY_PRESETS.find((name) => name === query.get("period")) ?? "24h";
+}
+
+/** The days the address of the activity tab asks for: its dates, otherwise its preset. */
+export function activityRange(query: URLSearchParams, today: Date): { from: string; to: string } {
+  const preset = activityPreset(query);
+  return preset ? presetRange(preset, today) : (typedRange(query) as { from: string; to: string });
 }
 
 /**
@@ -99,23 +111,29 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
   const config = useConfig();
   const slugs = useContext(BoardSlugs);
   // in the address, so back and reload keep the period; a preset is kept by name, so it moves with the days
-  const range = activityRange(useHashQuery(), new Date());
+  const query = useHashQuery();
+  const range = activityRange(query, new Date());
   const activity = useActivity(range.from, range.to);
   const standup = useMutation({
     mutationFn: () =>
-      post<{ summary: string; provider: string }>("/api/activity/standup", { ...range, group: group?.name ?? null }),
+      post<{ summary: string; provider: string }>("/api/activity/standup", {
+        ...range,
+        since,
+        group: group?.name ?? null,
+      }),
   });
   const choose = (next: { period?: ActivityPreset; from?: string; to?: string }) => {
     // a start typed after the end (or the other way round) swaps them, rather than being dropped
     const [from, to] = next.from && next.to && next.from > next.to ? [next.to, next.from] : [next.from, next.to];
-    setHashQuery({ period: next.period === "today" ? undefined : next.period, from, to });
+    setHashQuery({ period: next.period === "24h" ? undefined : next.period, from, to });
     standup.reset();
   };
-  const preset = ACTIVITY_PRESETS.find((name) => {
-    const candidate = presetRange(name, new Date());
-    return candidate.from === range.from && candidate.to === range.to;
-  });
-  const items = activityInGroup(activity.data?.items ?? [], group);
+  // dates typed in are used as they are; only the named past 24 hours start mid-day, so they are trimmed
+  const preset = activityPreset(query);
+  const since = preset ? presetStart(preset, new Date()) : null;
+  const items = activityInGroup(activity.data?.items ?? [], group).filter(
+    (item) => since === null || Date.parse(item.date) >= since,
+  );
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const github = !activity.data?.problems.some((problem) => problem.startsWith("GitHub"));
 
@@ -124,7 +142,7 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
       <div className="flex flex-wrap items-center gap-1.5">
         <Segmented
           label="Period"
-          value={preset}
+          value={preset ?? undefined}
           options={ACTIVITY_PRESETS.map((name: ActivityPreset) => ({
             value: name,
             label: ACTIVITY_PRESET_LABEL[name],
@@ -174,7 +192,7 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
       ))}
 
       {items.length > 0 && (
-        <ActivitySummaryPanel summary={summarizeActivity(items, range.from, range.to)} github={github} />
+        <ActivitySummaryPanel summary={summarizeActivity(items, range.from, range.to, since)} github={github} />
       )}
 
       {standup.data && (

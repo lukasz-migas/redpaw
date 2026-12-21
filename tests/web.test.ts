@@ -59,7 +59,7 @@ import {
   takeStreamSnapshot,
 } from "../src/web/api.ts";
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
-import { ActivityTab, activityRange } from "../src/web/components/ActivityTab.tsx";
+import { ActivityTab, activityPreset, activityRange } from "../src/web/components/ActivityTab.tsx";
 import { BoardNavigation } from "../src/web/components/BoardNavigation.tsx";
 import { PullsTab, searchFieldsOfQuery, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import {
@@ -1229,13 +1229,23 @@ describe("ActivityTab", () => {
   it("reads its days from the address: a preset by name, or a range of dates", () => {
     const today = new Date(2026, 11, 9); // a Wednesday
     const range = (query: string) => activityRange(new URLSearchParams(query), today);
-    expect(range("")).toEqual({ from: "2026-12-09", to: "2026-12-09" });
-    expect(range("period=week")).toEqual({ from: "2026-12-07", to: "2026-12-09" });
+    expect(range("")).toEqual({ from: "2026-12-08", to: "2026-12-09" });
+    expect(range("period=7d")).toEqual({ from: "2026-12-03", to: "2026-12-09" });
+    expect(range("period=30d")).toEqual({ from: "2026-11-10", to: "2026-12-09" });
     expect(range("from=2026-11-01&to=2026-11-30")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
-    // out of order, malformed or unknown: today
+    // out of order, malformed or unknown: the past 24 hours
     expect(range("from=2026-11-30&to=2026-11-01")).toEqual(range(""));
     expect(range("from=nope&to=2026-11-01")).toEqual(range(""));
     expect(range("period=forever")).toEqual(range(""));
+  });
+
+  it("names a preset only when the address gives no dates, so typed dates are never trimmed", () => {
+    const preset = (query: string) => activityPreset(new URLSearchParams(query));
+    expect(preset("")).toBe("24h");
+    expect(preset("period=30d")).toBe("30d");
+    expect(preset("period=forever")).toBe("24h");
+    expect(preset("from=2026-12-08&to=2026-12-09")).toBeNull();
+    expect(preset("from=2026-12-09&to=2026-12-08")).toBe("24h");
   });
 
   it("keeps the date controls available and announces that results are loading", () => {

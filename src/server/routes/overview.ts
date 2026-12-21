@@ -44,7 +44,7 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
 
   /**
    * A standup written by the summary provider from the activity between two dates, of the repos of
-   * the repo group `group` names when it names one.
+   * the repo group `group` names when it names one, and after `since` (ms) when given.
    */
   app.post("/api/activity/standup", async (c) => {
     const body = await readBody(c);
@@ -56,16 +56,20 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
       return c.json({ error: `There is no repository group named ${String(body.group)}` }, 400);
     }
     const [from, to] = [body.from as string, body.to as string];
+    // only what happened after this moment, when the window starts mid-day (the past 24 hours)
+    const since = typeof body.since === "number" && Number.isFinite(body.since) ? body.since : null;
     const fields = {
       type: "ai.standup" as const,
-      summary: `Standup for ${from === to ? from : `${from} to ${to}`}${group ? ` (${group.name})` : ""} by ${provider.label}`,
+      summary: `Standup for ${since !== null ? "the past 24 hours" : from === to ? from : `${from} to ${to}`}${group ? ` (${group.name})` : ""} by ${provider.label}`,
     };
     return attempt(c, 502, () =>
       record(c, fields, async () => {
-        const items = activityInGroup((await activity(from, to)).items, group);
+        const items = activityInGroup((await activity(from, to)).items, group).filter(
+          (item) => since === null || Date.parse(item.date) >= since,
+        );
         if (items.length === 0) throw new Refusal("There is no activity to write about");
         const instructions = withUserInstructions(STANDUP_INSTRUCTIONS, board.config.writingInstructions);
-        const summary = await provider.complete(instructions, standupMaterial(items, from, to));
+        const summary = await provider.complete(instructions, standupMaterial(items, from, to, since));
         return { summary: summary.trim(), provider: provider.label };
       }),
     );
