@@ -5,14 +5,12 @@
 
 import { type QueryClient, useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  Bot,
   Check,
   ChevronRight,
   CircleDashed,
   CircleDot,
   CircleSlash,
   CircleX,
-  Code,
   Copy,
   ExternalLink,
   GitBranch,
@@ -23,10 +21,8 @@ import {
   GitPullRequestDraft,
   MessageSquare,
   RotateCcw,
-  Terminal,
   Timer,
   Trash2,
-  TriangleAlert,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type ReactElement, useRef, useState } from "react";
@@ -79,6 +75,7 @@ import { PULL_ABOUT, setSetting, useSetting } from "../theme.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { ConflictBanner } from "./ConflictBanner.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
 import { ErrorText, RestoredDraft } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
@@ -663,19 +660,10 @@ function ConflictBadge({ pull, local }: { pull: PullDetail; local: LocalRepo | n
  * branch checked out (or else the main clone) in the editor or terminal, or copy a prompt for an agent.
  */
 function ConflictHelp({ pull, local }: { pull: PullDetail; local: LocalRepo | null }) {
-  const [shown, setShown] = useState<string | null>(null);
   const worktree = local?.worktrees.find((candidate) => candidate.branch === pull.headRef) ?? null;
   const path = worktree?.path ?? local?.path ?? null;
   const conflicts = usePullConflicts(pull, local !== null).data;
   const files = conflicts?.files ?? [];
-  const open = useMutation({
-    mutationFn: (target: "editor" | "terminal") =>
-      tracked(
-        () => post("/api/open", { path, target, files: target === "editor" ? files : undefined }),
-        `Opening ${path} in the ${target}`,
-        `Opened ${path} in the ${target}`,
-      ),
-  });
   const client = useQueryClient();
   // merging needs the pull request's branch checked out at its head on GitHub, never the base
   // itself, and is pointless once a merge is under way
@@ -710,96 +698,41 @@ function ConflictHelp({ pull, local }: { pull: PullDetail; local: LocalRepo | nu
       ? `Open ${where}`
       : `Open ${where}, with the ${conflictingFiles(files.length)}` +
         (conflicts?.inProgress ? "" : `; they show conflict markers once ${pull.baseRef} is merged in`);
-  const copy = () => {
-    const text = conflictPrompt(pull);
-    // the clipboard is missing outside a secure context, such as a paired device over plain http
-    const copied = navigator.clipboard?.writeText(text);
-    if (!copied) {
-      setShown(text);
-      return;
-    }
-    copied.then(
-      () => showToast("success", "Copied a prompt for an agent to resolve the conflicts"),
-      () => setShown(text),
-    );
-  };
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
-      <TriangleAlert className="size-4 shrink-0 text-warn" />
-      <span className="min-w-0 flex-1">
-        This branch has{" "}
-        {files.length > 0 ? (
-          <span className="underline decoration-dotted" title={files.join("\n")}>
-            {conflictingFiles(files.length)}
-          </span>
-        ) : (
-          "conflicts"
-        )}{" "}
-        with <span className="font-mono">{pull.baseRef}</span>.
-      </span>
-      {canMerge && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={merge.isPending || !atHead}
-          title={
-            atHead
-              ? `Merge origin/${pull.baseRef} into ${pull.headRef} in ${worktree.path} without committing, then open the conflicting files in the editor. Undo with git merge --abort.`
-              : `${worktree.path} is at ${worktree.head ?? "no commit"}, but the pull request's head is ${pull.headSha.slice(0, 7)}. Pull or push first so they match.`
-          }
-          onClick={() => merge.mutate(worktree.path)}
-        >
-          <GitMerge /> Merge {pull.baseRef} in
-        </Button>
-      )}
-      {path && (
-        <>
+    <ConflictBanner
+      path={path}
+      files={files}
+      where={where}
+      editorTitle={editorTitle}
+      prompt={conflictPrompt(pull)}
+      actions={
+        canMerge && (
           <Button
             variant="outline"
             size="sm"
-            disabled={open.isPending}
-            title={editorTitle}
-            onClick={() => open.mutate("editor")}
+            disabled={merge.isPending || !atHead}
+            title={
+              atHead
+                ? `Merge origin/${pull.baseRef} into ${pull.headRef} in ${worktree.path} without committing, then open the conflicting files in the editor. Undo with git merge --abort.`
+                : `${worktree.path} is at ${worktree.head ?? "no commit"}, but the pull request's head is ${pull.headSha.slice(0, 7)}. Pull or push first so they match.`
+            }
+            onClick={() => merge.mutate(worktree.path)}
           >
-            <Code /> Editor
+            <GitMerge /> Merge {pull.baseRef} in
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={open.isPending}
-            title={`Open ${where}`}
-            onClick={() => open.mutate("terminal")}
-          >
-            <Terminal /> Terminal
-          </Button>
-        </>
-      )}
-      <Button
-        variant="outline"
-        size="sm"
-        title="Copy a prompt for a coding agent to resolve the conflicts"
-        onClick={copy}
-      >
-        <Bot /> Copy AI prompt
-      </Button>
-
-      <Dialog open={shown !== null} onOpenChange={(next) => !next && setShown(null)}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Prompt to resolve the conflicts</DialogTitle>
-            <DialogDescription>The browser did not allow copying it; select it and copy it yourself.</DialogDescription>
-          </DialogHeader>
-          <textarea
-            readOnly
-            value={shown ?? ""}
-            rows={8}
-            aria-label="Prompt to resolve the conflicts"
-            onFocus={(event) => event.currentTarget.select()}
-            className="w-full resize-none rounded-lg border bg-background p-2 font-mono text-xs"
-          />
-        </DialogContent>
-      </Dialog>
-    </div>
+        )
+      }
+    >
+      This branch has{" "}
+      {files.length > 0 ? (
+        <span className="underline decoration-dotted" title={files.join("\n")}>
+          {conflictingFiles(files.length)}
+        </span>
+      ) : (
+        "conflicts"
+      )}{" "}
+      with <span className="font-mono">{pull.baseRef}</span>.
+    </ConflictBanner>
   );
 }
 

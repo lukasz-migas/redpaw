@@ -383,6 +383,11 @@ export type WorktreeOperation =
   | ({ kind: "hook-request-failed"; error: Error } & OperationSelection)
   | ({ kind: "hooks"; result: PreCommitResult } & OperationSelection);
 
+/** The snapshot fields that trigger a fresh read of the worktree's changed files. */
+export function worktreeChangesStamp(worktree: WorktreeState): string {
+  return `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
+}
+
 export function WorktreeChanges({
   worktree,
   canPush,
@@ -399,7 +404,7 @@ export function WorktreeChanges({
   slug: string | null;
   onOperation: (operation: WorktreeOperation | null) => void;
 }) {
-  const stamp = `${worktree.head}:${worktree.changed}:${worktree.untracked}:${worktree.conflicted}`;
+  const stamp = worktreeChangesStamp(worktree);
   const listId = useId();
   const focusCount = useFocusCount();
   // A new key starts a fresh read even when the first request is still in flight.
@@ -739,7 +744,7 @@ export function WorktreeChanges({
           </div>
         </div>
         <div className="space-y-2 border-t p-2">
-          {conflicted && (
+          {conflicted && worktree.conflicted === 0 && (
             <p className="text-xs text-bad">This worktree has conflicts. Resolve them in your editor first.</p>
           )}
           {added.length > 0 && (
