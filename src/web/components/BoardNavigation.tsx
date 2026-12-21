@@ -211,8 +211,8 @@ export function BoardNavigation({
                     title={!collapsed && shortcut ? `Press ${formatCombo(shortcut)} to open this view` : undefined}
                     data-active={active}
                     className={cn(
-                      "relative flex min-h-10 items-center rounded-md border-s-2 border-s-transparent outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring data-[active=true]:border-s-current data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:text-sidebar-accent-foreground",
-                      collapsed ? "justify-center pe-0.5" : "gap-2.5 px-2.5 py-1.5 text-sm",
+                      "relative flex min-h-10 items-center rounded-md outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sidebar-ring data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:text-sidebar-accent-foreground",
+                      collapsed ? "justify-center" : "gap-2.5 px-2.5 py-1.5 text-sm",
                     )}
                   >
                     <Icon aria-hidden className="size-4 shrink-0" />

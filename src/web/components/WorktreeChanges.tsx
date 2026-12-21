@@ -721,7 +721,8 @@ export function WorktreeChanges({
                 className={cn(
                   "flex cursor-default items-center gap-2 px-2 select-none hover:bg-muted/50",
                   highlighted(file.path) && "bg-muted",
-                  open?.path === file.path && "shadow-[inset_2px_0_0_var(--color-ring)]",
+                  open?.path === file.path &&
+                    "bg-[color-mix(in_oklab,var(--muted),var(--foreground)_10%)] hover:bg-[color-mix(in_oklab,var(--muted),var(--foreground)_10%)]",
                 )}
               >
                 <input

@@ -784,7 +784,7 @@ function Board({
             shortcuts={shortcutPage === "repo" ? undefined : shortcuts}
           />
         )}
-        <main className="col-start-2 row-start-2 mx-auto w-full min-w-0 max-w-(--page-width) space-y-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main className="col-start-2 row-start-2 mx-auto w-full min-w-0 max-w-(--page-width) space-y-6 px-4 pt-4 pb-6 sm:px-6 lg:px-8 lg:pt-5 lg:pb-8">
           {readOnly && (
             <p className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm">
               <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" />
