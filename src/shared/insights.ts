@@ -26,12 +26,17 @@ export interface CommitHistory {
     /** When it was written, with the author's own offset from UTC. */
     date: string;
     author: number;
-    /** Path, lines added and lines deleted of each file; a binary file counts no lines. */
+    /**
+     * Path, lines added and lines deleted of each file; a binary file counts no lines. Empty for the
+     * oldest commits of a shallow clone, which lacks what they changed.
+     */
     files: [path: number, additions: number, deletions: number][];
   }[];
+  /** Whether the files of the commits were read; a partial clone lacks what that takes. */
+  lines: boolean;
   /** Tags on the branch, newest first. */
   releases: { tag: string; date: string }[];
-  /** The date of the oldest commit read, when the clone has older ones or lacks them (shallow); else null. */
+  /** The moment from which no commit is missing, when older ones were not read or are not there (shallow); else null. */
   completeSince: string | null;
 }
 
@@ -425,7 +430,7 @@ export function peopleStats(
 }
 
 /** How many events of each kind there are. */
-export function countKinds(events: InsightEvent[]): Record<InsightKind, number> {
+function countKinds(events: InsightEvent[]): Record<InsightKind, number> {
   const counts = Object.fromEntries(INSIGHT_KINDS.map((kind) => [kind, 0])) as Record<InsightKind, number>;
   for (const { kind } of events) counts[kind] += 1;
   return counts;

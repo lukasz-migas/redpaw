@@ -18,6 +18,10 @@ cannot be clicked through to what they count. redpaw shows them in one tab of th
   before it are covered. Comments: REST, in conversations and on code. The pull requests open the
   longest are a query of their own, because nobody may have touched them in the period.
 - Without a clone only the GitHub half is shown, and a note says what a clone adds.
+- A partial clone (`git clone --filter`) gives commits but no lines or hotspots, and a note says so.
+  Counting lines would make git download the contents of every old file, one commit at a time.
+- GitHub answers 404 for the comments in conversations of a repo with both issues and pull requests
+  turned off, as mirrors often have. That counts as no comments, not as a failed read.
 
 ## Decisions
 
@@ -40,4 +44,6 @@ cannot be clicked through to what they count. redpaw shows them in one tab of th
 Read at most: 10,000 commits, 2,000 pull requests, 1,000 issues, 2,000 comments in conversations
 and 2,000 on code, 200 tags, 30 reviews per pull request. When a limit cuts a period short, a note
 under the plot names what is missing and from when, and the comparison is left out. A shallow clone
-is treated the same way.
+is treated the same way, and the lines of its oldest commits are not counted: without their parents
+they seem to add every file. "From when" goes by when commits were made, not written, because a
+rebased commit can have been written years before the ones around it.

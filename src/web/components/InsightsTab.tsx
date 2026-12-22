@@ -12,7 +12,6 @@ import { cn } from "@/lib/utils";
 import {
   buildInsights,
   calendarWeeks,
-  countKinds,
   type GitHubHistory,
   hotspots,
   INSIGHT_PERIODS,
@@ -206,7 +205,6 @@ export function InsightsTab({
       unit,
       buckets,
       events,
-      counts: countKinds(events),
       lines: lineTotals(events),
       people: peopleStats(events, insights.people, buckets),
       older: older && {
@@ -217,7 +215,11 @@ export function InsightsTab({
     };
   }, [insights, asked, previous, today]);
 
-  const available = METRICS.filter((name) => (FROM_GIT.includes(name) ? local : remote));
+  // only known once the commits are read
+  const partial = history !== null && !history.lines;
+  const available = METRICS.filter((name) =>
+    name === "lines" && partial ? false : FROM_GIT.includes(name) ? local : remote,
+  );
   const metric = available.find((name) => name === params.metric) ?? available[0] ?? "commits";
   const set = (next: RepoParams) => navigate(repoHref(repoKey, { ...params, tab: "insights", ...next }), true);
   const open = (next: {
@@ -362,7 +364,7 @@ export function InsightsTab({
           >
             <Bot /> Bots
           </Button>
-          {local && (
+          {local && !partial && (
             <Button
               variant="toggle"
               size="sm"
@@ -381,11 +383,16 @@ export function InsightsTab({
             Commits, changed lines and hotspots need a clone on this machine.
           </p>
         )}
+        {partial && (
+          <p className="text-sm text-muted-foreground">
+            Changed lines and hotspots need a full clone; this one was made without the contents of old files.
+          </p>
+        )}
 
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4 xl:grid-cols-[1fr_1.5fr_repeat(6,1fr)]">
           {CARDS.map((list) => {
             const git = FROM_GIT.includes(list);
-            const known = git ? history : remoteData;
+            const known = list === "lines" && partial ? null : git ? history : remoteData;
             const pending = git ? local !== null && commits.isPending : remote !== null && github.isPending;
             const comparable = older && complete(list, older.range);
             return (
@@ -493,7 +500,7 @@ export function InsightsTab({
             <p className={cn(PANEL, "text-sm text-muted-foreground")}>Reading pull requests</p>
           </Section>
         )}
-        {history && <HotspotSection events={commitEvents} onPick={(path) => open({ list: "commits", path })} />}
+        {history?.lines && <HotspotSection events={commitEvents} onPick={(path) => open({ list: "commits", path })} />}
       </div>
 
       {view.people.length > 0 && (
@@ -760,7 +767,8 @@ function PeopleSection({
   onPick: (who: string) => void;
 }) {
   const [all, setAll] = useState(false);
-  const max = Math.max(1, ...people.flatMap(({ series }) => series));
+  // one call with every number of everyone is more arguments than a call can take in a repo of thousands
+  const max = people.reduce((most, { series }) => Math.max(most, ...series), 1);
   return (
     <Section
       title={
@@ -803,7 +811,7 @@ function PeopleSection({
                   {commits && (
                     <span className="text-right text-xs whitespace-nowrap tabular-nums">
                       <span className="block text-sm font-medium">{plural(counts.commit, "commit")}</span>
-                      {counts.commit > 0 && <LineCounts additions={additions} deletions={deletions} />}
+                      {additions + deletions > 0 && <LineCounts additions={additions} deletions={deletions} />}
                     </span>
                   )}
                 </span>

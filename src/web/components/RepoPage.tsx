@@ -221,7 +221,9 @@ export function RepoPage({
     },
     // the default branch may have moved on origin
     onSuccess: () => {
-      for (const key of ["branch-stats", "finished"]) void queryClient.invalidateQueries({ queryKey: [key] });
+      for (const queryKey of [["branch-stats"], ["finished"], ["insights", repoKey, "commits"]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     },
   });
   const [pruning, setPruning] = useState(false);

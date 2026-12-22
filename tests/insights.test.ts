@@ -85,6 +85,7 @@ const history: CommitHistory = {
     { sha: "c3", subject: "Update deps", date: iso(NOW - 3 * DAY), author: 2, files: [[1, 40, 40]] },
     { sha: "c4", subject: "Docs", date: iso(NOW - 40 * DAY), author: 3, files: [[2, 5, 0]] },
   ],
+  lines: true,
   releases: [{ tag: "v1.0.0", date: iso(NOW - 10 * DAY) }],
   completeSince: null,
 };
@@ -300,12 +301,64 @@ describe("reading history from a clone", () => {
     expect(read.commits[2]?.date).toBe("2026-03-01T10:00:00+01:00");
     expect(read.releases.map(({ tag }) => tag)).toEqual(["v1"]);
     expect(read.completeSince).toBeNull();
+    expect(read.lines).toBe(true);
   });
 
   it("says from when on it is complete when there are more commits than it reads", async () => {
     const read = await readHistory(repo, "main", 2);
     expect(read.commits).toHaveLength(2);
     expect(Date.parse(read.completeSince ?? "")).toBe(Date.parse("2026-03-02T10:00:00+01:00"));
+  });
+
+  it("goes by when a commit was made, not written, to say from when on it is complete", async () => {
+    const cut = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-")));
+    const commit = (subject: string, written: string, made: string) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=Ada", "-c", "user.email=a@x", "commit", "-qm", subject, "--allow-empty", "--no-gpg-sign"],
+        { cwd: cut, env: { ...process.env, GIT_AUTHOR_DATE: written, GIT_COMMITTER_DATE: made } },
+      );
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: cut });
+    commit("Not read", "2023-01-01T10:00:00Z", "2023-01-01T10:00:00Z");
+    commit("Old work, rebased", "2018-01-01T10:00:00Z", "2024-01-01T10:00:00Z");
+    commit("Newest", "2025-01-01T10:00:00Z", "2025-01-01T10:00:00Z");
+    const read = await readHistory(cut, "main", 2);
+    expect(read.commits.map(({ subject }) => subject)).toEqual(["Newest", "Old work, rebased"]);
+    expect(Date.parse(read.completeSince ?? "")).toBe(Date.parse("2024-01-01T10:00:00Z"));
+    rmSync(cut, { recursive: true, force: true });
+  });
+
+  it("does not count the whole tree as added by the oldest commit of a shallow clone", async () => {
+    const shallow = `${repo}-shallow`;
+    // the merge, and the ends of both branches it joins
+    execFileSync("git", ["clone", "-q", "--depth", "2", `file://${repo}`, shallow], { stdio: "pipe" });
+    const read = await readHistory(shallow, "main");
+    expect(read.commits.map(({ subject, files }) => [subject, files.length])).toEqual([
+      ["Empty", 0],
+      ["Rename: a\ttab", 0],
+    ]);
+    // the branch that ends last has nothing before the 3rd
+    expect(Date.parse(read.completeSince ?? "")).toBe(Date.parse("2026-03-03T10:00:00+01:00"));
+    rmSync(shallow, { recursive: true, force: true });
+  });
+
+  it("reads a partial clone without its files, and downloads nothing", async () => {
+    const partial = `${repo}-partial`;
+    run(["config", "uploadpack.allowFilter", "true"]);
+    execFileSync("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", `file://${repo}`, partial], {
+      stdio: "pipe",
+    });
+    const lacking = () =>
+      execFileSync("git", ["rev-list", "--objects", "--all", "--missing=print"], { cwd: partial, encoding: "utf8" })
+        .split("\n")
+        .filter((line) => line.startsWith("?")).length;
+    const before = lacking();
+    expect(before).toBeGreaterThan(0);
+    const read = await readHistory(partial, "main");
+    expect(read).toMatchObject({ lines: false, paths: [], completeSince: null });
+    expect(read.commits.map(({ subject }) => subject)).toEqual(["Empty", "Rename: a\ttab", "First"]);
+    expect(lacking()).toBe(before);
+    rmSync(partial, { recursive: true, force: true });
   });
 
   it("reads a repo without commits as empty", async () => {
@@ -331,12 +384,15 @@ describe("reading history from GitHub", () => {
     ...extra,
   });
   /** Answer the queries of one read; `pages` is how many pages of pull requests there are. */
-  const stub = (pages: number, comments: object[] = []) => {
+  const stub = (pages: number, comments: object[] = [], conversationStatus = 200) => {
     const asked: string[] = [];
     vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
       const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
       if (!init?.body) {
         asked.push(url);
+        if (url.includes("/issues/comments") && conversationStatus !== 200) {
+          return new Response("{}", { status: conversationStatus });
+        }
         return answer(url.includes("/issues/comments") && url.includes("page=1&") ? comments : []);
       }
       const { query, variables } = JSON.parse(init.body) as { query: string; variables: { after?: string | null } };
@@ -386,6 +442,14 @@ describe("reading history from GitHub", () => {
     ]);
   });
 
+  it("takes a repo without a list of conversation comments as having none, but not a failed read", async () => {
+    stub(1, [], 404);
+    const read = await readGitHubHistory("org/no-issues", NOW - 25 * DAY, null);
+    expect(read).toMatchObject({ comments: [], completeSince: { comments: null } });
+    stub(1, [], 500);
+    await expect(readGitHubHistory("org/broken", NOW - 25 * DAY, null)).rejects.toThrow("GitHub responded 500");
+  });
+
   it("says from when on it is complete when there are too many pages", async () => {
     stub(1000);
     const read = await readGitHubHistory("org/app", Number.NEGATIVE_INFINITY, null);
@@ -421,17 +485,28 @@ describe("Insights tab", () => {
   const local = { path: "/code/app" } as LocalRepo;
   const render = (
     params: RepoParams = {},
-    half: { local?: LocalRepo | null; remote?: RemoteRepo | null; github?: GitHubHistory } = {},
+    half: {
+      local?: LocalRepo | null;
+      remote?: RemoteRepo | null;
+      github?: GitHubHistory;
+      history?: CommitHistory;
+    } = {},
   ) => {
     vi.stubGlobal("location", { hash: "" });
     const client = new QueryClient();
-    client.setQueryData(["insights", "org/app", "commits"], history);
+    client.setQueryData(["insights", "org/app", "commits"], half.history ?? history);
     const today = new Date(NOW).setHours(0, 0, 0, 0);
     for (const period of ["30d", "90d", "all"] as const) {
       const { range, previous } = insightRange(period, today, null);
       client.setQueryData(["insights", "org/app", "github", (previous ?? range).from], half.github ?? github);
     }
-    const props = { repoKey: "org/app", local, remote, params, now: NOW, ...half };
+    const props = {
+      repoKey: "org/app",
+      local: half.local === undefined ? local : half.local,
+      remote: half.remote === undefined ? remote : half.remote,
+      params,
+      now: NOW,
+    };
     return renderToString(createElement(QueryClientProvider, { client }, createElement(InsightsTab, props))).replaceAll(
       "<!-- -->",
       "",
@@ -465,6 +540,28 @@ describe("Insights tab", () => {
     const offline = render({}, { remote: null });
     expect(offline).toContain("Hotspots</h2>");
     expect(offline).not.toContain("Pull request flow");
+  });
+
+  it("shows commits but no lines for a partial clone, and says why", () => {
+    const partial = { ...history, lines: false, paths: [], commits: history.commits.map((c) => ({ ...c, files: [] })) };
+    const html = render({ period: "30d", metric: "lines" }, { history: partial });
+    expect(html).toContain("need a full clone");
+    expect(html).toContain("Commits by hour");
+    expect(html).not.toMatch(/Hotspots<\/h2>|Generated files<|\+0/);
+    expect(render({ period: "30d" })).not.toContain("need a full clone");
+  });
+
+  it("shows a repo with thousands of people over many years", () => {
+    const authors = Array.from({ length: 3000 }, (_, index) => ({ name: `P${index}`, email: `p${index}@x` }));
+    const commits = authors.map((_, author) => ({
+      sha: `s${author}`,
+      subject: "Work",
+      date: iso(NOW - author * DAY),
+      author,
+      files: [],
+    }));
+    const html = render({ period: "all" }, { history: { ...history, authors, commits } });
+    expect(html).toContain("Show all 300");
   });
 
   it("words lengths of time and steps of a heat map", () => {

@@ -12,7 +12,7 @@ import type {
   InsightPull,
 } from "../shared/insights.ts";
 import { git } from "./git.ts";
-import { graphql, type Json, restGet } from "./github.ts";
+import { GitHubError, graphql, type Json, restGet } from "./github.ts";
 import { defaultRef } from "./releases.ts";
 
 /** Commits read, at most. */
@@ -63,31 +63,62 @@ export function parseHistory(output: string): Pick<CommitHistory, "authors" | "p
   return { authors, paths, commits };
 }
 
-/** The oldest of `dates`, or null without any. */
-function oldest(dates: string[]): string | null {
-  return dates.reduce<string | null>(
-    (first, date) => (first === null || Date.parse(date) < Date.parse(first) ? date : first),
-    null,
+/** Whether a clone was made without the contents of old files (`--filter`), which git then downloads when asked. */
+function isPartial(cwd: string): Promise<boolean> {
+  const names = "^(remote\\..*\\.promisor|extensions\\.partialclone)$";
+  // git fails when no setting has such a name
+  return git(cwd, ["config", "--get-regexp", names]).then(
+    () => true,
+    () => false,
   );
+}
+
+/**
+ * Where the first `max` commits of `ref` stop short of its whole history: the moment from which none
+ * is missing, and the commits whose parents a shallow clone lacks. Goes by when commits were made, as
+ * git lists them by that: a rebased one can have been written years before.
+ */
+async function readCut(
+  cwd: string,
+  ref: string,
+  max: number,
+  { more, shallow }: { more: boolean; shallow: boolean },
+): Promise<{ since: string | null; orphans: Set<string> }> {
+  const log = await git(cwd, ["log", "--no-merges", `--max-count=${max}`, "--format=%H%x1f%cI%x1f%P", ref, "--"]);
+  const commits = log
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [sha = "", date = "", parents = ""] = line.split(FIELD);
+      return { sha, date, parents };
+    });
+  const orphans = shallow ? commits.filter(({ parents }) => parents === "") : [];
+  const ends = [...orphans, ...(more ? commits.slice(-1) : [])].map(({ date }) => date);
+  // each branch of a shallow clone can end at another moment: all are whole only from the latest on
+  ends.sort((a, b) => Date.parse(a) - Date.parse(b));
+  return { since: ends.at(-1) ?? null, orphans: new Set(orphans.map(({ sha }) => sha)) };
 }
 
 /**
  * The commits of a clone's default branch (`known` as GitHub names it) as last fetched, with the
  * files each changed, and the tags on it. Merges are left out: what they bring in is counted already.
+ * A partial clone gives no files, as git would download the contents of each to count its lines.
  */
 export async function readHistory(cwd: string, known: string | null, max = MAX_COMMITS): Promise<CommitHistory> {
   const { ref, branch } = await defaultRef(cwd, known);
   const exists = await git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).catch(() => null);
-  if (exists === null) return { branch, authors: [], paths: [], commits: [], releases: [], completeSince: null };
-  const [log, tags, shallow] = await Promise.all([
+  const lines = !(await isPartial(cwd));
+  if (exists === null) {
+    return { branch, authors: [], paths: [], commits: [], lines, releases: [], completeSince: null };
+  }
+  const [log, tags, isShallow] = await Promise.all([
     git(
       cwd,
       [
         "log",
         "-z",
         "--no-merges",
-        "--numstat",
-        "-M",
+        ...(lines ? ["--numstat", "-M"] : []),
         `--max-count=${max + 1}`,
         "--format=%x1e%H%x1f%aN%x1f%aE%x1f%aI%x1f%s",
         ref,
@@ -107,11 +138,17 @@ export async function readHistory(cwd: string, known: string | null, max = MAX_C
   ]);
   const history = parseHistory(log);
   const more = history.commits.length > max;
-  const commits = history.commits.slice(0, max);
+  const shallow = isShallow.trim() === "true";
+  const cut = more || shallow ? await readCut(cwd, ref, max, { more, shallow }) : null;
+  const commits = history.commits
+    .slice(0, max)
+    // without its parent, a commit seems to add every file there is
+    .map((commit) => (cut?.orphans.has(commit.sha) ? { ...commit, files: [] } : commit));
   return {
     branch,
     ...history,
     commits,
+    lines,
     releases: tags
       .split("\n")
       .filter(Boolean)
@@ -121,7 +158,7 @@ export async function readHistory(cwd: string, known: string | null, max = MAX_C
       })
       // a tag of something other than a commit has no date
       .filter(({ date }) => date !== ""),
-    completeSince: more || shallow.trim() === "true" ? oldest(commits.map(({ date }) => date)) : null,
+    completeSince: cut?.since ?? null,
   };
 }
 
@@ -263,7 +300,11 @@ export async function readGitHubHistory(
     listTouched(slug, "pullRequests", since, PULL_PAGES),
     listTouched(slug, "issues", since, ISSUE_PAGES),
     listOldestOpen(slug),
-    listComments(slug, "issues", since),
+    // GitHub has no such list for a repo with both issues and pull requests turned off
+    listComments(slug, "issues", since).catch((error: unknown) => {
+      if (error instanceof GitHubError && error.status === 404) return { nodes: [], completeSince: null };
+      throw error;
+    }),
     listComments(slug, "pulls", since),
     // only names and pictures: without them the commits are counted by the names git has
     clone

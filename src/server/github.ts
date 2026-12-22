@@ -950,7 +950,9 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
       else rememberEtag(pathname, cached as { etag: string; body: Json; size: number });
       return cached.body;
     }
-    if (!response.ok) throw new Error(`GitHub responded ${response.status} ${response.statusText}`);
+    if (!response.ok) {
+      throw new GitHubError(response.status, `GitHub responded ${response.status} ${response.statusText}`);
+    }
     const text = await response.text();
     const body = JSON.parse(text) as Json;
     const etag = response.headers.get("etag");

@@ -121,7 +121,7 @@ export function InsightList({
                         {event.sha ? event.sha.slice(0, 7) : event.title ? `#${event.number}` : ""}
                       </span>
                     </span>
-                    {event.kind === "commit" && (
+                    {event.files.length > 0 && (
                       <span className="hidden text-xs whitespace-nowrap tabular-nums sm:inline">
                         <LineCounts {...event} />
                       </span>
