@@ -1,6 +1,6 @@
 /** The plots of the Insights tab: plain SVG and grids, worked by pointer or keyboard; no chart library. */
 
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { InsightRange, InsightUnit } from "../../shared/insights.ts";
 import { barPath, niceTicks, useWidth } from "./ActivitySummary.tsx";
@@ -51,11 +51,11 @@ const TOP = 22;
 const BOTTOM = 20;
 const LEFT = 40;
 const GAP = 2;
-const MAX_BAR = 24;
+const MAX_BAR = 32;
 
 /**
- * Bars over time, the series stacked, with `down` below the line when given. A faint step line
- * shows the period before, and a hairline each release. A bucket opens with `onPick`.
+ * Bars over time, the series stacked, with `down` below the line when given. A faint silhouette
+ * behind them shows the period before, and a hairline each release. A bucket opens with `onPick`.
  */
 export function InsightPlot({
   label,
@@ -78,6 +78,7 @@ export function InsightPlot({
   releases: { tag: string; at: number }[];
   onPick: (bucket: InsightRange) => void;
 }) {
+  const id = useId();
   const [ref, width] = useWidth(900);
   const [active, setActive] = useState<number | null>(null);
   const [stop, setStop] = useState<number | null>(null);
@@ -94,21 +95,36 @@ export function InsightPlot({
   const scale = plotHeight / ((above + below) * step);
   const base = TOP + above * step * scale;
   const slot = plotWidth / Math.max(1, buckets.length);
-  const barWidth = Math.max(1, Math.min(slot * 0.7, slot - GAP, MAX_BAR));
-  const every = Math.max(1, Math.ceil(buckets.length / Math.max(1, Math.floor(plotWidth / 64))));
+  const barWidth = Math.max(1, Math.min(slot * 0.7, MAX_BAR));
+  const fitting = Math.max(1, Math.ceil(buckets.length / Math.max(1, Math.floor(plotWidth / 64))));
+  // many days are named by whole weeks
+  const every = unit === "day" && fitting > 3 ? Math.ceil(fitting / 7) * 7 : fitting;
   const tick = ({ from }: InsightRange) =>
     new Date(from).toLocaleDateString(
       undefined,
       unit === "month" ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" },
     );
-  /** The step line of the period before; `side` is -1 above the line and 1 below it. */
-  const before = (values: number[], side: 1 | -1) =>
-    values
-      .map((value, index) => {
-        const y = base + side * value * scale;
-        return `${index === 0 ? "M" : "L"}${LEFT + index * slot},${y}H${LEFT + (index + 1) * slot}`;
-      })
-      .join("");
+  /** The outline of the period before and its top edge; `side` is -1 above the line and 1 below it. */
+  const before = (values: number[], side: 1 | -1) => {
+    const steps = values.map((value, index) => ({
+      value,
+      y: base + side * value * scale,
+      from: LEFT + index * slot,
+      to: LEFT + (index + 1) * slot,
+    }));
+    return (
+      <g fill="var(--muted-foreground)">
+        <path opacity={0.12} d={`M${LEFT},${base}${steps.map(({ y, to }) => `V${y}H${to}`).join("")}V${base}Z`} />
+        {/* without the upright parts, which would be louder than the bars in front */}
+        <path
+          fill="none"
+          stroke="var(--muted-foreground)"
+          opacity={0.35}
+          d={steps.map(({ value, y, from, to }) => (value > 0 ? `M${from},${y}H${to}` : "")).join("")}
+        />
+      </g>
+    );
+  };
 
   // newest first, as its name matters most; the ones too close to a name already set go unnamed
   let nameFrom = Number.POSITIVE_INFINITY;
@@ -131,12 +147,28 @@ export function InsightPlot({
   return (
     <div ref={ref} className="relative" style={{ height: HEIGHT }}>
       <svg width={width} height={HEIGHT} aria-hidden="true" className="absolute inset-0 block">
+        <defs>
+          {rows.map(({ key, color }, index) => (
+            <linearGradient key={key} id={`${id}${index}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor={color} />
+              <stop offset="1" stopColor={`color-mix(in oklab, ${color} 68%, var(--card))`} />
+            </linearGradient>
+          ))}
+        </defs>
         {Array.from({ length: above + below + 1 }, (_, index) => {
           const value = (above - index) * step;
           const y = base - value * scale;
           return (
             <g key={value}>
-              <line x1={LEFT} x2={width} y1={y} y2={y} stroke="var(--border)" />
+              <line
+                x1={LEFT}
+                x2={width}
+                y1={y}
+                y2={y}
+                stroke={value === 0 ? "var(--muted-foreground)" : "var(--border)"}
+                strokeDasharray={value === 0 ? undefined : "2 4"}
+                opacity={value === 0 ? 0.5 : 1}
+              />
               <text
                 x={LEFT - 6}
                 y={y}
@@ -151,8 +183,10 @@ export function InsightPlot({
           );
         })}
         {active !== null && (
-          <rect x={LEFT + active * slot} y={TOP} width={slot} height={plotHeight} fill="var(--muted)" />
+          <rect x={LEFT + active * slot} y={TOP} width={slot} height={plotHeight} rx={3} fill="var(--muted)" />
         )}
+        {previous && before(previous.up, -1)}
+        {previous?.down && before(previous.down, 1)}
         {marks.map(({ tag, at, x, name }) => (
           // behind the bars; one without room for its name is only a tick, so many releases stay readable
           <g key={`${tag}:${at}`}>
@@ -162,7 +196,7 @@ export function InsightPlot({
               y1={TOP - 5}
               y2={name === null ? TOP : TOP + plotHeight}
               stroke="var(--foreground)"
-              opacity={0.3}
+              opacity={name === null ? 0.3 : 0.16}
             />
             {name !== null && (
               <text x={name} y={12} textAnchor="middle" fontSize={10} fill="var(--foreground)">
@@ -178,24 +212,33 @@ export function InsightPlot({
           const under = (down?.values[index] ?? 0) * scale;
           return (
             <g key={bucket.from}>
-              {present.map((series, place) => {
-                const length = (series.values[index] ?? 0) * scale;
-                const last = place === present.length - 1;
-                const size = Math.max(1, last ? length : length - GAP);
-                const y = base - start - size;
-                start += length;
-                return (
-                  <path key={series.key} d={barPath(x, y, barWidth, size, last ? "top" : null)} fill={series.color} />
-                );
-              })}
-              {down && under > 0 && (
-                <path
-                  d={barPath(x, 0, barWidth, Math.max(1, under), "top")}
-                  // the same bar hanging from the line
-                  transform={`translate(0 ${base + GAP + Math.max(1, under)}) scale(1 -1)`}
-                  fill={down.color}
-                />
-              )}
+              <g
+                opacity={active === null || active === index ? 1 : 0.45}
+                className="transition-opacity motion-reduce:transition-none"
+              >
+                {present.map((series, place) => {
+                  const length = (series.values[index] ?? 0) * scale;
+                  const last = place === present.length - 1;
+                  const size = Math.max(1, last ? length : length - GAP);
+                  const y = base - start - size;
+                  start += length;
+                  return (
+                    <path
+                      key={series.key}
+                      d={barPath(x, y, barWidth, size, last ? "top" : null)}
+                      fill={`url(#${id}${up.indexOf(series)})`}
+                    />
+                  );
+                })}
+                {down && under > 0 && (
+                  <path
+                    d={barPath(x, 0, barWidth, Math.max(1, under), "top")}
+                    // the same bar hanging from the line
+                    transform={`translate(0 ${base + GAP + Math.max(1, under)}) scale(1 -1)`}
+                    fill={`url(#${id}${up.length})`}
+                  />
+                )}
+              </g>
               {index % every === 0 && (
                 <text
                   // the last one stays inside the plot
@@ -211,12 +254,6 @@ export function InsightPlot({
             </g>
           );
         })}
-        {previous && (
-          <g fill="none" stroke="var(--muted-foreground)" strokeWidth={1.5} strokeLinejoin="round" opacity={0.6}>
-            <path d={before(previous.up, -1)} />
-            {previous.down && <path d={before(previous.down, 1)} />}
-          </g>
-        )}
       </svg>
       {/* a button over each bucket, bigger than its bar, so the plot works by pointer, keyboard and screen reader */}
       <fieldset
