@@ -5,7 +5,7 @@
 
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { CirclePlus, CloudDownload, Eye, EyeOff, GitBranchMinus, RefreshCw } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -182,6 +182,16 @@ export function RepoPage({
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
   const shown = tab && tabs.includes(tab) ? tab : tabs[0];
+  // on a phone the tabs are wider than the page: scroll them, but not the page, to the one shown
+  const tabStrip = useRef<HTMLDivElement>(null);
+  const tabCount = tabs.length;
+  useEffect(() => {
+    const strip = tabStrip.current;
+    const chosen = strip?.querySelector('[aria-selected="true"]');
+    if (!strip || !chosen || !shown || !tabCount) return;
+    const [outer, inner] = [strip.getBoundingClientRect(), chosen.getBoundingClientRect()];
+    strip.scrollLeft += inner.left + inner.width / 2 - (outer.left + outer.width / 2);
+  }, [shown, tabCount]);
   // each tab is an entry of its own in the history, so back returns to the previous tab; each keeps
   // its own search, filters and sort, which come back with it
   const setTab = (name: RepoTab) => {
@@ -368,7 +378,7 @@ export function RepoPage({
 
       {tabs.length > 0 && (
         // the border sits on the inner row, so the tabs' -mb-px overlap stays inside the scroll area
-        <div className="-mx-4 overflow-x-auto px-4">
+        <div ref={tabStrip} className="-mx-4 overflow-x-auto px-4">
           <div role="tablist" aria-label="Repository" className="flex min-w-max gap-1 border-b">
             {tabs.map((name) => (
               <button

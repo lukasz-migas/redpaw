@@ -330,27 +330,33 @@ export function within<T extends { at: number }>(items: T[], range: InsightRange
   return items.filter(({ at }) => at >= range.from && at < range.to);
 }
 
-export type InsightUnit = "day" | "week" | "month";
+export type InsightUnit = "day" | "week" | "month" | "quarter";
 
-/** The step a plot of `range` counts by: days to about four months, weeks to two years, then months. */
-export function insightUnit({ from, to }: InsightRange): InsightUnit {
+/**
+ * The step a plot of `range` counts by: days to about four months, weeks to two years, then months.
+ * A `narrow` plot, as on a phone, has room for a few dozen bars at most, so it takes bigger steps sooner.
+ */
+export function insightUnit({ from, to }: InsightRange, narrow = false): InsightUnit {
   const days = (to - from) / DAY;
+  if (narrow) return days <= 45 ? "day" : days <= 200 ? "week" : days <= 1100 ? "month" : "quarter";
   return days <= 120 ? "day" : days <= 731 ? "week" : "month";
 }
 
 /**
  * `range` cut into steps, oldest first. Days and weeks are counted back from its end, so the last
- * step is whole (a week is any seven days) and the first may be cut short; months are calendar months.
+ * step is whole (a week is any seven days) and the first may be cut short; months and quarters are
+ * those of the calendar.
  */
 export function insightBuckets(range: InsightRange, unit: InsightUnit): InsightRange[] {
   const buckets: InsightRange[] = [];
   let to = range.to;
   while (to > range.from) {
     const start = new Date(to);
-    if (unit === "month") {
-      // the first of the month that `to` ends
+    if (unit === "month" || unit === "quarter") {
+      // the first of the month or quarter that `to` ends
       const last = new Date(to - 1);
-      start.setTime(new Date(last.getFullYear(), last.getMonth(), 1).getTime());
+      const month = last.getMonth();
+      start.setTime(new Date(last.getFullYear(), unit === "month" ? month : month - (month % 3), 1).getTime());
     } else start.setDate(start.getDate() - (unit === "day" ? 1 : 7));
     const from = Math.max(start.getTime(), range.from);
     buckets.unshift({ from, to });

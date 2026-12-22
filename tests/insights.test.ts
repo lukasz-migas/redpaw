@@ -153,22 +153,49 @@ describe("insight periods", () => {
     expect(insightRange("release", NOW, null).previous).toBeNull();
   });
 
-  it.each(["day", "week", "month"] as const)("cuts a range into %ss without gaps, the last one whole", (unit) => {
-    const range = { from: new Date(2025, 10, 12, 9).getTime(), to: new Date(2026, 2, 5).getTime() };
-    const buckets = insightBuckets(range, unit);
-    expect(buckets[0]?.from).toBe(range.from);
-    expect(buckets.at(-1)?.to).toBe(range.to);
-    for (let i = 1; i < buckets.length; i += 1) expect(buckets[i]?.from).toBe(buckets[i - 1]?.to);
-    const items = [range.from - 1, range.from, range.to - 1, range.to].map((at) => ({ at }));
-    const sums = perBucket(items, buckets);
-    expect([sums[0], sums.at(-1), sums.reduce((sum, value) => sum + value, 0)]).toEqual([1, 1, 2]);
-  });
+  it.each(["day", "week", "month", "quarter"] as const)(
+    "cuts a range into %ss without gaps, the last one whole",
+    (unit) => {
+      const range = { from: new Date(2025, 10, 12, 9).getTime(), to: new Date(2026, 2, 5).getTime() };
+      const buckets = insightBuckets(range, unit);
+      expect(buckets[0]?.from).toBe(range.from);
+      expect(buckets.at(-1)?.to).toBe(range.to);
+      for (let i = 1; i < buckets.length; i += 1) expect(buckets[i]?.from).toBe(buckets[i - 1]?.to);
+      const items = [range.from - 1, range.from, range.to - 1, range.to].map((at) => ({ at }));
+      const sums = perBucket(items, buckets);
+      expect([sums[0], sums.at(-1), sums.reduce((sum, value) => sum + value, 0)]).toEqual([1, 1, 2]);
+    },
+  );
 
   it("counts by a longer step the longer the range is", () => {
     expect(insightUnit(insightRange("30d", NOW, null).range)).toBe("day");
     expect(insightUnit(insightRange("90d", NOW, null).range)).toBe("day");
     expect(insightUnit(insightRange("1y", NOW, null).range)).toBe("week");
     expect(insightUnit({ from: NOW - 1000 * DAY, to: NOW })).toBe("month");
+  });
+
+  it("takes bigger steps on a phone, so no period of ten years or less has more than 45 bars", () => {
+    const days = { "30d": 30, "90d": 90, "200d": 200, "1y": 365, "3y": 1100, "10y": 3652 };
+    const plotted = Object.entries(days).map(([name, length]) => {
+      const range = { from: NOW - length * DAY, to: NOW };
+      const unit = insightUnit(range, true);
+      expect(insightBuckets(range, unit).length).toBeLessThanOrEqual(45);
+      return [name, unit];
+    });
+    expect(Object.fromEntries(plotted)).toEqual({
+      "30d": "day",
+      "90d": "week",
+      "200d": "week",
+      "1y": "month",
+      "3y": "month",
+      "10y": "quarter",
+    });
+  });
+
+  it("starts quarters in January, April, July and October", () => {
+    const range = { from: new Date(2025, 10, 12).getTime(), to: new Date(2026, 7, 5).getTime() };
+    const starts = insightBuckets(range, "quarter").map(({ from }) => new Date(from).toDateString());
+    expect(starts).toEqual(["Wed Nov 12 2025", "Thu Jan 01 2026", "Wed Apr 01 2026", "Wed Jul 01 2026"]);
   });
 });
 

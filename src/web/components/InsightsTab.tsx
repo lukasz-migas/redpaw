@@ -50,6 +50,7 @@ import {
   type PlotSeries,
   rangeLabel,
   Sparkbars,
+  useNarrow,
 } from "./InsightPlots.tsx";
 import { InsightsLoading } from "./PageLoading.tsx";
 import { Section } from "./Section.tsx";
@@ -87,6 +88,13 @@ const CARDS = [
 
 const METRICS = ["commits", "lines", "pulls", "issues", "comments"] as const satisfies ListName[];
 type Metric = (typeof METRICS)[number];
+
+/** Names cut short where all of them have to fit the width of a phone. */
+const SHORT: Partial<Record<Metric, string>> = { lines: "Lines", pulls: "PRs" };
+
+/** A segmented control on a phone: one row, as wide as the page, whatever the length of its names. */
+const ONE_ROW =
+  "max-sm:flex max-sm:w-full max-sm:flex-nowrap max-sm:[&>button]:min-w-0 max-sm:[&>button]:flex-auto max-sm:[&>button]:justify-center max-sm:[&>button]:px-1";
 
 /** The series of each plot, in the colours the activity plots give the same kinds. */
 const SERIES: Record<Exclude<Metric, "lines">, { kind: InsightKind; label: string; color: string }[]> = {
@@ -147,7 +155,7 @@ function rangeParam(value: string | undefined): InsightRange | null {
   return from && to ? { from: Number(from), to: Number(to) } : null;
 }
 
-const PANEL = "min-w-0 space-y-4 rounded-lg border bg-card p-4";
+const PANEL = "min-w-0 space-y-4 rounded-lg border bg-card p-4 max-sm:p-3";
 const ROW =
   "cursor-pointer rounded-md outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-foreground";
 
@@ -186,6 +194,7 @@ export function InsightsTab({
   const github = useGitHubHistory(repoKey, since, remote !== null && ready);
   const remoteData = (remote && github.data) ?? null;
 
+  const narrow = useNarrow();
   const insights = useMemo(() => {
     const all = buildInsights(history, remoteData, { generated });
     return bots ? all : withoutBots(all);
@@ -195,7 +204,7 @@ export function InsightsTab({
     // "all time" starts with the first thing that happened
     const first = insights.events[0]?.at ?? today;
     const range = { from: asked.from === Number.NEGATIVE_INFINITY ? first : asked.from, to: asked.to };
-    const unit = insightUnit(range);
+    const unit = insightUnit(range, narrow);
     const buckets = insightBuckets(range, unit);
     // the small plots of people have no room for months of days
     const peopleBuckets = unit === "day" && buckets.length > 45 ? insightBuckets(range, "week") : buckets;
@@ -216,7 +225,7 @@ export function InsightsTab({
         events: within(insights.events, older),
       },
     };
-  }, [insights, asked, previous, today]);
+  }, [insights, asked, previous, today, narrow]);
 
   // only known once the commits are read
   const partial = history !== null && !history.lines;
@@ -346,6 +355,7 @@ export function InsightsTab({
         <div className="flex flex-wrap items-center gap-2">
           <Segmented
             label="Period"
+            className={ONE_ROW}
             value={period}
             options={[
               { value: "30d" as InsightPeriod, label: "30 days" },
@@ -353,7 +363,14 @@ export function InsightsTab({
               { value: "1y", label: "1 year" },
               { value: "all", label: "All time" },
               ...(release || period === "release"
-                ? [{ value: "release" as const, label: release ? `Since ${release.tag}` : "Since last release" }]
+                ? [
+                    {
+                      value: "release" as const,
+                      label: (
+                        <span className="truncate">{release ? `Since ${release.tag}` : "Since last release"}</span>
+                      ),
+                    },
+                  ]
                 : []),
             ]}
             onChange={(value) => set({ period: value === DEFAULT_PERIOD ? undefined : value })}
@@ -361,6 +378,7 @@ export function InsightsTab({
           <Button
             variant="toggle"
             size="sm"
+            className="pointer-coarse:h-11"
             aria-pressed={bots}
             title="Count commits, pull requests and comments made by bots"
             onClick={() => set({ bots: bots ? undefined : "1" })}
@@ -371,6 +389,7 @@ export function InsightsTab({
             <Button
               variant="toggle"
               size="sm"
+              className="pointer-coarse:h-11"
               aria-pressed={generated}
               title="Count lines in lock files and generated files"
               onClick={() => set({ generated: generated ? undefined : "1" })}
@@ -439,8 +458,12 @@ export function InsightsTab({
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <Segmented
               label="What the plot shows"
+              className={ONE_ROW}
               value={metric}
-              options={available.map((value) => ({ value, label: LISTS[value].label }))}
+              options={available.map((value) => ({
+                value,
+                label: (narrow && SHORT[value]) || LISTS[value].label,
+              }))}
               onChange={(value) => set({ metric: value === available[0] ? undefined : value })}
             />
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -465,6 +488,8 @@ export function InsightsTab({
             </p>
           ) : (
             <InsightPlot
+              // what was pointed at is another stretch of time in another period
+              key={`${view.unit}:${view.range.from}`}
               label={LISTS[metric].label}
               buckets={view.buckets}
               unit={view.unit}
@@ -655,7 +680,7 @@ function FlowSection({
                     onClick={() => onPick(index)}
                     className={cn(
                       ROW,
-                      "grid w-full grid-cols-[5.5rem_1fr_2.5rem] items-center gap-2 px-2 py-0.5 text-left text-xs disabled:cursor-default disabled:hover:bg-transparent",
+                      "grid w-full grid-cols-[5.5rem_1fr_2.5rem] items-center gap-2 px-2 py-0.5 text-left text-xs pointer-coarse:py-2 disabled:cursor-default disabled:hover:bg-transparent",
                     )}
                   >
                     <span className="text-muted-foreground">{label}</span>
@@ -677,7 +702,7 @@ function FlowSection({
                 <li key={pull.number}>
                   <a
                     href={pullHref(slug, pull.number)}
-                    className={cn(ROW, "flex items-center gap-2 px-2 py-1 text-sm")}
+                    className={cn(ROW, "flex items-center gap-2 px-2 py-1 text-sm pointer-coarse:py-2.5")}
                   >
                     <span className="min-w-0 flex-1 truncate">{pull.title}</span>
                     <span className="text-xs text-muted-foreground">
@@ -734,7 +759,7 @@ function HotspotSection({ events, onPick }: { events: InsightEvent[]; onPick: (p
                   onClick={() => onPick(place)}
                   className={cn(
                     ROW,
-                    "grid w-full grid-cols-[1fr_2.5rem] items-center gap-x-2 gap-y-1 px-2 py-1 text-left",
+                    "grid w-full grid-cols-[1fr_2.5rem] items-center gap-x-2 gap-y-1 px-2 py-1 text-left pointer-coarse:py-2",
                   )}
                 >
                   <span className="flex min-w-0 text-sm">
@@ -782,7 +807,13 @@ function PeopleSection({
       }
       aside={
         people.length > PEOPLE && (
-          <Button variant="outline" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="pointer-coarse:h-11"
+            aria-expanded={all}
+            onClick={() => setAll(!all)}
+          >
             {all ? "Show fewer" : `Show all ${people.length}`}
           </Button>
         )
@@ -802,7 +833,7 @@ function PeopleSection({
               <button
                 type="button"
                 onClick={() => onPick(person.key)}
-                className="w-full cursor-pointer space-y-3 rounded-lg border bg-card p-4 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-foreground"
+                className="w-full cursor-pointer space-y-3 rounded-lg border bg-card p-4 text-left outline-none hover:bg-muted/60 max-sm:p-3 focus-visible:ring-2 focus-visible:ring-foreground"
               >
                 <span className="flex items-center gap-2.5">
                   <Avatar person={person} className="size-8" />
@@ -824,7 +855,14 @@ function PeopleSection({
                   max={max}
                   label={`${commits ? "Commits" : "Activity"} over ${buckets.length} steps, at most ${Math.max(0, ...series)} in one`}
                 />
-                <span className="block h-4 truncate text-xs text-muted-foreground">{rest.join(", ")}</span>
+                <span
+                  className={cn(
+                    "block h-4 truncate text-xs text-muted-foreground",
+                    rest.length === 0 && "max-sm:hidden",
+                  )}
+                >
+                  {rest.join(", ")}
+                </span>
               </button>
             </li>
           );
