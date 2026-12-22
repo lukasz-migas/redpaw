@@ -34,7 +34,7 @@ const RADIUS = 4;
 const number = (value: number) => value.toLocaleString();
 
 /** The width of an element as it resizes; `fallback` until it is measured, and when rendered on the server. */
-function useWidth(fallback: number) {
+export function useWidth(fallback: number) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(fallback);
   useEffect(() => {
@@ -64,7 +64,7 @@ function segments(
 }
 
 /** A rectangle with its free end rounded: the top of an upright bar, the right of a lying one. */
-function barPath(x: number, y: number, width: number, height: number, end: "top" | "right" | null): string {
+export function barPath(x: number, y: number, width: number, height: number, end: "top" | "right" | null): string {
   if (end === "top") {
     const r = Math.min(RADIUS, width / 2, height);
     return `M${x},${y + height}V${y + r}Q${x},${y} ${x + r},${y}H${x + width - r}Q${x + width},${y} ${x + width},${y + r}V${y + height}Z`;

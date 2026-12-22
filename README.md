@@ -35,6 +35,11 @@ you ask for help.
   marks shared across paired devices. Filter by repo, reason or unseen status and save filters for
   later. **My activity** shows commits, pull requests and issues over a date range, with a timeline
   and charts by time and repo.
+- Open a repo's **Insights** tab to see its commits, changed lines, pull requests, issues and
+  comments over time, compared with the period before, with releases marked. It also shows how
+  fast pull requests merge, the files that change most, who did what, and when work happens.
+  Lines in lock files and bots are left out unless you ask for them, and every count opens the
+  list behind it.
 - Rerun or cancel the latest run of a pinned workflow. Open a run to see jobs, steps, annotations,
   failed tests and log excerpts with errors marked. The test view reads logs from pytest,
   `cargo test`, cargo-nextest, Vitest and Jest, plus JUnit XML artifacts when available. On a

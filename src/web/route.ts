@@ -42,6 +42,26 @@ export interface RepoParams {
   nolabel?: string;
   /** "1" when the issues or pull requests tab shows only issues without an assignee. */
   noassignee?: string;
+  /** The period of the insights tab, when not its first choice. */
+  period?: string;
+  /** What the plot of the insights tab shows, when not commits. */
+  metric?: string;
+  /** "1" when the insights tab counts what bots did. */
+  bots?: string;
+  /** "1" when the insights tab counts lines in lock files and generated files. */
+  generated?: string;
+  /** The list open in the insights tab: what it counts. */
+  list?: string;
+  /** The moments that list is narrowed to, as "from-to" in ms. */
+  at?: string;
+  /** The hour of the week that list is narrowed to, as "weekday-hour" with Monday 0. */
+  hour?: string;
+  /** How long the merged pull requests of that list took, as an index of MERGE_STEPS. */
+  step?: string;
+  /** The person that list is narrowed to, by key. */
+  who?: string;
+  /** The file, or the folder ending in "/", that list is narrowed to. */
+  path?: string;
   /** "1" when the search text of the issues or pull requests tab was sent to GitHub search. */
   gh?: string;
 }
@@ -64,6 +84,16 @@ const REPO_PARAMS = [
   "nolabel",
   "noassignee",
   "gh",
+  "period",
+  "metric",
+  "bots",
+  "generated",
+  "list",
+  "at",
+  "hour",
+  "step",
+  "who",
+  "path",
 ] as const;
 
 /** The tabs of the board, each with its own address so back returns to it. */

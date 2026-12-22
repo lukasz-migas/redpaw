@@ -1,6 +1,6 @@
 /**
  * One repo on its own page, in tabs: worktrees with their changes and commit form, the commit history,
- * pull requests, issues, Actions runs, the release draft and the health checks.
+ * pull requests, issues, Actions runs, the release draft, the health checks and insights.
  */
 
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -22,6 +22,7 @@ import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
+import { InsightsLoading } from "./PageLoading.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
 import { ReadStatus } from "./ReadStatus.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
@@ -36,7 +37,9 @@ const MultiCommitDialog = lazy(() =>
   import("./MultiCommitDialog.tsx").then((module) => ({ default: module.MultiCommitDialog })),
 );
 
-export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health";
+const InsightsTab = lazy(() => import("./InsightsTab.tsx").then((module) => ({ default: module.InsightsTab })));
+
+export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health" | "insights";
 
 /** The names of a repo address that belong to each tab: its search, filters and sort. */
 const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
@@ -44,6 +47,7 @@ const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
   commits: ["q", "commit", "worktree", "ref", "branchOnly"],
   issues: ["q", "gh", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
   pulls: ["q", "gh", "state", "label", "assignee", "author", "nolabel", "noassignee", "sort"],
+  insights: ["period", "metric", "bots", "generated"],
 };
 
 /** What each tab of each repo page had in its address last, by repo key and tab. */
@@ -69,6 +73,7 @@ const TAB_SHORTCUT = {
   actions: "repoActions",
   release: "repoRelease",
   health: "repoHealth",
+  insights: "repoInsights",
 } as const satisfies Record<RepoTab, ShortcutAction>;
 
 const TAB_LABEL: Record<RepoTab, string> = {
@@ -79,6 +84,7 @@ const TAB_LABEL: Record<RepoTab, string> = {
   actions: "Actions",
   release: "Release",
   health: "Health",
+  insights: "Insights",
 };
 
 const WORKTREE_READS = new Set(["changes", "file-diff", "branch-stats", "refs", "commits", "has-commit"]);
@@ -94,6 +100,8 @@ export async function refreshRepoPage(
   await post("/api/repo/refresh", { key });
   if (tab === "actions") {
     await client.refetchQueries({ queryKey: repoRunsKey(key), type: "active", exact: true }, { cancelRefetch: false });
+  } else if (tab === "insights") {
+    await client.refetchQueries({ queryKey: ["insights", key], type: "active" });
   } else if (tab === "release" || tab === "health") {
     await client.refetchQueries({ queryKey: [tab === "release" ? "releases" : "health"], type: "active" });
   } else if (tab === "worktrees" || tab === "commits") {
@@ -170,6 +178,7 @@ export function RepoPage({
     ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
     ...(local ? (["release", "health"] as const) : []),
+    ...(local || onGitHub ? (["insights"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
   const shown = tab && tabs.includes(tab) ? tab : tabs[0];
@@ -189,6 +198,7 @@ export function RepoPage({
   useShortcut("repoActions", () => setTab("actions"));
   useShortcut("repoRelease", () => setTab("release"));
   useShortcut("repoHealth", () => setTab("health"));
+  useShortcut("repoInsights", () => setTab("insights"));
   const queryClient = useQueryClient();
   const clones = snapshot.local.filter((repo) => localKey(repo) === repoKey);
   const slug = remote?.slug ?? local?.slug ?? config?.remoteOnly.find((entry) => entry.toLowerCase() === repoKey);
@@ -211,7 +221,9 @@ export function RepoPage({
     },
     // the default branch may have moved on origin
     onSuccess: () => {
-      for (const key of ["branch-stats", "finished"]) void queryClient.invalidateQueries({ queryKey: [key] });
+      for (const queryKey of [["branch-stats"], ["finished"], ["insights", repoKey, "commits"]]) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
     },
   });
   const [pruning, setPruning] = useState(false);
@@ -426,6 +438,14 @@ export function RepoPage({
       {shown === "health" && local && (
         <div role="tabpanel">
           <RepoHealthPanel health={health} error={healthError} hidden={hidden} remote={remote} />
+        </div>
+      )}
+
+      {shown === "insights" && (
+        <div role="tabpanel">
+          <Suspense fallback={<InsightsLoading />}>
+            <InsightsTab key={repoKey} repoKey={repoKey} local={local} remote={onGitHub} params={params} now={now} />
+          </Suspense>
         </div>
       )}
 
