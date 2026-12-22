@@ -175,8 +175,8 @@ export interface Attention {
   failingCi: RepoRow[];
   /** PRs by other people waiting for the viewer's review. */
   reviewRequested: { row: RepoRow; pull: PullSummary }[];
-  /** The viewer's own PRs that are failing, approved or have changes requested. */
-  myPulls: { row: RepoRow; pull: PullSummary; reason: "failing" | "approved" | "changes requested" }[];
+  /** The viewer's own PRs, without drafts. */
+  myPulls: { row: RepoRow; pull: PullSummary }[];
   /** Open issues of every repo, most recently updated first (each repo's list is capped). */
   issues: { row: RepoRow; issue: IssueSummary }[];
   /** Repos with uncommitted or unpushed work in any worktree. */
@@ -185,7 +185,8 @@ export interface Attention {
   inbox: { row: RepoRow; item: InboxItem }[];
 }
 
-function isFailing(state: PullSummary["checks"]): boolean {
+/** Whether checks ended badly. */
+export function isFailing(state: PullSummary["checks"]): boolean {
   return state === "FAILURE" || state === "ERROR";
 }
 
@@ -217,11 +218,7 @@ export function buildAttention(rows: RepoRow[], viewer: string | null, inbox: In
     if (!me) continue;
     for (const pull of remote.pulls) {
       if (pull.author?.toLowerCase() === me) {
-        if (pull.isDraft) continue;
-        if (isFailing(pull.checks)) attention.myPulls.push({ row, pull, reason: "failing" });
-        else if (pull.reviewDecision === "CHANGES_REQUESTED")
-          attention.myPulls.push({ row, pull, reason: "changes requested" });
-        else if (pull.reviewDecision === "APPROVED") attention.myPulls.push({ row, pull, reason: "approved" });
+        if (!pull.isDraft) attention.myPulls.push({ row, pull });
       } else if (pull.reviewRequested.some((login) => login.toLowerCase() === me)) {
         attention.reviewRequested.push({ row, pull });
       }
@@ -240,29 +237,6 @@ export function isUnseen(item: InboxItem, seen: Record<string, string>): boolean
 
 /** What a filter of the attention tab picks: the repos, inbox reasons and unseen state to show. */
 export type AttentionScope = Omit<AttentionFilter, "name">;
-
-/**
- * The failing default branches, the viewer's pull requests and the inbox items that `scope` shows.
- * Repos apply to all three; reasons and unseen to the inbox only.
- */
-export function scopeAttention(
-  attention: Attention,
-  scope: AttentionScope,
-  seen: Record<string, string>,
-): Pick<Attention, "failingCi" | "myPulls" | "inbox"> {
-  const repos = new Set(scope.repos.map((slug) => slug.toLowerCase()));
-  const inRepos = (row: RepoRow) => repos.size === 0 || repos.has(row.key);
-  return {
-    failingCi: attention.failingCi.filter(inRepos),
-    myPulls: attention.myPulls.filter(({ row }) => inRepos(row)),
-    inbox: attention.inbox.filter(
-      ({ row, item }) =>
-        inRepos(row) &&
-        (scope.reasons.length === 0 || item.reasons.some((reason) => scope.reasons.includes(reason))) &&
-        (!scope.unseen || isUnseen(item, seen)),
-    ),
-  };
-}
 
 /**
  * Whether a worktree has a pull request's branch checked out at its head on GitHub, `headSha`. The

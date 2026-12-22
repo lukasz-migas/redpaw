@@ -10,6 +10,7 @@ import type {
   IssueNotificationFeed,
   LocalRepo,
   PinState,
+  QueueMark,
   RateLimitPause,
   ReleaseRun,
   RemoteRepo,
@@ -24,6 +25,7 @@ import { saveConfig } from "./config.ts";
 import { LocalScanner, type LocalScope } from "./git.ts";
 import { backgroundFetch } from "./gitActions.ts";
 import { fetchInbox, fetchIssueNotifications, fetchRepos } from "./github.ts";
+import { GitWatcher } from "./gitWatch.ts";
 
 const TICK_MS = 5_000;
 /** Status of every known worktree; the clone layout is reused unless something shows it changed. */
@@ -48,6 +50,8 @@ const PIN_QUIET_MS = 60 * 60_000;
  * an item that is left out of one read (a failed scan, a capped search) does not come back unseen.
  */
 const SEEN_KEEP_MS = 90 * 24 * 3_600_000;
+/** Queue items marked done or snoozed that are remembered, newest first. */
+const QUEUE_MARKS = 1_000;
 /**
  * While every open page is hidden (a background tab, a phone left on the page), the overview is
  * read this often and no pin more often than HIDDEN_PINS_EVERY_MS, so a forgotten tab does not use
@@ -152,6 +156,18 @@ export function patchFor(held: Snapshot, patch: Partial<Snapshot>): SnapshotPatc
   return Object.keys(out).length > 0 ? out : null;
 }
 
+/**
+ * The clones of the last scan that the settings still list, to show on start until the first scan
+ * is done. One reached through a symlinked root is left out, and comes with that scan.
+ */
+function savedLocal(cache: Cache, { roots, repos, excluded }: Config): LocalRepo[] {
+  const listed = (path: string) => repos.includes(path) || roots.includes(dirname(path));
+  return (cache.get<LocalRepo[]>("local") ?? []).filter(
+    (repo) =>
+      !excluded.includes(repo.path) && (listed(repo.path) || repo.worktrees.some((worktree) => listed(worktree.path))),
+  );
+}
+
 export class Board {
   snapshot: Snapshot;
   config: Config;
@@ -172,6 +188,10 @@ export class Board {
   /** GitHub polls are waiting for the local scan in progress to supply the repo list. */
   private githubQueued = false;
   private readonly scanner = new LocalScanner();
+  private readonly watcher = new GitWatcher((path) => {
+    // while every page is hidden the slower poll is enough
+    if (this.seen) this.refreshLocal([path], "clone").catch(logFailure(path));
+  });
   private lastFullScan = 0;
   /** The next local run reads every clone from scratch. */
   private fullScanDue = true;
@@ -205,22 +225,28 @@ export class Board {
     this.config = config;
     this.cache = cache;
     this.ci = ci;
-    // Start from the last GitHub data seen, so the board is populated before the first fetch returns.
+    // Start from the last clones and GitHub data seen, so the board is populated before the first
+    // scan and fetch return.
+    const local = savedLocal(cache, config);
+    const localReads = cache.get<Record<string, RepoRead>>("localReads") ?? {};
     const saved = cache.get<Partial<Snapshot>>("snapshot");
     this.snapshot = {
       viewer: saved?.viewer ?? null,
-      local: [],
+      local,
       remote: saved?.remote ?? {},
       pins: saved?.pins ?? [],
       inbox: saved?.inbox ?? [],
       inboxLeftOut: saved?.inboxLeftOut ?? 0,
       inboxError: null,
       inboxSeen: cache.get<Record<string, string>>("inboxSeen") ?? {},
+      queueMarks: cache.get<Record<string, QueueMark>>("queueMarks") ?? {},
       githubError: null,
       localAt: null,
       remoteAt: saved?.remoteAt ?? null,
       pinsAt: saved?.pinsAt ?? null,
-      localReads: cache.get<Record<string, RepoRead>>("localReads") ?? undefined,
+      localReads: Object.fromEntries(
+        Object.entries(localReads).map(([path, read]) => [path, { ...read, cached: true }]),
+      ),
       remoteReads: Object.fromEntries(
         Object.entries(saved?.remote ?? {}).map(([key, repo]) => {
           const previous = saved?.remoteReads?.[key];
@@ -278,6 +304,7 @@ export class Board {
       if (this.listeners.size === 0 && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
+        this.watcher.close();
       }
     };
   }
@@ -359,6 +386,8 @@ export class Board {
    * local poll then reads the new ahead and behind counts.
    */
   private autoFetch(seen: boolean, now: number): void {
+    // clones shown from the last run may be gone; the first scan says
+    if (this.snapshot.localAt === null) return;
     if (!this.config.autoFetch) {
       this.fetchSoon.clear();
       return;
@@ -438,8 +467,12 @@ export class Board {
     return this.enqueue(
       "local",
       async () => {
+        // the scanner knows no clones before its first scan, which reads these too
+        if (this.snapshot.localAt === null) return this.local();
         const read = new Set(scope === "worktree" ? [] : targets());
-        return this.localPatch(await this.scanner.refresh(paths, scope), read);
+        const local = await this.scanner.refresh(paths, scope);
+        this.watchClones();
+        return this.localPatch(local, read);
       },
       false,
       targets,
@@ -568,11 +601,12 @@ export class Board {
         this.cache.set("snapshot", { viewer, remote, pins, inbox, inboxLeftOut, remoteAt, pinsAt, remoteReads });
         this.snapshotSavedAt = Date.now();
       }
-      if (slice === "local" && out?.localReads) {
+      if (slice === "local" && out) {
         try {
-          this.cache.set("localReads", this.snapshot.localReads);
+          if (out.localChanges) this.cache.set("local", this.snapshot.local);
+          if (out.localReads) this.cache.set("localReads", this.snapshot.localReads);
         } catch (error) {
-          logFailure("cached local read times")(error);
+          logFailure("cached local repos")(error);
         }
       }
       if (out && "inboxSeen" in out) this.cache.set("inboxSeen", this.snapshot.inboxSeen);
@@ -604,7 +638,13 @@ export class Board {
     if (full) this.lastFullScan = Date.now();
     const { roots, repos, excluded } = this.config;
     const local = await this.scanner.scan(roots, repos, excluded, full);
+    this.watchClones();
     return { ...this.localPatch(local), localAt: new Date().toISOString() };
+  }
+
+  /** Watch the git folders of the clones as last read, while a page is open to show what changes. */
+  private watchClones(): void {
+    if (this.listeners.size > 0) this.watcher.sync(this.scanner.gitDirs());
   }
 
   /** Keep readable worktree data when Git cannot read its replacement. */
@@ -770,6 +810,19 @@ export class Board {
     this.snapshot.inboxSeen = inboxSeen;
     this.cache.set("inboxSeen", inboxSeen);
     for (const listener of this.listeners) listener({ inboxSeen });
+  }
+
+  /**
+   * Mark an item of the Next up queue done or snoozed, or bring it back with null. Marks go after
+   * QUEUE_MARKS items, oldest first, so they do not pile up. Saved at once and sent to every open page.
+   */
+  markQueue(id: string, mark: QueueMark | null): void {
+    const { [id]: _before, ...others } = this.snapshot.queueMarks ?? {};
+    const marks = mark ? { ...others, [id]: mark } : others;
+    const queueMarks = Object.fromEntries(Object.entries(marks).slice(-QUEUE_MARKS));
+    this.snapshot.queueMarks = queueMarks;
+    this.cache.set("queueMarks", queueMarks);
+    for (const listener of this.listeners) listener({ queueMarks });
   }
 
   private async pins(): Promise<Partial<Snapshot>> {

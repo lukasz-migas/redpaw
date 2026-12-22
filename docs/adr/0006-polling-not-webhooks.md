@@ -33,6 +33,15 @@ GitHub overview every 10 minutes, and no pinned workflow more often than once a 
 
 ## Consequences
 
+- The git folders of the clones are watched too (2026-12-22), while a tab is shown: `HEAD`, the
+  index, refs and the list of worktrees, never `objects` or the working files. A commit, branch
+  switch or fetch made in a terminal or by an agent then shows within about a second, by reading
+  that one clone, at most every 3 seconds while it keeps changing. The local poll stays: it finds
+  edits that are not staged, new clones, and changes in a folder the system will not watch. Watching
+  the working files was not taken, as builds and `node_modules` would report without end.
+- The last local scan is persisted (2026-12-22), so clones appear at once on start, marked as cached
+  until the first scan. Those the settings no longer list are left out, and nothing is fetched in
+  the background until that scan has found the clones.
 - REST calls revalidate with ETags, because a "not modified" answer does not count against the
   GitHub rate limit. Answers not worth keeping in `cache.db` (jobs of a run in flight, a pull
   request's files) keep their ETag in memory instead. GraphQL calls cannot do this, so the overview

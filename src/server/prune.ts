@@ -20,7 +20,7 @@ export interface GitHubLookups {
 }
 
 /** The default branch of a clone's origin: the one GitHub names when known, otherwise origin/HEAD. */
-async function defaultBranch(repo: LocalRepo, known: string | null): Promise<string | null> {
+export async function defaultBranch(repo: LocalRepo, known: string | null): Promise<string | null> {
   if (known) return known;
   const head = (
     await git(repo.path, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).catch(() => "")

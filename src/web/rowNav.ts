@@ -39,7 +39,10 @@ function currentRow(rows: HTMLElement[]): HTMLElement | null {
 export function moveRow(step: 1 | -1): void {
   const rows = visibleRows();
   const current = currentRow(rows);
-  const row = rows[stepRow(rows.length, current ? rows.indexOf(current) : -1, step)];
+  focusRow(rows[stepRow(rows.length, current ? rows.indexOf(current) : -1, step)]);
+}
+
+function focusRow(row: HTMLElement | undefined): void {
   if (!row) return;
   last = row;
   row.focus({ preventScroll: true });
@@ -53,6 +56,23 @@ export function openRowOnGitHub(): void {
   const url = row.dataset.row;
   if (url) window.open(url, "_blank", "noopener,noreferrer");
   else showToast("info", "This has no page on GitHub");
+}
+
+/** The `data-item` of the row focused, or moved to last; null when it has none. */
+export function currentRowItem(): string | null {
+  return currentRow(visibleRows())?.dataset.item ?? null;
+}
+
+/**
+ * Move from the row of `item`, which is about to leave its list, to the one after it, or before it
+ * at the end. Does nothing when neither that row nor a button beside it is the current one.
+ */
+export function leaveRow(item: string): void {
+  const list = visibleRows().filter((row) => row.dataset.item !== undefined);
+  const index = list.findIndex((row) => row.dataset.item === item);
+  const row = list[index];
+  if (!row || (currentRow(list) !== row && !row.parentElement?.contains(document.activeElement))) return;
+  focusRow(list[index + 1] ?? list[index - 1]);
 }
 
 /** The GitHub page of the row focused, or moved to last; null when there is none or it has no page. */

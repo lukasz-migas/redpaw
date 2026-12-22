@@ -834,6 +834,11 @@ export class LocalScanner {
     return this.scan(roots, repos, excluded, true);
   }
 
+  /** The git folder shared by the worktrees of each clone that could be read, by the clone's main path. */
+  gitDirs(): Map<string, string> {
+    return new Map([...this.clones].flatMap(([main, { common }]) => (common ? [[main, common]] : [])));
+  }
+
   private list(): LocalRepo[] {
     return [...this.clones.values()].map((clone) => clone.repo).sort((a, b) => a.path.localeCompare(b.path));
   }

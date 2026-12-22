@@ -708,6 +708,17 @@ A repo's Insights tab: what happened over a period, who did it, and where. Decid
 - [x] Tests: the counting, reading history from real clones, the GitHub reads, the routes, the tab
 - [ ] Insights across repos, and copying them as an image or Markdown (not asked for yet)
 
+## Step 22 - Next up queue, collisions and live local state
+
+- [x] Needs attention as one ranked queue with the next action of each item, done and snooze
+      (ADR 0032)
+- [x] Warnings for open pull requests and worktree branches that conflict with each other, in the
+      queue, on the pull request page and on the worktree rows (ADR 0032)
+- [x] The last local scan shown at once on start, and git folders watched so commits and branch
+      switches show within about a second (ADR 0006)
+- [ ] Collisions with changes that are not committed yet
+- [ ] Snooze a pull request until its checks finish (#104)
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

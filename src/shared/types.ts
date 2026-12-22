@@ -119,6 +119,8 @@ export const SHORTCUT_ACTIONS = {
   nextRow: "Move to the next row of a list",
   previousRow: "Move to the previous row of a list",
   openRowOnGitHub: "Open the row moved to on GitHub",
+  queueDone: "Mark the item moved to in Needs attention done",
+  queueSnooze: "Snooze the item moved to in Needs attention",
   tickRow: "Select or unselect the issue moved to",
   tickedClose: "Close the selected issues as completed",
   tickedComment: "Comment on the selected issues",
@@ -172,7 +174,8 @@ export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
   if (action.startsWith("issue")) return "issue";
   if (action.startsWith("pull")) return "pull";
-  if (action.startsWith("go") || action === "filter" || action === "pickGroup") return "board";
+  if (action.startsWith("go") || action.startsWith("queue") || action === "filter" || action === "pickGroup")
+    return "board";
   return "any";
 }
 
@@ -203,6 +206,8 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   nextRow: ["j"],
   previousRow: ["k"],
   openRowOnGitHub: ["o"],
+  queueDone: ["d"],
+  queueSnooze: ["z"],
   tickRow: ["x"],
   tickedClose: ["shift+c"],
   tickedComment: ["shift+r"],
@@ -920,6 +925,27 @@ export interface ForgottenRepo {
   stale: { path: string; branch: string | null; changedAt: string; files: number }[];
   /** Local branches already merged into the default branch, not checked out anywhere. */
   merged: string[];
+}
+
+/** A branch with work in progress that conflicts with another: an open pull request, a worktree, or both. */
+export interface CollisionSide {
+  /** The commit compared: the worktree's when it is ahead of the pull request, otherwise the pull request's head. */
+  sha: string;
+  branch: string;
+  pull: Pick<PullSummary, "number" | "title" | "url" | "author"> | null;
+  /** Paths of the worktrees that have the branch checked out. */
+  worktrees: string[];
+}
+
+/** Two branches going into the same base branch that would conflict with each other (ADR 0032). */
+export interface Collision {
+  /** Path of the clone they were compared in. */
+  clone: string;
+  slug: string | null;
+  a: CollisionSide;
+  b: CollisionSide;
+  /** The files both change in ways that conflict. */
+  files: string[];
 }
 
 /** One workflow run with all of its jobs, for the run page. */
@@ -1789,6 +1815,14 @@ export interface RepoRead {
   searchRefresh?: string;
 }
 
+/** What the viewer said about an item of the Next up queue (ADR 0032). */
+export interface QueueMark {
+  /** The state of the item it was said about; a done item comes back once that changes. */
+  version: string;
+  /** When a snoozed item comes back, ISO 8601; null for a done one. */
+  until: string | null;
+}
+
 /** Everything the board shows, pushed to the browser whenever a part changes. */
 export interface Snapshot {
   /** Login of the authenticated GitHub user, or null before the first fetch. */
@@ -1808,6 +1842,8 @@ export interface Snapshot {
   inboxError: string | null;
   /** Inbox items the viewer has seen, by url: the item's `updatedAt` when it was seen. */
   inboxSeen: Record<string, string>;
+  /** Queue items marked done or snoozed, by their id (see nextUp.ts). */
+  queueMarks?: Record<string, QueueMark>;
   /** Unread issue notifications in board repos. Absent until the first successful read. */
   issueNotifications?: IssueNotificationFeed;
   /** Set when issue notifications could not be refreshed. */
