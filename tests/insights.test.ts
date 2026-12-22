@@ -166,7 +166,7 @@ describe("insight periods", () => {
 
   it("counts by a longer step the longer the range is", () => {
     expect(insightUnit(insightRange("30d", NOW, null).range)).toBe("day");
-    expect(insightUnit(insightRange("90d", NOW, null).range)).toBe("week");
+    expect(insightUnit(insightRange("90d", NOW, null).range)).toBe("day");
     expect(insightUnit(insightRange("1y", NOW, null).range)).toBe("week");
     expect(insightUnit({ from: NOW - 1000 * DAY, to: NOW })).toBe("month");
   });
@@ -522,6 +522,14 @@ describe("Insights tab", () => {
     expect(html).toContain("600 changed lines in lock files and generated files are left out");
     expect(html).toContain("Bots left out: renovate[bot]");
     expect(render({ period: "30d", bots: "1", generated: "1" })).not.toMatch(/are left out|Bots left out/);
+  });
+
+  it("plots 90 days by day, and the smaller plots of people by week", () => {
+    const html = render({ period: "90d" });
+    expect(html.match(/data-cell/g)?.length).toBeGreaterThanOrEqual(90);
+    expect(html).toContain("Commits per day");
+    expect(html).toContain("Commits over 13 steps");
+    expect(render({ period: "30d" })).toContain("Commits over 30 steps");
   });
 
   it("compares with the period before only when all of it was read", () => {

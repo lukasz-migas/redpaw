@@ -197,6 +197,8 @@ export function InsightsTab({
     const range = { from: asked.from === Number.NEGATIVE_INFINITY ? first : asked.from, to: asked.to };
     const unit = insightUnit(range);
     const buckets = insightBuckets(range, unit);
+    // the small plots of people have no room for months of days
+    const peopleBuckets = unit === "day" && buckets.length > 45 ? insightBuckets(range, "week") : buckets;
     const events = within(insights.events, range);
     // nothing to compare with in a repo that started in this period
     const older = previous && first < range.from ? previous : null;
@@ -206,7 +208,8 @@ export function InsightsTab({
       buckets,
       events,
       lines: lineTotals(events),
-      people: peopleStats(events, insights.people, buckets),
+      people: peopleStats(events, insights.people, peopleBuckets),
+      peopleBuckets,
       older: older && {
         range: older,
         buckets: insightBuckets(older, unit),
@@ -450,7 +453,8 @@ export function InsightsTab({
               )}
               {plot.previous && older && (
                 <span className="flex items-center gap-1.5">
-                  <span className="h-0.5 w-3 rounded-full bg-muted-foreground/60" /> {rangeLabel(older.range)}
+                  <span className="size-2.5 rounded-[2px] border-t border-muted-foreground/60 bg-muted-foreground/20" />{" "}
+                  {rangeLabel(older.range)}
                 </span>
               )}
             </div>
@@ -506,7 +510,7 @@ export function InsightsTab({
       {view.people.length > 0 && (
         <PeopleSection
           people={view.people}
-          buckets={view.buckets}
+          buckets={view.peopleBuckets}
           commits={history !== null}
           onPick={(who) => open({ list: "all", who })}
         />

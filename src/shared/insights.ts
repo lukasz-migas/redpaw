@@ -332,10 +332,10 @@ export function within<T extends { at: number }>(items: T[], range: InsightRange
 
 export type InsightUnit = "day" | "week" | "month";
 
-/** The step a plot of `range` counts by: days to about six weeks, weeks to two years, then months. */
+/** The step a plot of `range` counts by: days to about four months, weeks to two years, then months. */
 export function insightUnit({ from, to }: InsightRange): InsightUnit {
   const days = (to - from) / DAY;
-  return days <= 45 ? "day" : days <= 731 ? "week" : "month";
+  return days <= 120 ? "day" : days <= 731 ? "week" : "month";
 }
 
 /**
