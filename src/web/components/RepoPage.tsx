@@ -338,7 +338,7 @@ export function RepoPage({
               label="Local Git"
               at={at}
               now={now}
-              cached={!connected && Boolean(at)}
+              cached={(!connected && Boolean(at)) || localReads.some((read) => read?.cached)}
               refreshing={localReading === true || clones.some(({ path }) => localReading?.includes(path))}
               error={localReads.find((read) => read?.error)?.error}
             />

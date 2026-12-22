@@ -64,7 +64,7 @@ export function parseHistory(output: string): Pick<CommitHistory, "authors" | "p
 }
 
 /** Whether a clone was made without the contents of old files (`--filter`), which git then downloads when asked. */
-function isPartial(cwd: string): Promise<boolean> {
+export function isPartial(cwd: string): Promise<boolean> {
   const names = "^(remote\\..*\\.promisor|extensions\\.partialclone)$";
   // git fails when no setting has such a name
   return git(cwd, ["config", "--get-regexp", names]).then(

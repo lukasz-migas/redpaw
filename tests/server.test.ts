@@ -1346,6 +1346,36 @@ describe("POST /api/inbox/seen", () => {
   });
 });
 
+describe("POST /api/queue/mark", () => {
+  it("marks an item done, snoozed or back, and refuses anything else", async () => {
+    const marked: unknown[] = [];
+    const board = { snapshot: {}, config: {}, markQueue: (...args: unknown[]) => void marked.push(args) };
+    const app = createApp(board as unknown as Board, new Cache(":memory:"), noCi, noRemote());
+    const post = async (body: unknown) => {
+      const headers = { host: "localhost", "content-type": "application/json" };
+      const init = { method: "POST", headers, body: JSON.stringify(body) };
+      return (await app.request("/api/queue/mark", init, LOCAL)).status;
+    };
+    expect(await post({ id: "review:u", version: "1", until: null })).toBe(200);
+    expect(await post({ id: "review:u", version: "1", until: "2026-12-23T10:00:00+01:00" })).toBe(200);
+    expect(await post({ id: "review:u", version: null })).toBe(200);
+    expect(marked).toEqual([
+      ["review:u", { version: "1", until: null }],
+      ["review:u", { version: "1", until: "2026-12-23T09:00:00.000Z" }],
+      ["review:u", null],
+    ]);
+    for (const body of [
+      {},
+      { id: "" },
+      { id: "x" },
+      { id: "x", version: "1", until: "soon" },
+      { id: "x", version: "1", until: 5 },
+    ])
+      expect(await post(body)).toBe(400);
+    expect(marked).toHaveLength(3);
+  });
+});
+
 describe("GET /api/events", () => {
   const listeners = new Set<(patch: Partial<Snapshot>) => void>();
   const board = {

@@ -2,6 +2,7 @@
 
 import { type InfiniteData, type UseInfiniteQueryResult, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  AlarmClock,
   AtSign,
   BellDot,
   BookmarkPlus,
@@ -11,6 +12,7 @@ import {
   Eye,
   FolderGit2,
   FunnelX,
+  GitBranch,
   GitCommit,
   GitMerge,
   GitPullRequest,
@@ -19,10 +21,12 @@ import {
   type LucideIcon,
   Search,
   Timer,
+  Undo2,
   UserCheck,
   UserRoundPlus,
   X,
 } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,20 +34,28 @@ import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
-import { canCommit, commitManyLabel, hasLocalWork, isUnseen, pullNudges, scopeAttention } from "../../shared/board.ts";
+import { canCommit, commitManyLabel, hasLocalWork, isUnseen, pullNudges } from "../../shared/board.ts";
+import {
+  isPutAway,
+  QUEUE_ACTIONS,
+  type QueueAction,
+  type QueueItem,
+  scopeQueue,
+  snoozeTimes,
+} from "../../shared/nextUp.ts";
 import {
   type AttentionFilter,
   type FoundIssue,
   type FoundPull,
   type GreenMerge,
   INBOX_REASONS,
-  type InboxItem,
   type InboxReason,
   ISSUE_PAGE_SIZE,
   ISSUE_STATES,
   LOGIN_FILTER,
   PULL_STATES,
   type PullSummary,
+  type QueueMark,
   SCOPE_QUALIFIER,
   SEARCH_SORTS,
   type SearchFilters,
@@ -57,6 +69,7 @@ import {
   useGreenMergeAction,
   useGreenMerges,
   useIssueSearch,
+  useMarkQueue,
   useMarkSeen,
   usePullSearch,
   usePullsBehind,
@@ -65,14 +78,15 @@ import {
 } from "../api.ts";
 import { localResults } from "../localSearch.ts";
 import { issueHref, pullHref, repoHref, type SearchTab, setHashQuery, TAB_LABEL, useHashQuery } from "../route.ts";
-import { currentRowUrl } from "../rowNav.ts";
+import { currentRowItem, currentRowUrl, leaveRow } from "../rowNav.ts";
 import { ISSUE_NUMBER, searchesChanged } from "../searchCache.ts";
-import { useShortcut } from "../shortcuts.ts";
+import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { tracked } from "../toast.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { IssueBulkBar } from "./IssueBulkBar.tsx";
+import { OverlapBadge, sideName } from "./Overlaps.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import {
   activeFilters,
@@ -85,7 +99,7 @@ import {
   TOUCH,
 } from "./SearchFilterBar.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
-import { CheckIcon, ChecksLink, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
+import { CheckIcon, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
 function List({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
@@ -192,21 +206,24 @@ function sameScope(a: AttentionScope, b: AttentionScope): boolean {
 }
 
 /**
- * Failing default branches, the viewer's own pull requests that want something, and the inbox:
- * issues assigned to them, review requests and mentions, each marked when it changed since it was
- * last seen. Filters narrow the tab to some repos, reasons or unseen items, and can be saved.
+ * The Next up queue: what waits for the viewer, most pressing first, each with what to do about it
+ * (ADR 0032). An item is put away as done until it changes, or snoozed until a time, from its row
+ * or with the keyboard. Filters narrow it to some repos, reasons or unseen items, and can be saved.
  */
 export function AttentionTab({
-  attention,
+  queue,
   rows,
   seen,
+  marks,
   inboxError,
   leftOut,
   now,
 }: {
-  attention: Attention;
+  queue: QueueItem[];
   rows: RepoRow[];
   seen: Record<string, string>;
+  /** Items marked done or snoozed. */
+  marks: Record<string, QueueMark>;
   inboxError: string | null;
   /** Matches the inbox searches found past what they read (see Snapshot). */
   leftOut: number;
@@ -218,14 +235,32 @@ export function AttentionTab({
   // in the address, so back and reload keep it
   const scope = scopeOfQuery(useHashQuery());
   const setScope = (next: AttentionScope) => setHashQuery(queryOfScope(next));
-  const shown = scopeAttention(attention, scope, seen);
+  const inScope = scopeQueue(queue, scope, seen);
+  const [shown, away] = [
+    inScope.filter((item) => !isPutAway(item, marks, now)),
+    inScope.filter((item) => isPutAway(item, marks, now)),
+  ];
+  const [showAway, setShowAway] = useState(false);
   const saved = config?.attentionFilters ?? [];
   const saveFilters = (attentionFilters: AttentionFilter[]) => {
     if (config) saveConfig({ ...config, attentionFilters });
   };
-  const unseen = shown.inbox.filter(({ item }) => isUnseen(item, seen)).map(({ item }) => item);
-  const hasInbox = shown.inbox.length > 0;
-  const hasRepoWork = shown.failingCi.length > 0 || shown.myPulls.length > 0;
+  const unseen = shown.flatMap(({ inbox }) => (inbox && isUnseen(inbox, seen) ? [inbox] : []));
+  const markQueue = useMarkQueue();
+  /** Put an item away: done, or snoozed until a time. The next row takes the focus. */
+  const putAway = (item: QueueItem, until: Date | null) => {
+    leaveRow(item.id);
+    markQueue(item.id, { version: item.version, until: until?.toISOString() ?? null });
+    if (!until && item.inbox) markSeen([item.inbox]);
+  };
+  /** The item whose snooze menu is open. */
+  const [snoozing, setSnoozing] = useState<string | null>(null);
+  const current = () => shown.find((item) => item.id === currentRowItem());
+  useShortcut("queueDone", () => {
+    const item = current();
+    if (item) putAway(item, null);
+  });
+  useShortcut("queueSnooze", () => setSnoozing(current()?.id ?? null));
   const toggleReason = (reason: InboxReason) =>
     setScope({
       ...scope,
@@ -295,59 +330,91 @@ export function AttentionTab({
           />
         )}
       </fieldset>
-      {!hasInbox && !hasRepoWork ? (
+      {shown.length === 0 ? (
         <Empty>{sameScope(scope, EVERYTHING) ? "Nothing needs you right now" : "No items match these filters"}</Empty>
       ) : (
-        <div className={cn("grid items-start gap-5", hasInbox && hasRepoWork && "@min-[54rem]:grid-cols-[3fr_2fr]")}>
-          {hasInbox && (
-            <List
-              title="Inbox"
-              aside={
-                unseen.length > 0 && (
-                  <Button type="button" size="sm" variant="ghost" className={TOUCH} onClick={() => markSeen(unseen)}>
-                    <Check aria-hidden /> Mark {unseen.length} seen
+        <List
+          title="Next up"
+          aside={
+            unseen.length > 0 && (
+              <Button type="button" size="sm" variant="ghost" className={TOUCH} onClick={() => markSeen(unseen)}>
+                <Check aria-hidden /> Mark {unseen.length} seen
+              </Button>
+            )
+          }
+        >
+          {shown.map((item) => (
+            <QueueRow
+              key={item.id}
+              item={item}
+              isNew={item.inbox !== null && isUnseen(item.inbox, seen)}
+              now={now}
+              onOpen={() => item.inbox && markSeen([item.inbox])}
+              actions={
+                <>
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    className={ROW_BUTTON}
+                    aria-label={`Mark ${itemName(item)} done`}
+                    title={`Done, until it changes${config ? shortcutHint(config.shortcuts.queueDone) : ""}`}
+                    onClick={() => putAway(item, null)}
+                  >
+                    <Check />
                   </Button>
-                )
+                  <SnoozeMenu
+                    item={item}
+                    hint={config ? shortcutHint(config.shortcuts.queueSnooze) : ""}
+                    open={snoozing === item.id}
+                    onOpenChange={(open) => setSnoozing(open ? item.id : null)}
+                    onSnooze={(until) => putAway(item, until)}
+                  />
+                </>
               }
-            >
-              {shown.inbox.map(({ item }) => (
-                <InboxRow
-                  key={item.url}
-                  item={item}
-                  isNew={isUnseen(item, seen)}
-                  now={now}
-                  onSeen={() => markSeen([item])}
-                />
-              ))}
+            />
+          ))}
+        </List>
+      )}
+      {away.length > 0 && (
+        <div className="space-y-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cn("text-muted-foreground", TOUCH)}
+            aria-expanded={showAway}
+            onClick={() => setShowAway(!showAway)}
+          >
+            {showAway ? "Hide" : "Show"} {away.length} done or snoozed
+          </Button>
+          {showAway && (
+            <List>
+              {away.map((item) => {
+                const until = marks[item.id]?.until;
+                return (
+                  <QueueRow
+                    key={item.id}
+                    item={item}
+                    isNew={false}
+                    now={now}
+                    note={until ? `back ${new Date(until).toLocaleString([], SNOOZED_UNTIL)}` : "done"}
+                    actions={
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={cn("mr-2", TOUCH)}
+                        aria-label={`Bring back ${itemName(item)}`}
+                        onClick={() => markQueue(item.id, null)}
+                      >
+                        <Undo2 aria-hidden /> Bring back
+                      </Button>
+                    }
+                  />
+                );
+              })}
             </List>
-          )}
-          {hasRepoWork && (
-            <div className="min-w-0 space-y-5">
-              {shown.failingCi.length > 0 && (
-                <List title="Failing on default branch">
-                  {shown.failingCi.map((row) => (
-                    <Item key={row.key} href={repoHref(row.key)} github={row.remote?.url}>
-                      <ChecksLink repoKey={row.key} state={row.remote?.defaultBranchChecks ?? null} />
-                      <Lines title={`${row.owner}/${row.name}`} detail={row.remote?.defaultBranch} />
-                    </Item>
-                  ))}
-                </List>
-              )}
-              {shown.myPulls.length > 0 && (
-                <List title="Your pull requests">
-                  {shown.myPulls.map(({ row, pull, reason }) => (
-                    <Item key={pull.url} href={pullLink(row, pull.number, pull.url)} github={pull.url}>
-                      <CheckIcon state={pull.checks} />
-                      <Lines
-                        title={pull.title}
-                        detail={`${row.owner}/${row.name} #${pull.number}, updated ${ago(pull.updatedAt, now)} ago`}
-                      />
-                      <Badge variant={reason === "approved" ? "outline" : "destructive"}>{reason}</Badge>
-                    </Item>
-                  ))}
-                </List>
-              )}
-            </div>
           )}
         </div>
       )}
@@ -362,55 +429,156 @@ export function AttentionTab({
   );
 }
 
+const ROW_BUTTON = "mr-1 size-8 text-muted-foreground pointer-coarse:size-11";
+const SNOOZED_UNTIL: Intl.DateTimeFormatOptions = { weekday: "short", hour: "2-digit", minute: "2-digit" };
+const QUEUE_ICON: Record<QueueItem["kind"], LucideIcon> = {
+  repo: FolderGit2,
+  pull: GitPullRequest,
+  issue: CircleDot,
+  worktree: GitBranch,
+};
+/** The actions that stand out: something is broken, or only a click away. */
+const ACTION_TONE: Partial<Record<QueueAction, string>> = {
+  "fix-main": "text-bad",
+  "fix-pull": "text-bad",
+  resolve: "text-bad",
+  merge: "text-ok",
+};
+
+/** What a queue item is called: "Org/App #12", or the repo and branch. */
+function itemName({ row, kind, number, title }: QueueItem): string {
+  const repo = `${row.owner}/${row.name}`;
+  return number !== null ? `${repo} #${number}` : kind === "worktree" ? `${title} in ${repo}` : repo;
+}
+
+/** The page of this app where a queue item is dealt with. */
+function itemHref({ row, kind, number, url }: QueueItem): string {
+  if (kind === "repo") return repoHref(row.key, { tab: "actions" });
+  if (kind === "worktree") return repoHref(row.key, { tab: "worktrees" });
+  const slug = row.remote?.slug;
+  if (!slug || number === null) return url;
+  return kind === "pull" ? pullHref(slug, number) : issueHref(slug, number);
+}
+
 /**
- * One inbox item: a link to its page in the app, which also marks it seen, and a button that marks
- * it seen without opening it. A dot marks an item that changed since it was last seen.
+ * One queue item: what to do, then a link to where to do it. A dot marks an inbox item that changed
+ * since it was last seen; opening it marks it seen.
  */
-function InboxRow({ item, isNew, now, onSeen }: { item: InboxItem; isNew: boolean; now: number; onSeen: () => void }) {
-  const Icon = item.kind === "pull" ? GitPullRequest : CircleDot;
+function QueueRow({
+  item,
+  isNew,
+  now,
+  note,
+  onOpen,
+  actions,
+}: {
+  item: QueueItem;
+  isNew: boolean;
+  now: number;
+  /** Said instead of the reasons, such as when a snoozed item comes back. */
+  note?: string;
+  onOpen?: () => void;
+  actions: ReactNode;
+}) {
+  const Icon = QUEUE_ICON[item.kind];
+  const overlap = item.action === "collision";
+  const detail = [
+    item.kind === "repo" ? item.row.remote?.defaultBranch : itemName(item),
+    ...(overlap
+      ? item.overlaps.map(({ with: other, files }) => `conflicts with ${sideName(other)} in ${files.join(" and ")}`)
+      : [item.author && `by ${item.author}`, item.updatedAt && `updated ${ago(item.updatedAt, now)} ago`]),
+  ].filter(Boolean);
   return (
     <li className="flex items-center hover:bg-accent/60 focus-within:bg-accent/60">
       <a
-        href={item.kind === "pull" ? pullHref(item.slug, item.number) : issueHref(item.slug, item.number)}
+        href={itemHref(item)}
         data-row={item.url}
-        onClick={onSeen}
+        data-item={item.id}
+        onClick={onOpen}
         className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left text-sm sm:px-4"
       >
         <span className={cn("size-1.5 shrink-0 rounded-full", isNew && "bg-primary")}>
           {isNew && <span className="sr-only">Changed since you last saw it</span>}
         </span>
-        <Icon
-          className="size-4 shrink-0 text-muted-foreground"
-          aria-label={item.kind === "pull" ? "Pull request" : "Issue"}
-        />
-        <span className="flex min-w-0 flex-1 flex-col gap-y-1 @min-[32rem]/list:flex-row @min-[32rem]/list:items-center @min-[32rem]/list:gap-x-2.5">
+        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="flex min-w-0 flex-1 flex-col gap-y-1 @min-[36rem]/list:flex-row @min-[36rem]/list:items-center @min-[36rem]/list:gap-x-3">
+          <span className={cn("shrink-0 text-xs font-medium @min-[36rem]/list:w-28", ACTION_TONE[item.action])}>
+            {QUEUE_ACTIONS[item.action]}
+          </span>
           <Lines
             title={<span className={cn(isNew && "font-medium")}>{item.title}</span>}
-            detail={`${item.slug} #${item.number} by ${item.author ?? "unknown"}, updated ${ago(item.updatedAt, now)} ago`}
+            detail={<span title={overlap ? detail.join("\n") : undefined}>{detail.join(", ")}</span>}
           />
-          {item.reasons.length > 0 && (
-            <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground @min-[32rem]/list:max-w-1/2">
-              {item.reasons.map((reason) => (
-                <span key={reason}>{INBOX_REASONS[reason]}</span>
-              ))}
-            </span>
-          )}
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground @min-[36rem]/list:max-w-1/2">
+            {!overlap && <OverlapBadge overlaps={item.overlaps} />}
+            {note ?? item.inbox?.reasons.map((reason) => <span key={reason}>{INBOX_REASONS[reason]}</span>)}
+          </span>
         </span>
       </a>
-      {isNew && (
+      {actions}
+    </li>
+  );
+}
+
+/** The button that snoozes a queue item, with the times to pick from. Opened by its shortcut too. */
+function SnoozeMenu({
+  item,
+  hint,
+  open,
+  onOpenChange,
+  onSnooze,
+}: {
+  item: QueueItem;
+  hint: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSnooze: (until: Date) => void;
+}) {
+  const chosen = useRef<Date | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <DropdownMenu.Root open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu.Trigger asChild>
         <Button
+          ref={trigger}
           type="button"
           size="icon-xs"
           variant="ghost"
-          className="mr-2 size-8 text-muted-foreground pointer-coarse:size-11"
-          aria-label={`Mark ${item.slug} #${item.number} seen`}
-          title="Mark seen"
-          onClick={onSeen}
+          className={ROW_BUTTON}
+          aria-label={`Snooze ${itemName(item)}`}
+          title={`Snooze${hint}`}
         >
-          <Check />
+          <AlarmClock />
         </Button>
-      )}
-    </li>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={4}
+          className="z-50 min-w-48 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+          onCloseAutoFocus={(event) => {
+            // back to the row, which the keyboard moves on from; the menu holds the focus until now
+            event.preventDefault();
+            trigger.current?.closest("li")?.querySelector<HTMLElement>("[data-row]")?.focus();
+            if (chosen.current) onSnooze(chosen.current);
+            chosen.current = null;
+          }}
+        >
+          {snoozeTimes(new Date()).map(({ label, until }) => (
+            <DropdownMenu.Item
+              key={label}
+              className="flex cursor-default items-center justify-between gap-4 rounded-md px-2 py-1.5 outline-none select-none data-highlighted:bg-muted"
+              onSelect={() => {
+                chosen.current = until;
+              }}
+            >
+              {label}
+              <span className="text-xs text-muted-foreground">{until.toLocaleString([], SNOOZED_UNTIL)}</span>
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 

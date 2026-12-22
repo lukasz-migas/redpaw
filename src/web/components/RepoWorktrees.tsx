@@ -22,9 +22,10 @@ import {
   type RemoteRepo,
   type WorktreeState,
 } from "../../shared/types.ts";
-import { post, useBranchStatsOf, useConfig, useFinished, useHasCommits, useSnapshot } from "../api.ts";
+import { post, useBranchStatsOf, useCollisions, useConfig, useFinished, useHasCommits, useSnapshot } from "../api.ts";
 import { navigate, openOverlay, type RepoParams, repoHref } from "../route.ts";
 import { tracked } from "../toast.ts";
+import { overlapsOf } from "./Overlaps.tsx";
 import { WorkChips } from "./status.tsx";
 import type { WorktreeOperation } from "./WorktreeChanges.tsx";
 import { WorktreeRow } from "./WorktreeRow.tsx";
@@ -106,6 +107,7 @@ export function RepoWorktrees({
   const setFilter = (value: string) => setParams({ filter: value });
   const setSort = (value: WorktreeSort) => setParams({ sort: value === "board" ? undefined : value });
   const config = useConfig();
+  const collisions = useCollisions();
   const stats = useBranchStatsOf(local.worktrees);
   const finished = useFinished(clonePaths(local), Boolean(local.origin)).data;
   const finishedAt = new Map<string, PruneCandidate>(
@@ -204,6 +206,7 @@ export function RepoWorktrees({
                   })
                 }
                 stats={stats.get(worktree.path)}
+                overlaps={overlapsOf(collisions, (side) => side.worktrees.includes(worktree.path))}
                 pull={onGitHub && pull ? { slug: onGitHub.slug, pull } : undefined}
                 finished={finishedAt.get(worktree.path)}
                 farBehind={config?.worktreeFarBehind ?? DEFAULT_FAR_BEHIND}

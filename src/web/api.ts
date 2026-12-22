@@ -25,6 +25,7 @@ import type {
   BulkEvent,
   BulkResult,
   CacheStats,
+  Collision,
   CommitCheckout,
   CommitDetail,
   CommitLog,
@@ -52,6 +53,7 @@ import type {
   PullDetail,
   PullFilters,
   PullPlan,
+  QueueMark,
   ReleaseRepo,
   ReleaseRun,
   RemoteStatus,
@@ -390,6 +392,37 @@ export function useForgotten(enabled: boolean) {
     refetchInterval: 5 * 60_000,
   });
 }
+
+/** What the collisions of the board depend on: the commits of its open pull requests and worktrees. */
+export function collisionVersion({ local, remote }: Pick<Snapshot, "local" | "remote">): string {
+  return JSON.stringify([
+    local.map((repo) => [repo.path, ...repo.worktrees.map(({ branch, head }) => `${branch} ${head}`)]),
+    Object.values(remote).map((repo) => [repo.defaultBranchSha, ...repo.pulls.map(({ headSha }) => headSha)]),
+  ]);
+}
+
+/**
+ * Open pull requests and worktree branches that conflict with each other (ADR 0032), read again
+ * when one of them gets a commit, and every few minutes for what was fetched since.
+ */
+export function useCollisions(): Collision[] {
+  const { data: version } = useQuery({
+    queryKey: ["snapshot"],
+    queryFn: readSnapshot,
+    staleTime: Number.POSITIVE_INFINITY,
+    select: collisionVersion,
+  });
+  const { data } = useQuery({
+    queryKey: ["collisions", version],
+    queryFn: () => json<Collision[]>("/api/collisions"),
+    enabled: version !== undefined,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+    placeholderData: (previous) => previous,
+  });
+  return data ?? NO_COLLISIONS;
+}
+const NO_COLLISIONS: Collision[] = [];
 
 /**
  * Finished branches and their worktrees, for the prune dialog: of the clones that own the given
@@ -1396,6 +1429,25 @@ export function useMarkSeen(): (items: InboxItem[]) => void {
           : old,
       );
       post("/api/inbox/seen", { items: marks }).catch(() => client.invalidateQueries({ queryKey: ["snapshot"] }));
+    },
+    [client],
+  );
+}
+
+/** Mark a queue item done or snoozed, or bring it back with null. The page shows it at once. */
+export function useMarkQueue(): (id: string, mark: QueueMark | null) => void {
+  const client = useQueryClient();
+  return useCallback(
+    (id: string, mark: QueueMark | null) => {
+      client.setQueryData<Snapshot>(["snapshot"], (old) => {
+        if (!old) return old;
+        const { [id]: _before, ...others } = old.queueMarks ?? {};
+        return { ...old, queueMarks: mark ? { ...others, [id]: mark } : others };
+      });
+      post("/api/queue/mark", { id, version: null, ...mark }).catch((error: Error) => {
+        showToast("error", `Could not save that: ${error.message}`);
+        return client.invalidateQueries({ queryKey: ["snapshot"] });
+      });
     },
     [client],
   );

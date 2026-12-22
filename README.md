@@ -31,9 +31,13 @@ you ask for help.
   in a confirmed batch or enable auto-merge for the ones still running checks.
 - Use the **Health** column or a repo's **Health** tab to check for a license, README, CI, and
   dependency update tooling. Review version floors, release workflows, and stale releases.
-- Use **Needs attention** as an inbox for assigned issues, review requests and mentions, with seen
-  marks shared across paired devices. Filter by repo, reason or unseen status and save filters for
-  later. **My activity** shows commits, pull requests and issues over a date range, with a timeline
+- Work through **Needs attention** from the top: one ranked list of failing CI, reviews, pull
+  requests to fix or merge, mentions and assigned issues, each with its next action. Move with `j`
+  and `k`, mark an item done with `d` until it changes, or snooze it with `z`. Marks are shared
+  across paired devices. Filter by repo, reason or unseen status and save filters for later.
+- See which open pull requests and worktree branches would conflict with each other, and in which
+  files, before either is merged. This covers committed work and needs git 2.38 or newer.
+- **My activity** shows commits, pull requests and issues over a date range, with a timeline
   and charts by time and repo.
 - Open a repo's **Insights** tab to see its commits, changed lines, pull requests, issues and
   comments over time, compared with the period before, with releases marked. It also shows how

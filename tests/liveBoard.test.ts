@@ -16,7 +16,7 @@ import type {
   Snapshot,
 } from "../src/shared/types.ts";
 
-const git = vi.hoisted(() => ({ scan: vi.fn(), refresh: vi.fn() }));
+const git = vi.hoisted(() => ({ scan: vi.fn(), refresh: vi.fn(), gitDirs: vi.fn(() => new Map()) }));
 const github = vi.hoisted(() => ({
   fetchRepos: vi.fn(),
   fetchInbox: vi.fn(),
@@ -27,6 +27,7 @@ vi.mock("../src/server/git.ts", () => ({
     rootErrors = new Map();
     scan = git.scan;
     refresh = git.refresh;
+    gitDirs = git.gitDirs;
   },
 }));
 vi.mock("../src/server/github.ts", () => github);
@@ -534,6 +535,69 @@ describe("Board polling", () => {
     git.scan.mockResolvedValueOnce([{ ...clone, error: "Git failed" }]);
     await restored.run("local");
     expect(restored.snapshot.localReads?.[clone.path]).toMatchObject({ at, error: "Git failed" });
+  });
+
+  it("shows the clones of the last scan on start, without those the settings no longer list", async () => {
+    const cache = new Cache(":memory:");
+    const gone = { ...clone, path: "/old/lib", name: "lib" };
+    const linked = {
+      ...clone,
+      path: "/elsewhere/tool",
+      worktrees: [{ path: "/r/tool-agent" }],
+    } as unknown as LocalRepo;
+    const board = new Board(normaliseConfig({ roots: ["/r", "/old"] }), cache, ci);
+    git.scan.mockResolvedValueOnce([clone, linked, gone]);
+    await board.run("local");
+
+    const restored = new Board(normaliseConfig({ roots: ["/r"] }), cache, ci);
+    expect(restored.snapshot.local).toEqual([clone, linked]);
+    expect(restored.snapshot.localAt).toBeNull();
+    expect(restored.snapshot.localReads?.[clone.path]?.cached).toBe(true);
+    const excluded = new Board(normaliseConfig({ roots: ["/r"], excluded: ["/r/app"] }), cache, ci);
+    expect(excluded.snapshot.local).toEqual([linked]);
+
+    // an action before the first scan reads every clone, as the scanner knows none yet
+    git.scan.mockResolvedValueOnce([clone, linked]);
+    await restored.refreshLocal([clone.path], "worktree");
+    expect(git.refresh).not.toHaveBeenCalled();
+    expect(restored.snapshot.local).toEqual([clone, linked]);
+    expect(restored.snapshot.localReads?.[clone.path]?.cached).toBeUndefined();
+  });
+
+  it("keeps queue marks through a restart, tells every page, and drops the oldest past the limit", () => {
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({}), cache, ci);
+    const heard: unknown[] = [];
+    const stop = board.subscribe((patch) => patch.queueMarks && heard.push(patch.queueMarks));
+    board.markQueue("review:a", { version: "1", until: null });
+    board.markQueue("review:b", { version: "1", until: "2026-12-23T09:00:00.000Z" });
+    board.markQueue("review:a", null);
+    stop();
+    const left = { "review:b": { version: "1", until: "2026-12-23T09:00:00.000Z" } };
+    expect(heard).toHaveLength(3);
+    expect(heard.at(-1)).toEqual(left);
+    expect(new Board(normaliseConfig({}), cache, ci).snapshot.queueMarks).toEqual(left);
+    for (let i = 0; i < 1_000; i++) board.markQueue(`merge:${i}`, { version: "1", until: null });
+    expect(Object.keys(board.snapshot.queueMarks ?? {})).toHaveLength(1_000);
+    expect(board.snapshot.queueMarks).not.toHaveProperty("review:b");
+  });
+
+  it("fetches no clone in the background before the first scan has found it", async () => {
+    const cache = new Cache(":memory:");
+    const config = normaliseConfig({ roots: ["/r"], autoFetch: true });
+    const origin = { ...clone, origin: true };
+    git.scan.mockResolvedValueOnce([origin]);
+    await new Board(config, cache, ci).run("local");
+    const scan = deferred<LocalRepo[]>();
+    git.scan.mockReturnValue(scan.promise);
+    const board = new Board(config, cache, ci);
+    const stop = board.subscribe(() => undefined);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(gitActions.backgroundFetch).not.toHaveBeenCalled();
+    scan.resolve([origin]);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(gitActions.backgroundFetch).toHaveBeenCalledTimes(1);
+    stop();
   });
 
   it("refreshes only the chosen repo, shares repeat requests and keeps data through a failure", async () => {

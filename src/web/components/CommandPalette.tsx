@@ -326,6 +326,8 @@ const PAGE_BOUND = new Set<ShortcutAction>([
   "nextRow",
   "previousRow",
   "openRowOnGitHub",
+  "queueDone",
+  "queueSnooze",
   "tickRow",
   "tickedClose",
   "tickedComment",

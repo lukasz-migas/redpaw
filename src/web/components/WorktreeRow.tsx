@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { hasLocalWork } from "../../shared/board.ts";
+import type { Overlap } from "../../shared/nextUp.ts";
 import type { BranchStats, LocalRepo, PruneCandidate, PullSummary, WorktreeState } from "../../shared/types.ts";
 import { ago, post, RequestError } from "../api.ts";
 import { forgetWorktreeDrafts } from "../drafts.ts";
@@ -31,6 +32,7 @@ import { BranchDialog } from "./BranchDialog.tsx";
 import { CommandOutput } from "./CommandOutput.tsx";
 import { ConflictBanner } from "./ConflictBanner.tsx";
 import { ErrorText, OpenWorktreeTerminal } from "./form.tsx";
+import { OverlapBadge } from "./Overlaps.tsx";
 import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { WorktreeChanges, type WorktreeOperation } from "./WorktreeChanges.tsx";
 
@@ -58,6 +60,7 @@ export function WorktreeRow({
   operation,
   onOperation,
   stats,
+  overlaps = [],
   pull,
   finished,
   farBehind,
@@ -75,6 +78,8 @@ export function WorktreeRow({
   onOperation: (operation: WorktreeOperation | null, expected?: WorktreeOperation) => void;
   /** Commit count, newest commit and comparison with the default branch, once read. */
   stats?: BranchStats;
+  /** Other work in progress that the worktree's commits would conflict with. */
+  overlaps?: Overlap[];
   /** The open pull request of the worktree's branch, with the repo it is in. */
   pull?: { slug: string; pull: PullSummary };
   /** The branch's work has landed in the default branch, as the prune dialog would list it. */
@@ -182,6 +187,7 @@ export function WorktreeRow({
           worktree.isMain && <Badge variant="outline">main clone</Badge>
         )}
         {finished && <MergedBadge candidate={finished} />}
+        <OverlapBadge overlaps={overlaps} />
         {stale && (
           <Badge variant="outline" className="text-warn" title={`No commit for more than ${staleDays} days`}>
             stale

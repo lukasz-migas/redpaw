@@ -59,6 +59,7 @@ import {
   type Queued,
   queuedOutcome,
   retryQueued,
+  useCollisions,
   useConfig,
   useGreenMergeAction,
   useGreenMerges,
@@ -81,6 +82,7 @@ import { ErrorText, RestoredDraft } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { OverlapNotice, overlapsOf } from "./Overlaps.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { commitsSinceReview, type DiffScope, PullFiles } from "./PullFiles.tsx";
 import { QueuedRetry } from "./RetryQueue.tsx";
@@ -1229,6 +1231,7 @@ export function PullPage({
   now: number;
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
+  const collisions = useCollisions();
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
   const tabBar = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<PullTab>("conversation");
@@ -1320,6 +1323,12 @@ export function PullPage({
           {/* Keep drafts, file filters and expanded diffs mounted while another tab is open. */}
           <Tabs.Content value="conversation" forceMount hidden={tab !== "conversation"} className="space-y-6">
             {pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && <ConflictHelp pull={pull} local={local} />}
+            {pull.state === "OPEN" && (
+              <OverlapNotice
+                slug={pull.slug}
+                overlaps={overlapsOf(collisions, (side) => side.pull?.url === pull.url)}
+              />
+            )}
             <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
               <div className="min-w-0 space-y-6">
                 <Description pull={pull} now={now} />

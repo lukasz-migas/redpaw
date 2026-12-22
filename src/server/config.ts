@@ -362,8 +362,12 @@ const CACHE_KINDS: CacheKind[] = [
   // one row, rewritten when the GitHub overview changes (and at least every few minutes while polling),
   // that shows the board at once on start
   { prefix: "snapshot", label: "Board snapshot", keepDays: null, maxBytes: null },
+  // the last local scan and when each clone was read, shown on start until the first scan is done
+  { prefix: "local", label: "Local repos", keepDays: null, maxBytes: null },
   // one small row; losing it would quietly stop merges someone asked for
   { prefix: "greenMerges", label: "Merges waiting for checks", keepDays: null, maxBytes: null },
+  // one row; losing it would bring back every item put away from Needs attention
+  { prefix: "queueMarks", label: "Done and snoozed items", keepDays: null, maxBytes: null },
   { prefix: "", label: "Other", keepDays: 30, maxBytes: 10 * MB },
 ];
 

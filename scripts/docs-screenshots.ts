@@ -20,7 +20,7 @@ interface Capture {
 
 const pull = "/pull/example-team/field-notes/42";
 const captures: Capture[] = [
-  { name: "board", route: "/", ready: "Failing on default branch" },
+  { name: "board", route: "/", ready: "Next up" },
   {
     name: "worktrees",
     route: "/repo/example-team%2Ffield-notes?tab=worktrees",

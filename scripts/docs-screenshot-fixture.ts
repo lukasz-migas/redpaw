@@ -6,6 +6,7 @@ import type {
   Activity,
   ActivityKind,
   AttemptComparison,
+  Collision,
   JobReport,
   LocalRepo,
   PullDetail,
@@ -366,6 +367,20 @@ const responses: Record<string, unknown> = {
   "/api/snapshot": snapshot,
   "/api/pull": pull,
   "/api/forgotten": [],
+  "/api/collisions": [
+    {
+      clone: "/workspaces/field-notes",
+      slug,
+      a: {
+        sha: pullSummary.headSha,
+        branch: pullSummary.headRef,
+        pull: pullSummary,
+        worktrees: ["/workspaces/field-notes-drafts"],
+      },
+      b: { sha, branch: "feat/note-search", pull: null, worktrees: ["/workspaces/field-notes-search"] },
+      files: ["src/notes/workspace.ts"],
+    },
+  ] satisfies Collision[],
   "/api/activity": { items: activity, problems: [] },
   "/api/releases": releases,
   "/api/run": { slug, workflowName: "CI", branch: "fix/workspace-drafts", attempt: 2, run, jobs },

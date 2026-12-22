@@ -4,9 +4,10 @@ import type { Context, Hono } from "hono";
 import { localKey } from "../../shared/board.ts";
 import { ALL_BRANCHES, isEmptyQuery, parseCommitQuery } from "../../shared/commitSearch.ts";
 import { activityInGroup, findGroup } from "../../shared/groups.ts";
-import type { Activity, RepoCommitMatches } from "../../shared/types.ts";
+import type { Activity, Collision, RepoCommitMatches } from "../../shared/types.ts";
 import { allMyCommits, byDate, recentGitHubActivity, standupMaterial, validRange } from "../activity.ts";
 import type { AppEnv } from "../app.ts";
+import { findCollisions } from "../collisions.ts";
 import { listCommits } from "../commits.ts";
 import { forgottenWork } from "../forgotten.ts";
 import { Refusal } from "../history.ts";
@@ -83,6 +84,35 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
     const shown = board.snapshot.local.filter((repo) => !hidden.has(localKey(repo)));
     const repos = await Promise.all(shown.map((repo) => forgottenWork(repo, forgottenDays, kinds).catch(() => null)));
     return c.json(repos.filter((repo) => repo !== null));
+  });
+
+  let reading: Promise<Collision[]> | null = null;
+
+  /**
+   * Open pull requests and worktree branches that conflict with each other, in every clone that is
+   * not hidden, one clone at a time. A pair found in two clones of one repo is listed once, from the
+   * clone that has more of it checked out. Pages asking at the same time share one read.
+   */
+  app.get("/api/collisions", async (c) => {
+    const read = async () => {
+      const hidden = new Set(board.config.hidden);
+      const { local, remote } = board.snapshot;
+      const pairs = new Map<string, Collision>();
+      const checkouts = ({ a, b }: Collision) => a.worktrees.length + b.worktrees.length;
+      for (const repo of local.filter((clone) => !hidden.has(localKey(clone)))) {
+        const onGitHub = repo.slug ? remote[repo.slug.toLowerCase()] : undefined;
+        for (const pair of await findCollisions(repo, onGitHub ?? null).catch(() => [])) {
+          const key = [pair.a, pair.b].map((side) => side.pull?.url ?? `${repo.path}:${side.branch}`).join(" ");
+          const held = pairs.get(key);
+          if (!held || checkouts(pair) > checkouts(held)) pairs.set(key, pair);
+        }
+      }
+      return [...pairs.values()];
+    };
+    reading ??= read().finally(() => {
+      reading = null;
+    });
+    return c.json(await reading);
   });
 
   /** Commits that match a search, in every repo on the board, all branches, newest first per repo. */

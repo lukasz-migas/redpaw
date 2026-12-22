@@ -175,6 +175,30 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
     return c.json({ ok: true });
   });
 
+  /**
+   * Mark an item of the Next up queue, as `{ id, version, until }`: done at that version of it, or
+   * snoozed until a time. `{ id, version: null }` brings it back. Every open page hears it.
+   */
+  app.post("/api/queue/mark", async (c) => {
+    const { id, version, until = null } = await readBody(c);
+    if (typeof id !== "string" || !id || id.length > 1_000) return c.json({ error: "id must name an item" }, 400);
+    if (version === null) {
+      board.markQueue(id, null);
+      return c.json({ ok: true });
+    }
+    const time = typeof until === "string" ? Date.parse(until) : null;
+    if (
+      typeof version !== "string" ||
+      version.length > 10_000 ||
+      Number.isNaN(time) ||
+      (until !== null && time === null)
+    ) {
+      return c.json({ error: "version must be the item's, and until a time or null" }, 400);
+    }
+    board.markQueue(id, { version, until: time === null ? null : new Date(time).toISOString() });
+    return c.json({ ok: true });
+  });
+
   /** Size of the response cache, by kind of entry. */
   app.get("/api/cache", (c) => c.json(cache.stats()));
 

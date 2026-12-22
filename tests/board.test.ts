@@ -6,7 +6,6 @@ import {
   isUnseen,
   localTotals,
   reuseRows,
-  scopeAttention,
   slugFromInput,
 } from "../src/shared/board.ts";
 import type { InboxItem, LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
@@ -216,11 +215,7 @@ describe("buildAttention", () => {
     const attention = buildAttention(rows, "Me");
     expect(attention.failingCi.map((row) => row.name)).toEqual(["App"]);
     expect(attention.localWork.map((row) => row.name)).toEqual(["App"]);
-    expect(attention.myPulls.map((item) => [item.pull.number, item.reason])).toEqual([
-      [1, "failing"],
-      [2, "approved"],
-      [3, "changes requested"],
-    ]);
+    expect(attention.myPulls.map((item) => item.pull.number)).toEqual([1, 2, 3, 5]); // 4 is a draft
     expect(attention.reviewRequested.map((item) => item.pull.number)).toEqual([6]);
     expect(attention.issues.map((item) => item.issue.number)).toEqual([9, 10]);
   });
@@ -294,18 +289,6 @@ describe("the inbox on the attention tab", () => {
     expect(isUnseen(item, { [item.url]: "2026-12-05T00:00:00Z" })).toBe(false);
     // the same time written another way (with milliseconds) is no change
     expect(isUnseen(item, { [item.url]: "2026-12-05T00:00:00.000Z" })).toBe(false);
-  });
-
-  it("narrows every list to the repos of a filter, and the inbox to its reasons and unseen items", () => {
-    const numbers = (scope: Parameters<typeof scopeAttention>[1], seen: Record<string, string> = {}) => {
-      const shown = scopeAttention(attention, scope, seen);
-      return [shown.failingCi.length, shown.myPulls.length, shown.inbox.map(({ item }) => item.number)];
-    };
-    expect(numbers({ repos: [], reasons: [], unseen: false })).toEqual([1, 1, [1, 2]]);
-    expect(numbers({ repos: ["ORG/LIB"], reasons: [], unseen: false })).toEqual([0, 0, [2]]);
-    expect(numbers({ repos: [], reasons: ["mentioned"], unseen: false })).toEqual([1, 1, [2]]);
-    const seen = { "https://github.com/Org/App/issues/1": "2026-12-05T00:00:00Z" };
-    expect(numbers({ repos: [], reasons: [], unseen: true }, seen)).toEqual([1, 1, [2]]);
   });
 });
 

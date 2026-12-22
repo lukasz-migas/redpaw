@@ -33,17 +33,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import {
-  buildAttention,
-  buildRows,
-  clonePaths,
-  isUnseen,
-  localKey,
-  pinId,
-  type RepoRow,
-  reuseRows,
-} from "../shared/board.ts";
+import { buildAttention, buildRows, clonePaths, localKey, pinId, type RepoRow, reuseRows } from "../shared/board.ts";
 import { findGroup, groupRows, inGroup } from "../shared/groups.ts";
+import { buildQueue, isPutAway, isWaiting } from "../shared/nextUp.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
 import {
   APP_NAME,
@@ -60,6 +52,7 @@ import { useAlerts } from "./alerts.ts";
 import {
   ago,
   retryQueued,
+  useCollisions,
   useConfig,
   useNow,
   useRefresh,
@@ -393,6 +386,17 @@ function Board({
     () => (group ? buildAttention(grouped, snapshot?.viewer ?? null, snapshot?.inbox) : allAttention),
     [group, grouped, allAttention, snapshot?.viewer, snapshot?.inbox],
   );
+  const collisions = useCollisions();
+  const queue = useMemo(
+    () =>
+      buildQueue(attention, grouped, {
+        viewer: snapshot?.viewer ?? null,
+        collisions,
+        greenMerges: snapshot?.greenMerges,
+        seen: snapshot?.inboxSeen,
+      }),
+    [attention, grouped, collisions, snapshot?.viewer, snapshot?.greenMerges, snapshot?.inboxSeen],
+  );
   const tableRows = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     return groupRows(showHidden ? rows : shown, group).filter(
@@ -478,6 +482,7 @@ function Board({
         action === "writeCommitMessage" ||
         action === "filter" ||
         action === "tickRow" ||
+        action.startsWith("queue") ||
         action.startsWith("ticked") ||
         shortcutScope(action) === "repo" ||
         shortcutScope(action) === "issue" ||
@@ -544,10 +549,9 @@ function Board({
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const signedIn = Boolean(snapshot.viewer);
   const counts: Partial<Record<Tab, number>> = {
-    attention:
-      attention.failingCi.length +
-      attention.myPulls.length +
-      attention.inbox.filter(({ item }) => isUnseen(item, snapshot.inboxSeen)).length,
+    attention: queue.filter(
+      (item) => isWaiting(item, snapshot.inboxSeen) && !isPutAway(item, snapshot.queueMarks ?? {}, now),
+    ).length,
     local: attention.localWork.length,
     reviews: attention.reviewRequested.length,
     issues: scopeIssues(attention.issues, "assigned", snapshot.viewer).length,
@@ -905,9 +909,10 @@ function Board({
               {tab === "attention" && (
                 <div className="space-y-6">
                   <AttentionTab
-                    attention={attention}
+                    queue={queue}
                     rows={grouped}
                     seen={snapshot.inboxSeen}
+                    marks={snapshot.queueMarks ?? {}}
                     inboxError={snapshot.inboxError}
                     leftOut={snapshot.inboxLeftOut}
                     now={now}
