@@ -693,6 +693,21 @@ worktree, with the prompt written (issue #105). Decided in ADR 0027.
 - [ ] Try it for real in Terminal, iTerm and Ghostty, with both `claude -- "<prompt>"` and
       `codex -- "<prompt>"`, and on Linux
 
+## Step 21 - Repo insights
+
+A repo's Insights tab: what happened over a period, who did it, and where. Decided in ADR 0031.
+
+- [x] Commits and changed lines from the clone, pull requests, issues and comments from GitHub;
+      without a clone, only the GitHub half
+- [x] Periods of 30 days, 90 days, 1 year, all time and since the last release, each compared with
+      the period before; releases marked on the plot
+- [x] Lines in lock files and generated files, and everything by bots, left out unless asked for
+- [x] Pull request flow (time to merge, time to first review, open the longest), hotspots by file
+      and folder, people, a year calendar and a weekday by hour grid
+- [x] Every card, bar and person opens the list it counts, with its state in the address
+- [x] Tests: the counting, reading history from real clones, the GitHub reads, the routes, the tab
+- [ ] Insights across repos, and copying them as an image or Markdown (not asked for yet)
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

@@ -1,0 +1,535 @@
+/** The plots of the Insights tab: plain SVG and grids, worked by pointer or keyboard; no chart library. */
+
+import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { cn } from "@/lib/utils";
+import type { InsightRange, InsightUnit } from "../../shared/insights.ts";
+import { barPath, niceTicks, useWidth } from "./ActivitySummary.tsx";
+
+const COMPACT = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+
+/** A count in full, or shortened (12.3K) from ten thousand on. */
+export function count(value: number): string {
+  return Math.abs(value) < 10_000 ? value.toLocaleString() : COMPACT.format(value);
+}
+
+/** A stretch of days in words: one day, or its first and last. */
+export function rangeLabel({ from, to }: InsightRange): string {
+  const last = to - 1;
+  const year = new Date(from).getFullYear() !== new Date().getFullYear();
+  const day = (at: number) =>
+    new Date(at).toLocaleDateString(undefined, {
+      day: "numeric",
+      month: "short",
+      ...(year ? { year: "numeric" } : {}),
+    });
+  return day(from) === day(last) ? day(from) : `${day(from)} to ${day(last)}`;
+}
+
+/**
+ * The keys of a group of buttons with one tab stop: the arrows move `across` (left and right) and
+ * `down` (up and down) buttons at a time. The buttons carry `data-cell`.
+ */
+function moveCells(event: KeyboardEvent<HTMLElement>, across: number, down: number): void {
+  const step = { ArrowRight: across, ArrowLeft: -across, ArrowDown: down, ArrowUp: -down }[event.key];
+  if (!step) return;
+  const cells = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-cell]")];
+  const next = cells[cells.indexOf(document.activeElement as HTMLElement) + step];
+  event.preventDefault();
+  next?.focus();
+}
+
+/** One measure of a plot, a value per bucket. */
+export interface PlotSeries {
+  key: string;
+  label: string;
+  color: string;
+  values: number[];
+}
+
+const HEIGHT = 230;
+const TOP = 22;
+const BOTTOM = 20;
+const LEFT = 40;
+const GAP = 2;
+const MAX_BAR = 24;
+
+/**
+ * Bars over time, the series stacked, with `down` below the line when given. A faint step line
+ * shows the period before, and a hairline each release. A bucket opens with `onPick`.
+ */
+export function InsightPlot({
+  label,
+  buckets,
+  unit,
+  up,
+  down,
+  previous,
+  releases,
+  onPick,
+}: {
+  /** What is plotted, for screen readers. */
+  label: string;
+  buckets: InsightRange[];
+  unit: InsightUnit;
+  up: PlotSeries[];
+  down?: PlotSeries;
+  /** The totals of the period before, lined up with `buckets`. */
+  previous?: { up: number[]; down?: number[] };
+  releases: { tag: string; at: number }[];
+  onPick: (bucket: InsightRange) => void;
+}) {
+  const [ref, width] = useWidth(900);
+  const [active, setActive] = useState<number | null>(null);
+  const [stop, setStop] = useState<number | null>(null);
+  const total = (index: number) => up.reduce((sum, series) => sum + (series.values[index] ?? 0), 0);
+  const highest = Math.max(1, ...buckets.map((_, index) => total(index)), ...(previous?.up ?? []));
+  const lowest = Math.max(0, ...(down?.values ?? []), ...(previous?.down ?? []));
+  const ticks = niceTicks(highest + lowest);
+  const step = ticks[1] ?? 1;
+  // whole steps on both sides of the line
+  const above = Math.ceil(highest / step);
+  const below = Math.ceil(lowest / step);
+  const plotWidth = Math.max(0, width - LEFT);
+  const plotHeight = HEIGHT - TOP - BOTTOM;
+  const scale = plotHeight / ((above + below) * step);
+  const base = TOP + above * step * scale;
+  const slot = plotWidth / Math.max(1, buckets.length);
+  const barWidth = Math.max(1, Math.min(slot * 0.7, slot - GAP, MAX_BAR));
+  const every = Math.max(1, Math.ceil(buckets.length / Math.max(1, Math.floor(plotWidth / 64))));
+  const tick = ({ from }: InsightRange) =>
+    new Date(from).toLocaleDateString(
+      undefined,
+      unit === "month" ? { month: "short", year: "2-digit" } : { day: "numeric", month: "short" },
+    );
+  /** The step line of the period before; `side` is -1 above the line and 1 below it. */
+  const before = (values: number[], side: 1 | -1) =>
+    values
+      .map((value, index) => {
+        const y = base + side * value * scale;
+        return `${index === 0 ? "M" : "L"}${LEFT + index * slot},${y}H${LEFT + (index + 1) * slot}`;
+      })
+      .join("");
+
+  // newest first, as its name matters most; the ones too close to a name already set go unnamed
+  let nameFrom = Number.POSITIVE_INFINITY;
+  const marks = releases.flatMap(({ tag, at }) => {
+    const index = buckets.findIndex(({ from, to }) => at >= from && at < to);
+    const bucket = buckets[index];
+    if (!bucket) return [];
+    const x = LEFT + (index + (at - bucket.from) / (bucket.to - bucket.from)) * slot;
+    const size = tag.length * 6 + 8;
+    const start = Math.min(Math.max(x - size / 2, LEFT), width - size);
+    const named = start + size <= nameFrom;
+    if (named) nameFrom = start;
+    return [{ tag, at, x, name: named ? start + size / 2 : null }];
+  });
+
+  const shown = active === null ? undefined : buckets[active];
+  const inBucket = shown ? releases.filter(({ at }) => at >= shown.from && at < shown.to) : [];
+  const rows = [...up, ...(down ? [down] : [])];
+
+  return (
+    <div ref={ref} className="relative" style={{ height: HEIGHT }}>
+      <svg width={width} height={HEIGHT} aria-hidden="true" className="absolute inset-0 block">
+        {Array.from({ length: above + below + 1 }, (_, index) => {
+          const value = (above - index) * step;
+          const y = base - value * scale;
+          return (
+            <g key={value}>
+              <line x1={LEFT} x2={width} y1={y} y2={y} stroke="var(--border)" />
+              <text
+                x={LEFT - 6}
+                y={y}
+                textAnchor="end"
+                dominantBaseline="middle"
+                fontSize={10}
+                fill="var(--muted-foreground)"
+              >
+                {COMPACT.format(Math.abs(value))}
+              </text>
+            </g>
+          );
+        })}
+        {active !== null && (
+          <rect x={LEFT + active * slot} y={TOP} width={slot} height={plotHeight} fill="var(--muted)" />
+        )}
+        {marks.map(({ tag, at, x, name }) => (
+          // behind the bars; one without room for its name is only a tick, so many releases stay readable
+          <g key={`${tag}:${at}`}>
+            <line
+              x1={x}
+              x2={x}
+              y1={TOP - 5}
+              y2={name === null ? TOP : TOP + plotHeight}
+              stroke="var(--foreground)"
+              opacity={0.3}
+            />
+            {name !== null && (
+              <text x={name} y={12} textAnchor="middle" fontSize={10} fill="var(--foreground)">
+                {tag}
+              </text>
+            )}
+          </g>
+        ))}
+        {buckets.map((bucket, index) => {
+          const x = LEFT + index * slot + (slot - barWidth) / 2;
+          const present = up.filter((series) => (series.values[index] ?? 0) > 0);
+          let start = 0;
+          const under = (down?.values[index] ?? 0) * scale;
+          return (
+            <g key={bucket.from}>
+              {present.map((series, place) => {
+                const length = (series.values[index] ?? 0) * scale;
+                const last = place === present.length - 1;
+                const size = Math.max(1, last ? length : length - GAP);
+                const y = base - start - size;
+                start += length;
+                return (
+                  <path key={series.key} d={barPath(x, y, barWidth, size, last ? "top" : null)} fill={series.color} />
+                );
+              })}
+              {down && under > 0 && (
+                <path
+                  d={barPath(x, 0, barWidth, Math.max(1, under), "top")}
+                  // the same bar hanging from the line
+                  transform={`translate(0 ${base + GAP + Math.max(1, under)}) scale(1 -1)`}
+                  fill={down.color}
+                />
+              )}
+              {index % every === 0 && (
+                <text
+                  // the last one stays inside the plot
+                  x={Math.min(LEFT + (index + 0.5) * slot, width - 20)}
+                  y={HEIGHT - 5}
+                  textAnchor="middle"
+                  fontSize={10}
+                  fill="var(--muted-foreground)"
+                >
+                  {tick(bucket)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+        {previous && (
+          <g fill="none" stroke="var(--muted-foreground)" strokeWidth={1.5} strokeLinejoin="round" opacity={0.6}>
+            <path d={before(previous.up, -1)} />
+            {previous.down && <path d={before(previous.down, 1)} />}
+          </g>
+        )}
+      </svg>
+      {/* a button over each bucket, bigger than its bar, so the plot works by pointer, keyboard and screen reader */}
+      <fieldset
+        aria-label={`${label} per ${unit}`}
+        className="absolute flex"
+        style={{ left: LEFT, right: 0, top: 0, bottom: 0 }}
+        onKeyDown={(event) => moveCells(event, 1, 1)}
+        onMouseLeave={() => setActive(null)}
+      >
+        {buckets.map((bucket, index) => (
+          <button
+            key={bucket.from}
+            type="button"
+            data-cell
+            tabIndex={index === (stop ?? buckets.length - 1) ? 0 : -1}
+            className="min-w-0 flex-1 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-foreground focus-visible:ring-inset"
+            aria-label={`${rangeLabel(bucket)}: ${rows.map((series) => `${series.label} ${series.values[index] ?? 0}`).join(", ")}`}
+            onMouseEnter={() => setActive(index)}
+            onFocus={() => {
+              setActive(index);
+              setStop(index);
+            }}
+            onBlur={() => setActive(null)}
+            onClick={() => onPick(bucket)}
+          />
+        ))}
+      </fieldset>
+      {shown && active !== null && (
+        <div
+          className="pointer-events-none absolute z-10 max-w-64 min-w-40 space-y-1 rounded-md border bg-popover px-2.5 py-2 text-xs text-popover-foreground shadow-md"
+          style={{
+            top: TOP,
+            // beside the bucket, so it never covers the bar it is about
+            ...(LEFT + (active + 0.5) * slot > width / 2
+              ? { right: width - LEFT - active * slot + 6 }
+              : { left: LEFT + (active + 1) * slot + 6 }),
+          }}
+        >
+          <div className="font-medium">{rangeLabel(shown)}</div>
+          {rows.map((series) => (
+            <PlotRow key={series.key} color={series.color} value={series.values[active] ?? 0} label={series.label} />
+          ))}
+          {previous && (
+            <PlotRow
+              color="var(--muted-foreground)"
+              value={(previous.up[active] ?? 0) + (previous.down?.[active] ?? 0)}
+              label="period before"
+            />
+          )}
+          {inBucket.length > 0 && (
+            <div className="text-muted-foreground">
+              Released{" "}
+              {inBucket
+                .slice(0, 4)
+                .map(({ tag }) => tag)
+                .join(", ")}
+              {inBucket.length > 4 && ` and ${inBucket.length - 4} more`}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PlotRow({ color, value, label }: { color: string; value: number; label: string }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <span className="h-0.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
+      <span className="font-medium tabular-nums">{value.toLocaleString()}</span>
+      <span className="text-muted-foreground">{label}</span>
+    </div>
+  );
+}
+
+/** A row of thin bars without axes; `max` is shared by the ones it is compared with. */
+export function Sparkbars({ values, max, label }: { values: number[]; max: number; label: string }) {
+  return (
+    <div role="img" aria-label={label} className="flex h-9 items-end gap-px border-b">
+      {values.map((value, index) => (
+        <span
+          // biome-ignore lint/suspicious/noArrayIndexKey: a bar is its place in time
+          key={index}
+          className="min-w-0 max-w-6 flex-1 rounded-t-[2px]"
+          style={{
+            height: value > 0 ? `max(2px, ${(value / Math.max(1, max)) * 100}%)` : 0,
+            background: "var(--series-1)",
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** The fills of a heat map: nothing, then four steps of the colour of commits. */
+const HEAT = [
+  "var(--muted)",
+  "color-mix(in oklab, var(--series-1) 30%, var(--card))",
+  "color-mix(in oklab, var(--series-1) 52%, var(--card))",
+  "color-mix(in oklab, var(--series-1) 76%, var(--card))",
+  "var(--series-1)",
+];
+
+/** The step of HEAT each count takes: 0 for none, then by the quarter of the counts it falls in. */
+export function heatLevel(counts: number[]): (value: number) => number {
+  const sorted = counts.filter((value) => value > 0).sort((a, b) => a - b);
+  const quarter = (part: number) => sorted[Math.floor((sorted.length - 1) * part)] ?? 0;
+  const limits = [quarter(0.25), quarter(0.5), quarter(0.75)];
+  return (value) => (value <= 0 ? 0 : 1 + limits.filter((limit) => value > limit).length);
+}
+
+function HeatLegend() {
+  return (
+    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+      Less
+      {HEAT.map((fill) => (
+        <span key={fill} className="size-2.5 rounded-[2px]" style={{ background: fill }} />
+      ))}
+      More
+    </span>
+  );
+}
+
+/** A heat map with its title, and the cell pointed at in words where the legend was. */
+function HeatPanel({ title, readout, children }: { title: string; readout: string | null; children: ReactNode }) {
+  return (
+    <div className="min-w-0 space-y-3 rounded-lg border bg-card p-4">
+      <div className="flex h-5 items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">{title}</h3>
+        {readout ? <span className="text-xs tabular-nums">{readout}</span> : <HeatLegend />}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** A cell of a heat map; one that counts nothing can be pointed at, but opens nothing. */
+function HeatCell({
+  label,
+  level,
+  stop,
+  onPoint,
+  onLeave,
+  onPick,
+}: {
+  label: string;
+  level: number;
+  /** Whether Tab stops at this cell of the map. */
+  stop: boolean;
+  onPoint: (focus: boolean) => void;
+  onLeave: () => void;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-cell
+      tabIndex={stop ? 0 : -1}
+      aria-label={label}
+      aria-disabled={level === 0}
+      className={cn(
+        "aspect-square min-w-0 rounded-[3px] outline-none hover:ring-1 hover:ring-foreground focus-visible:ring-2 focus-visible:ring-foreground",
+        level > 0 && "cursor-pointer",
+      )}
+      style={{ background: HEAT[level] }}
+      onMouseEnter={() => onPoint(false)}
+      onFocus={() => onPoint(true)}
+      onBlur={onLeave}
+      onClick={() => level > 0 && onPick()}
+    />
+  );
+}
+
+const commits = (value: number) => `${value.toLocaleString()} ${value === 1 ? "commit" : "commits"}`;
+
+/** Scroll a box that is too narrow to its end, where the latest days are. */
+function showLatest(box: HTMLElement | null): void {
+  if (box) box.scrollLeft = box.scrollWidth;
+}
+
+/** The last year of commits, a column per week and a cell per day; a day with commits opens with `onPick`. */
+export function CommitCalendar({
+  weeks,
+  onPick,
+}: {
+  weeks: { day: string; from: number; count: number }[][];
+  onPick: (range: InsightRange) => void;
+}) {
+  const [active, setActive] = useState<number | null>(null);
+  const [stop, setStop] = useState<number | null>(null);
+  const days = weeks.flat();
+  const level = heatLevel(days.map((day) => day.count));
+  const words = (day: { from: number; count: number }) =>
+    `${new Date(day.from).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}: ${commits(day.count)}`;
+  const shown = active === null ? undefined : days[active];
+  const busiest = days.reduce((best, day) => (day.count > best.count ? day : best), { from: 0, count: 0 });
+  const worked = days.filter((day) => day.count > 0).length;
+  return (
+    <HeatPanel title="Commits by day" readout={shown ? words(shown) : null}>
+      <div ref={showLatest} className="overflow-x-auto pb-1">
+        <div className="min-w-[36rem] space-y-1">
+          <div className="grid grid-cols-[repeat(53,minmax(0,1fr))] text-[10px] text-muted-foreground">
+            {weeks.map((week, index) => {
+              const month = (days: typeof week | undefined) => (days?.[0] ? new Date(days[0].from).getMonth() : -1);
+              // the last column has no room for a name
+              const starts = index < 51 && month(week) !== month(weeks[index - 1]);
+              return (
+                <span key={week[0]?.day} className="h-3.5 overflow-visible whitespace-nowrap">
+                  {starts && index !== 0 && week[0]
+                    ? new Date(week[0].from).toLocaleDateString(undefined, { month: "short" })
+                    : ""}
+                </span>
+              );
+            })}
+          </div>
+          <fieldset
+            aria-label="Commits per day"
+            className="grid grid-flow-col grid-cols-[repeat(53,minmax(0,1fr))] grid-rows-7 gap-[3px] p-px"
+            onKeyDown={(event) => moveCells(event, 7, 1)}
+            onMouseLeave={() => setActive(null)}
+          >
+            {days.map((day, index) => (
+              <HeatCell
+                key={day.day}
+                label={words(day)}
+                level={level(day.count)}
+                stop={index === (stop ?? days.length - 1)}
+                onPoint={(focus) => {
+                  setActive(index);
+                  if (focus) setStop(index);
+                }}
+                onLeave={() => setActive(null)}
+                onPick={() => {
+                  const end = new Date(day.from);
+                  end.setDate(end.getDate() + 1);
+                  onPick({ from: day.from, to: end.getTime() });
+                }}
+              />
+            ))}
+          </fieldset>
+        </div>
+      </div>
+      {worked > 0 && (
+        <p className="text-xs text-muted-foreground">
+          On {worked.toLocaleString()} days of the past year, most on {words(busiest)}.
+        </p>
+      )}
+    </HeatPanel>
+  );
+}
+
+// 1 January 2024 was a Monday
+const WEEKDAYS = Array.from({ length: 7 }, (_, day) => new Date(2024, 0, 1 + day));
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+
+/** An hour of the week in words; Monday is day 0. */
+export const hourLabel = (day: number, hour: number) =>
+  `${WEEKDAYS[day]?.toLocaleDateString(undefined, { weekday: "long" })} at ${hour}:00`;
+
+/** Commits by weekday and hour, by the clock of whoever wrote them; an hour with commits opens with `onPick`. */
+export function HourGrid({ hours, onPick }: { hours: number[][]; onPick: (day: number, hour: number) => void }) {
+  const [active, setActive] = useState<number | null>(null);
+  const [stop, setStop] = useState(0);
+  const all = hours.flat();
+  const level = heatLevel(all);
+  const top = Math.max(0, ...all);
+  const words = (cell: number) => hourLabel(Math.floor(cell / 24), cell % 24);
+  return (
+    <HeatPanel
+      title="Commits by hour"
+      readout={active === null ? null : `${words(active)}: ${commits(all[active] ?? 0)}`}
+    >
+      <fieldset
+        aria-label="Commits by weekday and hour"
+        className="grid max-w-xl min-w-0 grid-cols-[2rem_repeat(24,minmax(0,1fr))] items-center gap-[3px]"
+        onKeyDown={(event) => moveCells(event, 1, 24)}
+        onMouseLeave={() => setActive(null)}
+      >
+        {hours.map((row, day) => [
+          <span key={`day-${WEEKDAYS[day]?.getDate()}`} className="text-[10px] text-muted-foreground">
+            {WEEKDAYS[day]?.toLocaleDateString(undefined, { weekday: "short" })}
+          </span>,
+          ...HOURS.map((hour) => {
+            const cell = day * 24 + hour;
+            const value = row[hour] ?? 0;
+            return (
+              <HeatCell
+                key={cell}
+                label={`${words(cell)}: ${commits(value)}`}
+                level={level(value)}
+                stop={cell === stop}
+                onPoint={(focus) => {
+                  setActive(cell);
+                  if (focus) setStop(cell);
+                }}
+                onLeave={() => setActive(null)}
+                onPick={() => onPick(day, hour)}
+              />
+            );
+          }),
+        ])}
+        <span />
+        {HOURS.map((hour) => (
+          <span key={hour} className="text-[10px] whitespace-nowrap text-muted-foreground">
+            {hour % 6 === 0 ? `${hour}:00` : ""}
+          </span>
+        ))}
+      </fieldset>
+      {top > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Most on {words(all.indexOf(top))}, by the clock of whoever wrote the commit.
+        </p>
+      )}
+    </HeatPanel>
+  );
+}

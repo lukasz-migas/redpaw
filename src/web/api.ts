@@ -15,6 +15,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
+import type { CommitHistory, GitHubHistory } from "../shared/insights.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -426,6 +427,28 @@ export function useActivity(from: string, to: string) {
     queryFn: () => json<Activity>(`/api/activity?from=${from}&to=${to}`),
     // a partial answer (GitHub could not be read, e.g. its search limit was hit) is asked for again next time
     staleTime: (query) => (query.state.data?.problems.length ? 0 : 60_000),
+  });
+}
+
+/** The commits of a clone's default branch for the Insights tab, by row key. */
+export function useCommitHistory(key: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["insights", key, "commits"],
+    queryFn: () => json<CommitHistory>(`/api/repo/insights/commits?${new URLSearchParams({ key })}`),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+/** What GitHub knows of a repo's work from `since` (ms, -Infinity for all) on, for the Insights tab. */
+export function useGitHubHistory(key: string, since: number, enabled: boolean) {
+  const query = new URLSearchParams({ key });
+  if (Number.isFinite(since)) query.set("since", new Date(since).toISOString());
+  return useQuery({
+    queryKey: ["insights", key, "github", since],
+    queryFn: () => json<GitHubHistory>(`/api/repo/insights/github?${query}`),
+    enabled,
+    staleTime: 60_000,
   });
 }
 

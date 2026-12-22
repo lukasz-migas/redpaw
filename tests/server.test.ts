@@ -458,6 +458,20 @@ describe("repo health route", () => {
   });
 });
 
+describe("insights routes", () => {
+  it("refuse a repo that is not on the board, and a since that is no date", async () => {
+    const remote = { "org/app": { slug: "org/app" } };
+    const board = { snapshot: { local: [], remote }, config: normaliseConfig({}) } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const status = async (url: string) =>
+      (await app.request(`/api/repo/insights/${url}`, { headers: { host: "localhost" } }, LOCAL)).status;
+    expect(await status("commits?key=org/app")).toBe(400);
+    expect(await status("commits?key=/etc")).toBe(400);
+    expect(await status("github?key=org/elsewhere")).toBe(400);
+    expect(await status("github?key=org/app&since=nonsense")).toBe(400);
+  });
+});
+
 it("refreshes a configured repo before it has GitHub data and refuses an unknown repo", async () => {
   const cache = new Cache(":memory:");
   const board = new Board(normaliseConfig({ remoteOnly: ["Org/App"] }), cache, noCi);

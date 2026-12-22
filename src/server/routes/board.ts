@@ -9,6 +9,7 @@ import type { AppEnv } from "../app.ts";
 import { isRecord, normaliseConfig } from "../config.ts";
 import { rootStatus } from "../git.ts";
 import { githubUsage } from "../github.ts";
+import { forgetGitHubHistory } from "../insights.ts";
 import { setupTools, suggestFolders } from "../setup.ts";
 import { attempt, type RouteContext, readBody } from "./shared.ts";
 
@@ -192,6 +193,8 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
   app.post("/api/repo/refresh", async (c) => {
     const { key } = await readBody(c);
     const refresh = typeof key === "string" ? board.refreshRepo(key) : null;
+    // the Insights tab reads GitHub again too, rather than what it kept
+    if (typeof key === "string") forgetGitHubHistory(key);
     if (!refresh) return c.json({ error: "key must name a repository on the board" }, 400);
     return attempt(c, 502, () => refresh);
   });

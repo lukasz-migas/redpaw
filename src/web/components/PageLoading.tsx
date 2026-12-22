@@ -94,6 +94,19 @@ export function DetailLoading({ route }: { route: Route }) {
   );
 }
 
+/** Reserves space for the numbers and the plot of a repo's Insights tab. */
+export function InsightsLoading() {
+  return (
+    <div className="space-y-3">
+      <LoadingStatus label="Loading insights" />
+      <div aria-hidden="true" className="space-y-3">
+        <Skeleton className="h-20 w-full rounded-lg" />
+        <Skeleton className="h-72 w-full rounded-lg" />
+      </div>
+    </div>
+  );
+}
+
 /** Reserves space for the activity summary and timeline below the date controls. */
 export function ActivityLoading() {
   return (
