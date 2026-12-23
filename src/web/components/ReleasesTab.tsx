@@ -338,6 +338,19 @@ export function ReleaseCard({
   );
 }
 
+/** Why the release train could not be read, with a way to read it again. */
+function ReleaseFailed({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  return (
+    <div className="space-y-2 rounded-lg border bg-card p-3">
+      <h2 className="text-sm font-medium">Could not load the release train</h2>
+      <ErrorText error={error} />
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        <RefreshCw /> Try again
+      </Button>
+    </div>
+  );
+}
+
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
 export function ReleasesTab({
   now,
@@ -349,7 +362,7 @@ export function ReleasesTab({
   /** The repo group the train is narrowed to; the order and blocking still count every repo. */
   group?: RepoGroup | null;
 }) {
-  const releases = useReleases();
+  const { report: releases, lastError } = useReleases();
   const fetchAll = useFetchReleases(true);
   const run = useReleaseRun();
   const [planning, setPlanning] = useState(false);
@@ -359,8 +372,8 @@ export function ReleasesTab({
   const needle = query.get("q") ?? "";
   const setNeedle = (q: string) => setHashQuery({ q });
   const setState = (next: ReleaseState | "all") => setHashQuery({ state: next === "all" ? undefined : next });
-  if (releases.error) return <ErrorText error={releases.error} />;
-  if (releases.isPending) return <ReleaseLoading />;
+  if (releases.error) return <ReleaseFailed error={releases.error} onRetry={() => void releases.refetch()} />;
+  if (releases.isPending) return <ReleaseLoading lastError={lastError} />;
   if (releases.data.length === 0) {
     return (
       <div className="space-y-2">
@@ -454,9 +467,9 @@ export function ReleasesTab({
 
 /** The release of one repo, for its own page: the same card as on the train, with the draft open. */
 export function RepoRelease({ repoKey, now }: { repoKey: string; now: number }) {
-  const releases = useReleases();
-  if (releases.error) return <ErrorText error={releases.error} />;
-  if (releases.isPending) return <ReleaseLoading />;
+  const { report: releases, lastError } = useReleases();
+  if (releases.error) return <ReleaseFailed error={releases.error} onRetry={() => void releases.refetch()} />;
+  if (releases.isPending) return <ReleaseLoading lastError={lastError} />;
   const release = releases.data.find((candidate) => candidate.key === repoKey);
   if (!release) {
     return (
