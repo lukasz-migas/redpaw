@@ -114,7 +114,7 @@ export function InsightList({
                     className="flex items-center gap-2 px-4 py-2 outline-none hover:bg-muted/50 focus-visible:bg-muted"
                   >
                     <Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">
+                    <span className="min-w-0 flex-1 max-sm:line-clamp-2 max-sm:wrap-anywhere sm:truncate">
                       {says && <span className="text-muted-foreground">{says} </span>}
                       {event.title || `#${event.number}`}
                       <span className="ml-1.5 text-xs text-muted-foreground">

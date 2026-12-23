@@ -15,6 +15,7 @@ import {
   recentGitHubHistory,
 } from "../src/server/insights.ts";
 import {
+  bucketsBefore,
   buildInsights,
   type CommitHistory,
   calendarWeeks,
@@ -153,22 +154,76 @@ describe("insight periods", () => {
     expect(insightRange("release", NOW, null).previous).toBeNull();
   });
 
-  it.each(["day", "week", "month"] as const)("cuts a range into %ss without gaps, the last one whole", (unit) => {
-    const range = { from: new Date(2025, 10, 12, 9).getTime(), to: new Date(2026, 2, 5).getTime() };
-    const buckets = insightBuckets(range, unit);
-    expect(buckets[0]?.from).toBe(range.from);
-    expect(buckets.at(-1)?.to).toBe(range.to);
-    for (let i = 1; i < buckets.length; i += 1) expect(buckets[i]?.from).toBe(buckets[i - 1]?.to);
-    const items = [range.from - 1, range.from, range.to - 1, range.to].map((at) => ({ at }));
-    const sums = perBucket(items, buckets);
-    expect([sums[0], sums.at(-1), sums.reduce((sum, value) => sum + value, 0)]).toEqual([1, 1, 2]);
-  });
+  it.each(["day", "week", "month", "quarter"] as const)(
+    "cuts a range into %ss without gaps, the last one whole",
+    (unit) => {
+      const range = { from: new Date(2025, 10, 12, 9).getTime(), to: new Date(2026, 2, 5).getTime() };
+      const buckets = insightBuckets(range, unit);
+      expect(buckets[0]?.from).toBe(range.from);
+      expect(buckets.at(-1)?.to).toBe(range.to);
+      for (let i = 1; i < buckets.length; i += 1) expect(buckets[i]?.from).toBe(buckets[i - 1]?.to);
+      const items = [range.from - 1, range.from, range.to - 1, range.to].map((at) => ({ at }));
+      const sums = perBucket(items, buckets);
+      expect([sums[0], sums.at(-1), sums.reduce((sum, value) => sum + value, 0)]).toEqual([1, 1, 2]);
+    },
+  );
 
   it("counts by a longer step the longer the range is", () => {
     expect(insightUnit(insightRange("30d", NOW, null).range)).toBe("day");
     expect(insightUnit(insightRange("90d", NOW, null).range)).toBe("day");
     expect(insightUnit(insightRange("1y", NOW, null).range)).toBe("week");
     expect(insightUnit({ from: NOW - 1000 * DAY, to: NOW })).toBe("month");
+  });
+
+  it("takes bigger steps on a phone, so no period of ten years or less has more than 45 bars", () => {
+    const days = { "30d": 30, "90d": 90, "200d": 200, "1y": 365, "3y": 1100, "10y": 3652 };
+    const plotted = Object.entries(days).map(([name, length]) => {
+      const range = { from: NOW - length * DAY, to: NOW };
+      const unit = insightUnit(range, true);
+      expect(insightBuckets(range, unit).length).toBeLessThanOrEqual(45);
+      return [name, unit];
+    });
+    expect(Object.fromEntries(plotted)).toEqual({
+      "30d": "day",
+      "90d": "week",
+      "200d": "week",
+      "1y": "month",
+      "3y": "month",
+      "10y": "quarter",
+    });
+  });
+
+  it("starts quarters in January, April, July and October", () => {
+    const range = { from: new Date(2025, 10, 12).getTime(), to: new Date(2026, 7, 5).getTime() };
+    const starts = insightBuckets(range, "quarter").map(({ from }) => new Date(from).toDateString());
+    expect(starts).toEqual(["Wed Nov 12 2025", "Thu Jan 01 2026", "Wed Apr 01 2026", "Wed Jul 01 2026"]);
+  });
+
+  it.each([
+    [100, "day"],
+    [150, "week"],
+    [230, "month"],
+    [262, "month"],
+    [1500, "quarter"],
+  ] as const)("compares steps of the same length since a release %i days ago, by %s", (days, unit) => {
+    const { range, previous } = insightRange("release", NOW, iso(NOW - days * DAY));
+    const older = previous as { from: number; to: number };
+    expect(insightUnit(range, days > 120)).toBe(unit);
+    const buckets = insightBuckets(range, unit);
+    const before = bucketsBefore(buckets, older);
+    expect([before[0]?.from, before.at(-1)?.to]).toEqual([older.from, older.to]);
+    for (let i = 1; i < before.length; i += 1) expect(before[i]?.from).toBe(before[i - 1]?.to);
+    // the clocks can go forward in one step and back in the one it faces, an hour each
+    const length = ({ from, to }: { from: number; to: number }) => to - from;
+    for (const [i, bucket] of buckets.entries()) {
+      expect(Math.abs(length(bucket) - length(before[i] ?? bucket))).toBeLessThanOrEqual(2 * HOUR);
+    }
+  });
+
+  it("compares whole days with whole days when the clocks change", () => {
+    const { range, previous } = insightRange("90d", new Date(2026, 4, 20).getTime(), null);
+    const older = previous as { from: number; to: number };
+    expect(bucketsBefore(insightBuckets(range, "day"), older)).toEqual(insightBuckets(older, "day"));
   });
 });
 
