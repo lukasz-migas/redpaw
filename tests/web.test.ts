@@ -1098,15 +1098,18 @@ describe("Repository tab loading", () => {
         },
       ],
     };
+    const client = new QueryClient();
+    client.setQueryData(["config"], { shortcuts: { ...DEFAULT_SHORTCUTS, filter: ["alt+f"] } });
     const html = renderToString(
       createElement(
         QueryClientProvider,
-        { client: new QueryClient() },
+        { client },
         createElement(RepoCommits, { repo, githubSlug: null, now: 0, params: {}, onParams: () => {} }),
       ),
     );
     expect(html).toContain('aria-label="Branch"');
     expect(html).toContain('aria-label="Search commits"');
+    expect(html).toContain(`title="Press ${formatCombo("alt+f")} to search commits"`);
     expect(html).toMatch(
       /aria-label="Search commits".*<input type="checkbox" aria-label="Show Git graph"[^>]*checked=""/,
     );
@@ -2647,6 +2650,14 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "r", "issue")).not.toBe("pullComment");
     expect(shortcutsClash("goPins", "pullEdit")).toBe(true);
     expect(shortcutsClash("issueEdit", "pullEdit")).toBe(false);
+  });
+
+  it("uses the same filter shortcut on the board and repository pages", () => {
+    expect(actionFor(DEFAULT_SHORTCUTS, "f", "board")).toBe("filter");
+    expect(actionFor(DEFAULT_SHORTCUTS, "f", "repo")).toBe("filter");
+    const shortcuts = { ...DEFAULT_SHORTCUTS, filter: ["alt+f"] };
+    expect(actionFor(shortcuts, "alt+f", "repo")).toBe("filter");
+    expect(actionFor(shortcuts, "f", "repo")).toBeNull();
   });
 });
 

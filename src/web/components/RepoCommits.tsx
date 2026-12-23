@@ -36,11 +36,13 @@ import {
   useCommitDiff,
   useCommitRemote,
   useCommits,
+  useConfig,
   useRefs,
   worktreeBlobUrl,
 } from "../api.ts";
 import { layoutCommitGraph } from "../commitGraph.ts";
 import { pullHref, type RepoParams } from "../route.ts";
+import { useShortcut } from "../shortcuts.ts";
 import { COMMIT_GRAPH, setSetting, useSetting } from "../theme.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
 import { CommitGraph } from "./CommitGraph.tsx";
@@ -49,6 +51,7 @@ import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { ListLoading } from "./PageLoading.tsx";
 import { RichDiff } from "./RichDiff.tsx";
+import { ShortcutKey } from "./ShortcutKey.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
 import { CheckIcon } from "./status.tsx";
 import { KIND, PatchView } from "./WorktreeChanges.tsx";
@@ -398,6 +401,7 @@ function worktreeChoices(repo: LocalRepo): { value: string; label: string }[] {
   });
 }
 
+/** Show a repository's commit history with branch selection and search. */
 export function RepoCommits({
   repo,
   githubSlug,
@@ -416,6 +420,12 @@ export function RepoCommits({
 }) {
   const q = params.q ?? "";
   const [draft, setDraft] = useState(q);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const filterCombo = useConfig()?.shortcuts.filter[0];
+  useShortcut("filter", () => {
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  });
   const worktreePath = params.worktree ?? repo.path;
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
   const branchOnly = params.branchOnly === "1";
@@ -526,13 +536,15 @@ export function RepoCommits({
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
+              ref={searchInput}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") onParams({ q: draft || undefined, commit: undefined }, true);
-                else if (event.key === "Escape" && draft) {
+                else if (event.key === "Escape") {
                   event.stopPropagation();
-                  setDraft("");
+                  if (draft) setDraft("");
+                  else event.currentTarget.blur();
                 }
               }}
               placeholder="Search messages, a sha, or author: path: code: since: until:"
@@ -543,7 +555,7 @@ export function RepoCommits({
               aria-label="Search commits"
               className="h-8 pr-8 pl-8"
             />
-            {draft && (
+            {draft ? (
               <button
                 type="button"
                 aria-label="Clear the search"
@@ -555,6 +567,10 @@ export function RepoCommits({
               >
                 <X className="size-3.5" />
               </button>
+            ) : (
+              <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
+                <ShortcutKey combo={filterCombo} does="search commits" />
+              </span>
             )}
           </div>
           <label
