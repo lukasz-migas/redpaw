@@ -15,6 +15,7 @@ import {
   recentGitHubHistory,
 } from "../src/server/insights.ts";
 import {
+  bucketsBefore,
   buildInsights,
   type CommitHistory,
   calendarWeeks,
@@ -196,6 +197,33 @@ describe("insight periods", () => {
     const range = { from: new Date(2025, 10, 12).getTime(), to: new Date(2026, 7, 5).getTime() };
     const starts = insightBuckets(range, "quarter").map(({ from }) => new Date(from).toDateString());
     expect(starts).toEqual(["Wed Nov 12 2025", "Thu Jan 01 2026", "Wed Apr 01 2026", "Wed Jul 01 2026"]);
+  });
+
+  it.each([
+    [100, "day"],
+    [150, "week"],
+    [230, "month"],
+    [262, "month"],
+    [1500, "quarter"],
+  ] as const)("compares steps of the same length since a release %i days ago, by %s", (days, unit) => {
+    const { range, previous } = insightRange("release", NOW, iso(NOW - days * DAY));
+    const older = previous as { from: number; to: number };
+    expect(insightUnit(range, days > 120)).toBe(unit);
+    const buckets = insightBuckets(range, unit);
+    const before = bucketsBefore(buckets, older);
+    expect([before[0]?.from, before.at(-1)?.to]).toEqual([older.from, older.to]);
+    for (let i = 1; i < before.length; i += 1) expect(before[i]?.from).toBe(before[i - 1]?.to);
+    // the clocks can go forward in one step and back in the one it faces, an hour each
+    const length = ({ from, to }: { from: number; to: number }) => to - from;
+    for (const [i, bucket] of buckets.entries()) {
+      expect(Math.abs(length(bucket) - length(before[i] ?? bucket))).toBeLessThanOrEqual(2 * HOUR);
+    }
+  });
+
+  it("compares whole days with whole days when the clocks change", () => {
+    const { range, previous } = insightRange("90d", new Date(2026, 4, 20).getTime(), null);
+    const older = previous as { from: number; to: number };
+    expect(bucketsBefore(insightBuckets(range, "day"), older)).toEqual(insightBuckets(older, "day"));
   });
 });
 

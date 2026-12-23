@@ -365,6 +365,21 @@ export function insightBuckets(range: InsightRange, unit: InsightUnit): InsightR
   return buckets;
 }
 
+/**
+ * `older` cut into the steps of `buckets`, the stretch after it, so each step faces one of the same
+ * length. Cutting it by the calendar would not do that: it ends on another day of the month. The
+ * steps move by the clock on the wall, so a day stays a day when the clocks change.
+ */
+export function bucketsBefore(buckets: InsightRange[], older: InsightRange): InsightRange[] {
+  const wall = (at: number) => at - new Date(at).getTimezoneOffset() * 60_000;
+  const length = wall(buckets.at(-1)?.to ?? older.to) - wall(older.to);
+  const moved = (at: number) => {
+    const date = new Date(at);
+    return Math.max(date.setMilliseconds(date.getMilliseconds() - length), older.from);
+  };
+  return buckets.map(({ from, to }, index) => ({ from: index === 0 ? older.from : moved(from), to: moved(to) }));
+}
+
 /** The sum of `value` over the events in each bucket. The buckets are in order, without gaps. */
 export function perBucket<T extends { at: number }>(
   items: T[],

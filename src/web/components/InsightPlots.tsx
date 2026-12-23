@@ -111,8 +111,8 @@ function usePointed({ across, down, drag }: { across: number; down: number; drag
     },
     /** For the element around the cells. */
     group: {
-      // sideways is for reading, up and down still scrolls the page
-      style: drag ? { touchAction: "pan-y" } : undefined,
+      // sideways is for reading; up and down still scrolls the page, and two fingers zoom it
+      style: drag ? { touchAction: "pan-y pinch-zoom" } : undefined,
       onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
         finger.current = null;
         moveCells(event, across, down);
@@ -124,6 +124,8 @@ function usePointed({ across, down, drag }: { across: number; down: number; drag
           event.pointerType === "touch" ? { x: event.clientX, opens: cell !== null && cell === active } : null;
       },
       onPointerMove: (event: PointerEvent<HTMLElement>) => {
+        // a mouse took over from the finger, so leaving clears again
+        if (event.pointerType !== "touch") finger.current = null;
         if (!drag || !finger.current || Math.abs(event.clientX - finger.current.x) < DRAG) return;
         finger.current.opens = false;
         const cell = cellAt(event);

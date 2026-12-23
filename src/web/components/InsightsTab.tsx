@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import {
+  bucketsBefore,
   buildInsights,
   calendarWeeks,
   type GitHubHistory,
@@ -221,7 +222,7 @@ export function InsightsTab({
       peopleBuckets,
       older: older && {
         range: older,
-        buckets: insightBuckets(older, unit),
+        buckets: bucketsBefore(buckets, older),
         events: within(insights.events, older),
       },
     };
@@ -278,9 +279,6 @@ export function InsightsTab({
 
   const plotted = (): { up: PlotSeries[]; down?: PlotSeries; previous?: { up: number[]; down?: number[] } } => {
     const compare = older && complete(metric, older.range) ? older : null;
-    // both end on a whole step, so the last ones face each other
-    const align = (values: number[]) =>
-      view.buckets.map((_, index) => values[values.length - view.buckets.length + index] ?? 0);
     if (metric === "lines") {
       const added = (event: InsightEvent) => event.additions;
       const deleted = (event: InsightEvent) => event.deletions;
@@ -294,8 +292,8 @@ export function InsightsTab({
         },
         previous: compare
           ? {
-              up: align(perBucket(compare.events, compare.buckets, added)),
-              down: align(perBucket(compare.events, compare.buckets, deleted)),
+              up: perBucket(compare.events, compare.buckets, added),
+              down: perBucket(compare.events, compare.buckets, deleted),
             }
           : undefined,
       };
@@ -313,11 +311,9 @@ export function InsightsTab({
       })),
       previous: compare
         ? {
-            up: align(
-              perBucket(
-                compare.events.filter((event) => kinds.includes(event.kind)),
-                compare.buckets,
-              ),
+            up: perBucket(
+              compare.events.filter((event) => kinds.includes(event.kind)),
+              compare.buckets,
             ),
           }
         : undefined,
