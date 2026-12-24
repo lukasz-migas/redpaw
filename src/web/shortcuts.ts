@@ -72,22 +72,31 @@ export function actionFor(shortcuts: Shortcuts, combo: string, page?: Exclude<Sh
   return null;
 }
 
-/** Tell the parts of the page that handle an action themselves that its shortcut was pressed. */
-export function emitShortcut(action: ShortcutAction): void {
-  window.dispatchEvent(new CustomEvent(SHORTCUT_EVENT, { detail: action }));
+/** Dispatch a shortcut and report whether a handler explicitly handled it. */
+export function emitShortcut(action: ShortcutAction): boolean {
+  return !window.dispatchEvent(new CustomEvent(SHORTCUT_EVENT, { detail: action, cancelable: true }));
+}
+
+/** Focus the search field and select its text, reporting whether it took focus. */
+export function focusShortcutInput(input: HTMLInputElement | null): boolean {
+  if (!input) return false;
+  input.focus();
+  if (input.ownerDocument.activeElement !== input) return false;
+  input.select();
+  return true;
 }
 
 /**
  * Run `handler` when the shortcut of `action` is pressed, while the calling component is shown.
- * With no action, nothing is listened for.
+ * Return true from `handler` to report that it handled the shortcut. With no action, nothing is listened for.
  */
-export function useShortcut(action: ShortcutAction | null, handler: () => void): void {
+export function useShortcut(action: ShortcutAction | null, handler: () => unknown): void {
   const latest = useRef(handler);
   latest.current = handler;
   useEffect(() => {
     if (action === null) return;
     const listener = (event: Event) => {
-      if ((event as CustomEvent<ShortcutAction>).detail === action) latest.current();
+      if ((event as CustomEvent<ShortcutAction>).detail === action && latest.current() === true) event.preventDefault();
     };
     window.addEventListener(SHORTCUT_EVENT, listener);
     return () => window.removeEventListener(SHORTCUT_EVENT, listener);

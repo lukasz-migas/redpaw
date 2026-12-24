@@ -345,6 +345,7 @@ export function appCommands(shortcuts: Shortcuts, onRepoPage: boolean): PaletteI
     // the issue page's own act on the issue shown, which the palette does not know; the repo
     // commands are items of the repo already
     if (PAGE_BOUND.has(action) || shortcutScope(action) === "issue" || isRepoCommand(action)) continue;
+    if (action === "filter" && onRepoPage) continue;
     if (shortcutScope(action) === "repo" && !onRepoPage) continue;
     const combo = shortcuts[action]?.[0];
     items.push({

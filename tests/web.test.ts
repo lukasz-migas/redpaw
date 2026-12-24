@@ -61,7 +61,7 @@ import {
 import { BoardSlugs } from "../src/web/boardSlugs.ts";
 import { ActivityTab, activityPreset, activityRange } from "../src/web/components/ActivityTab.tsx";
 import { BoardNavigation } from "../src/web/components/BoardNavigation.tsx";
-import { PullsTab, searchFieldsOfQuery, searchFilters } from "../src/web/components/BoardTabs.tsx";
+import { IssuesTab, PullsTab, searchFieldsOfQuery, searchFilters } from "../src/web/components/BoardTabs.tsx";
 import {
   allItems,
   appCommands,
@@ -148,7 +148,7 @@ import {
   withQuery,
 } from "../src/web/route.ts";
 import { stepRow } from "../src/web/rowNav.ts";
-import { actionFor, comboOf, formatCombo } from "../src/web/shortcuts.ts";
+import { actionFor, comboOf, emitShortcut, focusShortcutInput, formatCombo } from "../src/web/shortcuts.ts";
 import {
   currentToasts,
   dismissToast,
@@ -1098,15 +1098,18 @@ describe("Repository tab loading", () => {
         },
       ],
     };
+    const client = new QueryClient();
+    client.setQueryData(["config"], { shortcuts: { ...DEFAULT_SHORTCUTS, repoFilter: ["alt+f"] } });
     const html = renderToString(
       createElement(
         QueryClientProvider,
-        { client: new QueryClient() },
+        { client },
         createElement(RepoCommits, { repo, githubSlug: null, now: 0, params: {}, onParams: () => {} }),
       ),
     );
     expect(html).toContain('aria-label="Branch"');
     expect(html).toContain('aria-label="Search commits"');
+    expect(html).toContain(`title="Press ${formatCombo("alt+f")} to search commits"`);
     expect(html).toMatch(
       /aria-label="Search commits".*<input type="checkbox" aria-label="Show Git graph"[^>]*checked=""/,
     );
@@ -2647,6 +2650,76 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "r", "issue")).not.toBe("pullComment");
     expect(shortcutsClash("goPins", "pullEdit")).toBe(true);
     expect(shortcutsClash("issueEdit", "pullEdit")).toBe(false);
+  });
+
+  it("resolves the board and repository filter shortcuts independently", () => {
+    expect(actionFor(DEFAULT_SHORTCUTS, "f", "board")).toBe("filter");
+    expect(actionFor(DEFAULT_SHORTCUTS, "f", "repo")).toBe("repoFilter");
+    const shortcuts = { ...DEFAULT_SHORTCUTS, repoFilter: ["alt+f"] };
+    expect(actionFor(shortcuts, "alt+f", "repo")).toBe("repoFilter");
+    expect(actionFor(shortcuts, "f", "repo")).toBeNull();
+    expect(actionFor(shortcuts, "f", "board")).toBe("filter");
+  });
+
+  it.each([
+    ["pull requests", PullsTab],
+    ["issues", IssuesTab],
+  ] as const)("shows the configured shortcut on both views of %s", (label, Tab) => {
+    const client = new QueryClient();
+    client.setQueryData(["config"], { shortcuts: { ...DEFAULT_SHORTCUTS, repoFilter: ["alt+f"] } });
+    const rows: RepoRow[] = [
+      {
+        key: "org/app",
+        name: "app",
+        owner: "org",
+        local: null,
+        remote: {
+          slug: "org/app",
+          url: "https://github.com/org/app",
+          isPrivate: false,
+          isArchived: false,
+          defaultBranch: "main",
+          defaultBranchSha: null,
+          defaultBranchChecks: null,
+          issues: [],
+          issueCount: 0,
+          pulls: [],
+          pullCount: 0,
+        },
+      },
+    ];
+    const render = (repo?: string) =>
+      renderToString(
+        createElement(QueryClientProvider, { client }, createElement(Tab, { rows, now: 0, signedIn: true, repo })),
+      );
+    expect(render()).toContain(`title="Press F to search ${label} or #number"`);
+    expect(render("org/app")).toContain(`title="Press ${formatCombo("alt+f")} to search ${label} or #number"`);
+  });
+
+  it("only reports a dispatched shortcut as handled when a listener claims it", () => {
+    const events = new EventTarget();
+    vi.stubGlobal("window", events);
+    try {
+      expect(emitShortcut("repoFilter")).toBe(false);
+      events.addEventListener("redpaw:shortcut", (event) => event.preventDefault(), { once: true });
+      expect(emitShortcut("repoFilter")).toBe(true);
+      expect(emitShortcut("repoFilter")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("only selects search text when the field takes focus", () => {
+    const ownerDocument = { activeElement: null as unknown };
+    const input = { ownerDocument, focus: vi.fn(), select: vi.fn() };
+    expect(focusShortcutInput(null)).toBe(false);
+    expect(focusShortcutInput(input as unknown as HTMLInputElement)).toBe(false);
+    expect(input.select).not.toHaveBeenCalled();
+    input.focus.mockImplementation(() => {
+      ownerDocument.activeElement = input;
+    });
+    expect(focusShortcutInput(input as unknown as HTMLInputElement)).toBe(true);
+    expect(input.select).toHaveBeenCalledOnce();
   });
 });
 

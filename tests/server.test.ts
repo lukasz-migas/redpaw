@@ -191,6 +191,13 @@ describe("normaliseConfig", () => {
     expect(normaliseConfig({}).shortcuts.goPulls).toEqual(["p"]);
   });
 
+  it("preserves saved board and repository bindings when adding the repository filter shortcut", () => {
+    const { repoFilter: _repoFilter, ...legacyShortcuts } = DEFAULT_SHORTCUTS;
+    const config = normaliseConfig({ shortcuts: { ...legacyShortcuts, repoFetch: ["f"] } });
+    expect(config.shortcuts).toMatchObject({ filter: ["f"], repoFetch: ["f"], repoFilter: [] });
+    expect(normaliseConfig({ ...config, staleDays: 14 }).shortcuts).toEqual(config.shortcuts);
+  });
+
   it("accepts only known editors and terminals", () => {
     expect(normaliseConfig({ editor: "pycharm", terminal: "terminal" })).toMatchObject({
       editor: "pycharm",

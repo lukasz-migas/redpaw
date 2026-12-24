@@ -1186,6 +1186,7 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
             onEnter={sendToGitHub}
             label={`Search ${many} or #number`}
             className="min-w-0 flex-1 sm:w-64 sm:flex-none"
+            shortcut={fixedRepo ? "repoFilter" : "filter"}
           />
         </div>
         <Segmented
