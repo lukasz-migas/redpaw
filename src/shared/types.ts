@@ -146,6 +146,7 @@ export const SHORTCUT_ACTIONS = {
   repoRelease: "Show Release",
   repoHealth: "Show Health",
   repoInsights: "Show Insights",
+  repoFilter: "Filter the current repository tab",
   repoPull: "Pull the repository shown",
   repoPush: "Push the repository shown",
   repoFetch: "Fetch the repository shown",
@@ -174,7 +175,8 @@ export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
   if (action.startsWith("issue")) return "issue";
   if (action.startsWith("pull")) return "pull";
-  if (action.startsWith("go") || action.startsWith("queue") || action === "pickGroup") return "board";
+  if (action.startsWith("go") || action.startsWith("queue") || action === "filter" || action === "pickGroup")
+    return "board";
   return "any";
 }
 
@@ -232,6 +234,7 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   repoRelease: ["t"],
   repoHealth: ["h"],
   repoInsights: ["s"],
+  repoFilter: ["f"],
   repoPull: [],
   repoPush: [],
   repoFetch: [],

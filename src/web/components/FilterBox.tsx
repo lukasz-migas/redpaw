@@ -5,11 +5,11 @@ import { type ReactNode, useRef } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useConfig } from "../api.ts";
-import { useShortcut } from "../shortcuts.ts";
+import { focusShortcutInput, useShortcut } from "../shortcuts.ts";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 
 /**
- * A search box that the "filter" shortcut focuses. Escape empties it, or leaves it when it is
+ * A search box that the configured filter shortcut focuses. Escape empties it, or leaves it when it is
  * already empty, so the single-key shortcuts work again; Enter calls `onEnter` when given.
  */
 export function FilterBox({
@@ -18,6 +18,7 @@ export function FilterBox({
   onEnter,
   label,
   className,
+  shortcut = "filter",
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -25,13 +26,11 @@ export function FilterBox({
   /** Placeholder and accessible name, such as "Filter repositories". */
   label: string;
   className?: string;
+  shortcut?: "filter" | "repoFilter";
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const combo = useConfig()?.shortcuts.filter[0];
-  useShortcut("filter", () => {
-    input.current?.focus();
-    input.current?.select();
-  });
+  const combo = useConfig()?.shortcuts[shortcut][0];
+  useShortcut(shortcut, () => focusShortcutInput(input.current));
   return (
     <div className={cn("relative w-full sm:w-64", className)}>
       <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />

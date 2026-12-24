@@ -42,7 +42,7 @@ import {
 } from "../api.ts";
 import { layoutCommitGraph } from "../commitGraph.ts";
 import { pullHref, type RepoParams } from "../route.ts";
-import { useShortcut } from "../shortcuts.ts";
+import { focusShortcutInput, useShortcut } from "../shortcuts.ts";
 import { COMMIT_GRAPH, setSetting, useSetting } from "../theme.ts";
 import { CommitExplain } from "./CommitExplain.tsx";
 import { CommitGraph } from "./CommitGraph.tsx";
@@ -421,11 +421,8 @@ export function RepoCommits({
   const q = params.q ?? "";
   const [draft, setDraft] = useState(q);
   const searchInput = useRef<HTMLInputElement>(null);
-  const filterCombo = useConfig()?.shortcuts.filter[0];
-  useShortcut("filter", () => {
-    searchInput.current?.focus();
-    searchInput.current?.select();
-  });
+  const filterCombo = useConfig()?.shortcuts.repoFilter[0];
+  useShortcut("repoFilter", () => focusShortcutInput(searchInput.current));
   const worktreePath = params.worktree ?? repo.path;
   const worktree = repo.worktrees.find((candidate) => candidate.path === worktreePath) ?? repo.worktrees[0];
   const branchOnly = params.branchOnly === "1";

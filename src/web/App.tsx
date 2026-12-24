@@ -523,6 +523,10 @@ function Board({
       // a combo with Cmd, Ctrl or Alt works anywhere; a plain key would get in the way of typing
       const modified = /^(mod|alt)\+/.test(combo ?? "");
       if (!combo || !action || (!modified && shortcutsBlocked(event.target))) return;
+      if (action === "repoFilter") {
+        if (emitShortcut(action)) event.preventDefault();
+        return;
+      }
       event.preventDefault();
       runShortcut(action);
     };
