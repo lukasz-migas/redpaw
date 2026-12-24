@@ -211,7 +211,7 @@ function LogSearch({
           }}
           placeholder="Search the log"
           aria-label="Search the log"
-          className="h-7 pl-8"
+          className="pl-8 pointer-coarse:h-11"
         />
       </div>
       {query && (
@@ -221,7 +221,8 @@ function LogSearch({
       )}
       <Button
         variant="ghost"
-        size="icon-xs"
+        size="icon"
+        className="pointer-coarse:size-11"
         aria-label="Previous match"
         title="Previous match (Shift+Enter)"
         disabled={total === 0}
@@ -231,7 +232,8 @@ function LogSearch({
       </Button>
       <Button
         variant="ghost"
-        size="icon-xs"
+        size="icon"
+        className="pointer-coarse:size-11"
         aria-label="Next match"
         title="Next match (Enter)"
         disabled={total === 0}

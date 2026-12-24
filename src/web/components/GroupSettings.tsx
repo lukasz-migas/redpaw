@@ -239,12 +239,12 @@ function GroupEditor({
             onChange={(event) => setNeedle(event.target.value)}
             placeholder="Filter repositories"
             aria-label="Filter repositories to add"
-            className="h-7 max-w-64 text-xs"
+            className="max-w-64 pointer-coarse:h-11"
           />
           <Button
             type="button"
             variant="toggle"
-            size="xs"
+            size="control"
             aria-pressed={onlyMembers}
             onClick={() => setOnlyMembers(!onlyMembers)}
           >

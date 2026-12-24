@@ -13,8 +13,8 @@ export function GitHubLink({
 }: {
   href: string;
   label?: string;
-  /** "icon-xs" beside a section title, "icon-sm" beside a page title. */
-  size?: "icon-xs" | "icon-sm";
+  /** "icon-xs" beside a section title, "icon-sm" beside a page title, "icon" in a toolbar. */
+  size?: "icon-xs" | "icon-sm" | "icon";
   className?: string;
 }) {
   return (

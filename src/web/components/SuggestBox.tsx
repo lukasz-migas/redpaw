@@ -79,7 +79,7 @@ export function SuggestBox({
         aria-expanded={shown}
         aria-controls={shown ? listId : undefined}
         aria-activedescendant={shown && current >= 0 ? optionId(current) : undefined}
-        className="h-8"
+        className="pointer-coarse:h-11"
         onMouseDown={() => !open && show()}
         onBlur={close}
         onChange={(event) => {

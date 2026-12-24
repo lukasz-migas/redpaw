@@ -300,9 +300,8 @@ export function AttentionTab({
               <Button
                 key={reason}
                 type="button"
-                size="xs"
+                size="control"
                 variant="toggle"
-                className={TOUCH}
                 aria-pressed={scope.reasons.includes(reason)}
                 onClick={() => toggleReason(reason)}
               >
@@ -313,9 +312,8 @@ export function AttentionTab({
           })}
           <Button
             type="button"
-            size="xs"
+            size="control"
             variant="toggle"
-            className={TOUCH}
             aria-pressed={scope.unseen}
             onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
           >
@@ -673,10 +671,10 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
         placeholder="Filter name"
         aria-label="Name of the filter to save"
         maxLength={60}
-        className={cn("h-8 w-32", TOUCH)}
+        className={cn("w-32", TOUCH)}
         title={problem ?? undefined}
       />
-      <Button type="submit" size="sm" variant="outline" className={TOUCH} disabled={!clean || problem !== null}>
+      <Button type="submit" size="control" variant="outline" disabled={!clean || problem !== null}>
         <BookmarkPlus aria-hidden />
         Save filter
       </Button>

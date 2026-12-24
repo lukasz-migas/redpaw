@@ -310,21 +310,21 @@ function Actions({ issue }: { issue: IssueDetail }) {
       )}
       <div className="flex flex-wrap items-center gap-2">
         {issue.can.comment && (
-          <Button size="sm" disabled={busy || !hasText} title="Ctrl or Cmd + Enter" onClick={() => run("comment")}>
+          <Button size="control" disabled={busy || !hasText} title="Ctrl or Cmd + Enter" onClick={() => run("comment")}>
             <MessageSquare /> Comment
           </Button>
         )}
         {open && issue.can.close && (
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Segmented label="Close as" value={reason} options={CLOSE_REASONS} onChange={setReason} />
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => run("close", { reason })}>
+            <Button variant="outline" size="control" disabled={busy} onClick={() => run("close", { reason })}>
               {reason === "not_planned" ? <CircleSlash /> : <CircleCheck className="text-merged" />}
               {hasText ? "Close with comment" : "Close issue"}
             </Button>
           </div>
         )}
         {!open && issue.can.reopen && (
-          <Button variant="outline" size="sm" className="ml-auto" disabled={busy} onClick={() => run("reopen")}>
+          <Button variant="outline" size="control" className="ml-auto" disabled={busy} onClick={() => run("reopen")}>
             <RotateCcw className="text-ok" /> {hasText ? "Reopen with comment" : "Reopen issue"}
           </Button>
         )}

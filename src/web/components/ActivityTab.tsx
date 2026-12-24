@@ -62,12 +62,21 @@ function itemHref(item: ActivityItem, slugs: ReadonlySet<string>): string | null
 }
 
 /** A button that copies `text`, and says so for a moment. */
-export function CopyButton({ text, label }: { text: string; label: string }) {
+export function CopyButton({
+  text,
+  label,
+  size = "xs",
+}: {
+  text: string;
+  label: string;
+  /** "control" in a toolbar. */
+  size?: "xs" | "control";
+}) {
   const [copied, setCopied] = useState(false);
   return (
     <Button
       variant="outline"
-      size="xs"
+      size={size}
       onClick={() =>
         navigator.clipboard?.writeText(text).then(() => {
           setCopied(true);
@@ -152,7 +161,7 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
         <Input
           type="date"
           aria-label="From"
-          className="h-7 w-36"
+          className="w-36 pointer-coarse:h-11"
           value={range.from}
           max={range.to}
           onChange={(event) => event.target.value && choose({ ...range, from: event.target.value })}
@@ -161,18 +170,18 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
         <Input
           type="date"
           aria-label="To"
-          className="h-7 w-36"
+          className="w-36 pointer-coarse:h-11"
           value={range.to}
           min={range.from}
           onChange={(event) => event.target.value && choose({ ...range, to: event.target.value })}
         />
         {items.length > 0 && (
           <span className="ml-auto flex gap-1.5">
-            <CopyButton text={activityMarkdown(items)} label="Copy as markdown" />
+            <CopyButton text={activityMarkdown(items)} label="Copy as markdown" size="control" />
             {aiOn && (
               <Button
                 variant="outline"
-                size="xs"
+                size="control"
                 disabled={standup.isPending}
                 title={`Sends this list to ${AI_PROVIDERS[config.summaryAi.provider]}`}
                 onClick={() => standup.mutate()}

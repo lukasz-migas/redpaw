@@ -53,7 +53,7 @@ export function FilterBox({
         }}
         placeholder={label}
         aria-label={label}
-        className="pr-8 pl-8"
+        className="pr-8 pl-8 pointer-coarse:h-11"
       />
       <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
         <ShortcutKey combo={combo} does={label.toLowerCase()} />

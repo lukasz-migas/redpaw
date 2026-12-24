@@ -23,7 +23,7 @@ export function UpdatePullBranch({
   pull: Pick<PullSummary, "number" | "baseRef" | "headRef" | "headSha" | "mergeable" | "isDraft">;
   behind: number | null;
   disabled: boolean;
-  size: "xs" | "sm";
+  size: "xs" | "control";
 }) {
   const client = useQueryClient();
   const [confirming, setConfirming] = useState(false);

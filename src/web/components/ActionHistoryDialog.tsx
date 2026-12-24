@@ -477,7 +477,7 @@ export function ActionHistoryDialog({
               onChange={(event) => setText(event.target.value)}
               placeholder="Search actions"
               aria-label="Search actions"
-              className="h-8 pl-8"
+              className="pl-8 pointer-coarse:h-11"
             />
           </div>
           <Segmented
@@ -490,7 +490,7 @@ export function ActionHistoryDialog({
             onChange={setPeriod}
           />
           <select
-            className={cn(SELECT, "w-auto")}
+            className={cn(SELECT, "pointer-coarse:h-11 w-auto")}
             aria-label="Kind of action"
             value={kind}
             onChange={(event) => setKind(event.target.value as Kind)}
@@ -515,7 +515,7 @@ export function ActionHistoryDialog({
             )}
           </select>
           <select
-            className={cn(SELECT, "w-auto max-w-48")}
+            className={cn(SELECT, "pointer-coarse:h-11 w-auto max-w-48")}
             aria-label="Repository"
             value={repo}
             onChange={(event) => setRepo(event.target.value)}
@@ -528,26 +528,38 @@ export function ActionHistoryDialog({
               </option>
             ))}
           </select>
-          <Button type="button" variant="toggle" size="xs" aria-pressed={failed} onClick={() => setFailed(!failed)}>
+          <Button
+            type="button"
+            variant="toggle"
+            size="control"
+            aria-pressed={failed}
+            onClick={() => setFailed(!failed)}
+          >
             Failed only
           </Button>
           {kind === "" && (
-            <Button type="button" variant="toggle" size="xs" aria-pressed={hideAi} onClick={() => setHideAi(!hideAi)}>
+            <Button
+              type="button"
+              variant="toggle"
+              size="control"
+              aria-pressed={hideAi}
+              onClick={() => setHideAi(!hideAi)}
+            >
               Hide AI
             </Button>
           )}
           <div className={cn("ml-auto items-center gap-1", local ? "flex" : "hidden")}>
             {confirmClear ? (
               <>
-                <Button variant="destructive" size="sm" onClick={() => void clear()}>
+                <Button variant="destructive" size="control" onClick={() => void clear()}>
                   Clear everything
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => setConfirmClear(false)}>
+                <Button variant="ghost" size="control" onClick={() => setConfirmClear(false)}>
                   Cancel
                 </Button>
               </>
             ) : (
-              <Button variant="ghost" size="sm" onClick={() => setConfirmClear(true)}>
+              <Button variant="ghost" size="control" onClick={() => setConfirmClear(true)}>
                 Clear history
               </Button>
             )}

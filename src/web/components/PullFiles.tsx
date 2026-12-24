@@ -326,7 +326,7 @@ function ToggleButton({
   return (
     <Button
       variant="toggle"
-      size="xs"
+      size="control"
       aria-pressed={on}
       aria-label={label}
       title={title}
@@ -481,7 +481,8 @@ export function PullFiles({
           {shown.length > 0 && (
             <Button
               variant="outline"
-              size="icon-xs"
+              size="icon"
+              className="pointer-coarse:size-11"
               title={anyOpen ? "Collapse all files" : "Expand all files"}
               aria-label={anyOpen ? "Collapse all" : "Expand all"}
               onClick={() => setAll(!anyOpen)}

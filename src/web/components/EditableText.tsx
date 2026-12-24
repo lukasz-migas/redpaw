@@ -132,7 +132,8 @@ export function EditableDescription({
     else onStart?.();
   });
   const button = edit.canEdit && (
-    <Button variant="ghost" size="xs" onClick={start}>
+    // as high as the control in the header, small beside a heading
+    <Button variant="ghost" size={header ? "control" : "xs"} onClick={start}>
       <Pencil /> Edit
     </Button>
   );

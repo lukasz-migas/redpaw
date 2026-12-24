@@ -466,7 +466,14 @@ export function RepoPage({
             now={now}
             signedIn={signedIn}
             repo={remote.slug}
-            aside={<GitHubLink href={`${remote.url}/pulls`} label="Pull requests on GitHub" size="icon-xs" />}
+            aside={
+              <GitHubLink
+                href={`${remote.url}/pulls`}
+                label="Pull requests on GitHub"
+                size="icon"
+                className="pointer-coarse:size-11"
+              />
+            }
           />
         </div>
       )}
@@ -479,7 +486,7 @@ export function RepoPage({
             signedIn={signedIn}
             repo={remote.slug}
             aside={
-              <Button size="sm" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
+              <Button size="control" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
                 <CirclePlus /> New issue
               </Button>
             }

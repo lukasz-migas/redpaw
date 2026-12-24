@@ -680,7 +680,7 @@ export function WorktreeChanges({
               onChange={(event) => setFilter(event.target.value)}
               placeholder="Filter files"
               aria-label="Filter changed files"
-              className="h-7 pl-8"
+              className="pl-8 pointer-coarse:h-11"
             />
           </div>
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
