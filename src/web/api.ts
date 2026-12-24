@@ -491,37 +491,84 @@ function boardReportVersion(snapshot: Snapshot): string {
   return `${local}|${snapshot.remoteAt}`;
 }
 
-/** The release train, read when its tab shows. */
-export function useReleases() {
-  // read again whenever the board's local or GitHub state changes: a fetch brings new tags, and CI decides the state
+/** How long a board report may take: a clone git is stuck on holds up the whole report. */
+export const REPORT_TIMEOUT_MS = 120_000;
+const TIMED_OUT = 504;
+
+/** Read a board report, or fail saying so when the server does not answer in time. */
+export async function readReport<T>(url: string): Promise<T> {
+  const signal = AbortSignal.timeout(REPORT_TIMEOUT_MS);
+  try {
+    const report = await json<T>(url, { signal });
+    // json answers null for a body cut off halfway
+    signal.throwIfAborted();
+    return report;
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    throw new RequestError(
+      `redpaw did not answer within ${REPORT_TIMEOUT_MS / 60_000} minutes. Git may be stuck on one of the clones, such as one on a slow or disconnected drive.`,
+      TIMED_OUT,
+    );
+  }
+}
+
+/** The board version a report is read for, and why the read before it failed. */
+export interface ReportRead {
+  version: string | undefined;
+  lastError: Error | null;
+}
+
+/**
+ * The read a report should be on. It stays on the one under way while the board moves on: each
+ * version is a query of its own, so moving on would drop the answer, and a report slower than the
+ * board's refreshes would never show.
+ */
+export function nextReportRead(
+  read: ReportRead,
+  version: string | undefined,
+  report: { isFetching: boolean; error: Error | null },
+): ReportRead {
+  return version === read.version || report.isFetching ? read : { version, lastError: report.error };
+}
+
+/**
+ * A report over every clone, read again whenever the board's local or GitHub state changes: a fetch
+ * brings new tags, and CI decides the state.
+ */
+function useBoardReport<T, D = T>(name: string, url: string, select?: (data: T) => D) {
   const { data: version } = useQuery({
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
     staleTime: Number.POSITIVE_INFINITY,
     select: boardReportVersion,
   });
-  return useQuery({
-    queryKey: ["releases", version],
-    queryFn: () => json<ReleaseRepo[]>("/api/releases"),
-    enabled: version !== undefined,
+  const [read, setRead] = useState<ReportRead>({ version, lastError: null });
+  const report = useQuery<T, Error, D>({
+    queryKey: [name, read.version],
+    queryFn: () => readReport<T>(url),
+    enabled: read.version !== undefined,
     placeholderData: keepPreviousData,
+    // redpaw usually runs on this machine: a browser that is offline can still reach it
+    networkMode: "always",
+    retry: (count, error) => count < 1 && !(error instanceof RequestError && error.status === TIMED_OUT),
+    select,
   });
+  const next = nextReportRead(read, version, report);
+  if (next !== read) setRead(next);
+  // a slow read fails after the board has moved on, so its error shows during the next one
+  const waiting = report.isPending || report.isPlaceholderData;
+  return { report, lastError: waiting ? read.lastError : null };
+}
+
+/** The release train, read when its tab shows, and why the read before the current one failed. */
+export function useReleases() {
+  return useBoardReport<ReleaseRepo[]>("releases", "/api/releases");
 }
 
 /** The drift report follows the same board refreshes as the Release train. */
-export function useVersionDrift() {
-  const { data: version } = useQuery({
-    queryKey: ["snapshot"],
-    queryFn: readSnapshot,
-    staleTime: Number.POSITIVE_INFINITY,
-    select: boardReportVersion,
-  });
-  return useQuery({
-    queryKey: ["version-drift", version],
-    queryFn: () => json<DriftBoard>("/api/releases/drift"),
-    enabled: version !== undefined,
-    placeholderData: keepPreviousData,
-  });
+export function useVersionDrift(): { data: DriftBoard | undefined; error: Error | null } {
+  const { report, lastError } = useBoardReport<DriftBoard>("version-drift", "/api/releases/drift");
+  return { data: report.data, error: report.error ?? lastError };
 }
 
 /** Start or end the saved downstream bump checklist. */
@@ -547,22 +594,10 @@ export function useBumpAction() {
  * the board changes, and after the health settings are saved.
  */
 export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
-  const { data: version } = useQuery({
-    queryKey: ["snapshot"],
-    queryFn: readSnapshot,
-    staleTime: Number.POSITIVE_INFINITY,
-    select: boardReportVersion,
-  });
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers
-  const { data, error } = useQuery({
-    queryKey: ["health", version],
-    queryFn: () => json<RepoHealth[]>("/api/repo-health"),
-    enabled: version !== undefined,
-    placeholderData: keepPreviousData,
-    select: healthByKey,
-  });
-  return { health: data, error };
+  const { report, lastError } = useBoardReport("health", "/api/repo-health", healthByKey);
+  return { health: report.data, error: report.error ?? lastError };
 }
 
 /** Settings the health checks read; hiding a repo changes the board baselines too. */

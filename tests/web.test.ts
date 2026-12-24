@@ -48,11 +48,13 @@ import { dayLabel, gitFailurePrompt, historyRows, whereOf } from "../src/web/act
 import {
   configChanges,
   isQueued,
+  nextReportRead,
   pullRefetchMs,
   type Queued,
   queuedOutcome,
   RequestError,
   readClock,
+  readReport,
   readSnapshot,
   subscribeClock,
   takeStreamPatch,
@@ -93,6 +95,7 @@ import {
   pullWarnings,
   withCloses,
 } from "../src/web/components/NewPullDialog.tsx";
+import { ReleaseLoading, releaseLoadingNote } from "../src/web/components/PageLoading.tsx";
 import { CandidateRow } from "../src/web/components/PruneDialog.tsx";
 import {
   commitsSinceReview,
@@ -1072,6 +1075,60 @@ describe("RunPage", () => {
     expect(html.includes("Newly failing")).toBe(false);
     // a recovered test passed, so its old message is not shown
     expect(html.includes("flaky")).toBe(false);
+  });
+});
+
+describe("Release train loading", () => {
+  const idle = { isFetching: false, error: null };
+
+  it("finishes the read under way before moving on to a newer board version", () => {
+    const read = { version: "1", lastError: null };
+    expect(nextReportRead(read, "2", { isFetching: true, error: null })).toBe(read);
+    expect(nextReportRead(read, "2", idle)).toEqual({ version: "2", lastError: null });
+    expect(nextReportRead(read, "1", idle)).toBe(read);
+  });
+
+  it("keeps why a read failed while the next one runs, until one succeeds", () => {
+    const error = new Error("no answer");
+    const read = nextReportRead({ version: "1", lastError: null }, "2", { isFetching: false, error });
+    expect(read).toEqual({ version: "2", lastError: error });
+    expect(nextReportRead(read, "3", idle)).toEqual({ version: "3", lastError: null });
+  });
+
+  it("fails a read whose answer stops halfway, rather than taking it for an empty one", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    vi.stubGlobal("fetch", async () => {
+      const body = new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode("[{"));
+          limit.signal.addEventListener("abort", () => stream.error(limit.signal.reason));
+        },
+      });
+      return new Response(body);
+    });
+    try {
+      const read = readReport("/api/releases");
+      setTimeout(() => limit.abort());
+      await expect(read).rejects.toThrow("did not answer within 2 minutes");
+    } finally {
+      timeout.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("says what is being read, and what may hold it up once it is slow", () => {
+    expect(releaseLoadingNote(0)).toContain("every clone");
+    expect(releaseLoadingNote(0)).not.toContain("slower than usual");
+    expect(releaseLoadingNote(10_000)).toContain("slower than usual");
+    expect(releaseLoadingNote(10_000)).toContain("gives up after 2 minutes");
+  });
+
+  it("keeps spinning and shows why the last try failed", () => {
+    const html = renderToString(createElement(ReleaseLoading, { lastError: new Error("git is stuck") }));
+    expect(html).toMatch(/role="status"[^>]*>.*Loading the release train/);
+    expect(html).toContain("motion-safe:animate-spin");
+    expect(html).toContain("git is stuck");
   });
 });
 
@@ -3997,14 +4054,14 @@ describe("shared clock", () => {
     vi.useFakeTimers();
     const first = vi.fn();
     const second = vi.fn();
-    const stopFirst = subscribeClock(1_000, first);
-    const stopSecond = subscribeClock(1_000, second);
+    const stopFirst = subscribeClock(1_100, first);
+    const stopSecond = subscribeClock(1_100, second);
     expect(vi.getTimerCount()).toBe(1);
-    const before = readClock(1_000);
-    vi.advanceTimersByTime(1_000);
+    const before = readClock(1_100);
+    vi.advanceTimersByTime(1_100);
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).toHaveBeenCalledTimes(1);
-    expect(readClock(1_000)).toBe(before + 1_000);
+    expect(readClock(1_100)).toBe(before + 1_100);
     stopFirst();
     expect(vi.getTimerCount()).toBe(1);
     stopSecond();

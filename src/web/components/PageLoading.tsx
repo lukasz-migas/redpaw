@@ -1,7 +1,8 @@
 import { LoaderCircle } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ACTIVITY_KINDS } from "../../shared/activity.ts";
+import { ago, REPORT_TIMEOUT_MS, useNow } from "../api.ts";
 import type { Route } from "../route.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 
@@ -19,10 +20,7 @@ function Skeleton({ className }: { className: string }) {
 function LoadingStatus({ label }: { label: string }) {
   return (
     <p role="status" className="flex items-center gap-2 text-sm font-medium text-foreground">
-      <LoaderCircle
-        aria-hidden="true"
-        className="size-4 shrink-0 text-muted-foreground motion-safe:animate-[spin_1s_linear_4]"
-      />
+      <LoaderCircle aria-hidden="true" className="size-4 shrink-0 text-muted-foreground motion-safe:animate-spin" />
       {label}
     </p>
   );
@@ -65,9 +63,43 @@ export function ListLoading({ label }: { label: string }) {
   );
 }
 
-/** Placeholder for release data on the board and repository pages. */
-export function ReleaseLoading() {
-  return <ListLoading label="Loading the release train" />;
+/** When a read of the release train counts as slow, and the page says so. */
+const SLOW_MS = 10_000;
+
+/** What reading the release train is doing, and once it is slow, what may be holding it up. */
+export function releaseLoadingNote(waitedMs: number): string {
+  const what = "Reading the tags, commits and workflows of every clone, as releases depend on each other.";
+  if (waitedMs < SLOW_MS) return what;
+  return `${what} This is slower than usual: git may be busy with other work or waiting on a slow drive. redpaw gives up after ${REPORT_TIMEOUT_MS / 60_000} minutes and shows an error.`;
+}
+
+/**
+ * Placeholder for release data on the board and repository pages, with how long it has taken.
+ * `lastError` is why the read before this one failed.
+ */
+export function ReleaseLoading({ lastError = null }: { lastError?: Error | null }) {
+  const [since] = useState(() => Date.now());
+  const now = useNow(1000);
+  const waited = now - since;
+  return (
+    <div className="overflow-hidden rounded-lg border bg-card">
+      <div className="space-y-1 border-b bg-muted/40 px-3 py-2">
+        <div className="flex items-center justify-between gap-2">
+          <LoadingStatus label="Loading the release train" />
+          {waited >= SLOW_MS && (
+            <span className="text-xs tabular-nums text-muted-foreground">
+              {ago(new Date(since).toISOString(), now)}
+            </span>
+          )}
+        </div>
+        <p role="status" className="text-xs text-muted-foreground">
+          {releaseLoadingNote(waited)}
+        </p>
+        {lastError && <p className="text-xs text-bad">The last try failed: {lastError.message}</p>}
+      </div>
+      <LoadingRows />
+    </div>
+  );
 }
 
 /** Keeps the breadcrumb and reserves space for the heading, metadata and first detail section. */
