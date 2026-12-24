@@ -351,6 +351,11 @@ function ReleaseFailed({ error, onRetry }: { error: Error; onRetry: () => void }
   );
 }
 
+/** Says that the release data on the page is from before a refresh that failed. */
+function RefreshFailed({ error }: { error: Error | null }) {
+  return error && <ErrorText error={`Could not refresh, so this may be out of date. ${error.message}`} />;
+}
+
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
 export function ReleasesTab({
   now,
@@ -399,6 +404,7 @@ export function ReleasesTab({
   const count = (name: ReleaseState) => train.filter((release) => release.state === name).length;
   return (
     <section aria-label="Release train" className="space-y-2">
+      <RefreshFailed error={lastError} />
       <div className="flex flex-wrap items-center gap-2">
         <FilterBox value={needle} onChange={setNeedle} label="Filter libraries" className="sm:w-56" />
         <Segmented
@@ -479,8 +485,11 @@ export function RepoRelease({ repoKey, now }: { repoKey: string; now: number }) 
     );
   }
   return (
-    <ul className="overflow-hidden rounded-lg border bg-card">
-      <ReleaseCard release={release} now={now} defaultOpen />
-    </ul>
+    <div className="space-y-2">
+      <RefreshFailed error={lastError} />
+      <ul className="overflow-hidden rounded-lg border bg-card">
+        <ReleaseCard release={release} now={now} defaultOpen />
+      </ul>
+    </div>
   );
 }

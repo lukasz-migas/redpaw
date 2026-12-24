@@ -54,6 +54,7 @@ import {
   queuedOutcome,
   RequestError,
   readClock,
+  readReport,
   readSnapshot,
   subscribeClock,
   takeStreamPatch,
@@ -1092,6 +1093,28 @@ describe("Release train loading", () => {
     const read = nextReportRead({ version: "1", lastError: null }, "2", { isFetching: false, error });
     expect(read).toEqual({ version: "2", lastError: error });
     expect(nextReportRead(read, "3", idle)).toEqual({ version: "3", lastError: null });
+  });
+
+  it("fails a read whose answer stops halfway, rather than taking it for an empty one", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    vi.stubGlobal("fetch", async () => {
+      const body = new ReadableStream({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode("[{"));
+          limit.signal.addEventListener("abort", () => stream.error(limit.signal.reason));
+        },
+      });
+      return new Response(body);
+    });
+    try {
+      const read = readReport("/api/releases");
+      setTimeout(() => limit.abort());
+      await expect(read).rejects.toThrow("did not answer within 2 minutes");
+    } finally {
+      timeout.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("says what is being read, and what may hold it up once it is slow", () => {

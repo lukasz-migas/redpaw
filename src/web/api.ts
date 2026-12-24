@@ -496,10 +496,13 @@ export const REPORT_TIMEOUT_MS = 120_000;
 const TIMED_OUT = 504;
 
 /** Read a board report, or fail saying so when the server does not answer in time. */
-async function readReport<T>(url: string): Promise<T> {
+export async function readReport<T>(url: string): Promise<T> {
   const signal = AbortSignal.timeout(REPORT_TIMEOUT_MS);
   try {
-    return await json<T>(url, { signal });
+    const report = await json<T>(url, { signal });
+    // json answers null for a body cut off halfway
+    signal.throwIfAborted();
+    return report;
   } catch (error) {
     if (!signal.aborted) throw error;
     throw new RequestError(
@@ -552,7 +555,9 @@ function useBoardReport<T, D = T>(name: string, url: string, select?: (data: T) 
   });
   const next = nextReportRead(read, version, report);
   if (next !== read) setRead(next);
-  return { report, lastError: read.lastError };
+  // a slow read fails after the board has moved on, so its error shows during the next one
+  const waiting = report.isPending || report.isPlaceholderData;
+  return { report, lastError: waiting ? read.lastError : null };
 }
 
 /** The release train, read when its tab shows, and why the read before the current one failed. */
@@ -561,8 +566,9 @@ export function useReleases() {
 }
 
 /** The drift report follows the same board refreshes as the Release train. */
-export function useVersionDrift() {
-  return useBoardReport<DriftBoard>("version-drift", "/api/releases/drift").report;
+export function useVersionDrift(): { data: DriftBoard | undefined; error: Error | null } {
+  const { report, lastError } = useBoardReport<DriftBoard>("version-drift", "/api/releases/drift");
+  return { data: report.data, error: report.error ?? lastError };
 }
 
 /** Start or end the saved downstream bump checklist. */
@@ -590,8 +596,8 @@ export function useBumpAction() {
 export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers
-  const { data, error } = useBoardReport("health", "/api/repo-health", healthByKey).report;
-  return { health: data, error };
+  const { report, lastError } = useBoardReport("health", "/api/repo-health", healthByKey);
+  return { health: report.data, error: report.error ?? lastError };
 }
 
 /** Settings the health checks read; hiding a repo changes the board baselines too. */
