@@ -91,10 +91,9 @@ export function MineToggles({ fields, onChange }: { fields: FilterFields; onChan
           <Button
             key={field}
             type="button"
-            size="xs"
+            size="control"
             variant="toggle"
             aria-pressed={on}
-            className={TOUCH}
             onClick={() => onChange({ [field]: on ? "" : "@me" })}
           >
             <Icon aria-hidden />
@@ -149,15 +148,8 @@ function NoneBox({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <Button
-      type="button"
-      variant="toggle"
-      size="xs"
-      className={TOUCH}
-      aria-pressed={checked}
-      onClick={() => onChange(!checked)}
-    >
-      <Icon aria-hidden className="size-3.5" />
+    <Button type="button" variant="toggle" size="control" aria-pressed={checked} onClick={() => onChange(!checked)}>
+      <Icon aria-hidden />
       {label}
     </Button>
   );

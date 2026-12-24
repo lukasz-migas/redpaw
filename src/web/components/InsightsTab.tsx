@@ -373,8 +373,7 @@ export function InsightsTab({
           />
           <Button
             variant="toggle"
-            size="sm"
-            className="pointer-coarse:h-11"
+            size="control"
             aria-pressed={bots}
             title="Count commits, pull requests and comments made by bots"
             onClick={() => set({ bots: bots ? undefined : "1" })}
@@ -384,8 +383,7 @@ export function InsightsTab({
           {local && !partial && (
             <Button
               variant="toggle"
-              size="sm"
-              className="pointer-coarse:h-11"
+              size="control"
               aria-pressed={generated}
               title="Count lines in lock files and generated files"
               onClick={() => set({ generated: generated ? undefined : "1" })}

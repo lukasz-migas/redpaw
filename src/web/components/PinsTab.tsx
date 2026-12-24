@@ -169,7 +169,7 @@ export function PinsTab({
             />
           </>
         )}
-        <Button variant="outline" size="sm" className="ml-auto" onClick={onAdd}>
+        <Button variant="outline" size="control" className="ml-auto" onClick={onAdd}>
           <Plus /> Pin workflow
         </Button>
       </div>

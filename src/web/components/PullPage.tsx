@@ -827,17 +827,17 @@ function Actions({
         placeholder="Leave a comment (markdown)"
       />
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={busy || !text.trim()} onClick={() => run("comment")}>
+        <Button variant="outline" size="control" disabled={busy || !text.trim()} onClick={() => run("comment")}>
           Comment
         </Button>
         {!pull.viewerIsAuthor && (
           <>
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => run("approve")}>
+            <Button variant="outline" size="control" disabled={busy} onClick={() => run("approve")}>
               Approve
             </Button>
             <Button
               variant="outline"
-              size="sm"
+              size="control"
               disabled={busy || !text.trim()}
               title="Needs a comment saying what should change"
               onClick={() => run("request-changes")}
@@ -849,7 +849,7 @@ function Actions({
         {clonePath && (
           <Button
             variant="outline"
-            size="sm"
+            size="control"
             disabled={busy}
             title={`Switches ${clonePath} to this pull request's branch`}
             onClick={() => run("checkout")}
@@ -861,7 +861,7 @@ function Actions({
           {pull.can.edit && !pull.isDraft && (
             <Button
               variant="ghost"
-              size="sm"
+              size="control"
               disabled={busy}
               title="Mark it a work in progress again; it cannot be merged until it is ready"
               onClick={() => run("convert-to-draft")}
@@ -870,7 +870,7 @@ function Actions({
             </Button>
           )}
           {pull.can.close && (
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => setAsking("close")}>
+            <Button variant="outline" size="control" disabled={busy} onClick={() => setAsking("close")}>
               <GitPullRequestClosed className="text-bad" /> {text.trim() ? "Close with comment" : "Close pull request"}
             </Button>
           )}
@@ -879,7 +879,7 @@ function Actions({
 
       <div className="flex flex-wrap items-center gap-2 border-t pt-3">
         {pull.isDraft && pull.can.edit && (
-          <Button size="sm" disabled={busy} onClick={() => run("ready")}>
+          <Button size="control" disabled={busy} onClick={() => run("ready")}>
             <GitPullRequest /> Ready for review
           </Button>
         )}
@@ -890,7 +890,7 @@ function Actions({
             pull={pull}
             behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
             disabled={busy}
-            size="sm"
+            size="control"
           />
         )}
         {pull.mergeMethods.length > 1 && (
@@ -903,7 +903,7 @@ function Actions({
         )}
         {!retries.some((item) => item.action === "merge") && (
           <Button
-            size="sm"
+            size="control"
             disabled={busy || blocked !== null}
             onClick={() => {
               setDeleteBranch(deleteByDefault);
@@ -920,7 +920,7 @@ function Actions({
         {canMergeWhenGreen && (
           <Button
             variant="outline"
-            size="sm"
+            size="control"
             disabled={busy}
             title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
             onClick={() => {
@@ -939,7 +939,7 @@ function Actions({
             {waiting.note && <span className="text-muted-foreground">{waiting.note}</span>}
             <Button
               variant="outline"
-              size="xs"
+              size="control"
               disabled={busy}
               onClick={() =>
                 greenAct.mutate({ slug: pull.slug, number: pull.number, headSha: waiting.headSha, stop: true })
@@ -952,7 +952,7 @@ function Actions({
         {!mergeWhenGreen && canAutoMerge && (
           <Button
             variant="outline"
-            size="sm"
+            size="control"
             disabled={busy}
             title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
             onClick={() => {
@@ -969,7 +969,7 @@ function Actions({
               Auto-merge is on ({METHOD[pull.autoMerge.method].toLowerCase()}
               {pull.autoMerge.by ? `, by ${pull.autoMerge.by}` : ""})
             </span>
-            <Button variant="outline" size="xs" disabled={busy} onClick={() => run("disable-auto-merge")}>
+            <Button variant="outline" size="control" disabled={busy} onClick={() => run("disable-auto-merge")}>
               Turn off
             </Button>
           </span>

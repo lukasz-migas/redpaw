@@ -41,7 +41,7 @@ export function QueuedRetry({ item, disabled }: { item: RetryItem; disabled?: bo
       <span className="text-muted-foreground">{item.note}</span>
       <Button
         variant="outline"
-        size="xs"
+        size="control"
         disabled={disabled || act.isPending || item.state !== "waiting"}
         onClick={() => act.mutate({ id: item.id, cancel: true })}
       >

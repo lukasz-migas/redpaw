@@ -78,7 +78,8 @@ export function SummaryPanel({
       aside={
         <Button
           variant="ghost"
-          size="xs"
+          // as high as the control in the header, small beside a heading
+          size={header ? "control" : "xs"}
           disabled={write.isPending}
           title={`Sends ${SENT[kind]} to ${provider}${kind === "run" ? shortcutHint(config.shortcuts.explainFailure) : ""}`}
           onClick={() => write.mutate()}

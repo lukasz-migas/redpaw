@@ -188,7 +188,7 @@ export function IssueBulkBar({
           <>
             <Button
               variant="outline"
-              size="xs"
+              size="control"
               disabled={busy}
               title={`Close as completed${hint("tickedClose")}`}
               onClick={() => askClose({ action: "close", reason: "completed" })}
@@ -197,7 +197,7 @@ export function IssueBulkBar({
             </Button>
             <Button
               variant="outline"
-              size="xs"
+              size="control"
               disabled={busy}
               onClick={() => askClose({ action: "close", reason: "not_planned" })}
             >
@@ -206,7 +206,7 @@ export function IssueBulkBar({
           </>
         )}
         {closed.length > 0 && (
-          <Button variant="outline" size="xs" disabled={busy} onClick={() => run({ action: "reopen" }, closed)}>
+          <Button variant="outline" size="control" disabled={busy} onClick={() => run({ action: "reopen" }, closed)}>
             <RotateCcw className="text-ok" /> Reopen {closed.length < selected.length && closed.length}
           </Button>
         )}
@@ -220,7 +220,7 @@ export function IssueBulkBar({
           <Button
             key={panel}
             variant={editing === panel ? "secondary" : "outline"}
-            size="xs"
+            size="control"
             disabled={busy}
             aria-expanded={editing === panel}
             title={`${label}${hint(action)}`}
@@ -229,7 +229,7 @@ export function IssueBulkBar({
             <Icon /> {label}
           </Button>
         ))}
-        <Button variant="ghost" size="xs" className="ml-auto" disabled={busy} onClick={onClear}>
+        <Button variant="ghost" size="control" className="ml-auto" disabled={busy} onClick={onClear}>
           <X /> Clear
         </Button>
       </div>
@@ -251,7 +251,7 @@ export function IssueBulkBar({
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              size="xs"
+              size="control"
               disabled={busy || !hasText}
               title="Ctrl or Cmd + Enter"
               onClick={() => run({ action: "comment", body: text })}
@@ -271,7 +271,7 @@ export function IssueBulkBar({
                 />
                 <Button
                   variant="outline"
-                  size="xs"
+                  size="control"
                   disabled={busy || !hasText}
                   onClick={() => askClose({ action: "close", reason, body: text })}
                 >
@@ -283,14 +283,14 @@ export function IssueBulkBar({
             {closed.length > 0 && (
               <Button
                 variant="outline"
-                size="xs"
+                size="control"
                 disabled={busy || !hasText}
                 onClick={() => run({ action: "reopen", body: text }, closed)}
               >
                 <RotateCcw className="text-ok" /> Reopen {count(closed.length)} with comment
               </Button>
             )}
-            <Button variant="outline" size="xs" disabled={busy} onClick={() => setEditing(null)}>
+            <Button variant="outline" size="control" disabled={busy} onClick={() => setEditing(null)}>
               Cancel
             </Button>
           </div>
@@ -336,7 +336,7 @@ export function IssueBulkBar({
           )}
           <div className="flex gap-2">
             <Button
-              size="xs"
+              size="control"
               disabled={busy || picked.length === 0}
               onClick={() => {
                 const names = picked;
@@ -345,7 +345,7 @@ export function IssueBulkBar({
             >
               {busy ? "Saving" : `${mode === "add" ? "Add to" : "Remove from"} ${count(selected.length)}`}
             </Button>
-            <Button variant="outline" size="xs" disabled={busy} onClick={() => setEditing(null)}>
+            <Button variant="outline" size="control" disabled={busy} onClick={() => setEditing(null)}>
               Cancel
             </Button>
           </div>

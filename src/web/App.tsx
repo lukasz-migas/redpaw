@@ -5,7 +5,6 @@ import {
   CirclePlus,
   CloudDownload,
   Eye,
-  EyeOff,
   FolderSync,
   Gauge,
   GitBranchMinus,
@@ -945,13 +944,12 @@ function Board({
                     {hidden.size > 0 && (
                       <Button
                         type="button"
-                        size="xs"
-                        variant={showHidden ? "secondary" : "ghost"}
-                        className="pointer-coarse:h-11"
+                        size="control"
+                        variant="toggle"
                         aria-pressed={showHidden}
                         onClick={() => setHashQuery({ hidden: showHidden ? undefined : "1" })}
                       >
-                        {showHidden ? <Eye aria-hidden /> : <EyeOff aria-hidden />}
+                        <Eye aria-hidden />
                         Show {hidden.size} hidden
                       </Button>
                     )}

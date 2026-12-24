@@ -518,7 +518,7 @@ export function RepoCommits({
         {(base || branchOnly) && (
           <Button
             type="button"
-            size="xs"
+            size="control"
             variant="toggle"
             aria-pressed={branchOnly}
             title={`Show only the commits ${base ?? "the default branch"} does not have`}
@@ -550,7 +550,7 @@ export function RepoCommits({
                 'since:2w, until:2026-11-01. Quote values with spaces: author:"Ann Lee". A sha opens that commit.'
               }
               aria-label="Search commits"
-              className="h-8 pr-8 pl-8"
+              className="pr-8 pl-8 pointer-coarse:h-11"
             />
             {draft ? (
               <button
@@ -573,10 +573,10 @@ export function RepoCommits({
           <label
             title={searching ? "Clear the search to use the Git graph" : "Show Git graph"}
             className={cn(
-              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-50 sm:w-auto sm:px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11",
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg border text-xs font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring has-disabled:cursor-default has-disabled:opacity-50 sm:w-auto sm:px-2.5 pointer-coarse:h-11 pointer-coarse:min-w-11",
               showGraph
-                ? "border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
-                : "text-muted-foreground hover:bg-muted",
+                ? "border-primary bg-primary/10 text-primary hover:bg-primary/15"
+                : "border-input text-muted-foreground hover:bg-muted hover:text-foreground",
             )}
           >
             <input
@@ -587,7 +587,7 @@ export function RepoCommits({
               disabled={searching}
               onChange={(event) => setSetting(COMMIT_GRAPH, event.currentTarget.checked ? "shown" : "hidden")}
             />
-            <GitFork aria-hidden="true" className="size-4" />
+            <GitFork aria-hidden="true" className="size-3.5" />
             <span className="hidden sm:inline">Graph</span>
           </label>
         </div>

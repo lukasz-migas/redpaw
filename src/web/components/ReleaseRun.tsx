@@ -430,7 +430,7 @@ export function PlanDialog({
             <Input
               aria-label="Filter repos by name"
               placeholder="Filter by name"
-              className="h-8 pl-8"
+              className="pl-8 pointer-coarse:h-11"
               value={needle}
               onChange={(event) => setNeedle(event.target.value)}
             />
@@ -448,7 +448,7 @@ export function PlanDialog({
           <Button
             type="button"
             variant="toggle"
-            size="xs"
+            size="control"
             aria-pressed={hideQuiet}
             onClick={() => setHideQuiet(!hideQuiet)}
           >

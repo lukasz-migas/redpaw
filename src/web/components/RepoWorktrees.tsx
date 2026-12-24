@@ -147,13 +147,13 @@ export function RepoWorktrees({
               }}
               placeholder="Filter by branch or folder"
               aria-label="Filter worktrees"
-              className="h-8 pl-8"
+              className="pl-8 pointer-coarse:h-11"
             />
           </div>
           <Segmented label="Sort worktrees" value={sort} options={SORT_OPTIONS} onChange={setSort} />
           <Button
             type="button"
-            size="xs"
+            size="control"
             variant="toggle"
             aria-pressed={hideClean}
             title="Hide worktrees with nothing to commit, push or pull"
@@ -164,7 +164,7 @@ export function RepoWorktrees({
           {onCommitMany && dirty > 0 && (
             <Button
               type="button"
-              size="xs"
+              size="control"
               variant="outline"
               className="sm:ml-auto"
               title="Choose the files of each worktree, write the messages (with AI if it is on), then commit and push them all"

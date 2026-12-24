@@ -245,14 +245,14 @@ export function ReleaseCard({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Input
                   aria-label="Tag"
-                  className="h-7 w-32 font-mono"
+                  className="w-32 font-mono pointer-coarse:h-11"
                   value={tag}
                   onChange={(event) => setTag(event.target.value)}
                 />
                 {aiOn && (
                   <Button
                     variant="outline"
-                    size="xs"
+                    size="control"
                     disabled={rewrite.isPending}
                     title={`Sends the commit messages to ${AI_PROVIDERS[config.summaryAi.provider]}`}
                     onClick={() => rewrite.mutate()}
@@ -262,7 +262,7 @@ export function ReleaseCard({
                 )}
                 <Button
                   variant={ciReleases ? "default" : "outline"}
-                  size="xs"
+                  size="control"
                   disabled={inRun || refusal !== null || pushTag.isPending}
                   title={
                     inRun
@@ -277,7 +277,7 @@ export function ReleaseCard({
                   <Tag /> Push tag
                 </Button>
                 {release.slug && release.defaultBranch && tag.trim() && !inRun && (
-                  <Button variant={ciReleases ? "outline" : "default"} size="xs" asChild>
+                  <Button variant={ciReleases ? "outline" : "default"} size="control" asChild>
                     <a
                       href={newReleaseUrl(release.slug, tag.trim(), release.defaultBranch, notes)}
                       target="_blank"
@@ -426,7 +426,7 @@ export function ReleasesTab({
         />
         <Button
           variant="outline"
-          size="sm"
+          size="control"
           className="ml-auto"
           disabled={run?.state === "running"}
           title={
@@ -440,7 +440,7 @@ export function ReleasesTab({
         </Button>
         <Button
           variant="outline"
-          size="sm"
+          size="control"
           title="Fetch every clone on the train, for tags and releases made on GitHub"
           disabled={fetchAll.isPending}
           onClick={() => fetchAll.mutate(undefined)}
