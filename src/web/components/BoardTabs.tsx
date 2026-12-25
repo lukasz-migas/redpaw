@@ -35,6 +35,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
 import { canCommit, commitManyLabel, hasLocalWork, isUnseen, pullNudges } from "../../shared/board.ts";
+import { isGreenUpdate } from "../../shared/depUpdates.ts";
 import {
   isPutAway,
   QUEUE_ACTIONS,
@@ -88,6 +89,7 @@ import { ErrorText } from "./form.tsx";
 import { IssueBulkBar } from "./IssueBulkBar.tsx";
 import { OverlapBadge, sideName } from "./Overlaps.tsx";
 import { ListLoading } from "./PageLoading.tsx";
+import { PullMergeBar } from "./PullMergeBar.tsx";
 import {
   activeFilters,
   type FilterChange,
@@ -931,7 +933,10 @@ interface Ticks {
   toggle: (url: string, run: boolean) => void;
 }
 
-/** Pull requests of the repos on the board, open, merged or closed, searched as the Issues tab searches issues. */
+/**
+ * Pull requests of the repos on the board, open, merged or closed, searched as the Issues tab
+ * searches issues. Ticked open ones can be merged together (ADR 0033).
+ */
 export function PullsTab({
   rows,
   now,
@@ -948,6 +953,22 @@ export function PullsTab({
   aside?: ReactNode;
 }) {
   const board = useMemo(() => boardPulls(rows), [rows]);
+  // repos whose default branch has checks, so a head without any is still waiting for them
+  const withChecks = useMemo(
+    () =>
+      new Set(
+        rows.flatMap(({ remote }) =>
+          remote && remote.defaultBranchChecks !== null ? [remote.slug.toLowerCase()] : [],
+        ),
+      ),
+    [rows],
+  );
+  /** Whether a row is a green dependency update, by the board's newer read of it where it has one. */
+  const isGreen = (pull: FoundPull) => {
+    const slug = pull.slug.toLowerCase();
+    const { isDraft, mergeable, checks } = board.get(`${slug}#${pull.number}`) ?? pull;
+    return isGreenUpdate({ ...pull, isDraft, mergeable, checks }, withChecks.has(slug));
+  };
   const open = useMemo(
     () =>
       rows.flatMap((row) =>
@@ -967,7 +988,13 @@ export function PullsTab({
       signedIn={signedIn}
       fixedRepo={repo}
       aside={aside}
-      list={(pulls) => <PullList pulls={pulls} now={now} board={board} />}
+      list={(pulls, ticks) => <PullList pulls={pulls} now={now} board={board} ticks={ticks} />}
+      bulk={(selected, clear) => <PullMergeBar selected={selected} onClear={clear} />}
+      tickable={(pull) => pull.state === "open"}
+      preset={{
+        label: (count) => `Select ${count} green dependency ${count === 1 ? "update" : "updates"}`,
+        match: isGreen,
+      }}
       board={open}
       fallback={repo ? open : undefined}
     />
@@ -1003,6 +1030,8 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
   aside,
   list,
   bulk,
+  tickable = () => true,
+  preset,
   board,
   fallback,
 }: {
@@ -1016,6 +1045,10 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
   aside?: ReactNode;
   list: (items: Item[], ticks: Ticks | undefined) => ReactNode;
   bulk?: (selected: Item[], clear: () => void, done: (keep: Set<string>) => void) => ReactNode;
+  /** Whether an item can be ticked; every one can when left out. */
+  tickable?: (item: Item) => boolean;
+  /** A button that ticks the items that match, shown while there are any. */
+  preset?: { label: (count: number) => string; match: (item: Item) => boolean };
   /** The open items the board last read, of every repo. */
   board: Item[];
   /** What to list when GitHub search cannot be asked (signed out): the open items the board last read. */
@@ -1144,20 +1177,27 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
   const sendToGitHub = () => {
     if (fields.text.trim()) setHashQuery({ gh: "1" });
   };
-  const selected = items.filter((item) => ticked.has(item.url));
+  const choices = bulk ? items.filter(tickable) : [];
+  const presets = preset ? choices.filter(preset.match) : [];
+  const selected = choices.filter((item) => ticked.has(item.url));
   const setTicked = (urls: Set<string>, last: string | null) => setTick({ key: filtersKey, urls, last });
-  const ticks: Ticks | undefined = bulk && {
-    has: (url) => ticked.has(url),
-    toggle: (url, run) => {
-      const on = !ticked.has(url);
-      const next = new Set(ticked);
-      const from = tick.key === filtersKey && tick.last ? items.findIndex((item) => item.url === tick.last) : -1;
-      const to = items.findIndex((item) => item.url === url);
-      const span = run && from >= 0 ? items.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ url }];
-      for (const item of span) on ? next.add(item.url) : next.delete(item.url);
-      setTicked(next, url);
-    },
-  };
+  const ticks: Ticks | undefined =
+    choices.length === 0
+      ? undefined
+      : {
+          has: (url) => ticked.has(url),
+          toggle: (url, run) => {
+            const on = !ticked.has(url);
+            const next = new Set(ticked);
+            const from =
+              tick.key === filtersKey && tick.last ? choices.findIndex((item) => item.url === tick.last) : -1;
+            const to = choices.findIndex((item) => item.url === url);
+            if (to < 0) return;
+            const span = run && from >= 0 ? choices.slice(Math.min(from, to), Math.max(from, to) + 1) : [{ url }];
+            for (const item of span) on ? next.add(item.url) : next.delete(item.url);
+            setTicked(next, url);
+          },
+        };
   ticksNow.current = ticks;
   return (
     <section aria-label={TAB_LABEL[tab]} className="space-y-2">
@@ -1218,12 +1258,25 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
           {`Showing ${many} of ${filters.repos.length === 1 ? filters.repos[0] : `${filters.repos.length} repositories`}. Put the text in quotes and press Enter to search titles and descriptions instead.`}
         </p>
       )}
-      {bulk && items.length > 0 && !search.isPending && (
-        <TickAll
-          count={items.length}
-          ticked={selected.length}
-          onChange={(all) => setTicked(all ? new Set(items.map((item) => item.url)) : new Set(), null)}
-        />
+      {choices.length > 0 && !search.isPending && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <TickAll
+            count={choices.length}
+            ticked={selected.length}
+            onChange={(all) => setTicked(all ? new Set(choices.map((item) => item.url)) : new Set(), null)}
+          />
+          {preset && presets.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={presets.every((item) => ticked.has(item.url))}
+              onClick={() => setTicked(new Set([...ticked, ...presets.map((item) => item.url)]), null)}
+            >
+              {preset.label(presets.length)}
+            </Button>
+          )}
+        </div>
       )}
       {bulk?.(
         selected,
@@ -1363,6 +1416,19 @@ function TickAll({ count, ticked, onChange }: { count: number; ticked: number; o
   );
 }
 
+/** The tick box of one row; with shift it ticks the run from the last one ticked. */
+function TickBox({ item, ticks }: { item: Pick<FoundIssue, "slug" | "number" | "url">; ticks: Ticks }) {
+  return (
+    <input
+      type="checkbox"
+      className="ml-3 size-4 shrink-0 accent-primary"
+      aria-label={`Select ${item.slug}#${item.number}`}
+      checked={ticks.has(item.url)}
+      onChange={(event) => ticks.toggle(item.url, (event.nativeEvent as MouseEvent).shiftKey)}
+    />
+  );
+}
+
 function IssueList({ issues, now, ticks }: { issues: FoundIssue[]; now: number; ticks?: Ticks }) {
   return (
     <List>
@@ -1371,17 +1437,7 @@ function IssueList({ issues, now, ticks }: { issues: FoundIssue[]; now: number; 
           key={issue.url}
           href={issueHref(issue.slug, issue.number)}
           github={issue.url}
-          lead={
-            ticks && (
-              <input
-                type="checkbox"
-                className="ml-3 size-4 shrink-0 accent-primary"
-                aria-label={`Select ${issue.slug}#${issue.number}`}
-                checked={ticks.has(issue.url)}
-                onChange={(event) => ticks.toggle(issue.url, (event.nativeEvent as MouseEvent).shiftKey)}
-              />
-            )
-          }
+          lead={ticks && <TickBox item={issue} ticks={ticks} />}
         >
           {issue.state === "open" ? (
             <CircleDot className="size-4 shrink-0 text-ok" aria-label="Open" />
@@ -1561,10 +1617,20 @@ function AutoMerge({ slug, pull, merge }: { slug: string; pull: PullSummary; mer
 }
 
 /**
- * Pull requests of a browser. An open one the board polls (in `board`) also shows its checks and
- * review decision, which GitHub search does not give.
+ * Pull requests of a browser. An open one the board polls (in `board`) also shows its review
+ * decision, which is not read for the others. With `ticks`, open ones have a tick box.
  */
-function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; board: Map<string, PullSummary> }) {
+function PullList({
+  pulls,
+  now,
+  board,
+  ticks,
+}: {
+  pulls: FoundPull[];
+  now: number;
+  board: Map<string, PullSummary>;
+  ticks?: Ticks;
+}) {
   const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
   const greenMerges = useGreenMerges();
   const viewer = useViewer()?.toLowerCase();
@@ -1584,6 +1650,7 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
       {pulls.map((pull) => {
         const polled = polledOf(pull);
         const mine = isMine(polled);
+        const checks = polled ? polled.checks : pull.state === "open" ? pull.checks : undefined;
         const key = greenMergeKey(pull.slug, pull.number);
         const merging = greenMerges.get(key)?.state === "waiting";
         const nudges = polled && mine ? pullNudges(polled, behind[key] ?? null, now, merging) : [];
@@ -1594,9 +1661,22 @@ function PullList({ pulls, now, board }: { pulls: FoundPull[]; now: number; boar
           </span>
         );
         return (
-          <Item key={pull.url} href={pullHref(pull.slug, pull.number)} github={pull.url} trail={trail}>
+          <Item
+            key={pull.url}
+            href={pullHref(pull.slug, pull.number)}
+            github={pull.url}
+            trail={trail}
+            lead={
+              ticks &&
+              (pull.state === "open" ? (
+                <TickBox item={pull} ticks={ticks} />
+              ) : (
+                <span className="ml-3 size-4 shrink-0" aria-hidden />
+              ))
+            }
+          >
             <PullStateIcon pull={pull} />
-            {polled && <CheckIcon state={polled.checks} />}
+            {checks !== undefined && <CheckIcon state={checks} />}
             <Lines
               title={pull.title}
               detail={`${pull.slug} #${pull.number} by ${pull.author ?? "unknown"}, ${polled && mine && polled.createdAt ? `opened ${ago(polled.createdAt, now)} ago, ` : ""}updated ${ago(pull.updatedAt, now)} ago${polled?.reviewDecision ? `, ${REVIEW_LABEL[polled.reviewDecision]}` : ""}`}

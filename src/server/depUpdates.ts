@@ -1,6 +1,7 @@
 /**
  * Dependency updates (ADR 0022): the open pull requests of Renovate and Dependabot in the board's
- * repos, and the checks run again just before one is merged or set to auto-merge in a batch.
+ * repos, and the checks run again just before one is merged or set to auto-merge in a batch. A
+ * batch picked from the pull request list (ADR 0033) goes through the same checks.
  */
 
 import { groupUpdates } from "../shared/depUpdates.ts";
@@ -12,8 +13,9 @@ import {
   type DepTarget,
   type DepUpdates,
   type MergeMethod,
+  type MergePreview,
 } from "../shared/types.ts";
-import { checkState, graphql, type Json, oneSearchAtATime, restGet } from "./github.ts";
+import { checkState, graphql, type Json, mergeableOf, oneSearchAtATime, restGet } from "./github.ts";
 import { AUTO_MERGE_MUTATION, mergeMethodsOf, mergePull, reviewPull } from "./pulls.ts";
 
 /**
@@ -144,7 +146,7 @@ query DepPullNow($owner: String!, $name: String!, $number: Int!) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod
     defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
     pullRequest(number: $number) {
-      id state isDraft headRefOid
+      id state isDraft headRefOid headRefName baseRefName isCrossRepository reviewDecision
       author { __typename login }
       viewerLatestReview { state }
       autoMergeRequest { enabledAt }
@@ -170,24 +172,36 @@ interface PullNow {
   approved: boolean;
   autoMergeAllowed: boolean;
   autoMerge: boolean;
+  /** Opened by Renovate or Dependabot, so a batch may approve it. */
+  bot: boolean;
+  changesRequested: boolean;
+  baseRef: string;
+  /** Its branch when that is in the repo itself; null for one from a fork. */
+  ownHeadRef: string | null;
+}
+
+/** Whether a pull request's GraphQL `author` is Renovate or Dependabot; a person's account of that name is not. */
+function isBotAuthor(author: Json): boolean {
+  const login = String(author?.login ?? "").replace(/\[bot\]$/, "");
+  return author?.__typename === "Bot" && DEP_BOTS.some((bot) => bot === login);
 }
 
 /**
- * Read a bot pull request again just before acting on it, and refuse, with why, one that is no
- * longer open, moved from the head the user was shown, is a draft, is not a bot's, or is in a repo
- * that allows no merge method. A head with no checks is waiting for its checks (EXPECTED), not green,
- * in a repo whose default branch has some, or while it is younger than NO_CHECKS_AFTER_MS.
+ * Read a pull request again just before acting on it, and refuse, with why, one that is no longer
+ * open, moved from the head the user was shown, is a draft, or is in a repo that allows no merge
+ * method; with `botsOnly`, also one that is not a bot's. A head with no checks is waiting for its
+ * checks (EXPECTED), not green, in a repo whose default branch has some, or while it is younger than
+ * NO_CHECKS_AFTER_MS.
  */
-async function pullNow(target: DepTarget, now = Date.now()): Promise<PullNow> {
+async function pullNow(target: DepTarget, botsOnly = true): Promise<PullNow> {
+  const now = Date.now();
   const [owner, name] = target.slug.split("/");
   const repository = (await graphql(PULL_NOW_QUERY, { owner, name, number: target.number })).data.repository;
   const pull = repository?.pullRequest;
   if (!pull) throw new Error("Pull request not found");
   if (pull.state !== "OPEN") throw new Error(`It is already ${String(pull.state).toLowerCase()}`);
-  const login = String(pull.author?.login ?? "").replace(/\[bot\]$/, "");
-  if (pull.author?.__typename !== "Bot" || !DEP_BOTS.some((bot) => bot === login)) {
-    throw new Error("It is not a Renovate or Dependabot pull request");
-  }
+  const bot = isBotAuthor(pull.author);
+  if (botsOnly && !bot) throw new Error("It is not a Renovate or Dependabot pull request");
   if (pull.headRefOid !== target.headSha) throw new Error("It has new commits since the list was read; look again");
   if (pull.isDraft) throw new Error("It is a draft");
   const method = mergeMethodsOf(repository)[0];
@@ -204,6 +218,10 @@ async function pullNow(target: DepTarget, now = Date.now()): Promise<PullNow> {
     approved: pull.viewerLatestReview?.state === "APPROVED",
     autoMergeAllowed: repository.autoMergeAllowed === true,
     autoMerge: Boolean(pull.autoMergeRequest),
+    bot,
+    changesRequested: pull.reviewDecision === "CHANGES_REQUESTED",
+    baseRef: String(pull.baseRefName ?? ""),
+    ownHeadRef: pull.isCrossRepository === false && pull.headRefName ? String(pull.headRefName) : null,
   };
 }
 
@@ -230,8 +248,11 @@ function mergeRefusal(state: string): string | null {
   }
 }
 
-/** Times `mergeable_state` is read while GitHub is still working it out, and the wait between. */
-const STATE_READS = 3;
+/**
+ * Times `mergeable_state` is read while GitHub is still working it out, and the wait between. Each
+ * merge into a base makes GitHub work it out again for the others, so a batch in one repo needs it.
+ */
+const STATE_READS = 5;
 const STATE_WAIT_MS = 2000;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -264,21 +285,49 @@ async function mergeState(
  * conflicts or behind its base is not approved. Returns what was done, for the result line.
  */
 export async function mergeDepPull(target: DepTarget, wait: (ms: number) => Promise<void> = sleep): Promise<string> {
-  const now = await pullNow(target);
+  return mergeRead(target, await pullNow(target), wait);
+}
+
+/**
+ * Merge a pull request picked from the pull request list (ADR 0033), a bot's or a person's, with the
+ * checks of mergeDepPull. Only a bot's is approved: a person's waits for a review where protection
+ * wants one, and is refused while a review asks for changes. `mergedHeads` holds the branches this
+ * batch merged so far, as `slug:branch`. A pull request still going into one of those is refused, as
+ * its commits would land on a branch that is done and never reach the base the user expects.
+ */
+export async function mergePickedPull(
+  target: DepTarget,
+  mergedHeads: Set<string> = new Set(),
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<string> {
+  const now = await pullNow(target, false);
+  if (!now.bot && now.changesRequested) throw new Error("A review asks for changes");
+  const branch = (name: string) => `${target.slug.toLowerCase()}:${name}`;
+  if (mergedHeads.has(branch(now.baseRef))) {
+    throw new Error(`Its base branch ${now.baseRef} was just merged; change its base first`);
+  }
+  const done = await mergeRead(target, now, wait);
+  if (now.ownHeadRef) mergedHeads.add(branch(now.ownHeadRef));
+  return done;
+}
+
+/** The checks and writes of a batch merge on a pull request just read; only a bot's is ever approved. */
+async function mergeRead(target: DepTarget, now: PullNow, wait: (ms: number) => Promise<void>): Promise<string> {
+  const approve = now.bot && !now.approved;
   if (now.checks === "EXPECTED") throw new Error("Its checks have not registered yet; try again in a few minutes");
   if (now.checks !== "SUCCESS" && now.checks !== null) {
     throw new Error(`Its checks are not green (${now.checks.toLowerCase()})`);
   }
   let state = await mergeState(target, (read) => read === "unknown", wait);
-  const lifts = state === "blocked" && !now.approved;
+  const lifts = state === "blocked" && approve;
   if (mergeRefusal(state) && !lifts) throw new Error(mergeRefusal(state) as string);
-  if (!now.approved) await reviewPull(target.slug, target.number, "APPROVE", "");
+  if (approve) await reviewPull(target.slug, target.number, "APPROVE", "");
   // the approval just sent may not count yet
   if (lifts) state = await mergeState(target, (read) => read === "unknown" || read === "blocked", wait);
   const refusal = mergeRefusal(state);
   if (refusal) throw new Error(refusal);
   await mergePull(target.slug, target.number, now.method, target.headSha);
-  return `${now.approved ? "Merged" : "Approved and merged"} #${target.number} (${now.method})`;
+  return `${approve ? "Approved and merged" : "Merged"} #${target.number} (${now.method})`;
 }
 
 /**
@@ -311,4 +360,58 @@ export async function autoMergeDepPull(
   return now.approved
     ? `Turned on auto-merge for #${target.number} (${now.method})`
     : `Approved #${target.number} and turned on auto-merge (${now.method})`;
+}
+
+/** Pull requests read in one query of fetchMergePreviews. */
+const PREVIEWS_PER_QUERY = 20;
+
+/**
+ * How pull requests stand now, for the confirmation of a batch merge: a list kept open for a while
+ * holds old heads and checks. In the order asked for, 20 per query; one GitHub could not read is
+ * left out, and a query it refuses as a whole fails the read.
+ */
+export async function fetchMergePreviews(pulls: { slug: string; number: number }[]): Promise<MergePreview[]> {
+  const previews: MergePreview[] = [];
+  for (let start = 0; start < pulls.length; start += PREVIEWS_PER_QUERY) {
+    const chunk = pulls.slice(start, start + PREVIEWS_PER_QUERY);
+    const variables: Record<string, unknown> = {};
+    const parameters: string[] = [];
+    const fields = chunk.map(({ slug, number }, index) => {
+      const [owner, name] = slug.split("/");
+      Object.assign(variables, { [`o${index}`]: owner, [`n${index}`]: name, [`k${index}`]: number });
+      parameters.push(`$o${index}: String!, $n${index}: String!, $k${index}: Int!`);
+      return `p${index}: repository(owner: $o${index}, name: $n${index}) {
+        mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
+        defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
+        pullRequest(number: $k${index}) {
+          title state isDraft mergeable headRefOid baseRefName reviewDecision
+          author { __typename login }
+          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        }
+      }`;
+    });
+    const payload = await graphql(`query MergePreviews(${parameters.join(", ")}) { ${fields.join(" ")} }`, variables);
+    chunk.forEach(({ slug, number }, index) => {
+      const repository = payload.data[`p${index}`];
+      const pull = repository?.pullRequest;
+      if (!pull) return;
+      const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+      const hasChecks = Boolean(repository.defaultBranchRef?.target?.statusCheckRollup);
+      previews.push({
+        slug,
+        number,
+        title: String(pull.title ?? ""),
+        open: pull.state === "OPEN",
+        isDraft: Boolean(pull.isDraft),
+        mergeable: mergeableOf(pull.mergeable),
+        checks: rollup || !hasChecks ? checkState(rollup?.state) : "EXPECTED",
+        changesRequested: pull.reviewDecision === "CHANGES_REQUESTED",
+        headSha: String(pull.headRefOid ?? ""),
+        baseRef: String(pull.baseRefName ?? ""),
+        mergeMethod: mergeMethodsOf(repository)[0] ?? null,
+        bot: isBotAuthor(pull.author),
+      });
+    });
+  }
+  return previews;
 }

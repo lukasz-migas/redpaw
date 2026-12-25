@@ -3,7 +3,7 @@
  * title, the groups of pull requests that make the same update, and which of them a batch may act on.
  */
 
-import type { DepGroup, DepPull } from "./types.ts";
+import { DEP_BOTS, type DepGroup, type DepPull, type FoundPull, type MergePreview } from "./types.ts";
 
 /** A conventional-commit prefix, such as `chore(deps): ` or `build(deps-dev): `. */
 const PREFIX = /^[\w-]+(?:\([^)]*\))?!?:\s*/;
@@ -64,7 +64,7 @@ export function groupUpdates(pulls: DepPull[]): DepGroup[] {
 export type DepState = "ready" | "pending" | "failing" | "conflict" | "draft";
 
 /** Where a bot pull request stands. No checks at all counts as ready, as GitHub would merge it. */
-export function depState(pull: DepPull): DepState {
+export function depState(pull: Pick<DepPull, "isDraft" | "mergeable" | "checks">): DepState {
   if (pull.isDraft) return "draft";
   if (pull.mergeable === "CONFLICTING") return "conflict";
   if (pull.checks === "FAILURE" || pull.checks === "ERROR") return "failing";
@@ -85,4 +85,38 @@ export function autoMergeable(group: DepGroup): DepPull[] {
   return group.pulls.filter(
     (pull) => depState(pull) === "pending" && pull.autoMergeAllowed && !pull.autoMerge && pull.mergeMethod !== null,
   );
+}
+
+/**
+ * Whether a login is Renovate's or Dependabot's, for picking their pull requests in a list. It goes
+ * by the name alone; the server asks GitHub whether the author is a bot before it approves one.
+ */
+export function isDepBot(login: string | null): boolean {
+  return DEP_BOTS.some((bot) => bot === login?.replace(/\[bot\]$/, ""));
+}
+
+/**
+ * Whether a listed pull request is a dependency update a batch merge would take: open, a bot's, and
+ * green as far as the list knows. `checks` missing means they were not read, and none at all counts
+ * as green only in a repo that runs none (`hasChecks` false).
+ */
+export function isGreenUpdate(pull: FoundPull, hasChecks: boolean): boolean {
+  const { checks, mergeable = "UNKNOWN", isDraft } = pull;
+  if (pull.state !== "open" || !isDepBot(pull.author) || checks === undefined) return false;
+  return depState({ isDraft, mergeable, checks: checks === null && hasChecks ? "EXPECTED" : checks }) === "ready";
+}
+
+/** Why a batch merge leaves out a pull request picked for it, or null when it is ready to merge. */
+export function notReady(pull: MergePreview): string | null {
+  if (!pull.open) return "no longer open";
+  if (pull.mergeMethod === null) return "the repository allows no merge method";
+  if (pull.changesRequested && !pull.bot) return "a review asks for changes";
+  const reasons: Record<DepState, string | null> = {
+    ready: null,
+    pending: "checks still running",
+    failing: "checks failing",
+    conflict: "conflicts with its base branch",
+    draft: "a draft",
+  };
+  return reasons[depState(pull)];
 }

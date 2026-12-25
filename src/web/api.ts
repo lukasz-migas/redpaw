@@ -47,6 +47,7 @@ import type {
   JobReport,
   Mention,
   MergeMethod,
+  MergePreview,
   PruneList,
   PullChanges,
   PullConflicts,
@@ -75,7 +76,7 @@ import type {
   Workflow,
   WorktreeState,
 } from "../shared/types.ts";
-import { describeRetry } from "../shared/types.ts";
+import { describeRetry, MERGE_BATCH_LIMIT } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
 import {
   invalidateSearches,
@@ -671,6 +672,18 @@ export function usePullsBehind(
     refetchInterval: 180_000,
   });
   return data ?? {};
+}
+
+/** How pull requests stand now, for the confirmation of a batch merge (ADR 0033); one GitHub could not read is left out. */
+export async function readMergePreviews(pulls: { slug: string; number: number }[]): Promise<MergePreview[]> {
+  const previews: MergePreview[] = [];
+  for (let start = 0; start < pulls.length; start += MERGE_BATCH_LIMIT) {
+    const query = new URLSearchParams();
+    for (const { slug, number } of pulls.slice(start, start + MERGE_BATCH_LIMIT))
+      query.append("pull", `${slug}#${number}`);
+    previews.push(...(await json<MergePreview[]>(`/api/pulls/merge-preview?${query}`)));
+  }
+  return previews;
 }
 
 /** What the server answers (202) when a GitHub write hit a rate limit and waits in the retry queue (ADR 0028). */

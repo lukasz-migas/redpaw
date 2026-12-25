@@ -719,6 +719,22 @@ A repo's Insights tab: what happened over a period, who did it, and where. Decid
 - [ ] Collisions with changes that are not committed yet
 - [ ] Snooze a pull request until its checks finish (#104)
 
+## Step 23 - Merge several pull requests from the list
+
+Merge the pull requests of a repo, dependency updates above all, in one go. Decided in ADR 0033.
+
+- [x] Open pull requests can be ticked on the board's and the repo page's Pull requests tab, as
+      issues can (shift-click, select all, `x`), with a button that ticks the green dependency updates
+- [x] "Merge N" reads them again, then asks once: the ready ones with their merge method and base,
+      the others with why they are left out. Only green ones are merged; those left open stay ticked
+- [x] The checks, results, history, claims and retry queue of the dependency batch; only bots' pull
+      requests are approved
+- [x] Every open pull request listed shows its checks, not only the 20 per repo the board polls
+- [x] Tests: the reasons, the order, the green updates, no approval for a person's, stacked pull
+      requests, the preview read and the route
+- [ ] Try a batch merge for real
+- [ ] Later: update branches that are behind and merge them once their checks pass
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

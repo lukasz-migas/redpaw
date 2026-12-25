@@ -1,6 +1,7 @@
 /**
  * Pull requests: opening one from a worktree (ADR 0013), the pull request browser, one pull
- * request and its actions (ADR 0010), and dependency updates merged in a batch (ADR 0022).
+ * request and its actions (ADR 0010), and pull requests merged in a batch: dependency updates
+ * (ADR 0022) or those picked from the list (ADR 0033).
  */
 
 import type { Context, Hono } from "hono";
@@ -8,11 +9,18 @@ import { HTTPException } from "hono/http-exception";
 import { stream } from "hono/streaming";
 import { atPullHead, mainReadError } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
-import { type BulkEvent, type DepTarget, describeRetry, type MergeMethod, PULL_STATES } from "../../shared/types.ts";
+import {
+  type BulkEvent,
+  type DepTarget,
+  describeRetry,
+  MERGE_BATCH_LIMIT,
+  type MergeMethod,
+  PULL_STATES,
+} from "../../shared/types.ts";
 import { afterMergeInBackground } from "../afterMerge.ts";
 import type { AppEnv } from "../app.ts";
 import { rerunFailedAtHead } from "../ci.ts";
-import { autoMergeDepPull, fetchDepUpdates, mergeDepPull } from "../depUpdates.ts";
+import { autoMergeDepPull, fetchDepUpdates, fetchMergePreviews, mergeDepPull, mergePickedPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
 import { attachmentLocation, searchPulls } from "../github.ts";
 import type { SetResult } from "../greenMerge.ts";
@@ -65,9 +73,6 @@ const changes = (add: string[], remove: string[]): string =>
 
 /** Pull requests one behind count request may ask about. */
 const MAX_BEHIND = 50;
-
-/** Pull requests one dependency batch may act on. */
-const MAX_DEP_BATCH = 100;
 
 /** Register the routes of pull requests. Every one names a repo on the board. */
 export function pullRoutes(
@@ -181,23 +186,40 @@ export function pullRoutes(
   const unknownPull = (c: Context) =>
     c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);
 
+  /** The pull requests a request names as `pull`, repeated, each `slug#number`, or the answer that refuses it. */
+  const namedPulls = (c: Context, max: number): { slug: string; number: number }[] | Response => {
+    const asked = c.req.queries("pull") ?? [];
+    if (asked.length === 0 || asked.length > max) {
+      return c.json({ error: `pull must name 1 to ${max} pull requests` }, 400);
+    }
+    const targets = asked.flatMap((item) => {
+      const at = item.lastIndexOf("#");
+      return (at > 0 && pullTarget(item.slice(0, at), item.slice(at + 1))) || [];
+    });
+    if (targets.length < asked.length) {
+      return c.json({ error: "each pull must be slug#number of a repository on the board" }, 400);
+    }
+    return targets;
+  };
+
   /**
    * How many commits pull requests are behind their base (issue #106), asked for as `pull`, repeated,
    * each `slug#number`; answers by lower-cased `slug#number`, null when GitHub could not compare them.
    */
   app.get("/api/pulls/behind", async (c) => {
-    const asked = c.req.queries("pull") ?? [];
-    if (asked.length === 0 || asked.length > MAX_BEHIND) {
-      return c.json({ error: `pull must name 1 to ${MAX_BEHIND} pull requests` }, 400);
-    }
-    const targets = asked.map((item) => {
-      const at = item.lastIndexOf("#");
-      return at > 0 ? pullTarget(item.slice(0, at), item.slice(at + 1)) : null;
-    });
-    if (targets.some((target) => target === null)) {
-      return c.json({ error: "each pull must be slug#number of a repository on the board" }, 400);
-    }
-    return attempt(c, 502, () => fetchBehind(targets as { slug: string; number: number }[]));
+    const targets = namedPulls(c, MAX_BEHIND);
+    if (targets instanceof Response) return targets;
+    return attempt(c, 502, () => fetchBehind(targets));
+  });
+
+  /**
+   * How the pull requests picked for a batch merge stand now (ADR 0033), named as for the behind
+   * counts; one GitHub could not read is left out of the answer.
+   */
+  app.get("/api/pulls/merge-preview", async (c) => {
+    const targets = namedPulls(c, MERGE_BATCH_LIMIT);
+    if (targets instanceof Response) return targets;
+    return attempt(c, 502, () => fetchMergePreviews(targets));
   });
 
   app.get("/api/pull", async (c) => {
@@ -604,24 +626,25 @@ export function pullRoutes(
     return attempt(c, 502, () => fetchDepUpdates([...new Set(slugs as string[])], hasChecks));
   });
 
-  /** Bot pull requests a dependency batch is working on, by lower-cased `slug#number`. */
+  /** Pull requests a merge batch is working on, by lower-cased `slug#number`. */
   const claimed = new Set<string>();
 
   /**
-   * Merge, or turn on auto-merge for, bot pull requests in a batch, one after another. Each is
+   * Merge, or turn on auto-merge for, pull requests in a batch, one after another: bots' ones from
+   * the Dependency updates tab (`deps`), or any `picked` from the list, which are only merged. Each is
    * checked again on GitHub first (see depUpdates.ts). The answer is JSON lines (see BulkEvent),
    * as for "pull all"; a failure in one leaves the others to go on.
    */
-  app.post("/api/deps/merge", async (c) => {
+  const mergeBatch = async (c: Context<AppEnv>, source: "deps" | "picked"): Promise<Response> => {
     const body = await readBody(c);
-    const action = body.action;
+    const action = source === "picked" ? "merge" : body.action;
     if (action !== "merge" && action !== "auto-merge")
       return c.json({ error: "action must be merge or auto-merge" }, 400);
     // an auto-merge happens later, on GitHub, so only a merge made here can delete the branch
     const deleteBranch = action === "merge" && body.deleteBranch === true;
     const asked = Array.isArray(body.pulls) ? (body.pulls as unknown[]) : [];
-    if (asked.length === 0 || asked.length > MAX_DEP_BATCH) {
-      return c.json({ error: `pulls must list 1 to ${MAX_DEP_BATCH} pull requests` }, 400);
+    if (asked.length === 0 || asked.length > MERGE_BATCH_LIMIT) {
+      return c.json({ error: `pulls must list 1 to ${MERGE_BATCH_LIMIT} pull requests` }, 400);
     }
     const targets: DepTarget[] = [];
     for (const item of asked) {
@@ -641,11 +664,17 @@ export function pullRoutes(
     const busy = new Set(targets.filter((target) => claimed.has(keyOf(target))).map(keyOf));
     const mine = targets.filter((target) => !busy.has(keyOf(target)));
     for (const target of mine) claimed.add(keyOf(target));
+    const mergedHeads = new Set<string>();
+    const run = (target: DepTarget) => {
+      if (action === "auto-merge") return autoMergeDepPull(target);
+      return source === "picked" ? mergePickedPull(target, mergedHeads) : mergeDepPull(target);
+    };
+    const what = source === "picked" ? "pull requests" : "dependency updates";
     const device = c.get("device")?.name ?? null;
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
       const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
-      const batch = newBatch(action === "merge" ? "Merge dependency updates" : "Auto-merge dependency updates");
+      const batch = newBatch(`${action === "merge" ? "Merge" : "Auto-merge"} ${what}`);
       history.startBatch(batch, targets.length);
       try {
         await send({ total: targets.length });
@@ -672,7 +701,7 @@ export function pullRoutes(
           const spec: RetrySpec = {
             ...target,
             action,
-            source: "deps",
+            source,
             method: null,
             deleteBranch,
             baseRef: null,
@@ -683,7 +712,7 @@ export function pullRoutes(
           try {
             const done = await record(c, fields, (known) =>
               retries.guard(spec, known, async () => {
-                let result = action === "merge" ? await mergeDepPull(target) : await autoMergeDepPull(target);
+                let result = await run(target);
                 if (deleteBranch) result += `; ${await deleteMergedBranch(target.slug, target.number, target.headSha)}`;
                 known.summary = result;
                 return result;
@@ -713,7 +742,9 @@ export function pullRoutes(
         history.endBatch(batch);
       }
     });
-  });
+  };
+  app.post("/api/deps/merge", (c) => mergeBatch(c, "deps"));
+  app.post("/api/pulls/merge", (c) => mergeBatch(c, "picked"));
 
   // ---- retry queue (ADR 0028) ----
 
