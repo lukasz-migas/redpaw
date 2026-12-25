@@ -146,7 +146,7 @@ query DepPullNow($owner: String!, $name: String!, $number: Int!) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerDefaultMergeMethod
     defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
     pullRequest(number: $number) {
-      id state isDraft headRefOid headRefName baseRefName isCrossRepository reviewDecision
+      id state isDraft headRefOid reviewDecision
       author { __typename login }
       viewerLatestReview { state }
       autoMergeRequest { enabledAt }
@@ -175,9 +175,6 @@ interface PullNow {
   /** Opened by Renovate or Dependabot, so a batch may approve it. */
   bot: boolean;
   changesRequested: boolean;
-  baseRef: string;
-  /** Its branch when that is in the repo itself; null for one from a fork. */
-  ownHeadRef: string | null;
 }
 
 /** Whether a pull request's GraphQL `author` is Renovate or Dependabot; a person's account of that name is not. */
@@ -187,14 +184,26 @@ function isBotAuthor(author: Json): boolean {
 }
 
 /**
+ * The checks of a pull request's head, from its GraphQL `repository`. A head with none is waiting for
+ * its checks (EXPECTED), not green, in a repo whose default branch has some, or while it is younger
+ * than NO_CHECKS_AFTER_MS.
+ */
+function headChecks(repository: Json): CheckState {
+  const now = Date.now();
+  const commit = repository.pullRequest?.commits?.nodes?.[0]?.commit;
+  const rollup = commit?.statusCheckRollup ?? null;
+  const hasChecks = Boolean(repository.defaultBranchRef?.target?.statusCheckRollup);
+  // an unreadable date counts as fresh, so it waits rather than merges
+  const settled = now - (Date.parse(String(commit?.committedDate ?? "")) || now) >= NO_CHECKS_AFTER_MS;
+  return rollup || (!hasChecks && settled) ? checkState(rollup?.state) : "EXPECTED";
+}
+
+/**
  * Read a pull request again just before acting on it, and refuse, with why, one that is no longer
  * open, moved from the head the user was shown, is a draft, or is in a repo that allows no merge
- * method; with `botsOnly`, also one that is not a bot's. A head with no checks is waiting for its
- * checks (EXPECTED), not green, in a repo whose default branch has some, or while it is younger than
- * NO_CHECKS_AFTER_MS.
+ * method; with `botsOnly`, also one that is not a bot's.
  */
 async function pullNow(target: DepTarget, botsOnly = true): Promise<PullNow> {
-  const now = Date.now();
   const [owner, name] = target.slug.split("/");
   const repository = (await graphql(PULL_NOW_QUERY, { owner, name, number: target.number })).data.repository;
   const pull = repository?.pullRequest;
@@ -206,22 +215,15 @@ async function pullNow(target: DepTarget, botsOnly = true): Promise<PullNow> {
   if (pull.isDraft) throw new Error("It is a draft");
   const method = mergeMethodsOf(repository)[0];
   if (!method) throw new Error("The repository allows no merge method");
-  const commit = pull.commits?.nodes?.[0]?.commit;
-  const rollup = commit?.statusCheckRollup ?? null;
-  const hasChecks = Boolean(repository.defaultBranchRef?.target?.statusCheckRollup);
-  // an unreadable date counts as fresh, so it waits rather than merges
-  const settled = now - (Date.parse(String(commit?.committedDate ?? "")) || now) >= NO_CHECKS_AFTER_MS;
   return {
     id: pull.id,
     method,
-    checks: rollup || (!hasChecks && settled) ? checkState(rollup?.state) : "EXPECTED",
+    checks: headChecks(repository),
     approved: pull.viewerLatestReview?.state === "APPROVED",
     autoMergeAllowed: repository.autoMergeAllowed === true,
     autoMerge: Boolean(pull.autoMergeRequest),
     bot,
     changesRequested: pull.reviewDecision === "CHANGES_REQUESTED",
-    baseRef: String(pull.baseRefName ?? ""),
-    ownHeadRef: pull.isCrossRepository === false && pull.headRefName ? String(pull.headRefName) : null,
   };
 }
 
@@ -291,24 +293,12 @@ export async function mergeDepPull(target: DepTarget, wait: (ms: number) => Prom
 /**
  * Merge a pull request picked from the pull request list (ADR 0033), a bot's or a person's, with the
  * checks of mergeDepPull. Only a bot's is approved: a person's waits for a review where protection
- * wants one, and is refused while a review asks for changes. `mergedHeads` holds the branches this
- * batch merged so far, as `slug:branch`. A pull request still going into one of those is refused, as
- * its commits would land on a branch that is done and never reach the base the user expects.
+ * wants one, and is refused while a review asks for changes.
  */
-export async function mergePickedPull(
-  target: DepTarget,
-  mergedHeads: Set<string> = new Set(),
-  wait: (ms: number) => Promise<void> = sleep,
-): Promise<string> {
+export async function mergePickedPull(target: DepTarget, wait: (ms: number) => Promise<void> = sleep): Promise<string> {
   const now = await pullNow(target, false);
   if (!now.bot && now.changesRequested) throw new Error("A review asks for changes");
-  const branch = (name: string) => `${target.slug.toLowerCase()}:${name}`;
-  if (mergedHeads.has(branch(now.baseRef))) {
-    throw new Error(`Its base branch ${now.baseRef} was just merged; change its base first`);
-  }
-  const done = await mergeRead(target, now, wait);
-  if (now.ownHeadRef) mergedHeads.add(branch(now.ownHeadRef));
-  return done;
+  return mergeRead(target, now, wait);
 }
 
 /** The checks and writes of a batch merge on a pull request just read; only a bot's is ever approved. */
@@ -384,9 +374,11 @@ export async function fetchMergePreviews(pulls: { slug: string; number: number }
         mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
         defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
         pullRequest(number: $k${index}) {
-          title state isDraft mergeable headRefOid baseRefName reviewDecision
+          title state isDraft mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository
+          reviewDecision
           author { __typename login }
-          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+          viewerLatestReview { state }
+          commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
         }
       }`;
     });
@@ -395,8 +387,6 @@ export async function fetchMergePreviews(pulls: { slug: string; number: number }
       const repository = payload.data[`p${index}`];
       const pull = repository?.pullRequest;
       if (!pull) return;
-      const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
-      const hasChecks = Boolean(repository.defaultBranchRef?.target?.statusCheckRollup);
       previews.push({
         slug,
         number,
@@ -404,12 +394,15 @@ export async function fetchMergePreviews(pulls: { slug: string; number: number }
         open: pull.state === "OPEN",
         isDraft: Boolean(pull.isDraft),
         mergeable: mergeableOf(pull.mergeable),
-        checks: rollup || !hasChecks ? checkState(rollup?.state) : "EXPECTED",
+        mergeState: String(pull.mergeStateStatus ?? "UNKNOWN"),
+        checks: headChecks(repository),
         changesRequested: pull.reviewDecision === "CHANGES_REQUESTED",
         headSha: String(pull.headRefOid ?? ""),
         baseRef: String(pull.baseRefName ?? ""),
+        ownHeadRef: pull.isCrossRepository === false && pull.headRefName ? String(pull.headRefName) : null,
         mergeMethod: mergeMethodsOf(repository)[0] ?? null,
         bot: isBotAuthor(pull.author),
+        approved: pull.viewerLatestReview?.state === "APPROVED",
       });
     });
   }

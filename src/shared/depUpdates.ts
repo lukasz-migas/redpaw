@@ -113,10 +113,18 @@ export function notReady(pull: MergePreview): string | null {
   if (pull.changesRequested && !pull.bot) return "a review asks for changes";
   const reasons: Record<DepState, string | null> = {
     ready: null,
-    pending: "checks still running",
+    pending: pull.checks === "EXPECTED" ? "checks have not registered yet" : "checks still running",
     failing: "checks failing",
     conflict: "conflicts with its base branch",
     draft: "a draft",
   };
-  return reasons[depState(pull)];
+  const why = reasons[depState(pull)];
+  if (why) return why;
+  if (pull.mergeState === "BEHIND") return "behind its base branch, which must be up to date to merge";
+  if (pull.mergeState === "UNSTABLE") return "some checks are not green";
+  // the approval a batch gives a bot's may lift it
+  if (pull.mergeState === "BLOCKED" && (!pull.bot || pull.approved)) {
+    return "branch protection blocks it (a required review or check is missing)";
+  }
+  return null;
 }

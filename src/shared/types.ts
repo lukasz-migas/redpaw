@@ -1754,14 +1754,20 @@ export interface MergePreview extends DepTarget {
   open: boolean;
   isDraft: boolean;
   mergeable: Mergeable;
-  /** EXPECTED for a head with no checks yet in a repo that runs them. */
+  /** GitHub's `mergeStateStatus`, such as CLEAN, BLOCKED or BEHIND; UNKNOWN while it works it out. */
+  mergeState: string;
+  /** EXPECTED for a head with no checks yet that may still get them. */
   checks: CheckState;
   changesRequested: boolean;
   baseRef: string;
+  /** Its branch when that is in the repo itself; null for one from a fork. */
+  ownHeadRef: string | null;
   /** The method it would be merged with; null when the repo allows none. */
   mergeMethod: MergeMethod | null;
   /** Opened by Renovate or Dependabot, so it is approved before it is merged. */
   bot: boolean;
+  /** Whether the viewer already approved it. */
+  approved: boolean;
 }
 
 /** An issue or pull request named on an issue page: a linked pull request or a reference. */

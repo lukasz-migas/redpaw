@@ -67,8 +67,11 @@ function preview(change: Partial<MergePreview> = {}): MergePreview {
     changesRequested: false,
     headSha: HEAD,
     baseRef: "main",
+    ownHeadRef: "fix-it",
+    mergeState: "CLEAN",
     mergeMethod: "squash",
     bot: false,
+    approved: false,
     ...change,
   };
 }
@@ -84,12 +87,32 @@ describe("pull requests picked for a batch merge", () => {
       [{ mergeable: "CONFLICTING" }, /conflicts/],
       [{ checks: "FAILURE" }, /failing/],
       [{ checks: "PENDING" }, /running/],
-      [{ checks: "EXPECTED" }, /running/],
+      [{ checks: "EXPECTED" }, /not registered/],
+      [{ mergeState: "BEHIND" }, /behind its base/],
+      [{ mergeState: "UNSTABLE" }, /not green/],
+      [{ mergeState: "BLOCKED" }, /protection blocks/],
+      [{ mergeState: "BLOCKED", bot: true, approved: true }, /protection blocks/],
       [{ mergeMethod: null }, /no merge method/],
       [{ changesRequested: true }, /asks for changes/],
     ] as const) {
       expect(notReady(preview(change))).toMatch(why);
     }
+    // the approval a batch gives a bot's may be all that protection waits for
+    expect(notReady(preview({ mergeState: "BLOCKED", bot: true }))).toBeNull();
+  });
+
+  it("leaves out one that goes into the branch of another picked one, whatever becomes of that one", () => {
+    const picked = [7, 8, 9].map((number) => ({ slug: "o/a", number, title: `PR ${number}` }));
+    const batch = pickedBatch(picked, [
+      preview({ number: 7, ownHeadRef: "first" }),
+      preview({ number: 8, ownHeadRef: "second", baseRef: "first" }),
+      // a fork's branch is not the base of the same name
+      preview({ number: 9, ownHeadRef: null }),
+    ]);
+    expect(batch.pulls.map((pull) => pull.number)).toEqual([7, 9]);
+    expect(batch.skipped).toEqual([
+      { slug: "o/a", number: 8, title: "PR 8", why: "goes into the branch of #7, which is also selected" },
+    ]);
   });
 
   it("takes the ready ones oldest first, and lists the rest with the reason", () => {
@@ -436,14 +459,14 @@ describe("dependency batches against GitHub", () => {
     const person = { author: { __typename: "User", login: "someone" } };
     answers["graphql DepPullNow"] = now(person);
     answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };
-    expect(await mergePickedPull(target, new Set(), noWait)).toBe("Merged #7 (squash)");
+    expect(await mergePickedPull(target, noWait)).toBe("Merged #7 (squash)");
     expect(writes().map((call) => call.url)).toEqual(["/repos/o/a/pulls/7/merge"]);
   });
 
   it("approves a bot's picked from the list", async () => {
     answers["graphql DepPullNow"] = now();
     answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };
-    expect(await mergePickedPull(target, new Set(), noWait)).toBe("Approved and merged #7 (squash)");
+    expect(await mergePickedPull(target, noWait)).toBe("Approved and merged #7 (squash)");
   });
 
   it("refuses a person's without any write when it is blocked, not green, or a review asks for changes", async () => {
@@ -457,24 +480,9 @@ describe("dependency batches against GitHub", () => {
       [{ headRefOid: "b".repeat(40) }, /new commits/],
     ] as const) {
       answers["graphql DepPullNow"] = now({ author, ...change });
-      await expect(mergePickedPull(target, new Set(), noWait)).rejects.toThrow(error);
+      await expect(mergePickedPull(target, noWait)).rejects.toThrow(error);
     }
     expect(writes()).toEqual([]);
-  });
-
-  it("does not merge into a branch the same batch just merged", async () => {
-    const stack = (number: number, head: string, base: string, fork = false) => {
-      answers["graphql DepPullNow"] = now({ headRefName: head, baseRefName: base, isCrossRepository: fork });
-      answers[`GET /repos/o/a/pulls/${number}`] = { head: { sha: HEAD }, mergeable_state: "clean" };
-      return { ...target, number };
-    };
-    const merged = new Set<string>();
-    await mergePickedPull(stack(7, "first", "main"), merged, noWait);
-    await expect(mergePickedPull(stack(8, "second", "first"), merged, noWait)).rejects.toThrow(/first was just merged/);
-    // a fork's branch of the same name as the base is not that base
-    await mergePickedPull(stack(9, "main", "main", true), merged, noWait);
-    await mergePickedPull(stack(10, "third", "main"), merged, noWait);
-    expect(writes().filter((call) => call.method === "PUT")).toHaveLength(3);
   });
 
   it("reads how picked pull requests stand, leaving out one GitHub cannot read", async () => {
@@ -484,8 +492,12 @@ describe("dependency batches against GitHub", () => {
       isDraft: false,
       mergeable: "MERGEABLE",
       headRefOid: HEAD,
+      headRefName: "fix-it",
       baseRefName: "main",
+      isCrossRepository: false,
+      mergeStateStatus: "CLEAN",
       reviewDecision: null,
+      viewerLatestReview: null,
       author: { __typename: "User", login: "someone" },
       commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
     };
@@ -507,6 +519,20 @@ describe("dependency batches against GitHub", () => {
         { slug: "o/a", number: 2 },
       ]),
     ).toEqual([preview({ checks: "EXPECTED" })]);
+  });
+
+  it("previews a head with no checks as the merge judges it: waiting while fresh, green once settled", async () => {
+    const read = async (committedDate: string | undefined) => {
+      const commits = { nodes: [{ commit: { committedDate, statusCheckRollup: null } }] };
+      answers["graphql MergePreviews"] = {
+        data: { p0: { squashMergeAllowed: true, defaultBranchRef: null, pullRequest: { state: "OPEN", commits } } },
+      };
+      return (await fetchMergePreviews([{ slug: "o/a", number: 1 }]))[0]?.checks;
+    };
+    const pushed = (ago: number) => new Date(Date.now() - ago).toISOString();
+    expect(await read(pushed(10_000))).toBe("EXPECTED");
+    expect(await read(undefined)).toBe("EXPECTED");
+    expect(await read(pushed(NO_CHECKS_AFTER_MS + 1000))).toBeNull();
   });
 
   it("turns on auto-merge with the repo's method at the head shown", async () => {

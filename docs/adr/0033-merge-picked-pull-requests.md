@@ -21,9 +21,10 @@ open pull requests be ticked and merged after one confirmation.
   protection is never bypassed.
 - Only the pull requests of Renovate and Dependabot are approved. A person's is never approved by a
   batch: approving is a review. One with a review asking for changes is left out, as in ADR 0025.
-- They are merged by repo, the oldest first. A pull request going into a branch the same batch just
-  merged is refused, unless GitHub has moved it to another base by then: its commits would land on a
-  finished branch and never reach the default one.
+- They are merged by repo, the oldest first. A pull request going into the branch of another picked
+  one is left out: once that one is merged, its commits would land on a finished branch and never
+  reach the default one. It can be picked again after that merge, once its base is changed. Leaving
+  it out before the batch starts also covers a batch split over requests and one retried later.
 - One that conflicts or falls behind after an earlier merge (a shared lock file) is reported, left
   open and stays ticked, to be run again once the bot has rebased it. Updating branches, waiting for
   checks and merging in rounds were left out: a long background job that uses much CI.
@@ -34,5 +35,4 @@ open pull requests be ticked and merged after one confirmation.
   (batch "Merge pull requests"), the retry queue (source `picked`) and deleting branches.
 - The pull request search also reads the checks of the open ones on the page, in the query that
   already read whether they conflict, so every open row shows its checks.
-- A stack whose first pull request is retried later by the queue is not known to the batch, so the
-  check on merged bases covers one request only.
+- A stack is merged one pull request per batch.

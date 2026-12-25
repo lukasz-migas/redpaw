@@ -664,10 +664,9 @@ export function pullRoutes(
     const busy = new Set(targets.filter((target) => claimed.has(keyOf(target))).map(keyOf));
     const mine = targets.filter((target) => !busy.has(keyOf(target)));
     for (const target of mine) claimed.add(keyOf(target));
-    const mergedHeads = new Set<string>();
     const run = (target: DepTarget) => {
       if (action === "auto-merge") return autoMergeDepPull(target);
-      return source === "picked" ? mergePickedPull(target, mergedHeads) : mergeDepPull(target);
+      return source === "picked" ? mergePickedPull(target) : mergeDepPull(target);
     };
     const what = source === "picked" ? "pull requests" : "dependency updates";
     const device = c.get("device")?.name ?? null;

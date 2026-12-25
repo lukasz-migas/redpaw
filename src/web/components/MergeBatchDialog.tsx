@@ -175,13 +175,12 @@ export function MergeBatchDialog({ batch, onClose }: { batch: MergeBatch | null;
                     {pull.title ?? pull.slug} <span className="text-muted-foreground">#{pull.number}</span>
                   </span>
                   <span className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                    {pull.title && `${pull.slug}, `}
                     {result
                       ? result.queuedAt
                         ? `${result.message}; queued to retry at ${timeOfDay(result.queuedAt)}`
                         : result.message
-                      : [pull.title && `${pull.slug},`, pull.mergeMethod, pull.baseRef && `into ${pull.baseRef}`]
-                          .filter(Boolean)
-                          .join(" ")}
+                      : [pull.mergeMethod, pull.baseRef && `into ${pull.baseRef}`].filter(Boolean).join(" ")}
                   </span>
                 </span>
               </li>

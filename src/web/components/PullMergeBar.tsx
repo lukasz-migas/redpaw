@@ -16,7 +16,8 @@ import { type MergeBatch, MergeBatchDialog } from "./MergeBatchDialog.tsx";
 
 /**
  * The batch for the picked pull requests, from how they stand now: the ready ones, by repo and the
- * oldest first, so one that others build on goes before them, and the rest with why they are left out.
+ * oldest first, and the rest with why they are left out. One going into the branch of another picked
+ * one is left out: once that one is merged, its commits would land on a finished branch.
  */
 export function pickedBatch(
   picked: Pick<FoundPull, "slug" | "number" | "title">[],
@@ -28,7 +29,10 @@ export function pickedBatch(
   const sorted = [...picked].sort((a, b) => a.slug.localeCompare(b.slug) || a.number - b.number);
   for (const { slug, number, title } of sorted) {
     const preview = now.get(greenMergeKey(slug, number));
-    const why = preview ? notReady(preview) : "GitHub could not read it";
+    const parent = previews.find((other) => other.slug === preview?.slug && other.ownHeadRef === preview.baseRef);
+    const why = !preview
+      ? "GitHub could not read it"
+      : (notReady(preview) ?? (parent ? `goes into the branch of #${parent.number}, which is also selected` : null));
     if (preview && why === null) pulls.push(preview);
     else skipped.push({ slug, number, title, why: why ?? "" });
   }
