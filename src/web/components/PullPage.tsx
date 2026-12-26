@@ -1460,7 +1460,14 @@ export function PullPage({
             </div>
           </Tabs.Content>
           <Tabs.Content value="files" forceMount hidden={tab !== "files"}>
-            <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} onShow={() => setTab("files")} />
+            <PullFiles
+              pull={pull}
+              now={now}
+              scope={scope}
+              onScope={setScope}
+              active={tab === "files"}
+              onShow={() => setTab("files")}
+            />
           </Tabs.Content>
           <Tabs.Content value="checks" forceMount hidden={tab !== "checks"} className="space-y-2">
             {partialChecks && (

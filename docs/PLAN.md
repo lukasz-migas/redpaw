@@ -750,7 +750,10 @@ Merge the pull requests of a repo, dependency updates above all, in one go. Deci
 - [x] Cmd or Ctrl+Enter posts the comment, as on the issue page
 - [x] No single or held key approves or merges: both ask first, and the merge dialog got the same
       guards against a held Enter as the other confirmations
-- [ ] Expand unchanged lines of a diff, and resume at the last viewed place on the same head (#185)
+- [x] Files changed returns to the file and line at the top of the page when left, on the same head
+      commit and with the same changes shown (all, since the last review, or one commit); a file
+      viewed since gives way to the next one not viewed (the third part of #185)
+- [ ] Expand unchanged lines of a diff (the second part of #185)
 
 Left out: moving on by itself after an approval or a merge, keys for closing, drafts and deleting
 the branch, a list of all shortcuts on `?`.

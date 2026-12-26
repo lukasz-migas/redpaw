@@ -1767,6 +1767,7 @@ describe("PullPage", () => {
           now: 0,
           scope: { kind: "commit", sha },
           onScope: () => {},
+          active: true,
           onShow: () => {},
         }),
       ),

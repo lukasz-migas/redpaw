@@ -44,6 +44,9 @@ and github.com already does it well.
 - Each file's "Viewed" checkbox is GitHub's own mark (`markFileAsViewed`), not one kept in the
   browser, so it is shared with github.com and GitHub takes it back when the file changes. It is
   not recorded in the action history. Every file starts closed; "Expand all" opens them.
+- The place in the changed files (file, line and which changes are shown) is kept in the browser,
+  since GitHub has nothing for it: for the 50 pull requests read last, and only for the head commit
+  it was saved at. The viewed marks decide over it: a file viewed since is not returned to.
 - "Hide whitespace" changes the patch GitHub sent rather than diffing again: in each run of
   removed and added lines, the pairs at its start and end that differ only in whitespace are shown
   as unchanged. It catches re-indentation and trailing spaces, not every case `git diff -w` would.
