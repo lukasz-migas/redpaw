@@ -191,6 +191,14 @@ describe("normaliseConfig", () => {
     expect(normaliseConfig({}).shortcuts.goPulls).toEqual(["p"]);
   });
 
+  it("leaves a key the user already gave to another action out of the defaults added later", () => {
+    const { shortcuts } = normaliseConfig({ shortcuts: { goPins: ["m"], repoFetch: ["y"], issueEdit: ["1"] } });
+    expect(shortcuts).toMatchObject({ goPins: ["m"], repoFetch: ["y"], issueEdit: ["1"] });
+    // the board's keys work on a pull request page and beside its lists, a repo page's beside lists
+    expect(shortcuts).toMatchObject({ listMerge: [], pullMerge: [], listCreated: [] });
+    expect(shortcuts).toMatchObject({ listOpen: ["1"], pullConversation: ["1"], pullApprove: ["a"] });
+  });
+
   it("preserves saved board and repository bindings when adding the repository filter shortcut", () => {
     const { repoFilter: _repoFilter, ...legacyShortcuts } = DEFAULT_SHORTCUTS;
     const config = normaliseConfig({ shortcuts: { ...legacyShortcuts, repoFetch: ["f"] } });

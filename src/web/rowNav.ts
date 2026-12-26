@@ -42,7 +42,8 @@ export function moveRow(step: 1 | -1): void {
   focusRow(rows[stepRow(rows.length, current ? rows.indexOf(current) : -1, step)]);
 }
 
-function focusRow(row: HTMLElement | undefined): void {
+/** Make `row` the current one: focus it and scroll it into view. */
+export function focusRow(row: HTMLElement | undefined): void {
   if (!row) return;
   last = row;
   row.focus({ preventScroll: true });
@@ -73,6 +74,12 @@ export function leaveRow(item: string): void {
   const row = list[index];
   if (!row || (currentRow(list) !== row && !row.parentElement?.contains(document.activeElement))) return;
   focusRow(list[index + 1] ?? list[index - 1]);
+}
+
+/** The row focused, or moved to last, when it links to a pull request page of this app. */
+export function currentPullRow(): HTMLElement | null {
+  const row = currentRow(visibleRows());
+  return row?.matches('[href^="#/pull/"]') ? row : null;
 }
 
 /** The GitHub page of the row focused, or moved to last; null when there is none or it has no page. */

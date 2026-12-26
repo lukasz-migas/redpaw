@@ -26,7 +26,8 @@ import { DropdownMenu, Popover } from "radix-ui";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { SEARCH_SORTS, type SearchFilters, type SearchSort } from "../../shared/types.ts";
+import { SEARCH_SORTS, type SearchFilters, type SearchSort, type Shortcuts } from "../../shared/types.ts";
+import { shortcutHint } from "../shortcuts.ts";
 import { SuggestBox } from "./SuggestBox.tsx";
 
 /** The filters of a browser these controls show, apart from its text and state. */
@@ -76,16 +77,24 @@ const CHIP_ICON: Partial<Record<ActiveFilter["key"], LucideIcon>> = { noLabel: T
 // a touch screen gets 44px targets; a mouse keeps the compact row
 export const TOUCH = "pointer-coarse:h-11";
 
-/** "Assigned to me" and "Created by me", each a toggle of `@me` in its field. */
-export function MineToggles({ fields, onChange }: { fields: FilterFields; onChange: (change: FilterChange) => void }) {
+/** "Assigned to me" and "Created by me", each a toggle of `@me` in its field, with its key in the tooltip. */
+export function MineToggles({
+  fields,
+  shortcuts,
+  onChange,
+}: {
+  fields: FilterFields;
+  shortcuts?: Shortcuts;
+  onChange: (change: FilterChange) => void;
+}) {
   const toggles = [
-    { field: "assignee", icon: UserCheck, label: "Assigned to me" },
-    { field: "author", icon: UserPen, label: "Created by me" },
+    { field: "assignee", icon: UserCheck, label: "Assigned to me", action: "listAssigned" },
+    { field: "author", icon: UserPen, label: "Created by me", action: "listCreated" },
   ] as const;
   return (
     <fieldset className="flex gap-1">
       <legend className="sr-only">Mine</legend>
-      {toggles.map(({ field, icon: Icon, label }) => {
+      {toggles.map(({ field, icon: Icon, label, action }) => {
         const on = fields[field].trim() === "@me";
         return (
           <Button
@@ -94,6 +103,7 @@ export function MineToggles({ fields, onChange }: { fields: FilterFields; onChan
             size="control"
             variant="toggle"
             aria-pressed={on}
+            title={`${label}${shortcutHint(shortcuts?.[action] ?? [])}`}
             onClick={() => onChange({ [field]: on ? "" : "@me" })}
           >
             <Icon aria-hidden />

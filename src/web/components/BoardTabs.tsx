@@ -60,6 +60,7 @@ import {
   SEARCH_SORTS,
   type SearchFilters,
   type SearchPage,
+  type ShortcutAction,
 } from "../../shared/types.ts";
 import {
   ago,
@@ -76,6 +77,7 @@ import {
   useSaveConfig,
   useViewer,
 } from "../api.ts";
+import { useListPlace } from "../listPlace.ts";
 import { localResults } from "../localSearch.ts";
 import { issueHref, pullHref, repoHref, type SearchTab, setHashQuery, TAB_LABEL, useHashQuery } from "../route.ts";
 import { currentRowItem, currentRowUrl, leaveRow } from "../rowNav.ts";
@@ -103,6 +105,8 @@ import { CheckIcon, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
 import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
 function List({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
+  const list = useRef<HTMLUListElement>(null);
+  useListPlace(list);
   return (
     <section className="min-w-0 space-y-2">
       {title && (
@@ -111,7 +115,9 @@ function List({ title, aside, children }: { title?: string; aside?: ReactNode; c
           {aside}
         </div>
       )}
-      <ul className="@container/list divide-y overflow-hidden rounded-lg border bg-card">{children}</ul>
+      <ul ref={list} className="@container/list divide-y overflow-hidden rounded-lg border bg-card">
+        {children}
+      </ul>
     </section>
   );
 }
@@ -782,6 +788,14 @@ const STATE_LABEL: Record<(typeof PULL_STATES)[number], string> = {
   all: "All",
 };
 
+/** The shortcut of each state filter. */
+const STATE_SHORTCUT = {
+  open: "listOpen",
+  merged: "listMerged",
+  closed: "listClosed",
+  all: "listAll",
+} as const satisfies Record<(typeof PULL_STATES)[number], ShortcutAction>;
+
 /** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
@@ -1070,6 +1084,40 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
     const url = currentRowUrl();
     if (ticksNow.current && url) ticksNow.current.toggle(url, false);
   });
+  const set = (change: Partial<SearchFields<State>> & Pick<FilterChange, "repo">) =>
+    setHashQuery({
+      ...(change.repo !== undefined && { repo: change.repo }),
+      ...(change.state !== undefined && { state: change.state === states[0] ? undefined : change.state }),
+      // other text is matched locally again until it is sent to GitHub
+      ...(change.text !== undefined && { q: change.text, gh: undefined }),
+      ...(change.label !== undefined && { label: change.label }),
+      ...(change.assignee !== undefined && { assignee: change.assignee }),
+      // "no label" and a label filter rule each other out, as do "no assignee" and an assignee; a
+      // hidden "no label" is dropped too, so clearing a label never turns it back on
+      ...(change.label !== undefined && { nolabel: undefined }),
+      ...(change.assignee !== undefined && { noassignee: undefined }),
+      ...(change.noLabel !== undefined && { nolabel: change.noLabel ? "1" : undefined, label: undefined }),
+      ...(change.noAssignee !== undefined && {
+        noassignee: change.noAssignee ? "1" : undefined,
+        assignee: undefined,
+      }),
+      ...(change.author !== undefined && { author: change.author }),
+      ...(change.sort !== undefined && { sort: change.sort === SEARCH_SORTS[0] ? undefined : change.sort }),
+    });
+  // signed out there is nothing to filter; the issues have no merged state, so its key does nothing there
+  const showState = (name: (typeof PULL_STATES)[number]) => {
+    const state = states.find((other) => other === name);
+    if (state) set({ state } as Partial<SearchFields<State>>);
+  };
+  const toggleMine = (field: "author" | "assignee") =>
+    set({ [field]: fields[field].trim() === "@me" ? "" : "@me" } as Partial<SearchFields<State>>);
+  useShortcut(signedIn ? "listOpen" : null, () => showState("open"));
+  useShortcut(signedIn ? "listMerged" : null, () => showState("merged"));
+  useShortcut(signedIn ? "listClosed" : null, () => showState("closed"));
+  useShortcut(signedIn ? "listAll" : null, () => showState("all"));
+  useShortcut(signedIn ? "listCreated" : null, () => toggleMine("author"));
+  useShortcut(signedIn ? "listAssigned" : null, () => toggleMine("assignee"));
+  const shortcuts = useConfig()?.shortcuts;
   // suggestions from the open issues and pull requests the board polls
   const suggest = useMemo(() => {
     const labels = new Set<string>();
@@ -1097,26 +1145,6 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
   }
   if (filters.repos.length === 0) return <Empty>No repository on the board is on GitHub</Empty>;
 
-  const set = (change: Partial<SearchFields<State>> & Pick<FilterChange, "repo">) =>
-    setHashQuery({
-      ...(change.repo !== undefined && { repo: change.repo }),
-      ...(change.state !== undefined && { state: change.state === states[0] ? undefined : change.state }),
-      // other text is matched locally again until it is sent to GitHub
-      ...(change.text !== undefined && { q: change.text, gh: undefined }),
-      ...(change.label !== undefined && { label: change.label }),
-      ...(change.assignee !== undefined && { assignee: change.assignee }),
-      // "no label" and a label filter rule each other out, as do "no assignee" and an assignee; a
-      // hidden "no label" is dropped too, so clearing a label never turns it back on
-      ...(change.label !== undefined && { nolabel: undefined }),
-      ...(change.assignee !== undefined && { noassignee: undefined }),
-      ...(change.noLabel !== undefined && { nolabel: change.noLabel ? "1" : undefined, label: undefined }),
-      ...(change.noAssignee !== undefined && {
-        noassignee: change.noAssignee ? "1" : undefined,
-        assignee: undefined,
-      }),
-      ...(change.author !== undefined && { author: change.author }),
-      ...(change.sort !== undefined && { sort: change.sort === SEARCH_SORTS[0] ? undefined : change.sort }),
-    });
   const chooseRepo = (slug: string) => set({ repo: slug });
   // a change from the filter controls, which never touch the state
   const change = (filters: FilterChange) => set(filters);
@@ -1192,6 +1220,7 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
           value={fields.state}
           options={states.map((state) => ({
             value: state,
+            title: `Show ${state === "all" ? "any state" : state}${shortcutHint(shortcuts?.[STATE_SHORTCUT[state as keyof typeof STATE_SHORTCUT]] ?? [])}`,
             label: (
               <>
                 {STATE_ICON[tab][state]}
@@ -1201,7 +1230,7 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
           }))}
           onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
         />
-        <MineToggles fields={fields} onChange={change} />
+        <MineToggles fields={fields} shortcuts={shortcuts} onChange={change} />
         <div className="ml-auto flex flex-wrap items-center gap-1">
           <SortMenu sort={fields.sort ?? SEARCH_SORTS[0]} onChange={(sort) => change({ sort })} />
           {aside}

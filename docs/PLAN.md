@@ -719,6 +719,22 @@ A repo's Insights tab: what happened over a period, who did it, and where. Decid
 - [ ] Collisions with changes that are not committed yet
 - [ ] Snooze a pull request until its checks finish (#104)
 
+## Step 23 - Pull requests from the keyboard
+
+- [x] Going back to a list returns to the row a page was opened from, or the nearest one left when it
+      has gone, at the same scroll position; the repo link of a page keeps the filters of the list
+- [x] Lists of pull requests and issues: `1` open, `2` merged, `3` closed, `4` any state, `y` created
+      by me, `shift+y` assigned to me, and `m` opens the pull request moved to and asks to merge it
+- [x] Pull request page: `1`, `2`, `3` for its tabs, `v` marks the file moved to as viewed and goes to
+      the next, `a` asks to approve, `m` asks to merge, `shift+j` and `shift+k` go to the next and
+      previous pull request of the list it was opened from (the open ones of its repo otherwise)
+- [x] Cmd or Ctrl+Enter posts the comment, as on the issue page
+- [x] No single or held key approves or merges: both ask first, and the merge dialog got the same
+      guards against a held Enter as the other confirmations
+
+Left out: acting on several pull requests at once, moving on by itself after an approval or a merge,
+keys for closing, drafts and deleting the branch, a list of all shortcuts on `?`.
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

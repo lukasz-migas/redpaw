@@ -28,7 +28,9 @@ import { cn } from "@/lib/utils";
 import { filePatch, patchSides } from "../../shared/diff.ts";
 import { generatedKind, imageType } from "../../shared/files.ts";
 import type { PullCommit, PullDetail, PullFile, PullThread } from "../../shared/types.ts";
-import { post, pullBlobUrl, usePullChanges } from "../api.ts";
+import { post, pullBlobUrl, useConfig, usePullChanges } from "../api.ts";
+import { currentRowItem, moveRow } from "../rowNav.ts";
+import { useShortcut } from "../shortcuts.ts";
 import { DIFF_WHITESPACE, DIFF_WRAP, PULL_FILE_TREE, setSetting, useSetting } from "../theme.ts";
 import { errorMessage, showToast } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread, useDiffStyle } from "./Diff.tsx";
@@ -36,6 +38,7 @@ import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
+import { ShortcutKey } from "./ShortcutKey.tsx";
 
 /**
  * Which changes the files list shows: all of the pull request, those since the viewer's last
@@ -211,6 +214,7 @@ export const FileDiff = memo(function FileDiff({
       {/* a row for j and k, which move to the next and previous file; o opens it on GitHub */}
       <summary
         data-row={file.url}
+        data-item={file.path}
         data-row-align="start"
         className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-sm"
       >
@@ -443,11 +447,23 @@ export function PullFiles({
   const shown = listed.filter(
     (file) => matchesFileFilter(file, fileFilter) && (!onlyOpenNow || openPaths.has(file.path)),
   );
+  useShortcut("pullViewed", () => {
+    // the current row is one of these only while this tab is shown
+    const file = shown.find((other) => other.path === currentRowItem());
+    if (!file) return showToast("info", "Move to a changed file first");
+    if (range && !viewable.has(file.path))
+      return showToast("info", "The pull request as a whole does not change this file, so it has no viewed mark");
+    const viewed = file.viewed !== "VIEWED";
+    onViewed(file.path, viewed);
+    // once its diff has closed, so the next file is scrolled to where it will be
+    if (viewed) requestAnimationFrame(() => moveRow(1));
+  });
   const isOpen = (file: PullFile) => opened[file.path] ?? false;
   // with any shown file open the button closes them all; otherwise it opens them all
   const anyOpen = shown.some(isOpen);
   const setAll = (open: boolean) =>
     setOpened((now) => ({ ...now, ...Object.fromEntries(shown.map((file) => [file.path, open])) }));
+  const viewedKey = useConfig()?.shortcuts?.pullViewed[0];
   const viewedCount = files.filter((file) => file.viewed === "VIEWED").length;
 
   return (
@@ -543,8 +559,9 @@ export function PullFiles({
             )}
           </ToggleButton>
         )}
-        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+        <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
           {viewedCount} of {pull.files.length} viewed
+          <ShortcutKey combo={viewedKey} does="mark the file moved to as viewed and go to the next" />
         </span>
       </div>
       {range && (

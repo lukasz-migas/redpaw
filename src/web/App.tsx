@@ -87,6 +87,7 @@ import type { Category as SettingsCategory } from "./components/SettingsDialog.t
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
+import { goToPullBeside, requestMerge } from "./listPlace.ts";
 import {
   canGoBack,
   groupHref,
@@ -105,7 +106,7 @@ import {
   useTab,
   withQuery,
 } from "./route.ts";
-import { moveRow, openRowOnGitHub } from "./rowNav.ts";
+import { currentPullRow, moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
 import { onOpenFailedHistory, showToast, timeOfDay } from "./toast.ts";
@@ -217,7 +218,10 @@ function shortcutsBlocked(target: EventTarget | null): boolean {
   if (document.querySelector('[role="dialog"]')) return true;
   return (
     target instanceof HTMLElement &&
-    (target.isContentEditable || target.matches("input, textarea, select") || target.closest('[role="menu"]') !== null)
+    // a tick box takes no text, so j and k still move on after ticking one
+    (target.isContentEditable ||
+      target.matches('input:not([type="checkbox"]), textarea, select') ||
+      target.closest('[role="menu"]') !== null)
   );
 }
 
@@ -474,6 +478,19 @@ function Board({
       // only to a page of the app: the entry before could be another site, or there may be none
       else if (action === "back") {
         if (canGoBack()) window.history.back();
+      } else if (action === "pullNext" || action === "pullPrevious") {
+        const shown = parseRoute(window.location.hash);
+        if (shown?.page !== "pull") return;
+        const step = action === "pullNext" ? 1 : -1;
+        const open = rows.find((row) => row.key === routeKey)?.remote?.pulls.map((pull) => pull.number) ?? [];
+        if (!goToPullBeside(shown, open, step))
+          showToast("info", `There is no ${step === 1 ? "next" : "previous"} pull request in the list`);
+      } else if (action === "listMerge") {
+        const row = currentPullRow();
+        if (row) {
+          requestMerge(row.getAttribute("href") ?? "");
+          row.click();
+        } else showToast("info", "Move to a pull request in the list first");
       }
       // these belong to a part of a page, which listens for them (and ignores them when it is not shown)
       else if (
@@ -485,7 +502,8 @@ function Board({
         action.startsWith("ticked") ||
         shortcutScope(action) === "repo" ||
         shortcutScope(action) === "issue" ||
-        shortcutScope(action) === "pull"
+        shortcutScope(action) === "pull" ||
+        shortcutScope(action) === "list"
       )
         emitShortcut(action);
       else if (action === "newIssue") setIssueDialog({ open: true, key: routeKey });
@@ -527,6 +545,8 @@ function Board({
         return;
       }
       event.preventDefault();
+      // a held key moves through rows, but does not go through pull requests or mark file after file
+      if (event.repeat && ["pull", "list"].includes(shortcutScope(action))) return;
       runShortcut(action);
     };
     window.addEventListener("keydown", onKey);
@@ -535,9 +555,12 @@ function Board({
 
   const routeRowForPalette = rows.find((row) => row.key === routeKey) ?? null;
   const routePull = route?.page === "pull" ? route.number : null;
+  // the tabs that search pull requests or issues, on the board and on a repo page
+  const listTab = route ? (route.page === "repo" ? route.tab : undefined) : tab;
+  const onList = listTab === "pulls" || listTab === "issues";
   const paletteContext = useMemo<PaletteContext>(
-    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull }),
-    [routeRowForPalette, route?.page, routePull],
+    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, onList }),
+    [routeRowForPalette, route?.page, routePull, onList],
   );
 
   if (!snapshot || !config) {

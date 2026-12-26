@@ -333,13 +333,23 @@ const PAGE_BOUND = new Set<ShortcutAction>([
   "tickedComment",
   "tickedLabels",
   "tickedAssignees",
+  "pullViewed",
+  "listMerge",
 ]);
 
 /**
  * The shortcut actions of the settings as commands, each with its first key, then "fetch all" and
- * "pull all". The repo page's own (its tabs) only `onRepoPage`.
+ * "pull all". The repo page's own (its tabs) are there only `onRepoPage`, those of a pull request
+ * only `onPullPage`, and the filters of a list of pull requests or issues only `onList`.
  */
-export function appCommands(shortcuts: Shortcuts, onRepoPage: boolean): PaletteItem[] {
+export function appCommands(
+  shortcuts: Shortcuts,
+  {
+    onRepoPage = false,
+    onPullPage = false,
+    onList = false,
+  }: Partial<Record<"onRepoPage" | "onPullPage" | "onList", boolean>>,
+): PaletteItem[] {
   const items: PaletteItem[] = [];
   for (const [action, title] of Object.entries(SHORTCUT_ACTIONS) as [ShortcutAction, string][]) {
     // the issue page's own act on the issue shown, which the palette does not know; the repo
@@ -347,6 +357,8 @@ export function appCommands(shortcuts: Shortcuts, onRepoPage: boolean): PaletteI
     if (PAGE_BOUND.has(action) || shortcutScope(action) === "issue" || isRepoCommand(action)) continue;
     if (action === "filter" && onRepoPage) continue;
     if (shortcutScope(action) === "repo" && !onRepoPage) continue;
+    if (shortcutScope(action) === "pull" && !onPullPage) continue;
+    if (shortcutScope(action) === "list" && !onList) continue;
     const combo = shortcuts[action]?.[0];
     items.push({
       id: `command:shortcut:${action}`,
@@ -378,6 +390,8 @@ export interface PaletteContext {
   onRepoPage: boolean;
   /** The number of the pull request on the page, if it is one. */
   pull: number | null;
+  /** On a tab that lists pull requests or issues, where the shortcuts of its filters work. */
+  onList?: boolean;
 }
 
 /**
@@ -408,7 +422,11 @@ export function allItems(
   return [
     ...currentItems.map((item) => (keyed.has(item.id) ? { ...item, keys: keyed.get(item.id) } : item)),
     ...paletteItems(rows),
-    ...appCommands(shortcuts, context.onRepoPage),
+    ...appCommands(shortcuts, {
+      onRepoPage: context.onRepoPage,
+      onPullPage: context.pull !== null,
+      onList: context.onList,
+    }),
     ...groupItems(groups, currentGroup),
     ...others.flatMap((row) => repoActions(row, apps, false)),
     ...DIALOG_ITEMS,

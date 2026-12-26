@@ -2664,7 +2664,7 @@ describe("shortcut combos", () => {
   it("finds the action a combo is bound to", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "mod+k")).toBe("search");
     expect(actionFor(DEFAULT_SHORTCUTS, "n")).toBe("newIssue");
-    expect(actionFor(DEFAULT_SHORTCUTS, "y")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "q")).toBeNull();
     expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBe("tickRow");
     expect(actionFor(DEFAULT_SHORTCUTS, "shift+c", "repo")).toBe("tickedClose");
     expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
@@ -2707,6 +2707,39 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "r", "issue")).not.toBe("pullComment");
     expect(shortcutsClash("goPins", "pullEdit")).toBe(true);
     expect(shortcutsClash("issueEdit", "pullEdit")).toBe(false);
+  });
+
+  it("gives a key one meaning in lists and another on a pull request page", () => {
+    const shortcuts = DEFAULT_SHORTCUTS;
+    for (const page of ["board", "repo"] as const) {
+      expect(actionFor(shortcuts, "1", page)).toBe("listOpen");
+      expect(actionFor(shortcuts, "m", page)).toBe("listMerge");
+      expect(actionFor(shortcuts, "shift+y", page)).toBe("listAssigned");
+      expect(actionFor(shortcuts, "shift+j", page)).toBeNull();
+    }
+    expect(actionFor(shortcuts, "1", "pull")).toBe("pullConversation");
+    expect(actionFor(shortcuts, "m", "pull")).toBe("pullMerge");
+    expect(actionFor(shortcuts, "a", "pull")).toBe("pullApprove");
+    expect(actionFor(shortcuts, "shift+j", "pull")).toBe("pullNext");
+    expect(actionFor(shortcuts, "m", "issue")).toBeNull();
+    expect(shortcutsClash("listMerge", "pullMerge")).toBe(false);
+    expect(shortcutsClash("listMerge", "issueEdit")).toBe(false);
+    expect(shortcutsClash("listMerge", "repoActions")).toBe(true);
+    expect(shortcutsClash("goPins", "listMerge")).toBe(true);
+    expect(shortcutsClash("nextRow", "listMerge")).toBe(true);
+  });
+
+  it("has no two default shortcuts on the same key of a page", () => {
+    const actions = Object.keys(DEFAULT_SHORTCUTS) as (keyof typeof DEFAULT_SHORTCUTS)[];
+    const doubled = actions.flatMap((a, index) =>
+      actions
+        .slice(index + 1)
+        .filter(
+          (b) => shortcutsClash(a, b) && DEFAULT_SHORTCUTS[a].some((combo) => DEFAULT_SHORTCUTS[b].includes(combo)),
+        )
+        .map((b) => `${a} and ${b}`),
+    );
+    expect(doubled).toEqual([]);
   });
 
   it("resolves the board and repository filter shortcuts independently", () => {
@@ -3173,7 +3206,7 @@ describe("palette commands", () => {
   });
 
   it("lists shortcut actions with their key, the repo tabs only on a repo page", () => {
-    const board = appCommands(DEFAULT_SHORTCUTS, false);
+    const board = appCommands(DEFAULT_SHORTCUTS, {});
     expect(titles(board)).toContain("Go to Release train");
     expect(titles(board)).toContain("Pull all repositories");
     expect(titles(board)).not.toContain("Show Commits");
@@ -3186,7 +3219,27 @@ describe("palette commands", () => {
       expect(titles(board)).not.toContain(hidden);
     }
     expect(board.find((item) => item.title === "New issue")?.detail).toBe("N");
-    expect(titles(appCommands(DEFAULT_SHORTCUTS, true))).toContain("Show Commits");
+    expect(titles(appCommands(DEFAULT_SHORTCUTS, { onRepoPage: true }))).toContain("Show Commits");
+  });
+
+  it("offers the shortcuts of a pull request and of a list only where they work", () => {
+    const board = titles(appCommands(DEFAULT_SHORTCUTS, {}));
+    const pull = titles(appCommands(DEFAULT_SHORTCUTS, { onPullPage: true }));
+    const list = titles(appCommands(DEFAULT_SHORTCUTS, { onList: true }));
+    for (const title of [
+      "Approve the pull request, after asking",
+      "Go to the next pull request of the list",
+      "Write a comment on the pull request",
+    ]) {
+      expect(pull).toContain(title);
+      expect(board).not.toContain(title);
+      expect(list).not.toContain(title);
+    }
+    expect(list).toContain("List the merged pull requests");
+    expect(board).not.toContain("List the merged pull requests");
+    // these act on the row moved to, which the palette does not show
+    expect(pull).not.toContain("Mark the file moved to as viewed, or take the mark off");
+    expect(list).not.toContain("Merge the pull request moved to, after asking");
   });
 
   it("puts the page's repo first, other repos' actions after the app commands", () => {
@@ -3210,7 +3263,7 @@ describe("palette commands", () => {
     expect(items.find((item) => item.title === "Pull org/app (b)")?.keys).toBeUndefined();
     // not on a pull request page of the repo, where the shortcut does not work
     expect(allItems([app], { ...context, onRepoPage: false }, shortcuts, apps)[0]?.keys).toBeUndefined();
-    expect(titles(appCommands(shortcuts, true))).not.toContain("Pull the repository shown");
+    expect(titles(appCommands(shortcuts, { onRepoPage: true }))).not.toContain("Pull the repository shown");
 
     expect(repoShortcutItem("repoPull", app, apps)?.command).toMatchObject({ operation: "pull", path: "/code/app" });
     expect(repoShortcutItem("repoFailedRun", app, apps)?.command).toMatchObject({ type: "failedRun" });

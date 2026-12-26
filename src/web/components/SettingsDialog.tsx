@@ -772,11 +772,12 @@ function ComboRecorder({ label, onRecord }: { label: string; onRecord: (combo: s
   );
 }
 
-const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo", "issue", "pull"];
+const SCOPE_ORDER: ShortcutScope[] = ["any", "board", "repo", "list", "issue", "pull"];
 const SCOPE_LABEL: Record<ShortcutScope, string> = {
   any: "Everywhere",
   board: "Everywhere except a repository page",
   repo: "Repository page",
+  list: "Lists of pull requests and issues",
   issue: "Issue page",
   pull: "Pull request page",
 };
