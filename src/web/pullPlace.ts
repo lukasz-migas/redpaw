@@ -88,7 +88,11 @@ export function lineAt(box: HTMLElement, edge: number): PlaceLine | null {
   return left.row.getBoundingClientRect().top < right.row.getBoundingClientRect().top ? left.line : right.line;
 }
 
-/** The drawn row of `line` in `box`, if there is one. */
+/**
+ * The row of `line` in `box`, or the nearest one after it, else before it, when that line is not
+ * shown now, such as an unchanged one that was expanded. Nothing while the diff is not drawn.
+ */
 export function rowOfLine(box: HTMLElement, line: PlaceLine): HTMLElement | undefined {
-  return drawnLines(box).find((each) => each.line.side === line.side && each.line.number === line.number)?.row;
+  const side = drawnLines(box).filter((each) => each.line.side === line.side);
+  return (side.find((each) => each.line.number >= line.number) ?? side.at(-1))?.row;
 }

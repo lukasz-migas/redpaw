@@ -23,7 +23,10 @@ and github.com already does it well.
 - The cost is weight: about 390 kB of script for the page plus one chunk per language, loaded only
   when a pull request is opened. The board does not load any of it.
 - GitHub returns bare hunks per file, so the app adds the `diff --git` header the library needs.
-  Hidden context cannot be expanded yet; that needs the full files from GitHub.
+  Hidden context is expanded from the full files, read from GitHub only once someone asks for it:
+  both sides, at the commits the diff is between, up to 512 KB each, as highlighting them freezes
+  the page for a moment. Before any line is shown the files are checked against the diff, since the
+  wrong lines are worse than none. A file that is too large, not text or gone is left to GitHub.
 - Highlighting runs on the main thread. If big pull requests feel slow, the library's worker pool
   is the next thing to try.
 - Descriptions and comments are rendered as GitHub-flavoured markdown with `react-markdown` and

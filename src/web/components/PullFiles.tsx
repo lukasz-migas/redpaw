@@ -26,10 +26,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { filePatch, parsePatch, patchSides } from "../../shared/diff.ts";
+import { filePatch, parsePatch, patchFits, patchSides } from "../../shared/diff.ts";
 import { generatedKind, imageType } from "../../shared/files.ts";
 import type { PullCommit, PullDetail, PullFile, PullThread } from "../../shared/types.ts";
-import { post, pullBlobUrl, useConfig, usePullChanges } from "../api.ts";
+import { post, pullBlobUrl, pullTextUrl, readText, useConfig, usePullChanges } from "../api.ts";
 import { lineAt, type PullPlace, readPullPlace, rowOfLine, sameScope, savePullPlace } from "../pullPlace.ts";
 import { currentRowItem, focusRow, moveRow } from "../rowNav.ts";
 import { formatCombo, useShortcut } from "../shortcuts.ts";
@@ -199,6 +199,38 @@ function FileTree({
 }
 
 /**
+ * What reads a changed file on both sides, at the commits its diff is between, when unchanged lines
+ * of it are expanded. None for a file that is on one side only, all of which the diff shows. What
+ * cannot be read is said, with GitHub as the place to see it.
+ */
+function useFilesLoader(
+  slug: string,
+  number: number,
+  head: string,
+  base: string | null | undefined,
+  { path, from, status, patch }: PullFile,
+) {
+  return useMemo(() => {
+    if (!patch || status === "added" || status === "removed" || base === null) return undefined;
+    return async () => {
+      try {
+        const [before, after] = await Promise.all([
+          readText(pullTextUrl(slug, number, head, path, from ?? null, "before", base)),
+          readText(pullTextUrl(slug, number, head, path, null, "after", base)),
+        ]);
+        if (before === null || after === null) throw new Error("GitHub does not have the file at this commit");
+        // the wrong lines are worse than none
+        if (!patchFits(patch, before, after)) throw new Error("The file read is not the one this diff was made from");
+        return { oldFile: { name: from ?? path, contents: before }, newFile: { name: path, contents: after } };
+      } catch (error) {
+        showToast("warning", `No more lines of ${path} to show here; open it on GitHub. ${errorMessage(error)}`);
+        throw error;
+      }
+    };
+  }, [slug, number, head, base, path, from, status, patch]);
+}
+
+/**
  * One changed file: a header with its stats, GitHub links and "Viewed" mark, over its diff and its
  * review threads. The diff is drawn only while the file is open.
  */
@@ -242,6 +274,7 @@ export const FileDiff = memo(function FileDiff({
     const inline = threads.filter((thread) => sides.has(`${thread.side}:${thread.line}`));
     return [inline, threads.filter((thread) => !inline.includes(thread))];
   }, [file.patch, threads]);
+  const loadFiles = useFilesLoader(slug, number, head, base, file);
   const generated = generatedKind(file.path);
   const unresolved = threads.filter((thread) => !thread.isResolved).length;
   return (
@@ -330,7 +363,7 @@ export const FileDiff = memo(function FileDiff({
             after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after", base)}
             text={() =>
               patch ? (
-                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
+                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} loadFiles={loadFiles} />
               ) : (
                 <p className="px-3 py-2 text-xs text-muted-foreground">
                   {file.additions + file.deletions === 0

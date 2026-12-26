@@ -12,7 +12,7 @@ import {
   periodStart,
 } from "../src/shared/actions.ts";
 import { canOpenPull, clonePaths, type RepoRow } from "../src/shared/board.ts";
-import { filePatch, hideWhitespace, parsePatch, patchSides } from "../src/shared/diff.ts";
+import { filePatch, hideWhitespace, parsePatch, patchFits, patchSides } from "../src/shared/diff.ts";
 import { generatedKind } from "../src/shared/files.ts";
 import { isAllowedImageUrl } from "../src/shared/markdown.ts";
 import {
@@ -459,6 +459,22 @@ describe("patchSides", () => {
       "RIGHT:4",
     ]);
     expect(patchSides("").size).toBe(0);
+  });
+});
+
+describe("patchFits", () => {
+  const patch = "@@ -2,2 +2,3 @@\n keep\n-old\n+new\n+more";
+
+  it("tells the texts a patch is between from any others", () => {
+    expect(patchFits(patch, "top\nkeep\nold\nend", "top\nkeep\nnew\nmore\nend")).toBe(true);
+    // the branch moved on, or the before side is of another commit
+    expect(patchFits(patch, "top\nkeep\nold", "top\nadded\nkeep\nnew\nmore")).toBe(false);
+    expect(patchFits(patch, "top\nkeep\nolder", "top\nkeep\nnew\nmore")).toBe(false);
+    expect(patchFits(patch, "top\nkeep\nold", "top")).toBe(false);
+  });
+
+  it("does not mind line endings or a byte order mark", () => {
+    expect(patchFits("@@ -1,2 +1,2 @@\n \uFEFFkeep\r\n-old\r\n+new", "keep\r\nold\r\n", "keep\r\nnew\r\n")).toBe(true);
   });
 });
 

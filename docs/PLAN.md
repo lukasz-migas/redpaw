@@ -753,7 +753,10 @@ Merge the pull requests of a repo, dependency updates above all, in one go. Deci
 - [x] Files changed returns to the file and line at the top of the page when left, on the same head
       commit and with the same changes shown (all, since the last review, or one commit); a file
       viewed since gives way to the next one not viewed (the third part of #185)
-- [ ] Expand unchanged lines of a diff (the second part of #185)
+- [x] Unchanged lines of a diff expand where they are folded, with the mouse or with Tab and Enter:
+      both sides of the file are read on the first press, up to 512 KB each, at the commits the diff
+      is between; what cannot be read is said, with GitHub as the place to see it (the second part
+      of #185)
 
 Left out: moving on by itself after an approval or a merge, keys for closing, drafts and deleting
 the branch, a list of all shortcuts on `?`.

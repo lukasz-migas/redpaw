@@ -86,7 +86,14 @@ describe("the line at the top of the page", () => {
     expect(lineAt(box, 50)).toEqual({ side: "RIGHT", number: 2 });
     expect(lineAt(box, 90)).toBeNull();
     expect(rowOfLine(box, { side: "LEFT", number: 2 })?.dataset.lineType).toBe("change-deletion");
-    expect(rowOfLine(box, { side: "RIGHT", number: 9 })).toBeUndefined();
+    // a line not shown now, such as one that was expanded: the next one, else the last
+    const near = (number: number) => rowOfLine(drawn({ "data-unified": gap }), { side: "RIGHT", number })?.dataset.line;
+    const gap: [number, string, number][] = [
+      [3, "context", 0],
+      [40, "context", 20],
+    ];
+    expect([near(3), near(17), near(90)]).toEqual(["3", "40", "40"]);
+    expect(rowOfLine(document.createElement("div"), { side: "RIGHT", number: 3 })).toBeUndefined();
   });
 
   it("is named by the new side where both sides have it", () => {
