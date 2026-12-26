@@ -6,6 +6,8 @@ import type { ReactNode } from "react";
 export interface Segment<T> {
   value: T;
   label: ReactNode;
+  /** A tooltip, such as one naming its shortcut. */
+  title?: string;
   /** A small × after the label, such as to delete a saved filter; `label` names it for screen readers. */
   remove?: { label: string; onClick: () => void };
 }
@@ -52,6 +54,7 @@ function Segmented<T extends string | boolean>({
             key={String(option.value)}
             type="button"
             aria-pressed={chosen}
+            title={option.title}
             onClick={() => onChange(option.value)}
             className={cn(SEGMENT, option.remove ? "pr-1" : look)}
           >

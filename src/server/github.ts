@@ -995,7 +995,10 @@ export async function restDownload(
     chunks.push(Buffer.from(chunk));
     size += chunk.byteLength;
     if (size <= maxBytes) continue;
-    if (!keepTail) throw new Error(`The file is larger than ${Math.round(maxBytes / 1e6)} MB`);
+    if (!keepTail) {
+      const limit = maxBytes < 1e6 ? `${Math.round(maxBytes / 1024)} KB` : `${Math.round(maxBytes / 1e6)} MB`;
+      throw new Error(`The file is larger than ${limit}`);
+    }
     while (chunks.length > 1 && size - (chunks[0] as Buffer).byteLength >= maxBytes) {
       size -= (chunks.shift() as Buffer).byteLength;
     }

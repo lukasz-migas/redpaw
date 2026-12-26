@@ -191,6 +191,14 @@ describe("normaliseConfig", () => {
     expect(normaliseConfig({}).shortcuts.goPulls).toEqual(["p"]);
   });
 
+  it("leaves a key the user already gave to another action out of the defaults added later", () => {
+    const { shortcuts } = normaliseConfig({ shortcuts: { goPins: ["m"], repoFetch: ["y"], issueEdit: ["1"] } });
+    expect(shortcuts).toMatchObject({ goPins: ["m"], repoFetch: ["y"], issueEdit: ["1"] });
+    // the board's keys work on a pull request page and beside its lists, a repo page's beside lists
+    expect(shortcuts).toMatchObject({ listMerge: [], pullMerge: [], listCreated: [] });
+    expect(shortcuts).toMatchObject({ listOpen: ["1"], pullConversation: ["1"], pullApprove: ["a"] });
+  });
+
   it("preserves saved board and repository bindings when adding the repository filter shortcut", () => {
     const { repoFilter: _repoFilter, ...legacyShortcuts } = DEFAULT_SHORTCUTS;
     const config = normaliseConfig({ shortcuts: { ...legacyShortcuts, repoFetch: ["f"] } });
@@ -659,6 +667,8 @@ describe("write routes", () => {
       "/api/git/blob?path=/r/app&file=a.png&side=middle",
       "/api/pull/blob?slug=other/repo&number=1&file=a.png&side=after",
       "/api/pull/blob?slug=org/app&number=1&file=a.png&side=middle",
+      "/api/pull/text?slug=other/repo&number=1&file=a.ts&side=after",
+      "/api/pull/text?slug=org/app&number=1&file=a.ts&side=middle",
       // a base needs a full head, and is a full commit id or none
       `/api/pull/blob?slug=org/app&number=1&file=a.png&side=after&base=${"a".repeat(40)}`,
       `/api/pull/blob?slug=org/app&number=1&file=a.png&side=after&head=${"a".repeat(40)}&base=HEAD`,
