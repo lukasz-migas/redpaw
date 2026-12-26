@@ -67,6 +67,16 @@ function detailPlace(): ListPlace | null {
   return place?.rows[place.current]?.href === addressNow() ? place : null;
 }
 
+/** Restore the pending list position when history returns to a detail entry. */
+export function trackListPlace(): () => void {
+  const restore = () => {
+    const place = detailPlace();
+    if (place) savePlace(place);
+  };
+  window.addEventListener("popstate", restore);
+  return () => window.removeEventListener("popstate", restore);
+}
+
 /**
  * Which of the rows `present` to return to: the one the user left from, or when it has gone from
  * the list (a merged pull request) the nearest one after it, else before it. -1 when none is there.

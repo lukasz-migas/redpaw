@@ -13,6 +13,7 @@ import {
   requestMerge,
   rowToReturnTo,
   takeMergeRequest,
+  trackListPlace,
   useListPlace,
 } from "../src/web/listPlace.ts";
 
@@ -59,16 +60,19 @@ function RepoList() {
 describe("the place kept while a page is open", () => {
   const mount = document.createElement("div");
   let root: ReturnType<typeof createRoot>;
+  let stopTracking: () => void;
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.append(mount);
     root = createRoot(mount);
+    stopTracking = trackListPlace();
   });
 
   afterEach(async () => {
     await act(async () => root.unmount());
     mount.remove();
+    stopTracking();
     sessionStorage.clear();
     vi.unstubAllGlobals();
   });
@@ -126,19 +130,69 @@ describe("the place kept while a page is open", () => {
     const linksToOne = () => [...mount.querySelectorAll<HTMLAnchorElement>(`a[data-row][href="${one}"]`)];
     await act(async () => root.render(activity));
     expect(linksToOne()).toHaveLength(2);
-    linksToOne()[1]?.click();
+    window.scrollTo(0, 120);
+    await act(async () => {
+      linksToOne()[1]?.click();
+      expect(location.hash).toBe(one);
+      expect(goToPullBeside({ slug: "org/app", number: 1 }, [1, 2], 1)).toBe(true);
+      expect(location.hash).toBe(three);
+      expect(goToPullBeside({ slug: "org/lib", number: 3 }, [], -1)).toBe(true);
+      expect(location.hash).toBe(one);
+      root.render(null);
+    });
+
+    for (let visit = 0; visit < 2; visit++) {
+      window.scrollTo(0, 0);
+      history.back();
+      expect(location.hash).toBe(address);
+      await act(async () => root.render(activity));
+      await vi.waitFor(() => expect(document.activeElement).toBe(linksToOne()[1]));
+      expect(window.scrollY).toBe(120);
+      await act(async () => {
+        root.render(null);
+        history.forward();
+      });
+      expect(location.hash).toBe(one);
+    }
+    client.clear();
+  });
+
+  it("restores the original list after visiting another list and opening one of its rows", async () => {
+    const address = "#/pulls";
+    const otherAddress = "#/repo/org/app?tab=pulls";
+    const link = (href: string) => mount.querySelector<HTMLAnchorElement>(`a[href="${href}"]`)!;
+
+    history.replaceState(null, "", address);
+    await act(async () => root.render(createElement(RepoList)));
+    window.scrollTo(0, 80);
+    link(one).click();
     expect(location.hash).toBe(one);
-    expect(goToPullBeside({ slug: "org/app", number: 1 }, [1, 2], 1)).toBe(true);
+    expect(goToPullBeside({ slug: "org/app", number: 1 }, [], 1)).toBe(true);
     expect(location.hash).toBe(three);
-    expect(goToPullBeside({ slug: "org/lib", number: 3 }, [], -1)).toBe(true);
+    await act(async () => root.render(null));
+
+    location.hash = otherAddress;
+    await act(async () => root.render(createElement(RepoList)));
+    window.scrollTo(0, 160);
+    link(one).click();
     expect(location.hash).toBe(one);
+    await act(async () => root.render(null));
+
+    history.back();
+    expect(location.hash).toBe(otherAddress);
+    await act(async () => root.render(createElement(RepoList)));
+    await vi.waitFor(() => expect(document.activeElement).toBe(link(one)));
+    expect(window.scrollY).toBe(160);
 
     await act(async () => root.render(null));
     history.back();
+    expect(location.hash).toBe(three);
+    window.scrollTo(0, 0);
+    history.back();
     expect(location.hash).toBe(address);
-    await act(async () => root.render(activity));
-    await vi.waitFor(() => expect(document.activeElement).toBe(linksToOne()[1]));
-    client.clear();
+    await act(async () => root.render(createElement(RepoList)));
+    await vi.waitFor(() => expect(document.activeElement).toBe(link(three)));
+    expect(window.scrollY).toBe(80);
   });
 });
 
