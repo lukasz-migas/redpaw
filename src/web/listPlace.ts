@@ -1,21 +1,26 @@
 /**
  * The place the user had in a list when they opened a row of it: which list, what was in it, which
  * row and how far down. Going back to that list returns to the row, and a pull request page moves
- * to the next or previous one of the list without going back. Kept for the browser tab, so it
- * outlives a reload.
+ * to the next or previous one of the list without going back. The detail history entry keeps its
+ * own list, and session storage keeps the row to restore when the list is shown again.
  */
 
 import { type RefObject, useEffect } from "react";
 import { navigate, parseRoute, pullHref } from "./route.ts";
 import { focusRow } from "./rowNav.ts";
 
-export interface ListPlace {
+interface ListRow {
+  href: string;
+  id: string;
+}
+
+interface ListPlace {
   /** The address of the page the list is on, with its search and filters. */
   address: string;
   /** Where each row leads, top to bottom: the pages of this app only. */
-  rows: string[];
-  /** The row to return to, by where it leads; null once the user is back on it. */
-  current: string | null;
+  rows: ListRow[];
+  /** The index of the row to return to. */
+  current: number;
   /** How far down the page was scrolled. */
   scroll: number;
 }
@@ -24,15 +29,17 @@ const PLACE_KEY = "redpaw-list-place";
 
 function readPlace(): ListPlace | null {
   try {
-    return JSON.parse(sessionStorage.getItem(PLACE_KEY) ?? "null") as ListPlace | null;
+    const place = JSON.parse(sessionStorage.getItem(PLACE_KEY) ?? "null") as ListPlace | null;
+    return typeof place?.current === "number" ? place : null;
   } catch {
     return null;
   }
 }
 
-function savePlace(place: ListPlace): void {
+function savePlace(place: ListPlace | null): void {
   try {
-    sessionStorage.setItem(PLACE_KEY, JSON.stringify(place));
+    if (place) sessionStorage.setItem(PLACE_KEY, JSON.stringify(place));
+    else sessionStorage.removeItem(PLACE_KEY);
   } catch {
     // not remembered; storage is blocked
   }
@@ -48,32 +55,57 @@ function rowLinks(list: HTMLElement): HTMLAnchorElement[] {
   return [...list.querySelectorAll<HTMLAnchorElement>('a[data-row][href^="#/"]')];
 }
 
-const hrefOf = (link: HTMLElement) => link.getAttribute("href") ?? "";
+function rowOf(link: HTMLAnchorElement): ListRow {
+  const href = link.getAttribute("href") ?? "";
+  return { href, id: link.dataset.listRow ?? href };
+}
+
+/** The list attached to this detail navigation, when the entry still shows its selected row. */
+function detailPlace(): ListPlace | null {
+  if (typeof window === "undefined") return null;
+  const place = window.history.state?.[PLACE_KEY] as ListPlace | undefined;
+  return place?.rows[place.current]?.href === addressNow() ? place : null;
+}
 
 /**
  * Which of the rows `present` to return to: the one the user left from, or when it has gone from
  * the list (a merged pull request) the nearest one after it, else before it. -1 when none is there.
  */
 export function rowToReturnTo(place: Pick<ListPlace, "rows" | "current">, present: string[]): number {
-  if (place.current === null) return -1;
-  const left = place.rows.indexOf(place.current);
-  const nearest = [place.current, ...place.rows.slice(left + 1), ...place.rows.slice(0, Math.max(left, 0)).reverse()];
-  const href = nearest.find((row) => present.includes(row));
-  return href === undefined ? -1 : present.indexOf(href);
+  const { current, rows } = place;
+  const nearest = [...rows.slice(current), ...rows.slice(0, current).reverse()];
+  const row = nearest.find(({ id }) => present.includes(id));
+  return row ? present.indexOf(row.id) : -1;
 }
 
 /** Remember the place in `list` when a row of it is opened, and return to it when the list is shown again. */
-export function useListPlace(list: RefObject<HTMLElement | null>): void {
+export function useListPlace(list: RefObject<HTMLElement | null>, ready = true): void {
   useEffect(() => {
     const element = list.current;
-    if (!element) return;
+    if (!element || !ready) return;
     const onClick = (event: MouseEvent) => {
       // a click that opens another browser tab leaves this one where it is
-      if (event.metaKey || event.ctrlKey || event.shiftKey || !(event.target instanceof Element)) return;
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        !(event.target instanceof Element)
+      )
+        return;
       const links = rowLinks(element);
-      const row = links.find((link) => link.contains(event.target as Element));
-      if (row)
-        savePlace({ address: addressNow(), rows: links.map(hrefOf), current: hrefOf(row), scroll: window.scrollY });
+      const target = event.target;
+      const current = links.findIndex((link) => link.contains(target));
+      if (current < 0) return;
+      const rows = links.map(rowOf);
+      const href = rows[current]?.href;
+      if (!href) return;
+      const place = { address: addressNow(), rows, current, scroll: window.scrollY };
+      event.preventDefault();
+      savePlace(place);
+      navigate(href, false, { [PLACE_KEY]: place });
     };
     element.addEventListener("click", onClick);
     // in the next frame, after the app has scrolled the new page to its top
@@ -81,9 +113,10 @@ export function useListPlace(list: RefObject<HTMLElement | null>): void {
       const place = readPlace();
       if (!place || place.address !== addressNow()) return;
       const links = rowLinks(element);
-      const row = links[rowToReturnTo(place, links.map(hrefOf))];
+      const present = links.map((link) => rowOf(link).id);
+      const row = links[rowToReturnTo(place, present)];
       if (!row) return;
-      savePlace({ ...place, current: null });
+      savePlace(null);
       // someone already typing in the search box keeps the focus
       if (document.activeElement?.matches("input, textarea")) return;
       window.scrollTo(0, place.scroll);
@@ -93,27 +126,27 @@ export function useListPlace(list: RefObject<HTMLElement | null>): void {
       element.removeEventListener("click", onClick);
       cancelAnimationFrame(frame);
     };
-  }, [list]);
+  }, [list, ready]);
 }
 
-/** The address of the list last opened from, when it is the tab `tab` of the page of the repo `key`. */
+/** The source list of the current detail entry, if it is on tab `tab` of repo `key`. */
 export function repoListAddress(key: string, tab: string): string | null {
-  const address = readPlace()?.address;
+  const address = detailPlace()?.address;
   const route = address ? parseRoute(address) : null;
   return address && route?.page === "repo" && route.key === key && route.tab === tab ? address : null;
 }
 
 /**
- * The pull request `step` away from `current` in the list it was opened from, by where it leads, or
- * among `open` when it was not opened from a list that has it. Null at either end.
+ * The index of the next distinct pull request from `current` in the given direction, or -1.
+ * A pull request missing from the list has index -1 and comes before all its rows.
  */
-export function pullBeside(rows: string[], open: string[], current: string, step: 1 | -1): string | null {
-  const same = (href: string) => href.toLowerCase() === current.toLowerCase();
-  const pulls = rows.filter((href) => href.startsWith("#/pull/"));
-  const list = pulls.some(same) ? pulls : open;
-  const at = list.findIndex(same);
-  // one that is not open and was not opened from a list comes before all of them
-  return list[at + step] ?? null;
+export function pullBeside(rows: string[], current: number, step: 1 | -1): number {
+  const shown = rows[current]?.toLowerCase();
+  for (let index = current + step; index >= 0 && index < rows.length; index += step) {
+    const href = rows[index];
+    if (href?.startsWith("#/pull/") && href.toLowerCase() !== shown) return index;
+  }
+  return -1;
 }
 
 /**
@@ -121,16 +154,17 @@ export function pullBeside(rows: string[], open: string[], current: string, step
  * open ones of its repo. It takes the place of the page shown, so back still leads to the list.
  */
 export function goToPullBeside(shown: { slug: string; number: number }, open: number[], step: 1 | -1): boolean {
-  const place = readPlace();
-  const href = pullBeside(
-    place?.rows ?? [],
-    open.map((number) => pullHref(shown.slug, number)),
-    pullHref(shown.slug, shown.number),
-    step,
-  );
+  const place = detailPlace();
+  const rows = place ? place.rows.map(({ href }) => href) : open.map((number) => pullHref(shown.slug, number));
+  const at = place?.current ?? open.indexOf(shown.number);
+  const current = pullBeside(rows, at, step);
+  const href = rows[current];
   if (!href) return false;
-  if (place?.rows.includes(href)) savePlace({ ...place, current: href });
-  navigate(href, true);
+  if (place) {
+    const next = { ...place, current };
+    savePlace(next);
+    navigate(href, true, { [PLACE_KEY]: next });
+  } else navigate(href, true);
   return true;
 }
 

@@ -3225,7 +3225,7 @@ describe("palette commands", () => {
   it("offers the shortcuts of a pull request and of a list only where they work", () => {
     const board = titles(appCommands(DEFAULT_SHORTCUTS, {}));
     const pull = titles(appCommands(DEFAULT_SHORTCUTS, { onPullPage: true }));
-    const list = titles(appCommands(DEFAULT_SHORTCUTS, { onList: true }));
+    const list = titles(appCommands(DEFAULT_SHORTCUTS, { listTab: "pulls" }));
     for (const title of [
       "Approve the pull request, after asking",
       "Go to the next pull request of the list",
@@ -3240,6 +3240,14 @@ describe("palette commands", () => {
     // these act on the row moved to, which the palette does not show
     expect(pull).not.toContain("Mark the file moved to as viewed, or take the mark off");
     expect(list).not.toContain("Merge the pull request moved to, after asking");
+  });
+
+  it("only offers issue filters available on the Issues tab", () => {
+    const issues = appCommands(DEFAULT_SHORTCUTS, { listTab: "issues" });
+    const ids = issues.filter((item) => item.id.startsWith("command:shortcut:list")).map((item) => item.id);
+    expect(ids).toEqual(
+      ["Open", "Closed", "All", "Created", "Assigned"].map((filter) => `command:shortcut:list${filter}`),
+    );
   });
 
   it("puts the page's repo first, other repos' actions after the app commands", () => {

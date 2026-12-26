@@ -449,7 +449,8 @@ export function PullFiles({
   );
   useShortcut("pullViewed", () => {
     // the current row is one of these only while this tab is shown
-    const file = shown.find((other) => other.path === currentRowItem());
+    const path = currentRowItem();
+    const file = shown.find((other) => other.path === path);
     if (!file) return showToast("info", "Move to a changed file first");
     if (range && !viewable.has(file.path))
       return showToast("info", "The pull request as a whole does not change this file, so it has no viewed mark");

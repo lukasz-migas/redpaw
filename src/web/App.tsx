@@ -556,11 +556,11 @@ function Board({
   const routeRowForPalette = rows.find((row) => row.key === routeKey) ?? null;
   const routePull = route?.page === "pull" ? route.number : null;
   // the tabs that search pull requests or issues, on the board and on a repo page
-  const listTab = route ? (route.page === "repo" ? route.tab : undefined) : tab;
-  const onList = listTab === "pulls" || listTab === "issues";
+  const activeTab = route ? (route.page === "repo" ? route.tab : undefined) : tab;
+  const listTab = activeTab === "pulls" || activeTab === "issues" ? activeTab : undefined;
   const paletteContext = useMemo<PaletteContext>(
-    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, onList }),
-    [routeRowForPalette, route?.page, routePull, onList],
+    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, listTab }),
+    [routeRowForPalette, route?.page, routePull, listTab],
   );
 
   if (!snapshot || !config) {

@@ -748,7 +748,7 @@ function Actions({
   const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
-  // the other actions that ask first: closing, either kind of auto-merge, and approving with the keyboard
+  // the other actions that ask first: closing, either kind of auto-merge, and approving
   const [asking, setAsking] = useState<"approve" | "close" | "auto-merge" | "merge-when-green" | null>(null);
   const [rerunFailed, setRerunFailed] = useState(false);
   // set from the settings each time the merge dialog opens
@@ -793,10 +793,11 @@ function Actions({
     setConfirming(true);
     void client.invalidateQueries({ queryKey: pullKey });
   };
-  useShortcut("pullApprove", () => {
+  const askApprove = () => {
     if (pull.viewerIsAuthor) showToast("info", "GitHub does not let you approve your own pull request");
     else if (!busy) setAsking("approve");
-  });
+  };
+  useShortcut("pullApprove", askApprove);
   // the dialog says so when it cannot be merged
   useShortcut("pullMerge", () => {
     if (mergeQueued) showToast("info", "The merge is already waiting in the retry queue");
@@ -858,7 +859,7 @@ function Actions({
               size="control"
               disabled={busy}
               title={`Approve${shortcutHint(shortcuts?.pullApprove ?? [])}`}
-              onClick={() => run("approve")}
+              onClick={askApprove}
             >
               Approve
             </Button>

@@ -1,104 +1,144 @@
+// @vitest-environment happy-dom
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, createElement, useRef } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ActivityItem } from "../src/shared/types.ts";
+import { ActivityTab } from "../src/web/components/ActivityTab.tsx";
 import {
   goToPullBeside,
-  type ListPlace,
   pullBeside,
   repoListAddress,
   requestMerge,
   rowToReturnTo,
   takeMergeRequest,
+  useListPlace,
 } from "../src/web/listPlace.ts";
 
 const [one, two, three] = ["#/pull/org/app/1", "#/pull/org/app/2", "#/pull/org/lib/3"] as const;
 
 describe("the row to return to", () => {
-  const rows = [one, two, three];
+  const rows = [one, two, three].map((href) => ({ href, id: href }));
 
-  it("is the one the user left from", () => {
-    expect(rowToReturnTo({ rows, current: two }, rows)).toBe(1);
-  });
-
-  it("is the nearest one left when that one has gone, the one after it first", () => {
-    expect(rowToReturnTo({ rows, current: two }, [one, three])).toBe(1);
-    expect(rowToReturnTo({ rows, current: three }, [one, two])).toBe(1);
-    expect(rowToReturnTo({ rows, current: two }, ["#/pull/org/new/9"])).toBe(-1);
-  });
-
-  it("is none once the user is back in the list", () => {
-    expect(rowToReturnTo({ rows, current: null }, rows)).toBe(-1);
+  it("is the one the user left from or the nearest row that remains", () => {
+    expect(rowToReturnTo({ rows, current: 1 }, [one, two, three])).toBe(1);
+    expect(rowToReturnTo({ rows, current: 1 }, [one, three])).toBe(1);
+    expect(rowToReturnTo({ rows, current: 2 }, [one, two])).toBe(1);
+    expect(rowToReturnTo({ rows, current: 1 }, ["#/pull/org/new/9"])).toBe(-1);
   });
 });
 
 describe("the pull request beside the one shown", () => {
-  it("follows the list it was opened from, across repos and past other rows", () => {
-    const rows = [one, "#/issue/org/app/8", two, three];
-    expect(pullBeside(rows, [], one, 1)).toBe(two);
-    expect(pullBeside(rows, [], two, 1)).toBe(three);
-    expect(pullBeside(rows, [], two, -1)).toBe(one);
-    expect(pullBeside(rows, [], "#/pull/Org/App/2", 1)).toBe(three);
+  it("follows the list across repos, skipping non-pull rows and the same pull request", () => {
+    const rows = [one, "#/pull/Org/App/1", "#/issue/org/app/8", two, three];
+    expect(pullBeside(rows, 0, 1)).toBe(3);
+    expect(pullBeside(rows, 3, 1)).toBe(4);
+    expect(pullBeside(rows, 3, -1)).toBe(1);
   });
 
-  it("stops at both ends", () => {
-    expect(pullBeside([one, two], [], two, 1)).toBeNull();
-    expect(pullBeside([one, two], [], one, -1)).toBeNull();
-  });
-
-  it("goes through the open ones of the repo when no list has it", () => {
-    expect(pullBeside([three], [two, one], two, 1)).toBe(one);
-    // a closed one opened by its address comes before all of them
-    expect(pullBeside([], [two, one], "#/pull/org/app/7", 1)).toBe(two);
-    expect(pullBeside([], [two, one], "#/pull/org/app/7", -1)).toBeNull();
-    expect(pullBeside([], [], one, 1)).toBeNull();
+  it("stops at both ends and starts before the list when the current pull request is absent", () => {
+    expect(pullBeside([one, two], 1, 1)).toBe(-1);
+    expect(pullBeside([one, two], 0, -1)).toBe(-1);
+    expect(pullBeside([one, two], -1, 1)).toBe(0);
+    expect(pullBeside([one, two], -1, -1)).toBe(-1);
+    expect(pullBeside([], -1, 1)).toBe(-1);
   });
 });
 
+function RepoList() {
+  const list = useRef<HTMLDivElement>(null);
+  useListPlace(list);
+  return createElement(
+    "div",
+    { ref: list },
+    [one, three].map((href) => createElement("a", { key: href, href, "data-row": "" }, href)),
+  );
+}
+
 describe("the place kept while a page is open", () => {
-  const stored = new Map<string, string>();
-  const keep = (place: ListPlace) => stored.set("redpaw-list-place", JSON.stringify(place));
-  const kept = () => JSON.parse(stored.get("redpaw-list-place") ?? "null") as ListPlace | null;
-  const location = { hash: "" };
-  const replaceState = vi.fn((_state: unknown, _title: string, href: string) => {
-    location.hash = href;
-  });
+  const mount = document.createElement("div");
+  let root: ReturnType<typeof createRoot>;
 
   beforeEach(() => {
-    stored.clear();
-    replaceState.mockClear();
-    vi.stubGlobal("sessionStorage", {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => stored.set(key, value),
-    });
-    vi.stubGlobal("window", { location, history: { state: null, replaceState }, dispatchEvent: () => true });
-    vi.stubGlobal("HashChangeEvent", class {});
-  });
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("moves with the pull request shown, in the same history entry", () => {
-    location.hash = one;
-    keep({ address: "#/reviews", rows: [one, two], current: one, scroll: 40 });
-    expect(goToPullBeside({ slug: "org/app", number: 1 }, [], 1)).toBe(true);
-    expect(location.hash).toBe(two);
-    expect(replaceState).toHaveBeenCalledOnce();
-    expect(kept()).toEqual({ address: "#/reviews", rows: [one, two], current: two, scroll: 40 });
-    expect(goToPullBeside({ slug: "org/app", number: 2 }, [], 1)).toBe(false);
-    expect(location.hash).toBe(two);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    document.body.append(mount);
+    root = createRoot(mount);
   });
 
-  it("gives the address of a repo's list with its filters, for that repo and tab only", () => {
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    mount.remove();
+    sessionStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the source list only for the history entry opened from it", async () => {
     const address = "#/repo/org/app?tab=pulls&state=merged&author=%40me";
-    expect(repoListAddress("org/app", "pulls")).toBeNull();
-    keep({ address, rows: [one], current: one, scroll: 0 });
+    history.replaceState(null, "", address);
+    await act(async () => root.render(createElement(RepoList)));
+    mount.querySelector<HTMLAnchorElement>(`a[href="${one}"]`)?.click();
+    expect(location.hash).toBe(one);
     expect(repoListAddress("org/app", "pulls")).toBe(address);
-    expect(repoListAddress("org/lib", "pulls")).toBeNull();
     expect(repoListAddress("org/app", "issues")).toBeNull();
-  });
+    expect(repoListAddress("org/lib", "pulls")).toBeNull();
+    const entries = history.length;
+    expect(goToPullBeside({ slug: "org/app", number: 1 }, [1, 2], 1)).toBe(true);
+    expect(location.hash).toBe(three);
+    expect(history.length).toBe(entries);
 
-  it("does without storage", () => {
-    vi.stubGlobal("sessionStorage", undefined);
+    // An independent open of the same PR, as the command palette does after returning to the list.
+    history.back();
+    expect(location.hash).toBe(address);
     location.hash = one;
     expect(repoListAddress("org/app", "pulls")).toBeNull();
     expect(goToPullBeside({ slug: "org/app", number: 1 }, [1, 2], 1)).toBe(true);
     expect(location.hash).toBe(two);
+  });
+
+  it("restores the exact activity entry and uses the order of the displayed groups", async () => {
+    const from = "2026-01-01";
+    const to = "2026-01-03";
+    const address = `#/activity?from=${from}&to=${to}`;
+    const item = (kind: ActivityItem["kind"], repo: string, number: number, day: string): ActivityItem => ({
+      kind,
+      repo,
+      title: `${repo} #${number}`,
+      date: `${day}T12:00:00Z`,
+      number,
+      url: `https://github.com/${repo}/pull/${number}`,
+      sha: null,
+      key: null,
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY } } });
+    client.setQueryData(["config"], { summaryAi: { provider: "none" } });
+    client.setQueryData(["activity", from, to], {
+      problems: [],
+      items: [
+        item("pull-opened", "org/app", 1, from),
+        item("pull-opened", "org/app", 2, to),
+        item("pull-merged", "org/app", 1, to),
+        item("pull-opened", "org/lib", 3, from),
+      ],
+    });
+    history.replaceState(null, "", address);
+    const activity = createElement(QueryClientProvider, { client }, createElement(ActivityTab));
+    const linksToOne = () => [...mount.querySelectorAll<HTMLAnchorElement>(`a[data-row][href="${one}"]`)];
+    await act(async () => root.render(activity));
+    expect(linksToOne()).toHaveLength(2);
+    linksToOne()[1]?.click();
+    expect(location.hash).toBe(one);
+    expect(goToPullBeside({ slug: "org/app", number: 1 }, [1, 2], 1)).toBe(true);
+    expect(location.hash).toBe(three);
+    expect(goToPullBeside({ slug: "org/lib", number: 3 }, [], -1)).toBe(true);
+    expect(location.hash).toBe(one);
+
+    await act(async () => root.render(null));
+    history.back();
+    expect(location.hash).toBe(address);
+    await act(async () => root.render(activity));
+    await vi.waitFor(() => expect(document.activeElement).toBe(linksToOne()[1]));
+    client.clear();
   });
 });
 

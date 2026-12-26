@@ -47,7 +47,7 @@ import {
   type WorktreeState,
 } from "../../shared/types.ts";
 import { ago, fetchRepoRuns, post, useCommitSearch } from "../api.ts";
-import { issueHref, navigate, pullHref, repoHref, runHref } from "../route.ts";
+import { issueHref, navigate, pullHref, repoHref, runHref, type SearchTab } from "../route.ts";
 import { formatCombo } from "../shortcuts.ts";
 import { dismissToast, showToast, toastWhile } from "../toast.ts";
 
@@ -340,15 +340,15 @@ const PAGE_BOUND = new Set<ShortcutAction>([
 /**
  * The shortcut actions of the settings as commands, each with its first key, then "fetch all" and
  * "pull all". The repo page's own (its tabs) are there only `onRepoPage`, those of a pull request
- * only `onPullPage`, and the filters of a list of pull requests or issues only `onList`.
+ * only `onPullPage`, and the filters available on the active `listTab`.
  */
 export function appCommands(
   shortcuts: Shortcuts,
   {
     onRepoPage = false,
     onPullPage = false,
-    onList = false,
-  }: Partial<Record<"onRepoPage" | "onPullPage" | "onList", boolean>>,
+    listTab,
+  }: { onRepoPage?: boolean; onPullPage?: boolean; listTab?: SearchTab },
 ): PaletteItem[] {
   const items: PaletteItem[] = [];
   for (const [action, title] of Object.entries(SHORTCUT_ACTIONS) as [ShortcutAction, string][]) {
@@ -358,7 +358,7 @@ export function appCommands(
     if (action === "filter" && onRepoPage) continue;
     if (shortcutScope(action) === "repo" && !onRepoPage) continue;
     if (shortcutScope(action) === "pull" && !onPullPage) continue;
-    if (shortcutScope(action) === "list" && !onList) continue;
+    if (shortcutScope(action) === "list" && (!listTab || (action === "listMerged" && listTab !== "pulls"))) continue;
     const combo = shortcuts[action]?.[0];
     items.push({
       id: `command:shortcut:${action}`,
@@ -390,8 +390,8 @@ export interface PaletteContext {
   onRepoPage: boolean;
   /** The number of the pull request on the page, if it is one. */
   pull: number | null;
-  /** On a tab that lists pull requests or issues, where the shortcuts of its filters work. */
-  onList?: boolean;
+  /** The active pull request or issue list, where its filter shortcuts work. */
+  listTab?: SearchTab;
 }
 
 /**
@@ -425,7 +425,7 @@ export function allItems(
     ...appCommands(shortcuts, {
       onRepoPage: context.onRepoPage,
       onPullPage: context.pull !== null,
-      onList: context.onList,
+      listTab: context.listTab,
     }),
     ...groupItems(groups, currentGroup),
     ...others.flatMap((row) => repoActions(row, apps, false)),
