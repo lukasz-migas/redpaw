@@ -75,6 +75,9 @@ const CHANGE_STYLES: Record<typeof DIFF_CHANGES.fallback, CSSProperties> = {
 export function Thread({ thread, now }: { thread: PullThread; now: number }) {
   return (
     <div
+      // focused by the shortcut that goes to the next unresolved thread
+      tabIndex={-1}
+      data-thread={thread.comments[0]?.url}
       className={cn(
         "space-y-2 rounded-lg border bg-card p-2 font-sans text-card-foreground",
         thread.isResolved && "opacity-60",

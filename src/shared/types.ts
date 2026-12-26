@@ -163,6 +163,8 @@ export const SHORTCUT_ACTIONS = {
   pullFiles: "Show the files changed by the pull request",
   pullChecks: "Show the checks of the pull request",
   pullViewed: "Mark the file moved to as viewed, or take the mark off",
+  pullNextUnviewed: "Open the next file not viewed yet",
+  pullNextThread: "Go to the next unresolved comment thread",
   pullApprove: "Approve the pull request, after asking",
   pullMerge: "Merge the pull request, after asking",
   pullNext: "Go to the next pull request of the list",
@@ -173,7 +175,7 @@ export const SHORTCUT_ACTIONS = {
   listAll: "List the pull requests or issues in any state",
   listCreated: "List only what you created, or everyone's again",
   listAssigned: "List only what is assigned to you, or everyone's again",
-  listMerge: "Merge the pull request moved to, after asking",
+  listMerge: "Merge the selected pull requests, or else the one moved to, after asking",
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
 
@@ -280,6 +282,8 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   pullFiles: ["2"],
   pullChecks: ["3"],
   pullViewed: ["v"],
+  pullNextUnviewed: ["shift+v"],
+  pullNextThread: ["c"],
   pullApprove: ["a"],
   pullMerge: ["m"],
   pullNext: ["shift+j"],

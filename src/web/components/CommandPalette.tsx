@@ -334,6 +334,8 @@ const PAGE_BOUND = new Set<ShortcutAction>([
   "tickedLabels",
   "tickedAssignees",
   "pullViewed",
+  "pullNextUnviewed",
+  "pullNextThread",
   "listMerge",
 ]);
 

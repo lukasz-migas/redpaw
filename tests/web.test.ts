@@ -102,6 +102,8 @@ import {
   FileDiff,
   filesByFolder,
   matchesFileFilter,
+  nextToView,
+  openThreadsInOrder,
   PullFiles,
 } from "../src/web/components/PullFiles.tsx";
 import { conflictPrompt, conversationOf, PullPage } from "../src/web/components/PullPage.tsx";
@@ -1765,6 +1767,7 @@ describe("PullPage", () => {
           now: 0,
           scope: { kind: "commit", sha },
           onScope: () => {},
+          onShow: () => {},
         }),
       ),
     ).replaceAll("<!-- -->", "");
@@ -1785,6 +1788,57 @@ describe("PullPage", () => {
     expect(matchesFileFilter(file, "web tsx")).toBe(true);
     expect(matchesFileFilter(file, "pulls.tsx")).toBe(true);
     expect(matchesFileFilter(file, "web server")).toBe(false);
+  });
+
+  it("finds the next file to view: the current one while it is closed, else the next, from the top again", () => {
+    const files = ["a", "b", "c", "d"].map((path) => ({ path }));
+    const next = (current: string | null, left: string, open = "") =>
+      nextToView(
+        files,
+        current,
+        (file) => left.includes(file.path),
+        (file) => open.includes(file.path),
+      );
+    expect(next(null, "bd")).toBe("b");
+    expect(next("a", "bd")).toBe("b");
+    expect(next("b", "bd")).toBe("b"); // moved to, but not opened yet
+    expect(next("b", "bd", "b")).toBe("d");
+    expect(next("d", "bd", "d")).toBe("b");
+    expect(next("gone", "bd")).toBe("b");
+    expect(next("b", "b", "b")).toBeNull();
+    expect(next("a", "")).toBeNull();
+  });
+
+  it("lists the unresolved threads in the order the page shows them", () => {
+    const thread = (path: string, line: number | null, side: "LEFT" | "RIGHT" = "RIGHT", isResolved = false) => ({
+      path,
+      line,
+      side,
+      isResolved,
+      comments: [],
+    });
+    const patch = "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n@@ -20,2 +20,2 @@\n-twenty\n+20\n last";
+    const files = [
+      { path: "b.ts", patch },
+      { path: "a.ts", patch: null },
+      { path: "none.ts", patch },
+    ];
+    const threads = [
+      thread("a.ts", 4),
+      thread("b.ts", 20),
+      thread("b.ts", 3, "RIGHT", true),
+      thread("b.ts", 2, "LEFT"),
+      thread("b.ts", null), // on an earlier version, so above the diff
+      thread("hidden.ts", 1),
+    ];
+    const byFile = Map.groupBy(threads, (each) => each.path);
+    const order = openThreadsInOrder(files, byFile);
+    expect(order.map(({ path, line }) => [path, line])).toEqual([
+      ["b.ts", null],
+      ["b.ts", 2],
+      ["b.ts", 20],
+      ["a.ts", 4],
+    ]);
   });
 
   it("groups the files by folder, in the order they come", () => {
@@ -2721,6 +2775,8 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "m", "pull")).toBe("pullMerge");
     expect(actionFor(shortcuts, "a", "pull")).toBe("pullApprove");
     expect(actionFor(shortcuts, "shift+j", "pull")).toBe("pullNext");
+    expect(actionFor(shortcuts, "shift+v", "pull")).toBe("pullNextUnviewed");
+    expect(actionFor(shortcuts, "c", "pull")).toBe("pullNextThread");
     expect(actionFor(shortcuts, "m", "issue")).toBeNull();
     expect(shortcutsClash("listMerge", "pullMerge")).toBe(false);
     expect(shortcutsClash("listMerge", "issueEdit")).toBe(false);

@@ -486,6 +486,8 @@ function Board({
         if (!goToPullBeside(shown, open, step))
           showToast("info", `There is no ${step === 1 ? "next" : "previous"} pull request in the list`);
       } else if (action === "listMerge") {
+        // the bar over the list merges the ticked ones, when there are any
+        if (emitShortcut(action)) return;
         const row = currentPullRow();
         if (row) {
           requestMerge(row.getAttribute("href") ?? "");

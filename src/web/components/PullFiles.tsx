@@ -20,17 +20,18 @@ import {
   Space,
   WrapText,
 } from "lucide-react";
-import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { filePatch, patchSides } from "../../shared/diff.ts";
+import { filePatch, parsePatch, patchSides } from "../../shared/diff.ts";
 import { generatedKind, imageType } from "../../shared/files.ts";
 import type { PullCommit, PullDetail, PullFile, PullThread } from "../../shared/types.ts";
 import { post, pullBlobUrl, useConfig, usePullChanges } from "../api.ts";
-import { currentRowItem, moveRow } from "../rowNav.ts";
-import { useShortcut } from "../shortcuts.ts";
+import { currentRowItem, focusRow, moveRow } from "../rowNav.ts";
+import { formatCombo, useShortcut } from "../shortcuts.ts";
 import { DIFF_WHITESPACE, DIFF_WRAP, PULL_FILE_TREE, setSetting, useSetting } from "../theme.ts";
 import { errorMessage, showToast } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread, useDiffStyle } from "./Diff.tsx";
@@ -72,6 +73,39 @@ export function matchesFileFilter(file: Pick<PullFile, "path" | "from">, filter:
     .toLowerCase()
     .split(/\s+/)
     .every((word) => where.includes(word));
+}
+
+/**
+ * The file to view next, by path: the `current` one while it is closed and still to be viewed, else
+ * the next one `toView` after it, starting over at the top. Null when no other is left.
+ */
+export function nextToView<T extends { path: string }>(
+  files: T[],
+  current: string | null,
+  toView: (file: T) => boolean,
+  isOpen: (file: T) => boolean,
+): string | null {
+  const at = files.findIndex((file) => file.path === current);
+  const here = files[at];
+  if (here && toView(here) && !isOpen(here)) return here.path;
+  const others = [...files.slice(at + 1), ...files.slice(0, Math.max(at, 0))];
+  return others.find(toView)?.path ?? null;
+}
+
+/** The unresolved threads of `files` as the page shows them: file by file, those above a diff before those in it. */
+export function openThreadsInOrder(
+  files: Pick<PullFile, "path" | "patch">[],
+  threadsByFile: Map<string, PullThread[]>,
+): PullThread[] {
+  return files.flatMap((file) => {
+    const open = (threadsByFile.get(file.path) ?? NO_THREADS).filter((thread) => !thread.isResolved);
+    if (open.length < 2) return open;
+    const lines = parsePatch(file.patch ?? "");
+    // -1 for one whose line is not in the diff, which is listed above it
+    const placeOf = ({ side, line }: PullThread) =>
+      line === null ? -1 : lines.findIndex((each) => line === (side === "LEFT" ? each.oldLine : each.newLine));
+    return open.sort((a, b) => placeOf(a) - placeOf(b));
+  });
 }
 
 /** The element id of a file's diff, for jumping to it from the list. */
@@ -350,11 +384,14 @@ export function PullFiles({
   now,
   scope,
   onScope,
+  onShow,
 }: {
   pull: PullDetail;
   now: number;
   scope: DiffScope;
   onScope: (scope: DiffScope) => void;
+  /** Show this section, when a shortcut goes to something in it. */
+  onShow: () => void;
 }) {
   const [diffStyle, setDiffStyle] = useDiffStyle();
   const wrap = useSetting(DIFF_WRAP) === "wrap";
@@ -436,10 +473,8 @@ export function PullFiles({
     onToggle(path, true);
     // after the diff has opened, so it is scrolled to where it will be
     requestAnimationFrame(() => {
-      const target = document.getElementById(fileAnchor(path));
-      target?.scrollIntoView({ block: "start" });
-      // j and k go on from this file
-      target?.querySelector("summary")?.focus({ preventScroll: true });
+      // j and k go on from this file, also after another tab was shown
+      focusRow(document.getElementById(fileAnchor(path))?.querySelector("summary") ?? undefined);
     });
   };
 
@@ -460,11 +495,71 @@ export function PullFiles({
     if (viewed) requestAnimationFrame(() => moveRow(1));
   });
   const isOpen = (file: PullFile) => opened[file.path] ?? false;
+  useShortcut("pullNextUnviewed", () => {
+    flushSync(onShow);
+    const toView = (file: PullFile) => file.viewed !== "VIEWED" && (!range || viewable.has(file.path));
+    const path = nextToView(shown, currentRowItem(), toView, isOpen);
+    if (path) jump(path);
+    else showToast("info", "No other file shown is left to view");
+  });
+  // the thread gone to last, which the next one follows while its file is still the current one
+  const lastThread = useRef<PullThread | null>(null);
+  const threadTimer = useRef(0);
+  useEffect(() => () => window.clearInterval(threadTimer.current), []);
+  const jumpToThread = (thread: PullThread) => {
+    const url = thread.comments[0]?.url;
+    const box = document.getElementById(fileAnchor(thread.path));
+    const summary = box?.querySelector("summary");
+    if (!box || !summary) return;
+    lastThread.current = thread;
+    onToggle(thread.path, true);
+    // the file is the current row, so j, k and v go on from it
+    focusRow(summary);
+    window.clearInterval(threadTimer.current);
+    let tries = 0;
+    // the viewer draws the diff, and the threads in it, a moment after the file opens
+    threadTimer.current = window.setInterval(() => {
+      const drawn = [...box.querySelectorAll<HTMLElement>("[data-thread]")].find((each) => each.dataset.thread === url);
+      const moved = document.activeElement !== summary;
+      const ready = drawn !== undefined && drawn.getClientRects().length > 0;
+      if (!moved && !ready && ++tries < 100) return;
+      window.clearInterval(threadTimer.current);
+      if (moved) return;
+      if (ready) {
+        drawn.focus({ preventScroll: true });
+        drawn.scrollIntoView({ block: "start" });
+      } else showToast("info", "The thread is on a line of the text diff; switch this file to Text to see it");
+    }, 50);
+  };
+  useShortcut("pullNextThread", () => {
+    flushSync(onShow);
+    if (range) return showToast("info", "Review comments show only with all changes");
+    const threads = openThreadsInOrder(shown, threadsByFile);
+    if (threads.length === 0)
+      return showToast(
+        "info",
+        openThreads > 0 ? "No file shown has an unresolved comment thread" : "There are no unresolved comment threads",
+      );
+    const current = currentRowItem();
+    const last = lastThread.current;
+    const passed =
+      last?.path === current ? threads.findIndex((thread) => thread.comments[0]?.url === last?.comments[0]?.url) : -1;
+    // the first one in the current file or a later one, unless one of its threads was gone to
+    const at = Math.max(
+      shown.findIndex((file) => file.path === current),
+      0,
+    );
+    const from = new Set(shown.slice(at).map((file) => file.path));
+    const next = passed >= 0 ? threads[passed + 1] : threads.find((thread) => from.has(thread.path));
+    const target = next ?? threads[0];
+    if (target) jumpToThread(target);
+  });
   // with any shown file open the button closes them all; otherwise it opens them all
   const anyOpen = shown.some(isOpen);
   const setAll = (open: boolean) =>
     setOpened((now) => ({ ...now, ...Object.fromEntries(shown.map((file) => [file.path, open])) }));
-  const viewedKey = useConfig()?.shortcuts?.pullViewed[0];
+  const shortcuts = useConfig()?.shortcuts;
+  const threadKey = shortcuts?.pullNextThread[0];
   const viewedCount = files.filter((file) => file.viewed === "VIEWED").length;
 
   return (
@@ -528,7 +623,7 @@ export function PullFiles({
         {openThreads > 0 && !range && (
           <ToggleButton
             on={onlyOpenNow}
-            title={onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}
+            title={`${onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}${threadKey ? `. ${formatCombo(threadKey)} goes to the next unresolved thread` : ""}`}
             onClick={() => setOnlyOpen(!onlyOpenNow)}
           >
             <MessageSquare /> {openThreads} unresolved
@@ -562,7 +657,8 @@ export function PullFiles({
         )}
         <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
           {viewedCount} of {pull.files.length} viewed
-          <ShortcutKey combo={viewedKey} does="mark the file moved to as viewed and go to the next" />
+          <ShortcutKey combo={shortcuts?.pullViewed[0]} does="mark the file moved to as viewed and go to the next" />
+          <ShortcutKey combo={shortcuts?.pullNextUnviewed[0]} does="open the next file not viewed yet" />
         </span>
       </div>
       {range && (
