@@ -6,14 +6,25 @@ import { Cache } from "../src/server/config.ts";
 import {
   autoMergeDepPull,
   fetchDepUpdates,
+  fetchMergePreviews,
   mapDepPull,
   mergeDepPull,
+  mergePickedPull,
   NO_CHECKS_AFTER_MS,
 } from "../src/server/depUpdates.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { Remote } from "../src/server/remote.ts";
-import { autoMergeable, depState, groupUpdates, mergeable, parseUpdate } from "../src/shared/depUpdates.ts";
-import type { BulkEvent, DepPull } from "../src/shared/types.ts";
+import {
+  autoMergeable,
+  depState,
+  groupUpdates,
+  isGreenUpdate,
+  mergeable,
+  notReady,
+  parseUpdate,
+} from "../src/shared/depUpdates.ts";
+import type { BulkEvent, DepPull, FoundPull, MergePreview } from "../src/shared/types.ts";
+import { pickedBatch } from "../src/web/components/PullMergeBar.tsx";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -43,6 +54,119 @@ function pull(change: Partial<DepPull> = {}): DepPull {
     ...change,
   };
 }
+
+function preview(change: Partial<MergePreview> = {}): MergePreview {
+  return {
+    slug: "o/a",
+    number: 1,
+    title: "Fix it",
+    open: true,
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    checks: "SUCCESS",
+    changesRequested: false,
+    headSha: HEAD,
+    baseRef: "main",
+    ownHeadRef: "fix-it",
+    mergeState: "CLEAN",
+    mergeMethod: "squash",
+    bot: false,
+    approved: false,
+    ...change,
+  };
+}
+
+describe("pull requests picked for a batch merge", () => {
+  it("says why one is not ready", () => {
+    expect(notReady(preview())).toBeNull();
+    // no checks at all in a repo without any; GitHub still working out conflicts is left to the server
+    expect(notReady(preview({ checks: null, mergeable: "UNKNOWN" }))).toBeNull();
+    for (const [change, why] of [
+      [{ open: false }, /no longer open/],
+      [{ isDraft: true }, /draft/],
+      [{ mergeable: "CONFLICTING" }, /conflicts/],
+      [{ checks: "FAILURE" }, /failing/],
+      [{ checks: "PENDING" }, /running/],
+      [{ checks: "EXPECTED" }, /not registered/],
+      [{ mergeState: "BEHIND" }, /behind its base/],
+      [{ mergeState: "UNSTABLE" }, /not green/],
+      [{ mergeState: "BLOCKED" }, /protection blocks/],
+      [{ mergeState: "BLOCKED", bot: true, approved: true }, /protection blocks/],
+      [{ mergeMethod: null }, /no merge method/],
+      [{ changesRequested: true }, /asks for changes/],
+    ] as const) {
+      expect(notReady(preview(change))).toMatch(why);
+    }
+    // the approval a batch gives a bot's may be all that protection waits for
+    expect(notReady(preview({ mergeState: "BLOCKED", bot: true }))).toBeNull();
+  });
+
+  it("leaves out one that goes into the branch of another picked one, whatever becomes of that one", () => {
+    const picked = [7, 8, 9].map((number) => ({ slug: "o/a", number, title: `PR ${number}` }));
+    const batch = pickedBatch(picked, [
+      preview({ number: 7, ownHeadRef: "first" }),
+      preview({ number: 8, ownHeadRef: "second", baseRef: "first" }),
+      // a fork's branch is not the base of the same name
+      preview({ number: 9, ownHeadRef: null }),
+    ]);
+    expect(batch.pulls.map((pull) => pull.number)).toEqual([7, 9]);
+    expect(batch.skipped).toEqual([
+      { slug: "o/a", number: 8, title: "PR 8", why: "goes into the branch of #7, which is also selected" },
+    ]);
+  });
+
+  it("takes the ready ones oldest first, and lists the rest with the reason", () => {
+    const batch = pickedBatch(
+      [
+        { slug: "O/A", number: 9, title: "Nine" },
+        { slug: "O/A", number: 2, title: "Two" },
+        { slug: "O/A", number: 5, title: "Five" },
+        { slug: "O/A", number: 7, title: "Seven" },
+      ],
+      [preview({ number: 9 }), preview({ number: 2 }), preview({ number: 5, checks: "FAILURE" })],
+    );
+    expect(batch.title).toBe("Merge 2 pull requests");
+    expect(batch.pulls.map((pull) => pull.number)).toEqual([2, 9]);
+    expect(batch.skipped).toEqual([
+      { slug: "O/A", number: 5, title: "Five", why: "checks failing" },
+      { slug: "O/A", number: 7, title: "Seven", why: "GitHub could not read it" },
+    ]);
+  });
+
+  it("knows a green dependency update in the list", () => {
+    const found = (change: Partial<FoundPull> = {}): FoundPull => ({
+      slug: "o/a",
+      number: 1,
+      title: "Bump hono from 4.13.23 to 4.13.24",
+      url: "https://github.com/o/a/pull/1",
+      updatedAt: "2026-12-08T10:00:00Z",
+      author: "dependabot[bot]",
+      assignees: [],
+      labels: [],
+      state: "open",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      checks: "SUCCESS",
+      ...change,
+    });
+    expect(isGreenUpdate(found(), true)).toBe(true);
+    // as the board's own read names the author
+    expect(isGreenUpdate(found({ author: "renovate" }), true)).toBe(true);
+    expect(isGreenUpdate(found({ checks: null }), false)).toBe(true);
+    for (const change of [
+      { author: "someone" },
+      { author: null },
+      { state: "merged" },
+      { isDraft: true },
+      { mergeable: "CONFLICTING" },
+      { checks: "PENDING" },
+      { checks: null },
+      { checks: undefined },
+    ] as Partial<FoundPull>[]) {
+      expect(isGreenUpdate(found(change), true)).toBe(false);
+    }
+  });
+});
 
 describe("parseUpdate", () => {
   it("reads the package and version from Dependabot and Renovate titles", () => {
@@ -331,6 +455,86 @@ describe("dependency batches against GitHub", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("merges a person's pull request picked from the list without approving it", async () => {
+    const person = { author: { __typename: "User", login: "someone" } };
+    answers["graphql DepPullNow"] = now(person);
+    answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };
+    expect(await mergePickedPull(target, noWait)).toBe("Merged #7 (squash)");
+    expect(writes().map((call) => call.url)).toEqual(["/repos/o/a/pulls/7/merge"]);
+  });
+
+  it("approves a bot's picked from the list", async () => {
+    answers["graphql DepPullNow"] = now();
+    answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };
+    expect(await mergePickedPull(target, noWait)).toBe("Approved and merged #7 (squash)");
+  });
+
+  it("refuses a person's without any write when it is blocked, not green, or a review asks for changes", async () => {
+    // a person's account named after a bot is still a person
+    const author = { __typename: "User", login: "renovate" };
+    answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "blocked" };
+    for (const [change, error] of [
+      [{}, /Branch protection blocks the merge/],
+      [{ reviewDecision: "CHANGES_REQUESTED" }, /asks for changes/],
+      [{ commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } }, /not green/],
+      [{ headRefOid: "b".repeat(40) }, /new commits/],
+    ] as const) {
+      answers["graphql DepPullNow"] = now({ author, ...change });
+      await expect(mergePickedPull(target, noWait)).rejects.toThrow(error);
+    }
+    expect(writes()).toEqual([]);
+  });
+
+  it("reads how picked pull requests stand, leaving out one GitHub cannot read", async () => {
+    const node = {
+      title: "Fix it",
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      headRefOid: HEAD,
+      headRefName: "fix-it",
+      baseRefName: "main",
+      isCrossRepository: false,
+      mergeStateStatus: "CLEAN",
+      reviewDecision: null,
+      viewerLatestReview: null,
+      author: { __typename: "User", login: "someone" },
+      commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
+    };
+    answers["graphql MergePreviews"] = {
+      data: {
+        p0: {
+          squashMergeAllowed: true,
+          viewerDefaultMergeMethod: "SQUASH",
+          defaultBranchRef: { target: { statusCheckRollup: { state: "SUCCESS" } } },
+          pullRequest: node,
+        },
+        p1: { squashMergeAllowed: true, pullRequest: null },
+      },
+      errors: [{ message: "Could not resolve to a PullRequest" }],
+    };
+    expect(
+      await fetchMergePreviews([
+        { slug: "o/a", number: 1 },
+        { slug: "o/a", number: 2 },
+      ]),
+    ).toEqual([preview({ checks: "EXPECTED" })]);
+  });
+
+  it("previews a head with no checks as the merge judges it: waiting while fresh, green once settled", async () => {
+    const read = async (committedDate: string | undefined) => {
+      const commits = { nodes: [{ commit: { committedDate, statusCheckRollup: null } }] };
+      answers["graphql MergePreviews"] = {
+        data: { p0: { squashMergeAllowed: true, defaultBranchRef: null, pullRequest: { state: "OPEN", commits } } },
+      };
+      return (await fetchMergePreviews([{ slug: "o/a", number: 1 }]))[0]?.checks;
+    };
+    const pushed = (ago: number) => new Date(Date.now() - ago).toISOString();
+    expect(await read(pushed(10_000))).toBe("EXPECTED");
+    expect(await read(undefined)).toBe("EXPECTED");
+    expect(await read(pushed(NO_CHECKS_AFTER_MS + 1000))).toBeNull();
+  });
+
   it("turns on auto-merge with the repo's method at the head shown", async () => {
     answers["graphql DepPullNow"] = now({
       commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] },
@@ -374,9 +578,9 @@ describe("dependency batches against GitHub", () => {
     } as unknown as Board;
     const history = new ActionHistory(":memory:");
     const app = createApp(board, new Cache(":memory:"), {} as CiProvider, new Remote(4318, null), () => null, history);
-    const post = (numbers: number[]) =>
+    const post = (numbers: number[], path = "/api/deps/merge") =>
       app.request(
-        "/api/deps/merge",
+        path,
         {
           method: "POST",
           headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
@@ -411,6 +615,22 @@ describe("dependency batches against GitHub", () => {
       ["pull.merge", "Merged #7 (squash)", "ok", "Merge dependency updates"],
     ]);
     expect(new Set(entries.map((entry) => entry.batchId)).size).toBe(1);
+  });
+
+  it("merges what was picked from the list under its own batch name, past a failure", async () => {
+    const person = { author: { __typename: "User", login: "someone" } };
+    answers["graphql DepPullNow"] = [now({ ...person, state: "CLOSED" }), now(person)];
+    answers["GET /repos/Org/App/pulls/8"] = { head: { sha: HEAD }, mergeable_state: "clean" };
+    const { history, post } = batchApp();
+    const events = await eventsOf(await post([7, 8], "/api/pulls/merge"));
+    expect(events.slice(1)).toEqual([
+      { result: { path: "Org/App#7", name: "Org/App#7", ok: false, message: "It is already closed" } },
+      { result: { path: "Org/App#8", name: "Org/App#8", ok: true, message: "Merged #8 (squash)" } },
+    ]);
+    expect(history.list({}).entries.map((entry) => entry.batchLabel)).toEqual([
+      "Merge pull requests",
+      "Merge pull requests",
+    ]);
   });
 
   it("leaves to the batch working on it a pull request a second batch asks for", async () => {

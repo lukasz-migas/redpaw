@@ -8,7 +8,7 @@
 import { DONE_BY_HAND, describeRetry, type RetryAction, type RetryItem } from "../shared/types.ts";
 import { afterMergeInBackground } from "./afterMerge.ts";
 import type { Board } from "./board.ts";
-import { autoMergeDepPull, mergeDepPull } from "./depUpdates.ts";
+import { autoMergeDepPull, mergeDepPull, mergePickedPull } from "./depUpdates.ts";
 import { RateLimitError } from "./github.ts";
 import { type GreenMerger, readPull } from "./greenMerge.ts";
 import { type ActionFields, type ActionHistory, Refusal } from "./history.ts";
@@ -134,6 +134,7 @@ export function retryGitHub(board: Board, history: ActionHistory, greenMerger: G
       let done: string;
       if (item.action === "merge") {
         if (item.source === "deps") done = await mergeDepPull(target);
+        else if (item.source === "picked") done = await mergePickedPull(target);
         else {
           await mergeCheckedPull(slug, number, method, headSha);
           done = `Merged #${number} (${method})`;

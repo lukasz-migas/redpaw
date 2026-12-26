@@ -52,7 +52,7 @@ one after another:
    allowed), at the head the tab showed, only when GitHub reports it `clean` or `has_hooks`.
    `blocked` means branch protection still wants something, and the merge is refused rather than
    sent: an admin's merge through the API would go past protection. While GitHub says `unknown`,
-   or `blocked` right after the approval, it is read again up to three times, two seconds apart.
+   or `blocked` right after the approval, it is read up to five times, two seconds apart.
 
 "Auto-merge N" takes the group's pull requests whose checks are still running, in repos that allow
 auto-merge and where it is not on yet. Each is read again as above (failed checks refused), and

@@ -719,21 +719,41 @@ A repo's Insights tab: what happened over a period, who did it, and where. Decid
 - [ ] Collisions with changes that are not committed yet
 - [ ] Snooze a pull request until its checks finish (#104)
 
-## Step 23 - Pull requests from the keyboard
+## Step 23 - Merge several pull requests from the list
+
+Merge the pull requests of a repo, dependency updates above all, in one go. Decided in ADR 0033.
+
+- [x] Open pull requests can be ticked on the board's and the repo page's Pull requests tab, as
+      issues can (shift-click, select all, `x`), with a button that ticks the green dependency updates
+- [x] "Merge N" reads them again, then asks once: the ready ones with their merge method and base,
+      the others with why they are left out. Only green ones are merged; those left open stay ticked
+- [x] The checks, results, history, claims and retry queue of the dependency batch; only bots' pull
+      requests are approved
+- [x] Every open pull request listed shows its checks, not only the 20 per repo the board polls
+- [x] Tests: the reasons, the order, the green updates, no approval for a person's, stacked pull
+      requests, the preview read and the route
+- [ ] Try a batch merge for real
+- [ ] Later: update branches that are behind and merge them once their checks pass
+
+## Step 24 - Pull requests from the keyboard
 
 - [x] Going back to a list returns to the row a page was opened from, or the nearest one left when it
       has gone, at the same scroll position; the repo link of a page keeps the filters of the list
 - [x] Lists of pull requests and issues: `1` open, `2` merged, `3` closed, `4` any state, `y` created
-      by me, `shift+y` assigned to me, and `m` opens the pull request moved to and asks to merge it
+      by me, `shift+y` assigned to me, and `m` opens the pull request moved to and asks to merge it,
+      or with some ticked asks to merge those together (step 23)
 - [x] Pull request page: `1`, `2`, `3` for its tabs, `v` marks the file moved to as viewed and goes to
       the next, `a` asks to approve, `m` asks to merge, `shift+j` and `shift+k` go to the next and
       previous pull request of the list it was opened from (the open ones of its repo otherwise)
+- [x] Files changed: `shift+v` opens the next file not viewed yet and `c` goes to the next unresolved
+      thread, from any tab of the page (the first part of #185)
 - [x] Cmd or Ctrl+Enter posts the comment, as on the issue page
 - [x] No single or held key approves or merges: both ask first, and the merge dialog got the same
       guards against a held Enter as the other confirmations
+- [ ] Expand unchanged lines of a diff, and resume at the last viewed place on the same head (#185)
 
-Left out: acting on several pull requests at once, moving on by itself after an approval or a merge,
-keys for closing, drafts and deleting the branch, a list of all shortcuts on `?`.
+Left out: moving on by itself after an approval or a merge, keys for closing, drafts and deleting
+the branch, a list of all shortcuts on `?`.
 
 ## Review findings (2026-12-05)
 
