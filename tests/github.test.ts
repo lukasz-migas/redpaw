@@ -1849,14 +1849,18 @@ describe("searchPulls", () => {
     expect(page.total).toBe(1);
   });
 
-  it("asks GitHub in one query whether each open pull request merges cleanly", async () => {
+  it("asks GitHub in one query whether each open pull request merges cleanly, and for its checks", async () => {
     const asked: unknown[] = [];
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       if (url.endsWith("/graphql")) {
         asked.push(JSON.parse(String(init?.body)).variables.ids);
         const nodes = [
-          { id: "PR_5", mergeable: "CONFLICTING" },
-          { id: "PR_4", mergeable: "MERGEABLE" },
+          { id: "PR_5", mergeable: "CONFLICTING", commits: { nodes: [{ commit: { statusCheckRollup: null } }] } },
+          {
+            id: "PR_4",
+            mergeable: "MERGEABLE",
+            commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+          },
         ];
         return new Response(JSON.stringify({ data: { nodes } }));
       }
@@ -1869,10 +1873,10 @@ describe("searchPulls", () => {
     });
     const page = await searchPulls(filters, 1);
     expect(asked).toEqual([["PR_5", "PR_4"]]);
-    expect(page.items.map((pull) => [pull.number, pull.mergeable])).toEqual([
-      [5, "CONFLICTING"],
-      [4, "MERGEABLE"],
-      [3, undefined],
+    expect(page.items.map((pull) => [pull.number, pull.mergeable, pull.checks])).toEqual([
+      [5, "CONFLICTING", null],
+      [4, "MERGEABLE", "SUCCESS"],
+      [3, undefined, undefined],
     ]);
   });
 

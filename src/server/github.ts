@@ -1137,8 +1137,8 @@ export function searchIssues(filters: IssueFilters, page: number): Promise<Issue
 
 /**
  * One page of the pull requests matching `filters`, as `searchIssues` reads issues, with whether
- * each open one merges without conflicts. Search does not say, so GitHub is asked once more for the
- * page; when that fails the page comes without it.
+ * each open one merges without conflicts and how its checks stand. Search does not say, so GitHub is
+ * asked once more for the page; when that fails the page comes without them.
  */
 export async function searchPulls(filters: PullFilters, page: number): Promise<PullSearchPage> {
   const ids = new Map<string, string>();
@@ -1147,26 +1147,37 @@ export async function searchPulls(filters: PullFilters, page: number): Promise<P
     if (pull?.state === "open" && typeof item.node_id === "string") ids.set(pull.url, item.node_id);
     return pull;
   });
-  const states = await mergeableStates([...ids.values()]).catch(() => new Map<string, Mergeable>());
+  const states = await openStates([...ids.values()]).catch(() => new Map<string, OpenState>());
   return {
     ...result,
     items: result.items.map((pull) => {
       const state = states.get(ids.get(pull.url) ?? "");
-      return state ? { ...pull, mergeable: state } : pull;
+      return state ? { ...pull, ...state } : pull;
     }),
   };
 }
 
-/** Whether each pull request, by GraphQL node id, merges without conflicts; one query for them all. */
-async function mergeableStates(ids: string[]): Promise<Map<string, Mergeable>> {
+/** What GitHub search does not say of an open pull request. */
+type OpenState = Required<Pick<FoundPull, "mergeable" | "checks">>;
+
+/** Whether pull requests, by GraphQL node id, merge without conflicts, and their checks; one query for them all. */
+async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
   if (ids.length === 0) return new Map();
   const payload = await graphql(
-    "query PullMergeable($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequest { id mergeable } } }",
+    `query PullMergeable($ids: [ID!]!) {
+      nodes(ids: $ids) {
+        ... on PullRequest { id mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }
+      }
+    }`,
     { ids },
   );
   const nodes = (payload.data?.nodes ?? []) as (Json | null)[];
   return new Map(
-    nodes.flatMap((node) => (node && typeof node.id === "string" ? [[node.id, mergeableOf(node.mergeable)]] : [])),
+    nodes.flatMap((node): [string, OpenState][] => {
+      if (typeof node?.id !== "string") return [];
+      const checks = checkState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
+      return [[node.id, { mergeable: mergeableOf(node.mergeable), checks }]];
+    }),
   );
 }
 

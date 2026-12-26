@@ -10,7 +10,8 @@ browser (ADR 0014) now lets issues be ticked and changed together, and the repo 
 is the same browser fixed to that repo, so it gains search, the state filter (open, closed, all),
 the label, assignee and author filters, sorting and ticking. It used to list only the open issues
 the board polls (20 per repo). The repo page's Pull requests tab is likewise the board's pull
-request browser fixed to the repo, without ticking. An open pull request the board polls still
+request browser fixed to the repo, without ticking
+(ADR 0033 added it, for merging). An open pull request the board polls still
 shows its checks and review decision there, as search does not give them, and on the board's
 Pull requests tab too. While GitHub is not signed in, both tabs of the repo page list the open
 issues and pull requests the board last read, as before, without search or bulk writes.

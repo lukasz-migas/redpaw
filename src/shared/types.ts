@@ -121,7 +121,7 @@ export const SHORTCUT_ACTIONS = {
   openRowOnGitHub: "Open the row moved to on GitHub",
   queueDone: "Mark the item moved to in Needs attention done",
   queueSnooze: "Snooze the item moved to in Needs attention",
-  tickRow: "Select or unselect the issue moved to",
+  tickRow: "Select or unselect the issue or pull request moved to",
   tickedClose: "Close the selected issues as completed",
   tickedComment: "Comment on the selected issues",
   tickedLabels: "Change the labels of the selected issues",
@@ -396,6 +396,8 @@ export interface FoundPull extends Omit<FoundIssue, "state"> {
   isDraft: boolean;
   /** Of an open pull request, once read; missing for a closed one or when GitHub could not be asked. */
   mergeable?: Mergeable;
+  /** The checks of its head, read and missing as `mergeable` is. */
+  checks?: CheckState;
 }
 
 /** Results per page of the issue and pull request browsers. */
@@ -1743,6 +1745,31 @@ export interface DepTarget {
   headSha: string;
 }
 
+/** Pull requests one merge batch may act on; more go in further requests. */
+export const MERGE_BATCH_LIMIT = 100;
+
+/** How a pull request picked for a batch merge (ADR 0033) stands, read as its confirmation opens. */
+export interface MergePreview extends DepTarget {
+  title: string;
+  open: boolean;
+  isDraft: boolean;
+  mergeable: Mergeable;
+  /** GitHub's `mergeStateStatus`, such as CLEAN, BLOCKED or BEHIND; UNKNOWN while it works it out. */
+  mergeState: string;
+  /** EXPECTED for a head with no checks yet that may still get them. */
+  checks: CheckState;
+  changesRequested: boolean;
+  baseRef: string;
+  /** Its branch when that is in the repo itself; null for one from a fork. */
+  ownHeadRef: string | null;
+  /** The method it would be merged with; null when the repo allows none. */
+  mergeMethod: MergeMethod | null;
+  /** Opened by Renovate or Dependabot, so it is approved before it is merged. */
+  bot: boolean;
+  /** Whether the viewer already approved it. */
+  approved: boolean;
+}
+
 /** An issue or pull request named on an issue page: a linked pull request or a reference. */
 export interface IssueLink {
   kind: "issue" | "pull";
@@ -1887,9 +1914,10 @@ export type RetryAction = "merge" | "update-branch" | "auto-merge";
 
 /**
  * Where the write was asked for, which decides how it is sent again: the PR page, the Dependency
- * updates tab (ADR 0022), or merge when green (ADR 0025).
+ * updates tab (ADR 0022), a batch picked from the pull request list (ADR 0033), or merge when green
+ * (ADR 0025).
  */
-export type RetrySource = "pull" | "deps" | "merge-when-green";
+export type RetrySource = "pull" | "deps" | "picked" | "merge-when-green";
 
 /** The note of a queued write that ended because the user did the same write by hand. */
 export const DONE_BY_HAND = "Done by hand";
