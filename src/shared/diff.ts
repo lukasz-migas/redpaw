@@ -68,6 +68,20 @@ export function parsePatch(patch: string): DiffLine[] {
 }
 
 /**
+ * Whether a patch is between these two texts: every line it shows is in them, at its number. Line
+ * endings and a byte order mark, which do not survive every way of reading a file, are left out.
+ */
+export function patchFits(patch: string, before: string, after: string): boolean {
+  const bare = (text: string) => text.replace(/^\uFEFF|\r$/g, "");
+  const [old, now] = [before.split("\n"), after.split("\n")];
+  return parsePatch(patch).every(
+    ({ text, oldLine, newLine }) =>
+      (oldLine === null || bare(old[oldLine - 1] ?? "") === bare(text)) &&
+      (newLine === null || bare(now[newLine - 1] ?? "") === bare(text)),
+  );
+}
+
+/**
  * A patch with changes that only touch whitespace shown as unchanged lines, like `git diff -w`
  * but without diffing again: in each run of removed and added lines, the pairs at its start and
  * end that are equal once all whitespace is dropped become context lines, with the new text. The

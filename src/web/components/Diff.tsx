@@ -5,12 +5,13 @@
 
 import {
   type DiffLineAnnotation,
+  type FileDiffMetadata,
   type FileDiffOptions,
   MultiFileDiff,
   PatchDiff,
   type ThemesType,
 } from "@pierre/diffs/react";
-import { type CSSProperties, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef } from "react";
 import type { Segment } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { hideWhitespace } from "../../shared/diff.ts";
@@ -75,6 +76,9 @@ const CHANGE_STYLES: Record<typeof DIFF_CHANGES.fallback, CSSProperties> = {
 export function Thread({ thread, now }: { thread: PullThread; now: number }) {
   return (
     <div
+      // focused by the shortcut that goes to the next unresolved thread
+      tabIndex={-1}
+      data-thread={thread.comments[0]?.url}
       className={cn(
         "space-y-2 rounded-lg border bg-card p-2 font-sans text-card-foreground",
         thread.isResolved && "opacity-60",
@@ -151,6 +155,58 @@ function useScrollToLine(box: React.RefObject<HTMLDivElement | null>, line: numb
   }, [box, line, patch]);
 }
 
+/** What each button on a fold of unchanged lines does; "up" and "down" are the library's names. */
+const EXPAND_LABELS = {
+  "data-expand-both": "Show the unchanged lines",
+  "data-expand-up": "Show more unchanged lines after the change above",
+  "data-expand-down": "Show more unchanged lines before the change below",
+};
+
+/**
+ * Keyboard use of the buttons that expand unchanged lines, which the viewer draws for the mouse
+ * only: Tab reaches them, and Enter or Space presses them. The viewer draws the diff anew after
+ * each press, so the focus is put back on the same fold while any of it is left.
+ */
+function useExpandKeys() {
+  const pressed = useRef<string | null>(null);
+  return useMemo(
+    () => ({
+      onPostRender: (host: HTMLElement, viewer: { fileDiff?: FileDiffMetadata }) => {
+        const root = host.shadowRoot;
+        const buttons = [...(root?.querySelectorAll<HTMLElement>("[data-expand-button]") ?? [])];
+        for (const button of buttons) {
+          button.tabIndex = 0;
+          for (const [name, label] of Object.entries(EXPAND_LABELS)) {
+            if (button.hasAttribute(name)) button.ariaLabel = label;
+          }
+        }
+        if (pressed.current === null || (document.activeElement !== document.body && document.activeElement !== host))
+          return;
+        const fold = `[data-expand-index="${pressed.current}"]`;
+        buttons
+          .find((button) => button.closest(fold) && button.getClientRects().length > 0)
+          ?.focus({ preventScroll: true });
+        // drawn once more when the files are read, and then done with
+        if (viewer.fileDiff?.isPartial === false) pressed.current = null;
+      },
+      onKeyDown: (event: KeyboardEvent) => {
+        const button = event.nativeEvent.composedPath()[0];
+        if (!(button instanceof HTMLElement) || !button.matches("[data-expand-button]")) return;
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        if (event.repeat) return;
+        pressed.current = button.closest<HTMLElement>("[data-expand-index]")?.dataset.expandIndex ?? null;
+        button.click();
+      },
+      onBlur: (event: React.FocusEvent) => {
+        // moved on to something else, rather than the button being drawn anew
+        if (event.relatedTarget) pressed.current = null;
+      },
+    }),
+    [],
+  );
+}
+
 export function Diff({
   patch,
   threads,
@@ -158,6 +214,7 @@ export function Diff({
   now,
   onOpenLine,
   line,
+  loadFiles,
 }: {
   /** A whole one-file patch, header included (see `filePatch`); whitespace is hidden here when the settings say so. */
   patch: string;
@@ -169,11 +226,14 @@ export function Diff({
   onOpenLine?: (line: number) => void;
   /** A line of the new side to mark and scroll to. */
   line?: number;
+  /** Reads the whole file on both sides, so unchanged lines can be expanded; without it they cannot. Keep it stable. */
+  loadFiles?: FileDiffOptions<undefined, undefined>["loadDiffFiles"];
 }) {
   const { dark, syntax, words, overflow, style } = useDiffLook();
   const shown = useShownPatch(patch);
   const box = useRef<HTMLDivElement>(null);
   useScrollToLine(box, line, shown);
+  const { onPostRender, onKeyDown, onBlur } = useExpandKeys();
   // one annotation per side and line, holding every thread that sits there
   const annotations = useMemo(
     () =>
@@ -195,16 +255,18 @@ export function Diff({
       overflow,
       // the page draws its own file header, with the link to comment on GitHub
       disableFileHeader: true,
+      ...(loadFiles && { loadDiffFiles: loadFiles, onPostRender }),
       ...(onOpenLine && {
         onLineNumberClick: ({ annotationSide, lineNumber }) => {
           if (annotationSide === "additions") onOpenLine(lineNumber);
         },
       }),
     }),
-    [diffStyle, dark, syntax, words, overflow, onOpenLine],
+    [diffStyle, dark, syntax, words, overflow, onOpenLine, loadFiles, onPostRender],
   );
   return (
-    <div ref={box}>
+    // biome-ignore lint/a11y/noStaticElementInteractions: the keys are for the buttons the viewer draws inside
+    <div ref={box} onKeyDown={onKeyDown} onBlur={onBlur}>
       <PatchDiff
         patch={shown}
         options={options}

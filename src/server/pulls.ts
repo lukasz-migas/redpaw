@@ -1,7 +1,7 @@
 /** One pull request in full, and the pull-request-level actions (ADR 0010). */
 
 import { createHash } from "node:crypto";
-import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
+import { blobType, MAX_BLOB_BYTES, MAX_TEXT_BYTES } from "../shared/files.ts";
 import type {
   IssueLink,
   MergeMethod,
@@ -856,7 +856,8 @@ const RECENT_PULL_MS = 60_000;
 
 /**
  * The commits a pull request's diff is between: where its branch left the base branch, and its
- * head. `head` is the head the caller saw; a remembered pull request with another head is read again.
+ * head. `head` is the head the caller saw, whose diff it shows also after a push; a remembered pull
+ * request with another head is read again.
  */
 async function pullSides(
   slug: string,
@@ -872,15 +873,16 @@ async function pullSides(
     if (recentPulls.size >= MAX_MERGE_BASES) recentPulls.clear();
     recentPulls.set(id, { at: Date.now(), pull: { base: { sha: pull.base.sha }, head: { sha: pull.head.sha } } });
   }
-  const key = `${slug} ${pull.base.sha}...${pull.head.sha}`;
+  const after = head ?? String(pull.head.sha);
+  const key = `${slug} ${pull.base.sha}...${after}`;
   let base = mergeBases.get(key);
   if (!base) {
-    const compare = await restGet(null, `/repos/${slug}/compare/${pull.base.sha}...${pull.head.sha}?per_page=1`);
+    const compare = await restGet(null, `/repos/${slug}/compare/${pull.base.sha}...${after}?per_page=1`);
     base = String(compare.merge_base_commit.sha);
     if (mergeBases.size >= MAX_MERGE_BASES) mergeBases.clear();
     mergeBases.set(key, base);
   }
-  return { before: base, after: pull.head.sha };
+  return { before: base, after };
 }
 
 /**
@@ -900,6 +902,39 @@ export async function pullBlob(
 ): Promise<Buffer> {
   const name = side === "before" && from ? from : file;
   if (!blobType(name)) throw new Error(`Not a file the diff can show: ${name}`);
+  return readPullFile(slug, number, name, side, head, range, MAX_BLOB_BYTES);
+}
+
+/**
+ * The text of a file a pull request changed, whatever its kind, to show the unchanged lines around
+ * its diff. Takes the same choices as `pullBlob`; refuses a large file, and one that is not text.
+ */
+export async function pullText(
+  slug: string,
+  number: number,
+  file: string,
+  from: string | null,
+  side: "before" | "after",
+  head: string | null = null,
+  range: { before: string | null; after: string } | null = null,
+): Promise<Buffer> {
+  const name = side === "before" && from ? from : file;
+  const bytes = await readPullFile(slug, number, name, side, head, range, MAX_TEXT_BYTES);
+  // as git tells: a zero byte near the start
+  if (bytes.subarray(0, 8000).includes(0)) throw new Error("It is not a text file");
+  return bytes;
+}
+
+/** Read `name` on one side of a pull request, or of `range` (see `pullBlob`), up to `maxBytes`. */
+async function readPullFile(
+  slug: string,
+  number: number,
+  name: string,
+  side: "before" | "after",
+  head: string | null,
+  range: { before: string | null; after: string } | null,
+  maxBytes: number,
+): Promise<Buffer> {
   // "." and ".." would change the path of the request to GitHub
   if (name.split("/").some((part) => part === "." || part === "..")) throw new Error(`Not a file path: ${name}`);
   const sides = range ?? (await pullSides(slug, number, head));
@@ -909,7 +944,7 @@ export async function pullBlob(
   try {
     return await restDownload(
       `/repos/${slug}/contents/${encoded}?ref=${ref}`,
-      MAX_BLOB_BYTES,
+      maxBytes,
       false,
       "application/vnd.github.raw+json",
     );

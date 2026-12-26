@@ -40,6 +40,7 @@ import {
   PullBaseChanged,
   pullBlob,
   pullChanges,
+  pullText,
   reRequestReviews,
   reviewPull,
   setFileViewed,
@@ -268,8 +269,11 @@ export function pullRoutes(
     }
   });
 
-  /** A picture or rich text file a pull request changed, before or after, for a diff. */
-  app.get("/api/pull/blob", async (c) => {
+  /**
+   * A file a pull request changed, before or after, for a diff: a picture or rich text file as
+   * `blob`, any text file as `text`, for the unchanged lines around its changes.
+   */
+  app.get("/api/pull/:kind{blob|text}", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
     if (!target) return unknownPull(c);
     const side = sideOf(c.req.query("side"));
@@ -283,8 +287,13 @@ export function pullRoutes(
       return c.json({ error: "base must be a full commit id or none, and head a full commit id" }, 400);
     }
     const range = base !== undefined && known ? { before: base === "none" ? null : base, after: known } : null;
-    return blob(c, side === "before" && from ? from : file, known !== null, () =>
-      pullBlob(target.slug, target.number, file, from || null, side, known, range),
+    const [read, type] = c.req.param("kind") === "text" ? [pullText, "text/plain; charset=utf-8"] : [pullBlob];
+    return blob(
+      c,
+      side === "before" && from ? from : file,
+      known !== null,
+      () => read(target.slug, target.number, file, from || null, side, known, range),
+      type,
     );
   });
 

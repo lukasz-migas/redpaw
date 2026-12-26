@@ -10,7 +10,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { notReady } from "../../shared/depUpdates.ts";
 import type { FoundPull, MergePreview } from "../../shared/types.ts";
-import { greenMergeKey, readMergePreviews } from "../api.ts";
+import { greenMergeKey, readMergePreviews, useConfig } from "../api.ts";
+import { shortcutHint, useShortcut } from "../shortcuts.ts";
 import { ErrorText } from "./form.tsx";
 import { type MergeBatch, MergeBatchDialog } from "./MergeBatchDialog.tsx";
 
@@ -52,6 +53,13 @@ export function PullMergeBar({ selected, onClear }: { selected: FoundPull[]; onC
     mutationFn: async (picked: FoundPull[]) => pickedBatch(picked, await readMergePreviews(picked)),
     onSuccess: setBatch,
   });
+  const shortcuts = useConfig()?.shortcuts;
+  // with none ticked it is left to the row moved to
+  useShortcut("listMerge", () => {
+    if (selected.length === 0) return false;
+    if (!read.isPending) read.mutate(selected);
+    return true;
+  });
   return (
     <>
       {selected.length > 0 && (
@@ -60,7 +68,12 @@ export function PullMergeBar({ selected, onClear }: { selected: FoundPull[]; onC
             <span className="px-1 text-sm font-medium tabular-nums" aria-live="polite">
               {selected.length} selected
             </span>
-            <Button size="control" disabled={read.isPending} onClick={() => read.mutate(selected)}>
+            <Button
+              size="control"
+              disabled={read.isPending}
+              title={`Merge the selected pull requests${shortcutHint(shortcuts?.listMerge ?? [])}`}
+              onClick={() => read.mutate(selected)}
+            >
               <GitMerge /> {read.isPending ? "Checking" : `Merge ${selected.length}`}
             </Button>
             <Button variant="ghost" size="control" className="ml-auto" disabled={read.isPending} onClick={onClear}>

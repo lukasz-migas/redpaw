@@ -23,7 +23,10 @@ and github.com already does it well.
 - The cost is weight: about 390 kB of script for the page plus one chunk per language, loaded only
   when a pull request is opened. The board does not load any of it.
 - GitHub returns bare hunks per file, so the app adds the `diff --git` header the library needs.
-  Hidden context cannot be expanded yet; that needs the full files from GitHub.
+  Hidden context is expanded from the full files, read from GitHub only once someone asks for it:
+  both sides, at the commits the diff is between, up to 512 KB each, as highlighting them freezes
+  the page for a moment. Before any line is shown the files are checked against the diff, since the
+  wrong lines are worse than none. A file that is too large, not text or gone is left to GitHub.
 - Highlighting runs on the main thread. If big pull requests feel slow, the library's worker pool
   is the next thing to try.
 - Descriptions and comments are rendered as GitHub-flavoured markdown with `react-markdown` and
@@ -44,6 +47,9 @@ and github.com already does it well.
 - Each file's "Viewed" checkbox is GitHub's own mark (`markFileAsViewed`), not one kept in the
   browser, so it is shared with github.com and GitHub takes it back when the file changes. It is
   not recorded in the action history. Every file starts closed; "Expand all" opens them.
+- The place in the changed files (file, line and which changes are shown) is kept in the browser,
+  since GitHub has nothing for it: for the 50 pull requests read last, and only for the head commit
+  it was saved at. The viewed marks decide over it: a file viewed since is not returned to.
 - "Hide whitespace" changes the patch GitHub sent rather than diffing again: in each run of
   removed and added lines, the pairs at its start and end that differ only in whitespace are shown
   as unchanged. It catches re-indentation and trailing spaces, not every case `git diff -w` would.

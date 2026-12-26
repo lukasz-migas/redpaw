@@ -235,21 +235,25 @@ function pathOf(hash: string): string {
 
 /**
  * Go to an in-app address. `replace` swaps the current history entry instead of adding one, for
- * changes such as typing in a search box that back should skip.
+ * changes such as typing in a search box that back should skip. `entryState` adds data to the entry.
  */
-export function navigate(href: string, replace = false): void {
+export function navigate(href: string, replace = false, entryState?: Record<string, unknown>): void {
   if (!replace) {
-    window.location.hash = href;
-    return;
+    if (!entryState) {
+      window.location.hash = href;
+      return;
+    }
+    window.history.pushState(entryState, "", href);
+  } else {
+    const state = window.history.state;
+    // the entry stays a dialog's only while it stays on the page that dialog opened on
+    const samePage = pathOf(href) === pathOf(window.location.hash);
+    if (!samePage && state && typeof state === "object" && OVERLAY_KEY in state) {
+      const { [OVERLAY_KEY]: _, ...rest } = state as Record<string, unknown>;
+      window.history.replaceState({ ...rest, ...entryState }, "", href);
+    } else window.history.replaceState(entryState ? { ...state, ...entryState } : state, "", href);
   }
-  const state = window.history.state;
-  // the entry stays a dialog's only while it stays on the page that dialog opened on
-  const samePage = pathOf(href) === pathOf(window.location.hash);
-  if (!samePage && state && typeof state === "object" && OVERLAY_KEY in state) {
-    const { [OVERLAY_KEY]: _, ...rest } = state as Record<string, unknown>;
-    window.history.replaceState(rest, "", href);
-  } else window.history.replaceState(state, "", href);
-  // replaceState does not announce itself; the page listens for hash changes
+  // the History API does not announce itself; the page listens for hash changes
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 

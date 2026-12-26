@@ -15,6 +15,11 @@ const IMAGE_TYPES: Record<string, string> = {
 
 /** Largest file served for a picture or rich diff. */
 export const MAX_BLOB_BYTES = 10 * 1024 * 1024;
+/**
+ * Largest text file read to show the unchanged lines around a diff. All of it is highlighted in the
+ * page, which stands still meanwhile: measured at 1.6 s for this size, and twice that for 1 MB.
+ */
+export const MAX_TEXT_BYTES = 512 * 1024;
 
 function extension(path: string): string {
   const name = path.split("/").pop() ?? "";

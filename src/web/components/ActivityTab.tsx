@@ -14,7 +14,7 @@ import {
   MessageSquare,
   Sparkles,
 } from "lucide-react";
-import { useContext, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
@@ -33,6 +33,7 @@ import { activityInGroup } from "../../shared/groups.ts";
 import { type ActivityItem, type ActivityKind, AI_PROVIDERS, type RepoGroup } from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
+import { useListPlace } from "../listPlace.ts";
 import { issueHref, pullHref, repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { ActivitySummaryPanel } from "./ActivitySummary.tsx";
 import { ErrorText } from "./form.tsx";
@@ -123,6 +124,8 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
   const query = useHashQuery();
   const range = activityRange(query, new Date());
   const activity = useActivity(range.from, range.to);
+  const list = useRef<HTMLElement>(null);
+  useListPlace(list, !activity.isPending);
   const standup = useMutation({
     mutationFn: () =>
       post<{ summary: string; provider: string }>("/api/activity/standup", {
@@ -147,7 +150,7 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
   const github = !activity.data?.problems.some((problem) => problem.startsWith("GitHub"));
 
   return (
-    <section aria-label="My activity" className="space-y-3">
+    <section ref={list} aria-label="My activity" className="space-y-3">
       <div className="flex flex-wrap items-center gap-1.5">
         <Segmented
           label="Period"
@@ -240,11 +243,13 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
                     const Icon = ICON[item.kind];
                     const href = itemHref(item, slugs);
                     const external = href !== null && !href.startsWith("#");
+                    const id = `${item.kind}:${item.sha ?? item.url}`;
                     return (
                       <a
-                        key={`${item.kind}:${item.sha ?? item.url}`}
+                        key={id}
                         href={href ?? undefined}
                         data-row={item.url ?? ""}
+                        data-list-row={id}
                         // a link without an address takes no focus by itself, which moving to it needs
                         tabIndex={href ? undefined : -1}
                         className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"

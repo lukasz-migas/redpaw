@@ -198,13 +198,19 @@ export const attempt = async (c: Context, status: 500 | 502, action: () => Promi
 
 /**
  * Answer with the bytes of a picture or a rich text file, or 404 when the file does not exist on
- * that side. An SVG opened on its own cannot run scripts or load anything.
+ * that side; `type` is the content type when not the one its name gives. An SVG opened on its own cannot run scripts or load anything.
  */
-export const blob = async (c: Context, file: string, immutable: boolean, read: () => Promise<Buffer>) => {
+export const blob = async (
+  c: Context,
+  file: string,
+  immutable: boolean,
+  read: () => Promise<Buffer>,
+  type = blobType(file),
+) => {
   try {
     const bytes = await read();
     return c.body(new Uint8Array(bytes), 200, {
-      "Content-Type": blobType(file) ?? "application/octet-stream",
+      "Content-Type": type ?? "application/octet-stream",
       "Cache-Control": immutable ? "private, max-age=86400" : "no-store",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",

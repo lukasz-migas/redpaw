@@ -650,6 +650,13 @@
   [data-row]:focus-visible {
     @apply bg-muted/60 outline-2 -outline-offset-2 outline-ring;
   }
+  /* a review thread gone to with the keyboard, with some of the code it is about above it */
+  [data-thread] {
+    scroll-margin-top: calc(var(--board-header-height, 0px) + 6rem);
+  }
+  [data-thread]:focus-visible {
+    @apply outline-2 -outline-offset-2 outline-ring;
+  }
 }
 
 /*

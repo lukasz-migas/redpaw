@@ -318,6 +318,22 @@ export function pullBlobUrl(
   return `/api/pull/blob?${query}`;
 }
 
+/** Address of the text of a changed file of any kind, up to a smaller size; takes what `pullBlobUrl` does. */
+export function pullTextUrl(...file: Parameters<typeof pullBlobUrl>): string {
+  return pullBlobUrl(...file).replace("/blob?", "/text?");
+}
+
+/** The text at an address of this server, or null when the file does not exist there (404). */
+export async function readText(url: string): Promise<string | null> {
+  const response = await fetch(url);
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
+  }
+  return response.text();
+}
+
 /** Open a file of a worktree at a line, in the editor chosen in the settings. */
 export function openAtLine(path: string, file: string, line: number): Promise<unknown> {
   return post("/api/open-file", { path, file, line });

@@ -159,34 +159,65 @@ export const SHORTCUT_ACTIONS = {
   issueComment: "Write a comment on the issue",
   pullEdit: "Edit the pull request description",
   pullComment: "Write a comment on the pull request",
+  pullConversation: "Show the conversation of the pull request",
+  pullFiles: "Show the files changed by the pull request",
+  pullChecks: "Show the checks of the pull request",
+  pullViewed: "Mark the file moved to as viewed, or take the mark off",
+  pullNextUnviewed: "Open the next file not viewed yet",
+  pullNextThread: "Go to the next unresolved comment thread",
+  pullApprove: "Approve the pull request, after asking",
+  pullMerge: "Merge the pull request, after asking",
+  pullNext: "Go to the next pull request of the list",
+  pullPrevious: "Go to the previous pull request of the list",
+  listOpen: "List the open pull requests or issues",
+  listMerged: "List the merged pull requests",
+  listClosed: "List the closed pull requests or issues",
+  listAll: "List the pull requests or issues in any state",
+  listCreated: "List only what you created, or everyone's again",
+  listAssigned: "List only what is assigned to you, or everyone's again",
+  listMerge: "Merge the selected pull requests, or else the one moved to, after asking",
 } as const;
 export type ShortcutAction = keyof typeof SHORTCUT_ACTIONS;
 
 /**
  * Where a shortcut works: "any" everywhere, "repo" only on a repository page, "issue" only on an
- * issue page, "pull" only on a pull request page, and "board" everywhere but a repository page. A
- * repo, issue or pull shortcut can share a key with one of the others, since only one of them is
- * ever in use.
+ * issue page, "pull" only on a pull request page, "board" everywhere but a repository page, and
+ * "list" where lists of pull requests and issues are: the board and a repository page. Two shortcuts
+ * can share a key when no page has both.
  */
-export type ShortcutScope = "any" | "board" | "repo" | "issue" | "pull";
+export type ShortcutScope = "any" | "board" | "repo" | "issue" | "pull" | "list";
+/** The pages told apart by their shortcuts; "board" is every page but the other three. */
+export type ShortcutPage = "board" | "repo" | "issue" | "pull";
+
+/** The pages where the shortcuts of each scope work. */
+const SCOPE_PAGES: Record<ShortcutScope, readonly ShortcutPage[]> = {
+  any: ["board", "repo", "issue", "pull"],
+  board: ["board", "issue", "pull"],
+  repo: ["repo"],
+  issue: ["issue"],
+  pull: ["pull"],
+  list: ["board", "repo"],
+};
 
 /** Where the shortcut of `action` works. */
 export function shortcutScope(action: ShortcutAction): ShortcutScope {
   if (action.startsWith("repo")) return "repo";
   if (action.startsWith("issue")) return "issue";
   if (action.startsWith("pull")) return "pull";
+  if (action.startsWith("list")) return "list";
   if (action.startsWith("go") || action.startsWith("queue") || action === "filter" || action === "pickGroup")
     return "board";
   return "any";
 }
 
+/** Whether the shortcut of `action` works on `page`. */
+export function shortcutWorksOn(action: ShortcutAction, page: ShortcutPage): boolean {
+  return SCOPE_PAGES[shortcutScope(action)].includes(page);
+}
+
 /** Whether two actions would both answer the same key on some page, so they cannot share one. */
 export function shortcutsClash(a: ShortcutAction, b: ShortcutAction): boolean {
-  const [scopeA, scopeB] = [shortcutScope(a), shortcutScope(b)];
-  if (scopeA === "any" || scopeB === "any" || scopeA === scopeB) return true;
-  // board shortcuts work on an issue page and a pull request page too
-  const page = (scope: ShortcutScope) => scope === "issue" || scope === "pull";
-  return (scopeA === "board" && page(scopeB)) || (page(scopeA) && scopeB === "board");
+  return SCOPE_PAGES[shortcutScope(a)].some((page) => shortcutWorksOn(b, page));
 }
 /**
  * Keys bound to each action, as combos such as "mod+k" or "c" (see src/web/shortcuts.ts). An
@@ -247,6 +278,23 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   issueComment: ["r"],
   pullEdit: ["e"],
   pullComment: ["r"],
+  pullConversation: ["1"],
+  pullFiles: ["2"],
+  pullChecks: ["3"],
+  pullViewed: ["v"],
+  pullNextUnviewed: ["shift+v"],
+  pullNextThread: ["c"],
+  pullApprove: ["a"],
+  pullMerge: ["m"],
+  pullNext: ["shift+j"],
+  pullPrevious: ["shift+k"],
+  listOpen: ["1"],
+  listMerged: ["2"],
+  listClosed: ["3"],
+  listAll: ["4"],
+  listCreated: ["y"],
+  listAssigned: ["shift+y"],
+  listMerge: ["m"],
 };
 
 /** State of one git worktree (the main clone is also a worktree). */

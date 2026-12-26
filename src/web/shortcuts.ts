@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useRef } from "react";
-import { type ShortcutAction, type ShortcutScope, type Shortcuts, shortcutScope } from "../shared/types.ts";
+import { type ShortcutAction, type ShortcutPage, type Shortcuts, shortcutWorksOn } from "../shared/types.ts";
 
 const SHORTCUT_EVENT = "redpaw:shortcut";
 
@@ -62,12 +62,9 @@ export function shortcutHint(combos: string[]): string {
  * "repo", or "issue" and "pull", where board shortcuts work too); without it, the first action
  * bound to the combo anywhere.
  */
-export function actionFor(shortcuts: Shortcuts, combo: string, page?: Exclude<ShortcutScope, "any">) {
+export function actionFor(shortcuts: Shortcuts, combo: string, page?: ShortcutPage) {
   for (const [action, combos] of Object.entries(shortcuts) as [ShortcutAction, string[]][]) {
-    const scope = shortcutScope(action);
-    const works =
-      !page || scope === "any" || scope === page || ((page === "issue" || page === "pull") && scope === "board");
-    if (combos.includes(combo) && works) return action;
+    if (combos.includes(combo) && (!page || shortcutWorksOn(action, page))) return action;
   }
   return null;
 }

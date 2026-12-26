@@ -47,11 +47,13 @@ import {
   mergePull,
   pullBlob,
   pullChanges,
+  pullText,
   reviewersOf,
   reviewPull,
   setPullState,
   turnOnBranchDeletion,
 } from "../src/server/pulls.ts";
+import { MAX_TEXT_BYTES } from "../src/shared/files.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
 // the token normally comes from `gh auth token`
@@ -829,6 +831,48 @@ describe("pullBlob", () => {
     expect(after.toString()).toBe(`bytes at ${root.after}`);
     await expect(pullBlob("org/blob-root", 5, "a.png", null, "before", root.after, root)).rejects.toThrow(
       "does not exist before",
+    );
+  });
+});
+
+describe("pullText", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const range = { before: "a".repeat(40), after: "c".repeat(40) };
+  const answer = (body: string | Uint8Array<ArrayBuffer>) => vi.stubGlobal("fetch", async () => new Response(body));
+
+  it("reads a source file at the head the page shows, also after a push", async () => {
+    const shown = "1".repeat(40);
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      asked.push(`${pathname.split("/").slice(4).join("/")} ${searchParams.get("ref") ?? ""}`.trim());
+      if (pathname.endsWith("/pulls/5"))
+        return Response.json({ base: { sha: "b".repeat(40) }, head: { sha: "2".repeat(40) } });
+      if (pathname.includes("/compare/")) return Response.json({ merge_base_commit: { sha: "m".repeat(40) } });
+      return new Response("text");
+    });
+    expect((await pullText("org/text-head", 5, "src/b.ts", "src/a.ts", "after", shown)).toString()).toBe("text");
+    await pullText("org/text-head", 5, "src/b.ts", "src/a.ts", "before", shown);
+    expect(asked).toContain(`compare/${"b".repeat(40)}...${shown}`);
+    expect(asked.filter((each) => each.startsWith("contents/"))).toEqual([
+      `contents/src/b.ts ${shown}`,
+      `contents/src/a.ts ${"m".repeat(40)}`,
+    ]);
+  });
+
+  it("refuses a file that is not text or too large, and a path that leads elsewhere", async () => {
+    answer(new Uint8Array([80, 75, 0, 4]));
+    await expect(pullText("org/text", 5, "a.bin", null, "after", range.after, range)).rejects.toThrow(
+      "not a text file",
+    );
+    answer("x".repeat(MAX_TEXT_BYTES + 1));
+    await expect(pullText("org/text", 5, "a.ts", null, "after", range.after, range)).rejects.toThrow(
+      "larger than 512 KB",
+    );
+    answer("x".repeat(MAX_TEXT_BYTES));
+    expect(await pullText("org/text", 5, "a.ts", null, "after", range.after, range)).toHaveLength(MAX_TEXT_BYTES);
+    await expect(pullText("org/text", 5, "../a.ts", null, "after", range.after, range)).rejects.toThrow(
+      "Not a file path",
     );
   });
 });

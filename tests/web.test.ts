@@ -12,7 +12,7 @@ import {
   periodStart,
 } from "../src/shared/actions.ts";
 import { canOpenPull, clonePaths, type RepoRow } from "../src/shared/board.ts";
-import { filePatch, hideWhitespace, parsePatch, patchSides } from "../src/shared/diff.ts";
+import { filePatch, hideWhitespace, parsePatch, patchFits, patchSides } from "../src/shared/diff.ts";
 import { generatedKind } from "../src/shared/files.ts";
 import { isAllowedImageUrl } from "../src/shared/markdown.ts";
 import {
@@ -102,6 +102,8 @@ import {
   FileDiff,
   filesByFolder,
   matchesFileFilter,
+  nextToView,
+  openThreadsInOrder,
   PullFiles,
 } from "../src/web/components/PullFiles.tsx";
 import { conflictPrompt, conversationOf, PullPage } from "../src/web/components/PullPage.tsx";
@@ -457,6 +459,22 @@ describe("patchSides", () => {
       "RIGHT:4",
     ]);
     expect(patchSides("").size).toBe(0);
+  });
+});
+
+describe("patchFits", () => {
+  const patch = "@@ -2,2 +2,3 @@\n keep\n-old\n+new\n+more";
+
+  it("tells the texts a patch is between from any others", () => {
+    expect(patchFits(patch, "top\nkeep\nold\nend", "top\nkeep\nnew\nmore\nend")).toBe(true);
+    // the branch moved on, or the before side is of another commit
+    expect(patchFits(patch, "top\nkeep\nold", "top\nadded\nkeep\nnew\nmore")).toBe(false);
+    expect(patchFits(patch, "top\nkeep\nolder", "top\nkeep\nnew\nmore")).toBe(false);
+    expect(patchFits(patch, "top\nkeep\nold", "top")).toBe(false);
+  });
+
+  it("does not mind line endings or a byte order mark", () => {
+    expect(patchFits("@@ -1,2 +1,2 @@\n \uFEFFkeep\r\n-old\r\n+new", "keep\r\nold\r\n", "keep\r\nnew\r\n")).toBe(true);
   });
 });
 
@@ -1765,6 +1783,8 @@ describe("PullPage", () => {
           now: 0,
           scope: { kind: "commit", sha },
           onScope: () => {},
+          active: true,
+          onShow: () => {},
         }),
       ),
     ).replaceAll("<!-- -->", "");
@@ -1785,6 +1805,57 @@ describe("PullPage", () => {
     expect(matchesFileFilter(file, "web tsx")).toBe(true);
     expect(matchesFileFilter(file, "pulls.tsx")).toBe(true);
     expect(matchesFileFilter(file, "web server")).toBe(false);
+  });
+
+  it("finds the next file to view: the current one while it is closed, else the next, from the top again", () => {
+    const files = ["a", "b", "c", "d"].map((path) => ({ path }));
+    const next = (current: string | null, left: string, open = "") =>
+      nextToView(
+        files,
+        current,
+        (file) => left.includes(file.path),
+        (file) => open.includes(file.path),
+      );
+    expect(next(null, "bd")).toBe("b");
+    expect(next("a", "bd")).toBe("b");
+    expect(next("b", "bd")).toBe("b"); // moved to, but not opened yet
+    expect(next("b", "bd", "b")).toBe("d");
+    expect(next("d", "bd", "d")).toBe("b");
+    expect(next("gone", "bd")).toBe("b");
+    expect(next("b", "b", "b")).toBeNull();
+    expect(next("a", "")).toBeNull();
+  });
+
+  it("lists the unresolved threads in the order the page shows them", () => {
+    const thread = (path: string, line: number | null, side: "LEFT" | "RIGHT" = "RIGHT", isResolved = false) => ({
+      path,
+      line,
+      side,
+      isResolved,
+      comments: [],
+    });
+    const patch = "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n@@ -20,2 +20,2 @@\n-twenty\n+20\n last";
+    const files = [
+      { path: "b.ts", patch },
+      { path: "a.ts", patch: null },
+      { path: "none.ts", patch },
+    ];
+    const threads = [
+      thread("a.ts", 4),
+      thread("b.ts", 20),
+      thread("b.ts", 3, "RIGHT", true),
+      thread("b.ts", 2, "LEFT"),
+      thread("b.ts", null), // on an earlier version, so above the diff
+      thread("hidden.ts", 1),
+    ];
+    const byFile = Map.groupBy(threads, (each) => each.path);
+    const order = openThreadsInOrder(files, byFile);
+    expect(order.map(({ path, line }) => [path, line])).toEqual([
+      ["b.ts", null],
+      ["b.ts", 2],
+      ["b.ts", 20],
+      ["a.ts", 4],
+    ]);
   });
 
   it("groups the files by folder, in the order they come", () => {
@@ -2664,7 +2735,7 @@ describe("shortcut combos", () => {
   it("finds the action a combo is bound to", () => {
     expect(actionFor(DEFAULT_SHORTCUTS, "mod+k")).toBe("search");
     expect(actionFor(DEFAULT_SHORTCUTS, "n")).toBe("newIssue");
-    expect(actionFor(DEFAULT_SHORTCUTS, "y")).toBeNull();
+    expect(actionFor(DEFAULT_SHORTCUTS, "q")).toBeNull();
     expect(actionFor(DEFAULT_SHORTCUTS, "x")).toBe("tickRow");
     expect(actionFor(DEFAULT_SHORTCUTS, "shift+c", "repo")).toBe("tickedClose");
     expect(actionFor(DEFAULT_SHORTCUTS, "Backspace")).toBe("back");
@@ -2707,6 +2778,41 @@ describe("shortcut combos", () => {
     expect(actionFor(shortcuts, "r", "issue")).not.toBe("pullComment");
     expect(shortcutsClash("goPins", "pullEdit")).toBe(true);
     expect(shortcutsClash("issueEdit", "pullEdit")).toBe(false);
+  });
+
+  it("gives a key one meaning in lists and another on a pull request page", () => {
+    const shortcuts = DEFAULT_SHORTCUTS;
+    for (const page of ["board", "repo"] as const) {
+      expect(actionFor(shortcuts, "1", page)).toBe("listOpen");
+      expect(actionFor(shortcuts, "m", page)).toBe("listMerge");
+      expect(actionFor(shortcuts, "shift+y", page)).toBe("listAssigned");
+      expect(actionFor(shortcuts, "shift+j", page)).toBeNull();
+    }
+    expect(actionFor(shortcuts, "1", "pull")).toBe("pullConversation");
+    expect(actionFor(shortcuts, "m", "pull")).toBe("pullMerge");
+    expect(actionFor(shortcuts, "a", "pull")).toBe("pullApprove");
+    expect(actionFor(shortcuts, "shift+j", "pull")).toBe("pullNext");
+    expect(actionFor(shortcuts, "shift+v", "pull")).toBe("pullNextUnviewed");
+    expect(actionFor(shortcuts, "c", "pull")).toBe("pullNextThread");
+    expect(actionFor(shortcuts, "m", "issue")).toBeNull();
+    expect(shortcutsClash("listMerge", "pullMerge")).toBe(false);
+    expect(shortcutsClash("listMerge", "issueEdit")).toBe(false);
+    expect(shortcutsClash("listMerge", "repoActions")).toBe(true);
+    expect(shortcutsClash("goPins", "listMerge")).toBe(true);
+    expect(shortcutsClash("nextRow", "listMerge")).toBe(true);
+  });
+
+  it("has no two default shortcuts on the same key of a page", () => {
+    const actions = Object.keys(DEFAULT_SHORTCUTS) as (keyof typeof DEFAULT_SHORTCUTS)[];
+    const doubled = actions.flatMap((a, index) =>
+      actions
+        .slice(index + 1)
+        .filter(
+          (b) => shortcutsClash(a, b) && DEFAULT_SHORTCUTS[a].some((combo) => DEFAULT_SHORTCUTS[b].includes(combo)),
+        )
+        .map((b) => `${a} and ${b}`),
+    );
+    expect(doubled).toEqual([]);
   });
 
   it("resolves the board and repository filter shortcuts independently", () => {
@@ -3173,7 +3279,7 @@ describe("palette commands", () => {
   });
 
   it("lists shortcut actions with their key, the repo tabs only on a repo page", () => {
-    const board = appCommands(DEFAULT_SHORTCUTS, false);
+    const board = appCommands(DEFAULT_SHORTCUTS, {});
     expect(titles(board)).toContain("Go to Release train");
     expect(titles(board)).toContain("Pull all repositories");
     expect(titles(board)).not.toContain("Show Commits");
@@ -3186,7 +3292,35 @@ describe("palette commands", () => {
       expect(titles(board)).not.toContain(hidden);
     }
     expect(board.find((item) => item.title === "New issue")?.detail).toBe("N");
-    expect(titles(appCommands(DEFAULT_SHORTCUTS, true))).toContain("Show Commits");
+    expect(titles(appCommands(DEFAULT_SHORTCUTS, { onRepoPage: true }))).toContain("Show Commits");
+  });
+
+  it("offers the shortcuts of a pull request and of a list only where they work", () => {
+    const board = titles(appCommands(DEFAULT_SHORTCUTS, {}));
+    const pull = titles(appCommands(DEFAULT_SHORTCUTS, { onPullPage: true }));
+    const list = titles(appCommands(DEFAULT_SHORTCUTS, { listTab: "pulls" }));
+    for (const title of [
+      "Approve the pull request, after asking",
+      "Go to the next pull request of the list",
+      "Write a comment on the pull request",
+    ]) {
+      expect(pull).toContain(title);
+      expect(board).not.toContain(title);
+      expect(list).not.toContain(title);
+    }
+    expect(list).toContain("List the merged pull requests");
+    expect(board).not.toContain("List the merged pull requests");
+    // these act on the row moved to, which the palette does not show
+    expect(pull).not.toContain("Mark the file moved to as viewed, or take the mark off");
+    expect(list).not.toContain("Merge the pull request moved to, after asking");
+  });
+
+  it("only offers issue filters available on the Issues tab", () => {
+    const issues = appCommands(DEFAULT_SHORTCUTS, { listTab: "issues" });
+    const ids = issues.filter((item) => item.id.startsWith("command:shortcut:list")).map((item) => item.id);
+    expect(ids).toEqual(
+      ["Open", "Closed", "All", "Created", "Assigned"].map((filter) => `command:shortcut:list${filter}`),
+    );
   });
 
   it("puts the page's repo first, other repos' actions after the app commands", () => {
@@ -3210,7 +3344,7 @@ describe("palette commands", () => {
     expect(items.find((item) => item.title === "Pull org/app (b)")?.keys).toBeUndefined();
     // not on a pull request page of the repo, where the shortcut does not work
     expect(allItems([app], { ...context, onRepoPage: false }, shortcuts, apps)[0]?.keys).toBeUndefined();
-    expect(titles(appCommands(shortcuts, true))).not.toContain("Pull the repository shown");
+    expect(titles(appCommands(shortcuts, { onRepoPage: true }))).not.toContain("Pull the repository shown");
 
     expect(repoShortcutItem("repoPull", app, apps)?.command).toMatchObject({ operation: "pull", path: "/code/app" });
     expect(repoShortcutItem("repoFailedRun", app, apps)?.command).toMatchObject({ type: "failedRun" });

@@ -25,18 +25,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { type ReactElement, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { atPullHead } from "../../shared/board.ts";
@@ -50,6 +42,7 @@ import type {
   PullForcePush,
   PullReview,
   PullReviewer,
+  ShortcutAction,
 } from "../../shared/types.ts";
 import {
   ago,
@@ -69,9 +62,10 @@ import {
   useRetries,
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
+import { takeMergeRequest } from "../listPlace.ts";
 import { type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
-import { useShortcut } from "../shortcuts.ts";
+import { emitShortcut, shortcutHint, useShortcut } from "../shortcuts.ts";
 import { PULL_ABOUT, setSetting, useSetting } from "../theme.ts";
 import { showToast, tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
@@ -754,8 +748,8 @@ function Actions({
   const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
-  // the other actions that ask first: closing, and either kind of auto-merge
-  const [asking, setAsking] = useState<"close" | "auto-merge" | "merge-when-green" | null>(null);
+  // the other actions that ask first: closing, either kind of auto-merge, and approving
+  const [asking, setAsking] = useState<"approve" | "close" | "auto-merge" | "merge-when-green" | null>(null);
   const [rerunFailed, setRerunFailed] = useState(false);
   // set from the settings each time the merge dialog opens
   const [deleteBranch, setDeleteBranch] = useState(false);
@@ -771,6 +765,7 @@ function Actions({
     box.current?.focus();
   });
   const act = usePullAct(pull, clonePath);
+  const shortcuts = useConfig()?.shortcuts;
   const mergeWhenGreen = useConfig()?.mergeWhenGreen === true;
   const green = useGreenMerges().get(greenMergeKey(pull.slug, pull.number));
   const waiting = green?.state === "waiting" ? green : null;
@@ -791,6 +786,23 @@ function Actions({
       },
     );
   const busy = act.isPending || greenAct.isPending;
+  const hasText = text.trim() !== "";
+  const mergeQueued = retries.some((item) => item.action === "merge");
+  const askMerge = () => {
+    setDeleteBranch(deleteByDefault);
+    setConfirming(true);
+    void client.invalidateQueries({ queryKey: pullKey });
+  };
+  const askApprove = () => {
+    if (pull.viewerIsAuthor) showToast("info", "GitHub does not let you approve your own pull request");
+    else if (!busy) setAsking("approve");
+  };
+  useShortcut("pullApprove", askApprove);
+  // the dialog says so when it cannot be merged
+  useShortcut("pullMerge", () => {
+    if (mergeQueued) showToast("info", "The merge is already waiting in the retry queue");
+    else if (!busy) askMerge();
+  });
   const canUpdateBranch = pull.viewerIsAuthor || (!pull.crossRepository && pull.can.push);
   const behind = usePullsBehind(canUpdateBranch && !pull.isDraft && pull.mergeable === "MERGEABLE" ? [pull] : []);
   const blocked = pull.isDraft
@@ -824,15 +836,31 @@ function Actions({
         label="Comment"
         value={text}
         onChange={setText}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.repeat && hasText && !busy)
+            run("comment");
+        }}
         placeholder="Leave a comment (markdown)"
       />
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="control" disabled={busy || !text.trim()} onClick={() => run("comment")}>
+        <Button
+          variant="outline"
+          size="control"
+          disabled={busy || !hasText}
+          title="Ctrl or Cmd + Enter"
+          onClick={() => run("comment")}
+        >
           Comment
         </Button>
         {!pull.viewerIsAuthor && (
           <>
-            <Button variant="outline" size="control" disabled={busy} onClick={() => run("approve")}>
+            <Button
+              variant="outline"
+              size="control"
+              disabled={busy}
+              title={`Approve${shortcutHint(shortcuts?.pullApprove ?? [])}`}
+              onClick={askApprove}
+            >
               Approve
             </Button>
             <Button
@@ -901,15 +929,12 @@ function Actions({
             onChange={setMethod}
           />
         )}
-        {!retries.some((item) => item.action === "merge") && (
+        {!mergeQueued && (
           <Button
             size="control"
             disabled={busy || blocked !== null}
-            onClick={() => {
-              setDeleteBranch(deleteByDefault);
-              setConfirming(true);
-              void client.invalidateQueries({ queryKey: pullKey });
-            }}
+            title={`Merge${shortcutHint(shortcuts?.pullMerge ?? [])}`}
+            onClick={askMerge}
           >
             <GitMerge /> Merge
           </Button>
@@ -978,6 +1003,24 @@ function Actions({
       </div>
 
       <ConfirmDialog
+        open={asking === "approve"}
+        title={`Approve pull request #${pull.number}?`}
+        description={`Your approval of ${pullInWords(pull)} is posted on GitHub${hasText ? " with your comment:" : "."}`}
+        confirmLabel={hasText ? "Approve with comment" : "Approve"}
+        disabled={busy}
+        onCancel={() => setAsking(null)}
+        onConfirm={() => {
+          setAsking(null);
+          run("approve");
+        }}
+      >
+        {hasText && (
+          <p className="max-h-40 overflow-y-auto rounded-lg border px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap">
+            {text.trim()}
+          </p>
+        )}
+      </ConfirmDialog>
+      <ConfirmDialog
         open={asking === "close"}
         title={`Close pull request #${pull.number}?`}
         description={`${pullInWords(pull)} is closed without merging.${text.trim() ? " Your comment is posted once it is closed." : ""}`}
@@ -1044,46 +1087,38 @@ function Actions({
         </label>
       </ConfirmDialog>
 
-      <Dialog open={confirming} onOpenChange={(open) => !open && !busy && setConfirming(false)}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Merge pull request #{pull.number}?</DialogTitle>
-            <DialogDescription className="break-words">
-              {method && METHOD[method]} of {pull.headRef} into {pull.baseRef} in {pull.slug}. This cannot be undone
-              from here.
-            </DialogDescription>
-            {blocked && <p className="text-sm text-bad">{blocked}</p>}
-          </DialogHeader>
-          {offerDelete ? (
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={deleteBranch}
-                disabled={busy}
-                onChange={(event) => setDeleteBranch(event.target.checked)}
-              />
-              <span className="min-w-0 break-words">
-                Delete the branch <span className="font-mono">{pull.headRef}</span> on GitHub after merging
-              </span>
-            </label>
-          ) : (
-            pull.deleteBranchOnMerge &&
-            !pull.crossRepository && (
-              <p className="text-sm text-muted-foreground">
-                The repo's settings on GitHub delete the branch once it is merged.
-              </p>
-            )
-          )}
-          <DialogFooter>
-            <Button variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-            <Button disabled={busy || checking || blocked !== null} onClick={() => run("merge")}>
-              {busy ? "Merging" : checking ? "Checking" : "Merge"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* it stays open while it merges, and closes once GitHub has answered */}
+      <ConfirmDialog
+        open={confirming}
+        title={`Merge pull request #${pull.number}?`}
+        description={`${method ? `${METHOD[method]} of ` : ""}${pull.headRef} into ${pull.baseRef} in ${pull.slug}. This cannot be undone from here.`}
+        confirmLabel={busy ? "Merging" : checking ? "Checking" : "Merge"}
+        disabled={busy || checking || blocked !== null}
+        onCancel={() => !busy && setConfirming(false)}
+        onConfirm={() => run("merge")}
+      >
+        {blocked && <p className="text-sm text-bad">{blocked}</p>}
+        {offerDelete ? (
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={deleteBranch}
+              disabled={busy}
+              onChange={(event) => setDeleteBranch(event.target.checked)}
+            />
+            <span className="min-w-0 break-words">
+              Delete the branch <span className="font-mono">{pull.headRef}</span> on GitHub after merging
+            </span>
+          </label>
+        ) : (
+          pull.deleteBranchOnMerge &&
+          !pull.crossRepository && (
+            <p className="text-sm text-muted-foreground">
+              The repo's settings on GitHub delete the branch once it is merged.
+            </p>
+          )
+        )}
+      </ConfirmDialog>
     </div>
   );
 }
@@ -1217,6 +1252,11 @@ function PullPicker({ pull, kind }: { pull: PullDetail; kind: "reviewers" | "ass
 
 const PULL_TAB_LABELS = { conversation: "Conversation", files: "Files changed", checks: "Checks" };
 type PullTab = keyof typeof PULL_TAB_LABELS;
+const PULL_TAB_SHORTCUT = {
+  conversation: "pullConversation",
+  files: "pullFiles",
+  checks: "pullChecks",
+} as const satisfies Record<PullTab, ShortcutAction>;
 
 export function PullPage({
   slug,
@@ -1235,6 +1275,29 @@ export function PullPage({
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
   const tabBar = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<PullTab>("conversation");
+  const showTab = (value: PullTab) => {
+    setTab(value);
+    requestAnimationFrame(() => {
+      tabBar.current?.scrollIntoView({ block: "start" });
+      tabBar.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
+    });
+  };
+  const shortcuts = useConfig()?.shortcuts;
+  useShortcut("pullConversation", () => showTab("conversation"));
+  useShortcut("pullFiles", () => showTab("files"));
+  useShortcut("pullChecks", () => showTab("checks"));
+  // an open one has the actions, which listen for these themselves
+  const sayNotOpen = (done: string) => {
+    if (pull && pull.state !== "OPEN")
+      showToast("info", `Pull request #${number} is ${pull.state.toLowerCase()}, so it cannot be ${done}`);
+  };
+  useShortcut("pullApprove", () => sayNotOpen("approved"));
+  useShortcut("pullMerge", () => sayNotOpen("merged"));
+  // opened from a list to merge it: ask once it is read, when the actions are there to answer
+  const loaded = pull !== undefined;
+  useEffect(() => {
+    if (loaded && takeMergeRequest(slug, number)) emitShortcut("pullMerge");
+  }, [loaded, slug, number]);
   const route: Route = { page: "pull", slug, number };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
@@ -1260,13 +1323,6 @@ export function PullPage({
   const checksLabel = ["Checks", pull.checks && `overall status ${pull.checks.toLowerCase()}`, checkSummary]
     .filter(Boolean)
     .join(", ");
-  const showTab = (value: PullTab) => {
-    setTab(value);
-    requestAnimationFrame(() => {
-      tabBar.current?.scrollIntoView({ block: "start" });
-      tabBar.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
-    });
-  };
 
   return (
     <MarkdownRepo value={pull.slug}>
@@ -1297,6 +1353,7 @@ export function PullPage({
                 <Tabs.Trigger
                   key={name}
                   value={name}
+                  title={`${PULL_TAB_LABELS[name]}${shortcutHint(shortcuts?.[PULL_TAB_SHORTCUT[name]] ?? [])}`}
                   aria-label={name === "checks" ? checksLabel : undefined}
                   className="-mb-px flex items-center gap-1.5 border-b-2 border-transparent px-3 py-2 text-sm whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:bg-muted/50 data-[state=active]:border-foreground data-[state=active]:font-medium data-[state=active]:text-foreground"
                 >
@@ -1403,7 +1460,14 @@ export function PullPage({
             </div>
           </Tabs.Content>
           <Tabs.Content value="files" forceMount hidden={tab !== "files"}>
-            <PullFiles pull={pull} now={now} scope={scope} onScope={setScope} />
+            <PullFiles
+              pull={pull}
+              now={now}
+              scope={scope}
+              onScope={setScope}
+              active={tab === "files"}
+              onShow={() => setTab("files")}
+            />
           </Tabs.Content>
           <Tabs.Content value="checks" forceMount hidden={tab !== "checks"} className="space-y-2">
             {partialChecks && (

@@ -19,6 +19,7 @@ import {
   type SequenceOp,
   tableDiff,
 } from "../../shared/richDiff.ts";
+import { readText } from "../api.ts";
 import { TextsDiff } from "./Diff.tsx";
 import { ErrorText } from "./form.tsx";
 import { PictureOrText } from "./ImageDiff.tsx";
@@ -30,15 +31,7 @@ function useSideText(url: string | null) {
     queryKey: ["blob-text", url],
     enabled: url !== null,
     staleTime: Number.POSITIVE_INFINITY,
-    queryFn: async () => {
-      const response = await fetch(url as string);
-      if (response.status === 404) return null;
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.error ?? `${response.status} ${response.statusText}`);
-      }
-      return response.text();
-    },
+    queryFn: () => readText(url as string),
   });
 }
 

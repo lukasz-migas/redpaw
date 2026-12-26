@@ -20,15 +20,19 @@ import {
   Space,
   WrapText,
 } from "lucide-react";
-import { memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { filePatch, patchSides } from "../../shared/diff.ts";
+import { filePatch, parsePatch, patchFits, patchSides } from "../../shared/diff.ts";
 import { generatedKind, imageType } from "../../shared/files.ts";
 import type { PullCommit, PullDetail, PullFile, PullThread } from "../../shared/types.ts";
-import { post, pullBlobUrl, usePullChanges } from "../api.ts";
+import { post, pullBlobUrl, pullTextUrl, readText, useConfig, usePullChanges } from "../api.ts";
+import { lineAt, type PullPlace, readPullPlace, rowOfLine, sameScope, savePullPlace } from "../pullPlace.ts";
+import { currentRowItem, focusRow, moveRow } from "../rowNav.ts";
+import { formatCombo, useShortcut } from "../shortcuts.ts";
 import { DIFF_WHITESPACE, DIFF_WRAP, PULL_FILE_TREE, setSetting, useSetting } from "../theme.ts";
 import { errorMessage, showToast } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread, useDiffStyle } from "./Diff.tsx";
@@ -36,6 +40,7 @@ import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
+import { ShortcutKey } from "./ShortcutKey.tsx";
 
 /**
  * Which changes the files list shows: all of the pull request, those since the viewer's last
@@ -71,9 +76,47 @@ export function matchesFileFilter(file: Pick<PullFile, "path" | "from">, filter:
     .every((word) => where.includes(word));
 }
 
+/**
+ * The file to view next, by path: the `current` one while it is closed and still to be viewed, else
+ * the next one `toView` after it, starting over at the top. Null when no other is left.
+ */
+export function nextToView<T extends { path: string }>(
+  files: T[],
+  current: string | null,
+  toView: (file: T) => boolean,
+  isOpen: (file: T) => boolean,
+): string | null {
+  const at = files.findIndex((file) => file.path === current);
+  const here = files[at];
+  if (here && toView(here) && !isOpen(here)) return here.path;
+  const others = [...files.slice(at + 1), ...files.slice(0, Math.max(at, 0))];
+  return others.find(toView)?.path ?? null;
+}
+
+/** The unresolved threads of `files` as the page shows them: file by file, those above a diff before those in it. */
+export function openThreadsInOrder(
+  files: Pick<PullFile, "path" | "patch">[],
+  threadsByFile: Map<string, PullThread[]>,
+): PullThread[] {
+  return files.flatMap((file) => {
+    const open = (threadsByFile.get(file.path) ?? NO_THREADS).filter((thread) => !thread.isResolved);
+    if (open.length < 2) return open;
+    const lines = parsePatch(file.patch ?? "");
+    // -1 for one whose line is not in the diff, which is listed above it
+    const placeOf = ({ side, line }: PullThread) =>
+      line === null ? -1 : lines.findIndex((each) => line === (side === "LEFT" ? each.oldLine : each.newLine));
+    return open.sort((a, b) => placeOf(a) - placeOf(b));
+  });
+}
+
 /** The element id of a file's diff, for jumping to it from the list. */
 function fileAnchor(path: string): string {
   return `pull-file-${encodeURIComponent(path)}`;
+}
+
+/** Where the page starts below its sticky header, which rows and files keep clear of when scrolled to. */
+function topEdge(element: HTMLElement): number {
+  return Number.parseFloat(getComputedStyle(element).scrollMarginTop) || 0;
 }
 
 /** The files grouped by folder, in the order given, for the list beside the diffs. */
@@ -156,6 +199,38 @@ function FileTree({
 }
 
 /**
+ * What reads a changed file on both sides, at the commits its diff is between, when unchanged lines
+ * of it are expanded. None for a file that is on one side only, all of which the diff shows. What
+ * cannot be read is said, with GitHub as the place to see it.
+ */
+function useFilesLoader(
+  slug: string,
+  number: number,
+  head: string,
+  base: string | null | undefined,
+  { path, from, status, patch }: PullFile,
+) {
+  return useMemo(() => {
+    if (!patch || status === "added" || status === "removed" || base === null) return undefined;
+    return async () => {
+      try {
+        const [before, after] = await Promise.all([
+          readText(pullTextUrl(slug, number, head, path, from ?? null, "before", base)),
+          readText(pullTextUrl(slug, number, head, path, null, "after", base)),
+        ]);
+        if (before === null || after === null) throw new Error("GitHub does not have the file at this commit");
+        // the wrong lines are worse than none
+        if (!patchFits(patch, before, after)) throw new Error("The file read is not the one this diff was made from");
+        return { oldFile: { name: from ?? path, contents: before }, newFile: { name: path, contents: after } };
+      } catch (error) {
+        showToast("warning", `No more lines of ${path} to show here; open it on GitHub. ${errorMessage(error)}`);
+        throw error;
+      }
+    };
+  }, [slug, number, head, base, path, from, status, patch]);
+}
+
+/**
  * One changed file: a header with its stats, GitHub links and "Viewed" mark, over its diff and its
  * review threads. The diff is drawn only while the file is open.
  */
@@ -199,6 +274,7 @@ export const FileDiff = memo(function FileDiff({
     const inline = threads.filter((thread) => sides.has(`${thread.side}:${thread.line}`));
     return [inline, threads.filter((thread) => !inline.includes(thread))];
   }, [file.patch, threads]);
+  const loadFiles = useFilesLoader(slug, number, head, base, file);
   const generated = generatedKind(file.path);
   const unresolved = threads.filter((thread) => !thread.isResolved).length;
   return (
@@ -211,6 +287,7 @@ export const FileDiff = memo(function FileDiff({
       {/* a row for j and k, which move to the next and previous file; o opens it on GitHub */}
       <summary
         data-row={file.url}
+        data-item={file.path}
         data-row-align="start"
         className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-sm"
       >
@@ -286,7 +363,7 @@ export const FileDiff = memo(function FileDiff({
             after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after", base)}
             text={() =>
               patch ? (
-                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} />
+                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} loadFiles={loadFiles} />
               ) : (
                 <p className="px-3 py-2 text-xs text-muted-foreground">
                   {file.additions + file.deletions === 0
@@ -346,11 +423,17 @@ export function PullFiles({
   now,
   scope,
   onScope,
+  active,
+  onShow,
 }: {
   pull: PullDetail;
   now: number;
   scope: DiffScope;
   onScope: (scope: DiffScope) => void;
+  /** Whether this section is the one shown. */
+  active: boolean;
+  /** Show this section, when a shortcut goes to something in it. */
+  onShow: () => void;
 }) {
   const [diffStyle, setDiffStyle] = useDiffStyle();
   const wrap = useSetting(DIFF_WRAP) === "wrap";
@@ -428,14 +511,33 @@ export function PullFiles({
     [mutate, onToggle],
   );
 
+  // the place to return to, from when this section is shown until its changes are read
+  const [resuming, setResuming] = useState<PullPlace | null>(null);
+  // set while a shortcut that goes to a place of its own shows this section
+  const going = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only being shown returns to the place, not what changes meanwhile
+  useLayoutEffect(() => {
+    const place = active && !going.current ? readPullPlace(pull.slug, pull.number, pull.headSha) : null;
+    // changes picked elsewhere on the page are shown from their top, unless they were the last ones read
+    const wanted = place && (scope.kind === "all" || sameScope(scope, place.scope)) ? place : null;
+    setResuming(wanted);
+    if (wanted && !sameScope(scope, wanted.scope)) onScope(wanted.scope);
+  }, [active]);
+  const showHere = () => {
+    going.current = true;
+    flushSync(() => {
+      setResuming(null);
+      onShow();
+    });
+    going.current = false;
+  };
+
   const jump = (path: string) => {
     onToggle(path, true);
     // after the diff has opened, so it is scrolled to where it will be
     requestAnimationFrame(() => {
-      const target = document.getElementById(fileAnchor(path));
-      target?.scrollIntoView({ block: "start" });
-      // j and k go on from this file
-      target?.querySelector("summary")?.focus({ preventScroll: true });
+      // j and k go on from this file, also after another tab was shown
+      focusRow(document.getElementById(fileAnchor(path))?.querySelector("summary") ?? undefined);
     });
   };
 
@@ -443,11 +545,188 @@ export function PullFiles({
   const shown = listed.filter(
     (file) => matchesFileFilter(file, fileFilter) && (!onlyOpenNow || openPaths.has(file.path)),
   );
+  useShortcut("pullViewed", () => {
+    // the current row is one of these only while this tab is shown
+    const path = currentRowItem();
+    const file = shown.find((other) => other.path === path);
+    if (!file) return showToast("info", "Move to a changed file first");
+    if (range && !viewable.has(file.path))
+      return showToast("info", "The pull request as a whole does not change this file, so it has no viewed mark");
+    const viewed = file.viewed !== "VIEWED";
+    onViewed(file.path, viewed);
+    // once its diff has closed, so the next file is scrolled to where it will be
+    if (viewed) requestAnimationFrame(() => moveRow(1));
+  });
   const isOpen = (file: PullFile) => opened[file.path] ?? false;
+  const toView = (file: PullFile) => file.viewed !== "VIEWED" && (!range || viewable.has(file.path));
+  useShortcut("pullNextUnviewed", () => {
+    showHere();
+    const path = nextToView(shown, currentRowItem(), toView, isOpen);
+    if (path) jump(path);
+    else showToast("info", "No other file shown is left to view");
+  });
+  const drawTimer = useRef(0);
+  useEffect(() => () => window.clearInterval(drawTimer.current), []);
+  /** Open a file, make it the current row, and call `then` once `find` finds its element, or with none in the end. */
+  const openAt = (
+    path: string,
+    find: (box: HTMLElement) => HTMLElement | undefined,
+    then: (drawn: HTMLElement | undefined, summary: HTMLElement) => void,
+  ) => {
+    const box = document.getElementById(fileAnchor(path));
+    const summary = box?.querySelector("summary");
+    if (!box || !summary) return;
+    onToggle(path, true);
+    // the file is the current row, so j, k and v go on from it
+    focusRow(summary);
+    const top = window.scrollY;
+    window.clearInterval(drawTimer.current);
+    let tries = 0;
+    // the viewer draws the diff, and the threads in it, a moment after the file opens
+    drawTimer.current = window.setInterval(() => {
+      const moved = document.activeElement !== summary || window.scrollY !== top;
+      const drawn = moved ? undefined : find(box);
+      if (!moved && !drawn && ++tries < 100) return;
+      window.clearInterval(drawTimer.current);
+      if (!moved) then(drawn, summary);
+    }, 50);
+  };
+  // the thread gone to last, which the next one follows while its file is still the current one
+  const lastThread = useRef<PullThread | null>(null);
+  const jumpToThread = (thread: PullThread) => {
+    lastThread.current = thread;
+    openAt(
+      thread.path,
+      (box) =>
+        [...box.querySelectorAll<HTMLElement>("[data-thread]")].find(
+          (each) => each.dataset.thread === thread.comments[0]?.url && each.getClientRects().length > 0,
+        ),
+      (drawn) => {
+        if (drawn) {
+          drawn.focus({ preventScroll: true });
+          drawn.scrollIntoView({ block: "start" });
+        } else showToast("info", "The thread is on a line of the text diff; switch this file to Text to see it");
+      },
+    );
+  };
+  useShortcut("pullNextThread", () => {
+    showHere();
+    if (range) return showToast("info", "Review comments show only with all changes");
+    const threads = openThreadsInOrder(shown, threadsByFile);
+    if (threads.length === 0)
+      return showToast(
+        "info",
+        openThreads > 0 ? "No file shown has an unresolved comment thread" : "There are no unresolved comment threads",
+      );
+    const current = currentRowItem();
+    const last = lastThread.current;
+    const passed =
+      last?.path === current ? threads.findIndex((thread) => thread.comments[0]?.url === last?.comments[0]?.url) : -1;
+    // the first one in the current file or a later one, unless one of its threads was gone to
+    const at = Math.max(
+      shown.findIndex((file) => file.path === current),
+      0,
+    );
+    const from = new Set(shown.slice(at).map((file) => file.path));
+    const next = passed >= 0 ? threads[passed + 1] : threads.find((thread) => from.has(thread.path));
+    const target = next ?? threads[0];
+    if (target) jumpToThread(target);
+  });
+
+  // said once per visit; going back and forth between the tabs needs no explaining
+  const saidResumed = useRef(false);
+  const resume = ({ path, open, viewed, line }: PullPlace) => {
+    const file = shown.find((other) => other.path === path);
+    if (!file) return;
+    // done with since, or closed as done: on to the next one, as v and then the key for it would
+    const done = file.viewed === "VIEWED" && !(open && viewed);
+    const next = done ? nextToView(shown, path, toView, isOpen) : null;
+    if (next) jump(next);
+    else if (open && !done && line)
+      openAt(
+        path,
+        (box) => rowOfLine(box, line),
+        (row, summary) => {
+          if (!row) return;
+          window.scrollBy(0, row.getBoundingClientRect().top - topEdge(summary));
+          // out of view now, where Space would close the file instead of scrolling; it stays the current row
+          summary.blur();
+        },
+      );
+    else if (open && !done) jump(path);
+    else focusRow(document.getElementById(fileAnchor(path))?.querySelector("summary") ?? undefined);
+    if (!saidResumed.current) showToast("info", `Back to where you left off: ${next ?? path}`);
+    saidResumed.current = true;
+  };
+  const changesRead = !range || scoped !== null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `resume` is of the render in which the changes are there
+  useEffect(() => {
+    if (!resuming) return;
+    // other changes were picked while these were read
+    if (!sameScope(scope, resuming.scope)) return setResuming(null);
+    if (!changesRead) return;
+    // after the page has scrolled to the tab
+    const frame = requestAnimationFrame(() => {
+      setResuming(null);
+      resume(resuming);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [resuming, scope, changesRead]);
+
+  const savePlace = () => {
+    const boxes = shown.flatMap((file) => {
+      const box = document.getElementById(fileAnchor(file.path));
+      return box ? [{ file, box, rect: box.getBoundingClientRect() }] : [];
+    });
+    const first = boxes[0];
+    if (!first) return;
+    const edge = topEdge(first.box) + 2; // a line cut to a sliver by the header counts as passed
+    const current = currentRowItem();
+    // the file moved to while it is in view, else the one at the top; none while the list is still below the top
+    const at =
+      boxes.find(({ file, rect }) => file.path === current && rect.bottom > edge && rect.top < window.innerHeight) ??
+      (first.rect.top <= edge ? boxes.find(({ rect }) => rect.bottom > edge) : undefined);
+    savePullPlace(
+      pull.slug,
+      pull.number,
+      at
+        ? {
+            head: pull.headSha,
+            scope,
+            path: at.file.path,
+            open: isOpen(at.file),
+            viewed: at.file.viewed === "VIEWED",
+            line: isOpen(at.file) && at.rect.top < edge - 4 ? lineAt(at.box, edge) : null,
+          }
+        : null,
+    );
+  };
+  const latestSave = useRef(savePlace);
+  latestSave.current = savePlace;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opening a file or picking other changes moves the place too
+  useEffect(() => {
+    if (!active || resuming) return;
+    let timer = 0;
+    const later = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => latestSave.current(), 200);
+    };
+    later();
+    window.addEventListener("scroll", later, { passive: true });
+    window.addEventListener("focusin", later);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("scroll", later);
+      window.removeEventListener("focusin", later);
+    };
+  }, [active, resuming, opened, scope]);
+
   // with any shown file open the button closes them all; otherwise it opens them all
   const anyOpen = shown.some(isOpen);
   const setAll = (open: boolean) =>
     setOpened((now) => ({ ...now, ...Object.fromEntries(shown.map((file) => [file.path, open])) }));
+  const shortcuts = useConfig()?.shortcuts;
+  const threadKey = shortcuts?.pullNextThread[0];
   const viewedCount = files.filter((file) => file.viewed === "VIEWED").length;
 
   return (
@@ -511,7 +790,7 @@ export function PullFiles({
         {openThreads > 0 && !range && (
           <ToggleButton
             on={onlyOpenNow}
-            title={onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}
+            title={`${onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}${threadKey ? `. ${formatCombo(threadKey)} goes to the next unresolved thread` : ""}`}
             onClick={() => setOnlyOpen(!onlyOpenNow)}
           >
             <MessageSquare /> {openThreads} unresolved
@@ -543,8 +822,10 @@ export function PullFiles({
             )}
           </ToggleButton>
         )}
-        <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+        <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
           {viewedCount} of {pull.files.length} viewed
+          <ShortcutKey combo={shortcuts?.pullViewed[0]} does="mark the file moved to as viewed and go to the next" />
+          <ShortcutKey combo={shortcuts?.pullNextUnviewed[0]} does="open the next file not viewed yet" />
         </span>
       </div>
       {range && (
