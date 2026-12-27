@@ -298,6 +298,7 @@ function Actions({ issue }: { issue: IssueDetail }) {
       {issue.can.comment && <RestoredDraft restored={restored} onDiscard={() => setText("")} />}
       {issue.can.comment && (
         <MarkdownEditor
+          data-draft-key={draftKey(issue, "comment")}
           ref={box}
           label="Comment"
           value={text}

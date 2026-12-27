@@ -84,6 +84,7 @@ export function EditableTitle({ title, number, edit }: { title: string; number: 
         }}
       >
         <Input
+          data-draft-key={edit.draftKey}
           className="min-w-0 flex-1 basis-48"
           value={draft.text}
           onChange={(event) => setDraft({ ...draft, text: event.target.value })}
@@ -151,6 +152,7 @@ export function EditableDescription({
   return (
     <Section title="Description" header={header}>
       <MarkdownEditor
+        data-draft-key={edit.draftKey}
         label="Description"
         className="min-h-48"
         value={draft.text}

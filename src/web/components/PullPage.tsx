@@ -213,10 +213,13 @@ function Title({ pull }: { pull: PullDetail }) {
  * The description, and the AI summary in its place when that is picked and AI summaries are on. Both
  * stay mounted, so a description draft and a summary being written survive switching between them.
  */
-function Description({ pull, now }: { pull: PullDetail; now: number }) {
+function Description({ pull, now, resume }: { pull: PullDetail; now: number; resume?: { field: string } | null }) {
   const edit = usePullEdit(pull, "body");
   const ai = (useConfig()?.summaryAi.provider ?? "none") !== "none";
   const shown = useSetting(PULL_ABOUT);
+  useEffect(() => {
+    if (resume?.field === edit.draftKey) setSetting(PULL_ABOUT, "description");
+  }, [resume, edit.draftKey]);
   if (!ai) return <EditableDescription body={pull.body} edit={edit} shortcut="pullEdit" />;
   const header = (
     <div className="flex items-center gap-2">
@@ -745,7 +748,8 @@ function Actions({
   const pullKey = pullKeyOf(pull);
   // whether GitHub can merge it is asked again when the merge is confirmed
   const checking = useIsFetching({ queryKey: pullKey }) > 0;
-  const [text, setText, restored] = useTextDraft(`pull:${pull.slug.toLowerCase()}#${pull.number}:comment`);
+  const draftKey = `pull:${pull.slug.toLowerCase()}#${pull.number}:comment`;
+  const [text, setText, restored] = useTextDraft(draftKey);
   const [method, setMethod] = useState<MergeMethod | undefined>(pull.mergeMethods[0]);
   const [confirming, setConfirming] = useState(false);
   // the other actions that ask first: closing, either kind of auto-merge, and approving
@@ -832,6 +836,7 @@ function Actions({
     <div className="space-y-3 rounded-lg border bg-card p-3">
       <RestoredDraft restored={restored} onDiscard={() => setText("")} />
       <MarkdownEditor
+        data-draft-key={draftKey}
         ref={box}
         label="Comment"
         value={text}
@@ -1263,18 +1268,24 @@ export function PullPage({
   number,
   local,
   now,
+  resumeDraft,
 }: {
   slug: string;
   number: number;
   /** The repo's clone on this machine with its worktrees, if there is one. */
   local: LocalRepo | null;
   now: number;
+  /** Used to reveal the conversation editor when resuming a draft on an already open PR. */
+  resumeDraft?: { field: string } | null;
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
   const collisions = useCollisions();
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
   const tabBar = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<PullTab>("conversation");
+  useEffect(() => {
+    if (resumeDraft && !resumeDraft.field.endsWith(":title")) setTab("conversation");
+  }, [resumeDraft]);
   const showTab = (value: PullTab) => {
     setTab(value);
     requestAnimationFrame(() => {
@@ -1388,7 +1399,7 @@ export function PullPage({
             )}
             <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem]">
               <div className="min-w-0 space-y-6">
-                <Description pull={pull} now={now} />
+                <Description pull={pull} now={now} resume={resumeDraft} />
                 {/* keyed by head commit so the merge method and draft text reset when the branch moves */}
                 {pull.state === "OPEN" ? (
                   <Section title="Review and merge">

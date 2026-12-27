@@ -1,0 +1,367 @@
+// @vitest-environment happy-dom
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, createElement, Fragment, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildRows } from "../src/shared/board.ts";
+import type { LocalRepo, PullPlan, ReleaseRepo, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
+import { DraftsDialog } from "../src/web/components/DraftsDialog.tsx";
+import { IssueDialog } from "../src/web/components/IssueDialog.tsx";
+import { NewPullDialog } from "../src/web/components/NewPullDialog.tsx";
+import { RepoRelease } from "../src/web/components/ReleasesTab.tsx";
+import { resolveDraft, useDraftEditorFocus } from "../src/web/draftResume.ts";
+
+const path = "/repos/app/feature:worktree";
+const worktree = { path, branch: "feature/one", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
+const local = { path: "/repos/app", name: "app", slug: "org/app", worktrees: [worktree] } as LocalRepo;
+const snapshot: Snapshot = {
+  viewer: "ann",
+  local: [local],
+  remote: { "org/app": { slug: "org/app" } as RemoteRepo },
+  pins: [],
+  inbox: [],
+  inboxLeftOut: 0,
+  inboxError: null,
+  inboxSeen: {},
+  githubError: null,
+  localAt: null,
+  remoteAt: null,
+  pinsAt: null,
+};
+const rows = buildRows(snapshot);
+const now = Date.now();
+
+let client: QueryClient;
+let root: ReturnType<typeof createRoot>;
+let mount: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
+  client.setQueryDefaults(["config"], { staleTime: Infinity });
+  client.setQueryData(["config"], { summaryAi: { provider: "none" } });
+  mount = document.createElement("div");
+  document.body.append(mount);
+  root = createRoot(mount);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  mount.remove();
+  client.clear();
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("resolving a target", () => {
+  it("finds the original worktree's commit form and keeps scoped batches scoped", async () => {
+    const fetch = vi.fn(async () => Response.json([{ path: "src/app.ts" }]));
+    vi.stubGlobal("fetch", fetch);
+    expect(await resolveDraft({ kind: "commit", path }, rows, snapshot, client)).toEqual({
+      kind: "page",
+      href: "#/repo/org/app?tab=worktrees",
+    });
+    expect(fetch.mock.calls).toHaveLength(1);
+    expect(await resolveDraft({ kind: "commit-many", path }, rows, snapshot, client)).toEqual({
+      kind: "commit-many",
+      path,
+    });
+    expect(await resolveDraft({ kind: "commit-many", path: null }, rows, snapshot, client)).toEqual({
+      kind: "commit-many",
+      path: null,
+    });
+  });
+
+  it("checks the live source branch before reopening the new PR dialog", async () => {
+    const fetch = vi.fn(async () => Response.json({ head: "feature/one", existing: null }));
+    vi.stubGlobal("fetch", fetch);
+    const target = { kind: "new-pull", path, branch: "feature/one" } as const;
+
+    expect(await resolveDraft(target, rows, snapshot, client)).toEqual({
+      kind: "new-pull",
+      href: "#/repo/org/app?tab=worktrees&newPull=%2Frepos%2Fapp%2Ffeature%3Aworktree",
+      branch: "feature/one",
+    });
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/pull/plan?path=%2Frepos%2Fapp%2Ffeature%3Aworktree&target=&base=",
+      undefined,
+    );
+    fetch.mockImplementation(async () => Response.json({ head: "another-branch", existing: null }));
+    expect(await resolveDraft(target, rows, snapshot, client)).toContain("source branch");
+  });
+
+  it("checks the release commit and refuses to move notes to a different one", async () => {
+    const fetch = vi.fn(async () => Response.json([{ key: "org/app", sha: "abc1234", commitCount: 1 }]));
+    vi.stubGlobal("fetch", fetch);
+    expect(await resolveDraft({ kind: "release", repoKey: "org/app", sha: "abc1234" }, rows, snapshot, client)).toEqual(
+      { kind: "release", href: "#/repo/org/app?tab=release", reportVersion: "0|null" },
+    );
+    expect(
+      await resolveDraft({ kind: "release", repoKey: "org/app", sha: "abc1233" }, rows, snapshot, client),
+    ).toContain("different commit");
+  });
+
+  it("reopens an issue comment and PR edit, but cannot open a closed PR's composer", async () => {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.startsWith("/api/issue?")
+        ? Response.json({ issue: { can: { comment: true } } })
+        : Response.json({ state: "MERGED", can: { edit: true } }),
+    );
+    const target = { slug: "org/app", number: 7 };
+    expect(await resolveDraft({ ...target, kind: "issue-comment" }, rows, snapshot, client)).toEqual({
+      kind: "page",
+      href: "#/issue/org/app/7",
+    });
+    expect(await resolveDraft({ ...target, kind: "pull-edit" }, rows, snapshot, client)).toEqual({
+      kind: "page",
+      href: "#/pull/org/app/7",
+    });
+    expect(await resolveDraft({ ...target, kind: "pull-comment" }, rows, snapshot, client)).toContain("closed");
+  });
+});
+
+function select(option: HTMLSelectElement, value: string): void {
+  option.value = value;
+  option.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+const pullPlan: PullPlan = {
+  slug: "org/app",
+  targets: ["org/app", "upstream/app"],
+  target: "org/app",
+  head: "feature/one",
+  remoteBranch: "feature/one",
+  baseBranches: ["main", "maintenance"],
+  base: "main",
+  mergeBase: null,
+  headSha: "abc1234",
+  commits: [],
+  moreCommits: false,
+  files: [],
+  template: null,
+  needsPush: false,
+  behind: 0,
+  uncommitted: 0,
+  existing: null,
+  closes: null,
+};
+
+describe("resuming a new pull request", () => {
+  it("requires a destination and only submits after its matching plan has loaded", async () => {
+    const repoPlan = Promise.withResolvers<Response>();
+    const branchPlan = Promise.withResolvers<Response>();
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ slug: "upstream/app", number: 5, warnings: ["fixture"] });
+      if (url.startsWith("/api/issue-options?")) return Response.json({ labels: [], assignees: [] });
+      const params = new URLSearchParams(url.split("?")[1]);
+      if (params.get("target") !== "upstream/app") return Response.json(pullPlan);
+      return params.get("base") === "maintenance" ? branchPlan.promise : repoPlan.promise;
+    });
+    vi.stubGlobal("fetch", fetch);
+    client.setQueryData(["pull-plan", path, "", ""], pullPlan);
+    localStorage.setItem(`redpaw:draft:new-pull:${path}:${pullPlan.head}:title`, JSON.stringify("Resume this PR"));
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(NewPullDialog, { path, resumeBranch: pullPlan.head, onClose: () => {} }),
+        ),
+      ),
+    );
+    const destination = document.querySelectorAll("select");
+    const [repo, base] = destination;
+    const editor = document.querySelector<HTMLInputElement>("input[data-draft-key]");
+    if (!repo || !base || !editor) throw new Error("Missing PR form");
+    const submit = button("Create pull request");
+    expect(editor.value).toBe("Resume this PR");
+    expect(repo.value).toBe("");
+    expect(base.value).toBe("");
+    expect(submit.disabled).toBe(true);
+
+    await act(async () => select(repo, "upstream/app"));
+    expect(repo.value).toBe("upstream/app");
+    expect(base.disabled).toBe(true);
+    expect(submit.disabled).toBe(true);
+    await act(async () => repoPlan.resolve(Response.json({ ...pullPlan, target: "upstream/app" })));
+    await vi.waitFor(() => expect(base.disabled).toBe(false));
+    expect(submit.disabled).toBe(true);
+
+    await act(async () => {
+      select(base, "maintenance");
+    });
+    expect(base.value).toBe("maintenance");
+    expect(submit.disabled).toBe(true);
+    await act(async () =>
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })),
+    );
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
+
+    await act(async () =>
+      branchPlan.resolve(Response.json({ ...pullPlan, target: "upstream/app", base: "maintenance" })),
+    );
+    await vi.waitFor(() => expect(submit.disabled).toBe(false));
+    await act(async () => submit.click());
+    const create = fetch.mock.calls.find(([url]) => url === "/api/pull/create");
+    expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({
+      target: "upstream/app",
+      base: "maintenance",
+      title: "Resume this PR",
+    });
+  });
+});
+
+const release: ReleaseRepo = {
+  key: "org/app",
+  slug: "org/app",
+  name: "app",
+  packages: [],
+  needs: [],
+  neededBy: [],
+  defaultBranch: "main",
+  sha: "abc1234",
+  fetchedAt: null,
+  tag: "v1.0.0",
+  tagDate: null,
+  commits: [{ sha: "abc1234", subject: "Add a feature" }],
+  commitCount: 1,
+  checks: null,
+  openPulls: 0,
+  state: "ready",
+  cycle: [],
+  nextTag: "v1.1.0",
+  mode: "manual",
+  tagFilters: [],
+};
+
+it("opens release notes using the verified report and keeps the editor after a failed refresh", async () => {
+  const fetch = vi.fn(async () => Response.json([release]));
+  vi.stubGlobal("fetch", fetch);
+  client.setQueryData(["snapshot"], snapshot);
+  localStorage.setItem("redpaw:draft:release:org/app:abc1234:notes", JSON.stringify("Saved release notes"));
+  const destination = await resolveDraft(
+    { kind: "release", repoKey: "org/app", sha: "abc1234" },
+    rows,
+    snapshot,
+    client,
+  );
+  if (typeof destination === "string" || destination.kind !== "release") throw new Error("No release destination");
+  await act(async () =>
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(RepoRelease, { repoKey: "org/app", now, verifiedVersion: destination.reportVersion }),
+      ),
+    ),
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("textarea")?.value).toBe("Saved release notes");
+  fetch.mockImplementation(async () => Response.json({ error: "Clone temporarily unavailable" }, { status: 504 }));
+  await act(async () => client.refetchQueries({ queryKey: ["releases"] }));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Clone temporarily unavailable"));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(document.querySelector("textarea")?.value).toBe("Saved release notes");
+});
+
+function button(label: string): HTMLButtonElement {
+  const found = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === label);
+  if (!found) throw new Error(`No button labeled ${label}`);
+  return found;
+}
+
+function Harness() {
+  const [view, setView] = useState("drafts");
+  const [resume, setResume] = useState<{ field: string; href: string } | null>(null);
+  useDraftEditorFocus(resume);
+  return createElement(
+    Fragment,
+    null,
+    createElement(IssueDialog, { open: view === "issue", initialKey: null, rows, onClose: () => setView("drafts") }),
+    view === "drafts" &&
+      createElement(DraftsDialog, {
+        open: true,
+        rows,
+        snapshot,
+        now,
+        onClose: () => setView("closed"),
+        onResume: (_, field) => {
+          setResume({ field, href: location.hash });
+          setView("issue");
+        },
+      }),
+    createElement("button", { type: "button", onClick: () => setView("issue") }, "Open issue form"),
+  );
+}
+
+async function render() {
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(Harness))));
+}
+
+describe("the Drafts dialog", () => {
+  it("keeps active issue text across tab writes and discards, and reloads when resumed", async () => {
+    const key = "redpaw:draft:new-issue:title";
+    localStorage.setItem(key, JSON.stringify("Original text"));
+    await render();
+    await act(async () => button("Resume").click());
+    const editor = () => document.querySelector<HTMLInputElement>('[data-draft-key="new-issue:title"]');
+    const repo = document.querySelector("select");
+    if (!repo) throw new Error("Missing issue repository selector");
+    vi.stubGlobal("fetch", async () => Response.json({ labels: [], assignees: [] }));
+    await act(async () => select(repo, "org/app"));
+
+    const changeFromAnotherTab = (newValue: string | null) => {
+      if (newValue === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { storageArea: localStorage, key, newValue }));
+    };
+    await act(async () => changeFromAnotherTab(JSON.stringify("Another tab’s text")));
+    expect(repo.value).toBe("org/app");
+    expect(editor()?.value).toBe("Original text");
+    await act(async () => changeFromAnotherTab(null));
+    expect(editor()?.value).toBe("Original text");
+
+    await act(async () => button("Cancel").click());
+    await act(async () => changeFromAnotherTab(JSON.stringify("Updated draft in storage")));
+    await act(async () => button("Resume").click());
+    expect(editor()?.value).toBe("Updated draft in storage");
+    expect(document.querySelector("select")?.value).toBe("");
+  });
+
+  it("reopens a new issue at its saved editor and leaves the repository unselected", async () => {
+    localStorage.setItem("redpaw:draft:new-issue:body", JSON.stringify("Half written issue"));
+    await render();
+    await act(async () => button("Resume").click());
+    const editor = document.querySelector<HTMLTextAreaElement>("textarea");
+    expect(editor?.value).toBe("Half written issue");
+    expect(document.querySelector("select")?.value).toBe("");
+    await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+  });
+
+  it("discards a draft even when its original form is still mounted", async () => {
+    localStorage.setItem("redpaw:draft:new-issue:title", JSON.stringify("Discard this"));
+    await render();
+    await act(async () => button("Discard").click());
+    expect(document.body.textContent).toContain("No saved drafts.");
+    expect(localStorage.getItem("redpaw:draft:new-issue:title")).toBeNull();
+    await act(async () => button("Close").click());
+    await act(async () => button("Open issue form").click());
+    expect(document.querySelector<HTMLInputElement>('[data-draft-key="new-issue:title"]')?.value).toBe("");
+  });
+
+  it("explains a missing worktree and offers a local copy of its text", async () => {
+    localStorage.setItem("redpaw:draft:commit:/removed:title", JSON.stringify("Recover this"));
+    const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("Denied"));
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await render();
+    expect(document.body.textContent).toContain("This worktree is no longer on the board.");
+    expect(document.body.textContent).not.toContain("Resume");
+    await act(async () => button("Copy text").click());
+    expect(clipboard).toHaveBeenCalledWith("Recover this");
+    expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Draft text"]')?.value).toBe("Recover this");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

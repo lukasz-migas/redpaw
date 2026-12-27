@@ -137,6 +137,8 @@ export function RepoPage({
   onToggleHidden,
   onPin,
   onNewIssue,
+  resumePullBranch,
+  resumeReleaseVersion,
   pinnedIds,
   onPinRun,
   groups = [],
@@ -160,6 +162,10 @@ export function RepoPage({
   /** Open the pin picker for this repo. */
   onPin: () => void;
   onNewIssue: () => void;
+  /** A resumed PR draft must still belong to this branch after the plan refreshes. */
+  resumePullBranch?: string;
+  /** The release report already checked when the draft was resumed. */
+  resumeReleaseVersion?: string;
   /** Ids of the pinned workflows, to mark runs that are pinned already. */
   pinnedIds: Set<string>;
   /** Pin the workflow and branch of a run straight away. */
@@ -441,7 +447,7 @@ export function RepoPage({
 
       {shown === "release" && local && (
         <div role="tabpanel">
-          <RepoRelease repoKey={repoKey} now={now} />
+          <RepoRelease repoKey={repoKey} now={now} verifiedVersion={resumeReleaseVersion} />
         </div>
       )}
 
@@ -496,6 +502,7 @@ export function RepoPage({
       {onGitHub && newPullPath && (
         <NewPullDialog
           path={newPullPath}
+          resumeBranch={resumePullBranch}
           onClose={() => closeOverlay(repoHref(repoKey, { ...params, newPull: undefined }))}
         />
       )}

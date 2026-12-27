@@ -405,16 +405,20 @@ export function MultiCommitDialog({
   open,
   rows,
   preset = null,
+  resumePath,
   onClose,
 }: {
   open: boolean;
   rows: RepoRow[];
   preset?: CommitPreset | null;
+  /** Worktree of a saved preset message. The user chooses its files again. */
+  resumePath?: string;
   onClose: () => void;
 }) {
   const [picks, setPicks] = useState<Record<string, FilePick>>({});
   // kept until the batch starts; a preset worktree's apart, so it does not replace the shared one
-  const draftKey = preset ? worktreeDraftKey("commit-many", preset.path) : "commit-many";
+  const path = preset?.path ?? resumePath;
+  const draftKey = path ? worktreeDraftKey("commit-many", path) : "commit-many";
   const [title, setTitle, titleRestored] = useTextDraft(`${draftKey}:title`);
   const [body, setBody, bodyRestored] = useTextDraft(`${draftKey}:body`);
   const [push, setPush] = useState(true);
@@ -554,7 +558,7 @@ export function MultiCommitDialog({
     for (const path of drafted) clear(path);
     if (!open) return;
     const all = commitCandidates(rows);
-    setCandidates(preset ? all.filter((candidate) => candidate.path === preset.path) : all);
+    setCandidates(path ? all.filter((candidate) => candidate.path === path) : all);
     setPicks(preset ? { [preset.path]: { included: new Map(), message: "" } } : {});
     if (preset) {
       // the run waits for the change on origin, so a requirement is always pushed
@@ -676,6 +680,7 @@ export function MultiCommitDialog({
               </div>
             )}
             <MentionTextarea
+              data-draft-key={`${draftKey}:title`}
               slugs={mentionSlugs}
               singleLine
               inline
@@ -685,6 +690,7 @@ export function MultiCommitDialog({
               onChange={setTitle}
             />
             <MentionTextarea
+              data-draft-key={`${draftKey}:body`}
               slugs={mentionSlugs}
               inline
               aria-label="Commit description"

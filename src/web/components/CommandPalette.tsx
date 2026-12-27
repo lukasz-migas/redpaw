@@ -121,12 +121,13 @@ const GIT_TEXT: Record<GitOperation, { verb: string; busy: string; done: string 
 };
 
 /** A dialog of the app, opened by its id. */
-export type PaletteDialog = "tour" | "whats-new" | "groups";
+export type PaletteDialog = "tour" | "whats-new" | "groups" | "drafts";
 
 /** Items that open a dialog instead of following an href; last, so they are found by typing. */
 export const DIALOG_ITEMS: (PaletteItem & { id: PaletteDialog })[] = [
   { id: "tour", kind: "dialog", title: "Welcome tour", detail: `What ${APP_NAME} can do`, href: "" },
   { id: "whats-new", kind: "dialog", title: "What's new", detail: "Recent changes", href: "" },
+  { id: "drafts", kind: "dialog", title: "Drafts", detail: "Resume or discard unsent text", href: "" },
 ];
 
 /**
