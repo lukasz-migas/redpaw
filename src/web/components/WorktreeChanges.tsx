@@ -791,6 +791,7 @@ export function WorktreeChanges({
             }}
           />
           <Input
+            data-draft-key={`${draftKey}:title`}
             value={title}
             className={draft.isPending ? "ai-writing" : flashing.has("draft") ? "ai-written" : undefined}
             disabled={save.isPending}
@@ -803,6 +804,7 @@ export function WorktreeChanges({
             }}
           />
           <MentionTextarea
+            data-draft-key={`${draftKey}:body`}
             slug={slug}
             className={cn(TEXTAREA, "min-h-28", draft.isPending ? "ai-writing" : flashing.has("draft") && "ai-written")}
             value={body}

@@ -5,6 +5,7 @@ import {
   CirclePlus,
   CloudDownload,
   Eye,
+  FilePenLine,
   FolderSync,
   Gauge,
   GitBranchMinus,
@@ -73,6 +74,7 @@ import {
   runRepoCommand,
 } from "./components/CommandPalette.tsx";
 import { DepsTab } from "./components/DepsTab.tsx";
+import { DraftsDialog } from "./components/DraftsDialog.tsx";
 import { FilterBox } from "./components/FilterBox.tsx";
 import { ForgottenWork } from "./components/ForgottenWork.tsx";
 import { GroupPicker } from "./components/GroupPicker.tsx";
@@ -87,6 +89,7 @@ import type { Category as SettingsCategory } from "./components/SettingsDialog.t
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
+import { type DraftDestination, useDraftEditorFocus } from "./draftResume.ts";
 import { goToPullBeside, requestMerge } from "./listPlace.ts";
 import {
   canGoBack,
@@ -94,6 +97,7 @@ import {
   hashQuery,
   lastTabHref,
   navigate,
+  openOverlay,
   pairCode,
   parseRoute,
   rememberTab,
@@ -290,10 +294,27 @@ function Board({
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
   const [pruning, setPruning] = useState(false);
-  const [commitMany, setCommitMany] = useState(false);
+  const [commitMany, setCommitMany] = useState<{ draft?: { path: string | null } } | null>(null);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [draftResume, setDraftResume] = useState<{
+    href: string;
+    field: string;
+    branch?: string;
+    releaseReportVersion?: string;
+  } | null>(null);
+  useDraftEditorFocus(draftResume);
+  useEffect(() => {
+    if (!draftResume) return;
+    const leave = () => {
+      if (window.location.hash !== draftResume.href) setDraftResume(null);
+    };
+    window.addEventListener("hashchange", leave);
+    return () => window.removeEventListener("hashchange", leave);
+  }, [draftResume]);
+  const activeDraft = draftResume && draftResume.href === window.location.hash ? draftResume : null;
   // bulk runs, recent outcomes and the retry queue in one panel (issue #186)
   const [operationsOpen, setOperationsOpen] = useState(false);
   // rate-limited GitHub writes waiting to be sent again (ADR 0028)
@@ -575,6 +596,19 @@ function Board({
     (state) => pinIds.has(state.pin.id) && (!group || inGroup(group, state.pin.slug.toLowerCase())),
   );
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
+  const resumeDraft = (destination: DraftDestination, field: string) => {
+    setDraftsOpen(false);
+    if (destination.kind === "new-issue") setIssueDialog({ open: true, key: null });
+    else if (destination.kind === "commit-many") setCommitMany({ draft: { path: destination.path } });
+    else if (destination.kind === "new-pull") openOverlay(destination.href);
+    else if (window.location.hash !== destination.href) navigate(destination.href);
+    setDraftResume({
+      href: window.location.hash,
+      field,
+      branch: destination.kind === "new-pull" ? destination.branch : undefined,
+      releaseReportVersion: destination.kind === "release" ? destination.reportVersion : undefined,
+    });
+  };
   const signedIn = Boolean(snapshot.viewer);
   const counts: Partial<Record<Tab, number>> = {
     attention: queue.filter(
@@ -712,7 +746,7 @@ function Board({
                   aria-label={
                     retryCount > 0 ? `Repository actions, ${retryCount} waiting to retry` : "Repository actions"
                   }
-                  title="Fetch, pull and prune, operations and action history"
+                  title="Repository actions, drafts and history"
                 >
                   <FolderSync />
                   {retryCount > 0 && (
@@ -751,6 +785,9 @@ function Board({
                   </DropdownMenu.Item>
                   <DropdownMenu.Item className={MENU_ITEM} onSelect={() => setHistoryOpen(true)}>
                     <History className="size-4" /> Action history
+                  </DropdownMenu.Item>
+                  <DropdownMenu.Item className={MENU_ITEM} onSelect={() => setDraftsOpen(true)}>
+                    <FilePenLine className="size-4" /> Drafts
                   </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
@@ -845,6 +882,7 @@ function Board({
                   number={route.number}
                   local={rows.find((row) => row.key === routeKey)?.local ?? null}
                   now={now}
+                  resumeDraft={activeDraft}
                 />
               ) : route.page === "issue" ? (
                 <IssuePage
@@ -883,6 +921,8 @@ function Board({
                   }}
                   onPin={() => setPinDialog({ open: true, key: routeKey })}
                   onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
+                  resumePullBranch={activeDraft?.branch}
+                  resumeReleaseVersion={activeDraft?.releaseReportVersion}
                   groups={config.groups}
                   onSaveGroups={(next) => saveConfig({ ...config, groups: next })}
                   onEditGroups={editGroups}
@@ -948,7 +988,7 @@ function Board({
                   <ForgottenWork now={now} group={group} />
                 </div>
               )}
-              {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany(true)} />}
+              {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany({})} />}
               {tab === "reviews" && <ReviewsTab reviews={attention.reviewRequested} now={now} signedIn={signedIn} />}
               {tab === "pulls" && <PullsTab rows={grouped} now={now} signedIn={signedIn} />}
               {tab === "deps" && <DepsTab rows={grouped} now={now} signedIn={signedIn} />}
@@ -1058,7 +1098,12 @@ function Board({
         shortcuts={config.shortcuts}
         apps={openApps}
         onClose={() => setPaletteOpen(false)}
-        onDialog={(id) => (id === "tour" ? setTourOpen(true) : id === "groups" ? editGroups() : setWhatsNew([]))}
+        onDialog={(id) => {
+          if (id === "tour") setTourOpen(true);
+          else if (id === "groups") editGroups();
+          else if (id === "drafts") setDraftsOpen(true);
+          else setWhatsNew([]);
+        }}
         onShortcut={runShortcut}
         onBulk={setBulk}
         groups={config.groups}
@@ -1093,7 +1138,10 @@ function Board({
             open={issueDialog.open}
             rows={onGitHub}
             initialKey={issueDialog.key}
-            onClose={() => setIssueDialog((state) => ({ ...state, open: false }))}
+            onClose={() => {
+              setIssueDialog((state) => ({ ...state, open: false }));
+              setDraftResume(null);
+            }}
           />
         </Suspense>
       )}
@@ -1102,9 +1150,26 @@ function Board({
       {pruning && prunePaths?.length !== 0 && <PruneDialog paths={prunePaths} onClose={() => setPruning(false)} />}
       {commitMany && (
         <Suspense fallback={null}>
-          {/* the repos the Uncommitted tab lists: not hidden, and in the group when one is picked */}
-          <MultiCommitDialog open rows={grouped} onClose={() => setCommitMany(false)} />
+          <MultiCommitDialog
+            open
+            rows={commitMany.draft ? (commitMany.draft.path === null ? shown : rows) : grouped}
+            resumePath={commitMany.draft?.path ?? undefined}
+            onClose={() => {
+              setCommitMany(null);
+              setDraftResume(null);
+            }}
+          />
         </Suspense>
+      )}
+      {draftsOpen && (
+        <DraftsDialog
+          open
+          rows={rows}
+          snapshot={snapshot}
+          now={now}
+          onClose={() => setDraftsOpen(false)}
+          onResume={resumeDraft}
+        />
       )}
       {historyLoaded && (
         <Suspense fallback={<DialogLoading />}>

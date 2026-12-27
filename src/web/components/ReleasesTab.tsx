@@ -98,7 +98,8 @@ export function ReleaseCard({
   const [tag, setTag] = useState(release.nextTag);
   const more = release.commitCount - release.commits.length;
   // the changelog until edited or rewritten by AI; kept for the commit being released
-  const [edited, setNotes, restored] = useDraft(`release:${release.key}:${release.sha ?? ""}:notes`, isText);
+  const draftKey = `release:${release.key}:${release.sha ?? ""}:notes`;
+  const [edited, setNotes, restored] = useDraft(draftKey, isText);
   const notes = edited ?? changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : "");
   // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
   const fetchTags = useFetchReleases();
@@ -298,6 +299,7 @@ export function ReleaseCard({
               <RestoredDraft restored={restored} onDiscard={() => setNotes(null)} />
               <MarkdownRepo value={release.slug}>
                 <MarkdownEditor
+                  data-draft-key={draftKey}
                   label="Release notes"
                   className="min-h-40 font-mono text-xs"
                   activityClassName={
@@ -472,10 +474,23 @@ export function ReleasesTab({
 }
 
 /** The release of one repo, for its own page: the same card as on the train, with the draft open. */
-export function RepoRelease({ repoKey, now }: { repoKey: string; now: number }) {
-  const { report: releases, lastError } = useReleases();
-  if (releases.error) return <ReleaseFailed error={releases.error} onRetry={() => void releases.refetch()} />;
-  if (releases.isPending) return <ReleaseLoading lastError={lastError} />;
+export function RepoRelease({
+  repoKey,
+  now,
+  verifiedVersion,
+}: {
+  repoKey: string;
+  now: number;
+  verifiedVersion?: string;
+}) {
+  const { report: releases, lastError } = useReleases(verifiedVersion);
+  if (!releases.data) {
+    return releases.error ? (
+      <ReleaseFailed error={releases.error} onRetry={() => void releases.refetch()} />
+    ) : (
+      <ReleaseLoading lastError={lastError} />
+    );
+  }
   const release = releases.data.find((candidate) => candidate.key === repoKey);
   if (!release) {
     return (
@@ -486,7 +501,7 @@ export function RepoRelease({ repoKey, now }: { repoKey: string; now: number }) 
   }
   return (
     <div className="space-y-2">
-      <RefreshFailed error={lastError} />
+      <RefreshFailed error={releases.error ?? lastError} />
       <ul className="overflow-hidden rounded-lg border bg-card">
         <ReleaseCard release={release} now={now} defaultOpen />
       </ul>

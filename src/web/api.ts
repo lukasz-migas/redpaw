@@ -390,11 +390,18 @@ export function useCommitDiff(path: string, sha: string, file: string, base?: st
  * What a pull request from a worktree's branch would be; empty `target` and `base` ask for the
  * server's defaults (the clone's repo and its default branch).
  */
-export function usePullPlan(path: string, target: string, base: string) {
+export function pullPlanQuery(path: string, target: string, base: string) {
   const query = new URLSearchParams({ path, target, base });
-  return useQuery({
+  return {
     queryKey: ["pull-plan", path, target, base],
     queryFn: () => json<PullPlan>(`/api/pull/plan?${query}`),
+  };
+}
+
+/** Load the PR plan as the destination or base selection changes. */
+export function usePullPlan(path: string, target: string, base: string) {
+  return useQuery({
+    ...pullPlanQuery(path, target, base),
     placeholderData: (previous) => previous,
   });
 }
@@ -552,7 +559,7 @@ export function nextReportRead(
  * A report over every clone, read again whenever the board's local or GitHub state changes: a fetch
  * brings new tags, and CI decides the state.
  */
-function useBoardReport<T, D = T>(name: string, url: string, select?: (data: T) => D) {
+function useBoardReport<T, D = T>(name: string, url: string, select?: (data: T) => D, verifiedVersion?: string) {
   const { data: version } = useQuery({
     queryKey: ["snapshot"],
     queryFn: readSnapshot,
@@ -565,6 +572,7 @@ function useBoardReport<T, D = T>(name: string, url: string, select?: (data: T) 
     queryFn: () => readReport<T>(url),
     enabled: read.version !== undefined,
     placeholderData: keepPreviousData,
+    refetchOnMount: verifiedVersion !== undefined && read.version === verifiedVersion ? false : undefined,
     // redpaw usually runs on this machine: a browser that is offline can still reach it
     networkMode: "always",
     retry: (count, error) => count < 1 && !(error instanceof RequestError && error.status === TIMED_OUT),
@@ -578,8 +586,23 @@ function useBoardReport<T, D = T>(name: string, url: string, select?: (data: T) 
 }
 
 /** The release train, read when its tab shows, and why the read before the current one failed. */
-export function useReleases() {
-  return useBoardReport<ReleaseRepo[]>("releases", "/api/releases");
+export function useReleases(verifiedVersion?: string) {
+  return useBoardReport<ReleaseRepo[]>("releases", "/api/releases", undefined, verifiedVersion);
+}
+
+/** Check which release drafts can still be edited and warm the report used by the repo page. */
+export async function readReleases(
+  client: QueryClient,
+  snapshot: Snapshot,
+): Promise<{ releases: ReleaseRepo[]; version: string }> {
+  const version = boardReportVersion(snapshot);
+  const releases = await client.fetchQuery({
+    queryKey: ["releases", version],
+    queryFn: () => readReport<ReleaseRepo[]>("/api/releases"),
+    networkMode: "always",
+    retry: false,
+  });
+  return { releases, version };
 }
 
 /** The drift report follows the same board refreshes as the Release train. */
@@ -981,11 +1004,18 @@ export function useSharedIssueOptions(slugs: string[]): {
   });
 }
 
+/** The cache key and reader for one pull request in full. */
+export function pullQuery(slug: string, number: number) {
+  return {
+    queryKey: ["pull", slug.toLowerCase(), number],
+    queryFn: () => json<PullDetail>(`/api/pull?slug=${encodeURIComponent(slug)}&number=${number}`),
+  };
+}
+
 /** One pull request in full. */
 export function usePull(slug: string, number: number) {
   return useQuery({
-    queryKey: ["pull", slug.toLowerCase(), number],
-    queryFn: () => json<PullDetail>(`/api/pull?slug=${encodeURIComponent(slug)}&number=${number}`),
+    ...pullQuery(slug, number),
     staleTime: 30_000,
     refetchInterval: (query: { state: { data?: PullDetail } }) => pullRefetchMs(query.state.data),
     // the merge decision is made from this, so coming back to the tab shows what changed meanwhile
@@ -1043,11 +1073,18 @@ export function usePullConflicts(pull: PullDetail, hasClone: boolean): UseQueryR
   });
 }
 
+/** The cache key and reader for an issue, which may turn out to be a pull request. */
+export function issueQuery(slug: string, number: number) {
+  return {
+    queryKey: issueKey(slug, number),
+    queryFn: () => json<IssueLookup>(`/api/issue?slug=${encodeURIComponent(slug)}&number=${number}`),
+  };
+}
+
 /** One issue in full, or word that the number is a pull request. Read again after writes and on return to the tab. */
 export function useIssue(slug: string, number: number) {
   return useQuery({
-    queryKey: issueKey(slug, number),
-    queryFn: () => json<IssueLookup>(`/api/issue?slug=${encodeURIComponent(slug)}&number=${number}`),
+    ...issueQuery(slug, number),
     staleTime: 30_000,
     // the page does not poll, so coming back to it shows what changed meanwhile
     refetchOnWindowFocus: true,

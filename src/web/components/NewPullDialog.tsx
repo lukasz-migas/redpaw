@@ -95,12 +95,21 @@ export function pullWarnings(plan: PullPlan): string[] {
 }
 
 /** The dialog that opens a pull request from the branch of the worktree at `path`. */
-export function NewPullDialog({ path, onClose }: { path: string; onClose: () => void }) {
+export function NewPullDialog({
+  path,
+  onClose,
+  resumeBranch,
+}: {
+  path: string;
+  onClose: () => void;
+  resumeBranch?: string;
+}) {
   // empty target and base ask the server for its defaults
   const [target, setTarget] = useState("");
   const [base, setBase] = useState("");
   const plan = usePullPlan(path, target, base);
   const data = plan.data;
+  const resuming = resumeBranch !== undefined;
   // null until typed or drafted: until then they follow the plan; kept per branch until it is created
   const draftKey = `${worktreeDraftKey("new-pull", path)}:${data?.head ?? ""}`;
   const [title, setTitle, titleRestored] = useDraft(`${draftKey}:title`, isText);
@@ -109,10 +118,10 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
   // opened elsewhere, such as on GitHub: nothing is left to create from the draft
   const existing = data?.existing !== null && data?.existing !== undefined;
   useEffect(() => {
-    if (!existing) return;
+    if (!existing || resumeBranch !== undefined) return;
     setTitle(null);
     setBody(null);
-  }, [existing, setTitle, setBody]);
+  }, [existing, resumeBranch, setTitle, setBody]);
   const [draft, setDraft] = useState(false);
   const [reviewers, setReviewers] = useState<Set<string>>(new Set());
   const [labels, setLabels] = useState<Set<string>>(new Set());
@@ -213,8 +222,17 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
     setAssignees(new Set());
   };
 
+  const targetMatches = data !== undefined && (target === "" || data.target === target);
+  const targetChosen = !resuming || data?.targets.length === 1 || target !== "";
+  const destinationReady =
+    targetMatches &&
+    targetChosen &&
+    (!resuming || (base !== "" && data.head === resumeBranch)) &&
+    (base === "" || data.base === base) &&
+    plan.isSuccess &&
+    !plan.isPlaceholderData;
   const sameBranch = data !== undefined && data.target === data.slug && data.remoteBranch === data.base;
-  const ready = data !== undefined && !data.existing && !sameBranch && shownTitle.trim() !== "" && !create.isPending;
+  const ready = destinationReady && !data.existing && !sameBranch && shownTitle.trim() !== "" && !create.isPending;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (ready) create.mutate();
@@ -231,12 +249,18 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
           <DialogDescription>
             {data ? (
               <>
-                From <span className="font-mono">{data.head}</span> into{" "}
-                <span className="font-mono">
-                  {data.target === data.slug ? "" : `${data.target}:`}
-                  {data.base}
-                </span>
-                {data.needsPush && ", pushing the branch first"}.
+                From <span className="font-mono">{data.head}</span>
+                {destinationReady && (
+                  <>
+                    {" into "}
+                    <span className="font-mono">
+                      {data.target === data.slug ? "" : `${data.target}:`}
+                      {data.base}
+                    </span>
+                    {data.needsPush && ", pushing the branch first"}
+                  </>
+                )}
+                .
               </>
             ) : (
               "Created on GitHub straight away."
@@ -260,6 +284,8 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               </Button>
             </DialogFooter>
           </div>
+        ) : data && resumeBranch !== undefined && data.head !== resumeBranch ? (
+          <p role="status">The worktree moved to another branch. You can recover the saved text from Drafts.</p>
         ) : !data ? (
           plan.error ? (
             <ErrorText error={plan.error} />
@@ -280,7 +306,16 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             <div className="grid gap-3 sm:grid-cols-2">
               {data.targets.length > 1 && (
                 <Field label="Repository">
-                  <select className={SELECT} value={data.target} onChange={(event) => chooseTarget(event.target.value)}>
+                  <select
+                    className={SELECT}
+                    value={target || (resuming ? "" : data.target)}
+                    onChange={(event) => chooseTarget(event.target.value)}
+                  >
+                    {resuming && (
+                      <option value="" disabled>
+                        Choose a repository
+                      </option>
+                    )}
                     {data.targets.map((name) => (
                       <option key={name} value={name}>
                         {name}
@@ -291,7 +326,17 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
                 </Field>
               )}
               <Field label="Into branch">
-                <select className={SELECT} value={data.base} onChange={(event) => setBase(event.target.value)}>
+                <select
+                  className={SELECT}
+                  value={base || (resuming ? "" : data.base)}
+                  disabled={!targetChosen || !targetMatches}
+                  onChange={(event) => setBase(event.target.value)}
+                >
+                  {resuming && (
+                    <option value="" disabled>
+                      Choose a base branch
+                    </option>
+                  )}
                   {data.baseBranches.map((name) => (
                     <option key={name} value={name}>
                       {name}
@@ -301,7 +346,12 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
               </Field>
             </div>
 
-            {data.existing && (
+            {plan.isPlaceholderData && (
+              <p role="status" className="text-xs text-muted-foreground">
+                Reading the destination
+              </p>
+            )}
+            {targetChosen && targetMatches && data.existing && (
               <p className="flex items-center gap-1.5 rounded-md border border-warn/40 bg-warn/10 px-2 py-1.5 text-sm">
                 <GitPullRequestArrow className="size-4 shrink-0" />
                 {data.head} already has an open pull request:{" "}
@@ -326,6 +376,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             <Field label="Title">
               <div className="flex gap-1">
                 <Input
+                  data-draft-key={`${draftKey}:title`}
                   className={write.isPending ? "ai-writing" : flashing.has("draft") ? "ai-written" : undefined}
                   value={shownTitle}
                   onChange={(event) => setTitle(event.target.value)}
@@ -338,7 +389,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
                     size="icon"
                     aria-label="Write the title and description with AI"
                     title="Write the title and description with AI from the commits and the diff"
-                    disabled={write.isPending || data.commits.length === 0}
+                    disabled={!destinationReady || write.isPending || data.commits.length === 0}
                     onClick={() => write.mutate()}
                   >
                     <Sparkles className={cn(write.isPending && "animate-pulse")} />
@@ -348,6 +399,7 @@ export function NewPullDialog({ path, onClose }: { path: string; onClose: () => 
             </Field>
             <MarkdownRepo value={data.target}>
               <MarkdownEditor
+                data-draft-key={`${draftKey}:body`}
                 label={`Description (markdown${body === null ? bodySource(data) : ""})`}
                 className="min-h-40 font-mono text-xs"
                 activityClassName={write.isPending ? "ai-writing" : flashing.has("draft") ? "ai-written" : undefined}

@@ -14,7 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import type { RepoRow } from "../../shared/board.ts";
 import { post, useIssueOptions } from "../api.ts";
-import { useTextDraft } from "../drafts.ts";
+import { reloadDraftForm, useTextDraft } from "../drafts.ts";
 import { issueHref, navigate } from "../route.ts";
 import { updateSearches, viewerLogin } from "../searchCache.ts";
 import { tracked } from "../toast.ts";
@@ -96,6 +96,7 @@ export function IssueDialog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear is recreated every render; only opening should reset
   useEffect(() => {
     if (!open) return;
+    reloadDraftForm("new-issue");
     setKey(initialKey ?? "");
     clear();
   }, [open, initialKey]);
@@ -177,10 +178,20 @@ export function IssueDialog({
               }}
             />
             <Field label="Title">
-              <Input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus />
+              <Input
+                data-draft-key="new-issue:title"
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                autoFocus
+              />
             </Field>
             <MarkdownRepo value={slug ?? null}>
-              <MarkdownEditor label="Description (markdown)" value={body} onChange={setBody} />
+              <MarkdownEditor
+                data-draft-key="new-issue:body"
+                label="Description (markdown)"
+                value={body}
+                onChange={setBody}
+              />
             </MarkdownRepo>
             <Toggles
               label="Labels"

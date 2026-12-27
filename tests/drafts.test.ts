@@ -3,9 +3,12 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DRAFT_MAX_AGE,
+  discardDraft,
+  draftText,
   forgetOldDrafts,
   forgetWorktreeDrafts,
   isText,
+  listDrafts,
   useDraft,
   worktreeDraftKey,
 } from "../src/web/drafts.ts";
@@ -77,7 +80,68 @@ describe("forgetOldDrafts", () => {
     stored.set("redpaw:theme", "dark"); // not a draft
     forgetOldDrafts(now);
     expect([...stored.keys()].sort()).toEqual([`${PREFIX}recent`, `${PREFIX}undated`, "redpaw:theme"]);
-    expect(JSON.parse(stored.get(`${PREFIX}undated`) ?? "")).toEqual({ draft: "Undated", savedAt: now });
+    expect(JSON.parse(stored.get(`${PREFIX}undated`) ?? "")).toEqual({ draft: "Undated", savedAt: now, undated: true });
+    expect(shown("undated")).toBe("Undated|null");
+  });
+});
+
+describe("listDrafts", () => {
+  it("groups saved form fields and keeps unrelated editors on the same target separate", () => {
+    keep("issue:org/app#3:body", { text: "New description", was: "Old description" }, 40);
+    keep("issue:org/app#3:title", { text: "New title", was: "Old title" }, 10);
+    keep("issue:org/app#3:comment", "Unsent comment", 45);
+    keep("pull:org/app#4:comment", "Unsent review", 20);
+    keep("pull:org/app#4:title", { text: "Untouched", was: "Untouched" }, 30);
+    keep("new-pull:C:\\repo:topic/one:body", "", 15);
+    keep("new-issue:title", "Before timestamps");
+    keep("commit:/r/app:description/title:title", "Commit title", 7);
+    keep("commit-many:/r/app:title", "Worktree's batch", 4);
+    keep("commit-many:body", "Batch notes", 3);
+    keep("release:/r/one:two:abc1234:notes", "Release notes", 2);
+
+    const drafts = listDrafts(100);
+    expect(drafts.map(({ target, savedAt }) => [target, savedAt])).toEqual([
+      [{ kind: "issue-comment", slug: "org/app", number: 3 }, 45],
+      [{ kind: "issue-edit", slug: "org/app", number: 3 }, 40],
+      [{ kind: "pull-comment", slug: "org/app", number: 4 }, 20],
+      [{ kind: "new-pull", path: "C:\\repo", branch: "topic/one" }, 15],
+      [{ kind: "commit", path: "/r/app:description/title" }, 7],
+      [{ kind: "commit-many", path: "/r/app" }, 4],
+      [{ kind: "commit-many", path: null }, 3],
+      [{ kind: "release", repoKey: "/r/one:two", sha: "abc1234" }, 2],
+      [{ kind: "new-issue" }, null],
+    ]);
+    const edit = drafts.find(({ target }) => target.kind === "issue-edit");
+    expect(edit && draftText(edit, 100)).toBe("New title\n\nNew description");
+    const empty = drafts.find(({ target }) => target.kind === "new-pull");
+    expect(empty && draftText(empty, 100)).toBe("");
+  });
+
+  it("handles legacy, malformed, expired and unrelated entries without losing recoverable text", () => {
+    const now = DRAFT_MAX_AGE * 2;
+    keep("new-issue", "From an older key");
+    keep("new-issue:title", "With a recognized key");
+    keep("pull:org/app#1:comment", "Expired", now - DRAFT_MAX_AGE - 1);
+    keep("pull:org/app#2:comment", 42, now);
+    stored.set(`${PREFIX}broken`, "{not json");
+    stored.set("redpaw:theme", JSON.stringify("dark"));
+    forgetOldDrafts(now);
+
+    const drafts = listDrafts(now);
+    expect(drafts.map(({ savedAt }) => savedAt)).toEqual([null, null]);
+    expect(drafts.map((draft) => draftText(draft, now)).sort()).toEqual(["From an older key", "With a recognized key"]);
+    expect(listDrafts(now + DRAFT_MAX_AGE + 1)).toEqual([]);
+  });
+
+  it("discards the selected form while preserving nearby paths, forms and settings", () => {
+    keep("commit:/r/app:title", "Title");
+    keep("commit:/r/app:body", "Body");
+    keep("commit:/r/app:extra:title", "Other worktree");
+    keep("commit-many:/r/app:body", "Other form");
+    const draft = listDrafts().find(({ id }) => id === "commit:/r/app");
+    expect(draft && discardDraft(draft)).toBe(true);
+    expect(shown("commit:/r/app:title")).toBe("null|-");
+    expect([...stored.keys()]).toEqual([`${PREFIX}commit:/r/app:extra:title`, `${PREFIX}commit-many:/r/app:body`]);
   });
 });
 
