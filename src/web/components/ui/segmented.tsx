@@ -56,7 +56,7 @@ function Segmented<T extends string | boolean>({
             aria-pressed={chosen}
             title={option.title}
             onClick={() => onChange(option.value)}
-            className={cn(SEGMENT, option.remove ? "pr-1" : look)}
+            className={cn(SEGMENT, option.remove ? "min-w-0 pr-1" : look)}
           >
             {option.label}
           </button>
@@ -65,14 +65,14 @@ function Segmented<T extends string | boolean>({
         // the × sits beside the choice, not in it, as a button cannot hold another
         const { label: removeLabel, onClick } = option.remove;
         return (
-          <span key={String(option.value)} className={cn("inline-flex items-center rounded-md", look)}>
+          <span key={String(option.value)} className={cn("inline-flex max-w-full items-center rounded-md", look)}>
             {choice}
             <button
               type="button"
               aria-label={removeLabel}
               title={removeLabel}
               onClick={onClick}
-              className={`mr-0.5 inline-flex size-5 cursor-pointer items-center justify-center rounded hover:bg-current/15 pointer-coarse:size-10.5 ${FOCUS}`}
+              className={`mr-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-current/15 pointer-coarse:size-10.5 ${FOCUS}`}
             >
               <X aria-hidden className="size-3" />
             </button>

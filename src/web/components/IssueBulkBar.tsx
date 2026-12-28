@@ -18,6 +18,12 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ErrorText, Toggles, toggled } from "./form.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 
+/** Hides the text of a button of the bar, leaving its icon and tooltip, when the row lacks the room for it. */
+const BAR_TEXT = "@max-[58rem]/toolbar:sr-only";
+
+/** As BAR_TEXT, for closing and reopening, which keep their text longer. */
+const CLOSE_TEXT = "@max-[42rem]/toolbar:sr-only";
+
 /** What each write says in its toast, while it runs and once it is done. */
 const BULK_TEXT: Record<BulkChange["action"], { busy: string; done: string }> = {
   comment: { busy: "Commenting on", done: "Commented on" },
@@ -180,58 +186,76 @@ export function IssueBulkBar({
 
   return (
     <section aria-label="Ticked issues" className="space-y-2 rounded-lg border bg-muted/40 p-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="px-1 text-sm font-medium tabular-nums" aria-live="polite">
-          {selected.length} selected
-        </span>
-        {open.length > 0 && (
-          <>
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="px-1 text-sm font-medium tabular-nums" aria-live="polite">
+            {selected.length} selected
+          </span>
+          {open.length > 0 && (
+            <>
+              <Button
+                variant="outline"
+                size="control"
+                disabled={busy}
+                title={`Close as completed${hint("tickedClose")}`}
+                onClick={() => askClose({ action: "close", reason: "completed" })}
+              >
+                <CircleCheck className="text-merged" />
+                <span className={CLOSE_TEXT}>Close {open.length < selected.length && open.length} as completed</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="control"
+                disabled={busy}
+                title="Close as not planned"
+                onClick={() => askClose({ action: "close", reason: "not_planned" })}
+              >
+                <CircleSlash /> <span className={CLOSE_TEXT}>Close as not planned</span>
+              </Button>
+            </>
+          )}
+          {closed.length > 0 && (
             <Button
               variant="outline"
               size="control"
               disabled={busy}
-              title={`Close as completed${hint("tickedClose")}`}
-              onClick={() => askClose({ action: "close", reason: "completed" })}
+              title="Reopen"
+              onClick={() => run({ action: "reopen" }, closed)}
             >
-              <CircleCheck className="text-merged" /> Close {open.length < selected.length && open.length} as completed
+              <RotateCcw className="text-ok" />{" "}
+              <span className={CLOSE_TEXT}>Reopen {closed.length < selected.length && closed.length}</span>
             </Button>
+          )}
+          {(
+            [
+              ["comment", MessageSquare, "Comment", "tickedComment"],
+              ["labels", Tag, "Labels", "tickedLabels"],
+              ["assignees", UserPlus, "Assignees", "tickedAssignees"],
+            ] as const
+          ).map(([panel, Icon, label, action]) => (
             <Button
-              variant="outline"
+              key={panel}
+              variant={editing === panel ? "secondary" : "outline"}
               size="control"
               disabled={busy}
-              onClick={() => askClose({ action: "close", reason: "not_planned" })}
+              aria-expanded={editing === panel}
+              title={`${label}${hint(action)}`}
+              onClick={() => startEditing(panel)}
             >
-              <CircleSlash /> Close as not planned
+              <Icon /> <span className={BAR_TEXT}>{label}</span>
             </Button>
-          </>
-        )}
-        {closed.length > 0 && (
-          <Button variant="outline" size="control" disabled={busy} onClick={() => run({ action: "reopen" }, closed)}>
-            <RotateCcw className="text-ok" /> Reopen {closed.length < selected.length && closed.length}
-          </Button>
-        )}
-        {(
-          [
-            ["comment", MessageSquare, "Comment", "tickedComment"],
-            ["labels", Tag, "Labels", "tickedLabels"],
-            ["assignees", UserPlus, "Assignees", "tickedAssignees"],
-          ] as const
-        ).map(([panel, Icon, label, action]) => (
+          ))}
           <Button
-            key={panel}
-            variant={editing === panel ? "secondary" : "outline"}
+            variant="ghost"
             size="control"
+            className="ml-auto"
+            title="Clear the selection"
             disabled={busy}
-            aria-expanded={editing === panel}
-            title={`${label}${hint(action)}`}
-            onClick={() => startEditing(panel)}
+            onClick={onClear}
           >
-            <Icon /> {label}
+            <X /> <span className={BAR_TEXT}>Clear</span>
           </Button>
-        ))}
-        <Button variant="ghost" size="control" className="ml-auto" disabled={busy} onClick={onClear}>
-          <X /> Clear
-        </Button>
+        </div>
       </div>
       {editing === "comment" && (
         <div className="space-y-2 border-t pt-2">

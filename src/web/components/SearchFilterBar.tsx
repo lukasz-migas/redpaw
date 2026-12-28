@@ -107,7 +107,6 @@ export function MineToggles({
             variant="toggle"
             aria-pressed={on}
             title={`${label}${shortcutHint(shortcuts?.[action] ?? [])}`}
-            className="pointer-coarse:min-w-11"
             onClick={() => onChange({ [field]: on ? "" : "@me" })}
           >
             <Icon aria-hidden />

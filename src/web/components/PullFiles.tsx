@@ -417,6 +417,9 @@ function ToggleButton({
   );
 }
 
+/** Hides the text of a filter of the diff, leaving its icon and tooltip, when the row lacks the room for it. */
+const FILES_TEXT = "@max-[58rem]/toolbar:sr-only";
+
 /** The "Files changed" section of a pull request page, showing the changes `scope` picks. */
 export function PullFiles({
   pull,
@@ -773,60 +776,67 @@ export function PullFiles({
         </div>
       }
     >
-      <div className="flex flex-wrap items-center gap-2">
-        {pull.files.length > 1 && (
-          <>
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-2">
+          {pull.files.length > 1 && (
+            <>
+              <ToggleButton
+                on={tree}
+                title={tree ? "Hide the list of files" : "Show the list of files"}
+                onClick={() => setSetting(PULL_FILE_TREE, tree ? "hidden" : "shown")}
+                className="hidden lg:inline-flex"
+              >
+                <PanelLeft /> Files
+              </ToggleButton>
+              <FilterBox
+                value={fileFilter}
+                onChange={setFileFilter}
+                label="Filter files"
+                className="sm:w-auto sm:max-w-64 sm:min-w-44 sm:flex-1"
+              />
+            </>
+          )}
+          {openThreads > 0 && !range && (
             <ToggleButton
-              on={tree}
-              title={tree ? "Hide the list of files" : "Show the list of files"}
-              onClick={() => setSetting(PULL_FILE_TREE, tree ? "hidden" : "shown")}
-              className="hidden lg:inline-flex"
+              on={onlyOpenNow}
+              title={`${onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}${threadKey ? `. ${formatCombo(threadKey)} goes to the next unresolved thread` : ""}`}
+              onClick={() => setOnlyOpen(!onlyOpenNow)}
             >
-              <PanelLeft /> Files
+              <MessageSquare /> {openThreads} <span className={FILES_TEXT}>unresolved</span>
             </ToggleButton>
-            <FilterBox value={fileFilter} onChange={setFileFilter} label="Filter files" />
-          </>
-        )}
-        {openThreads > 0 && !range && (
-          <ToggleButton
-            on={onlyOpenNow}
-            title={`${onlyOpenNow ? "Show every file" : "Show only the files with unresolved comments"}${threadKey ? `. ${formatCombo(threadKey)} goes to the next unresolved thread` : ""}`}
-            onClick={() => setOnlyOpen(!onlyOpenNow)}
-          >
-            <MessageSquare /> {openThreads} unresolved
-          </ToggleButton>
-        )}
-        {(fileFilter.trim() || onlyOpenNow) && (
-          <span className="text-xs text-muted-foreground">
-            {shown.length} of {listed.length} files
+          )}
+          {(fileFilter.trim() || onlyOpenNow) && (
+            <span className="text-xs text-muted-foreground">
+              {shown.length} of {listed.length} files
+            </span>
+          )}
+          {pull.reviewedSha && pull.reviewedSha !== pull.headSha && (
+            <ToggleButton
+              on={scope.kind === "since" && since !== null}
+              disabled={!since}
+              title={
+                since
+                  ? "Show only what changed since your last review"
+                  : pull.commitCount > pull.commits.length
+                    ? `Your last review was of a commit that is not among the ${pull.commits.length} newest, or that the branch no longer has`
+                    : "Your last review was of a commit no longer on this branch; it was rewritten since"
+              }
+              onClick={() => onScope(scope.kind === "since" ? { kind: "all" } : { kind: "since" })}
+            >
+              <GitCompareArrows /> <span className={FILES_TEXT}>Since your review</span>
+              {since && (
+                <span className="text-muted-foreground">
+                  ({since.length} {since.length === 1 ? "commit" : "commits"})
+                </span>
+              )}
+            </ToggleButton>
+          )}
+          <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+            {viewedCount} of {pull.files.length} viewed
+            <ShortcutKey combo={shortcuts?.pullViewed[0]} does="mark the file moved to as viewed and go to the next" />
+            <ShortcutKey combo={shortcuts?.pullNextUnviewed[0]} does="open the next file not viewed yet" />
           </span>
-        )}
-        {pull.reviewedSha && pull.reviewedSha !== pull.headSha && (
-          <ToggleButton
-            on={scope.kind === "since" && since !== null}
-            disabled={!since}
-            title={
-              since
-                ? "Show only what changed since your last review"
-                : pull.commitCount > pull.commits.length
-                  ? `Your last review was of a commit that is not among the ${pull.commits.length} newest, or that the branch no longer has`
-                  : "Your last review was of a commit no longer on this branch; it was rewritten since"
-            }
-            onClick={() => onScope(scope.kind === "since" ? { kind: "all" } : { kind: "since" })}
-          >
-            <GitCompareArrows /> Since your review
-            {since && (
-              <span className="text-muted-foreground">
-                ({since.length} {since.length === 1 ? "commit" : "commits"})
-              </span>
-            )}
-          </ToggleButton>
-        )}
-        <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-          {viewedCount} of {pull.files.length} viewed
-          <ShortcutKey combo={shortcuts?.pullViewed[0]} does="mark the file moved to as viewed and go to the next" />
-          <ShortcutKey combo={shortcuts?.pullNextUnviewed[0]} does="open the next file not viewed yet" />
-        </span>
+        </div>
       </div>
       {range && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">

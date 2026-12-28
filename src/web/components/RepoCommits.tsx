@@ -496,7 +496,7 @@ export function RepoCommits({
             onChoose={(path) => {
               onParams({ worktree: path === repo.path ? undefined : path, commit: undefined, ref: undefined });
             }}
-            className="w-full sm:w-64"
+            className="w-full sm:w-auto sm:max-w-64 sm:flex-1 sm:basis-36"
           />
         )}
         <Picker
@@ -513,7 +513,7 @@ export function RepoCommits({
           onChoose={(ref) => {
             onParams({ ref: ref || undefined, commit: undefined });
           }}
-          className="w-full sm:w-56"
+          className="w-full sm:w-auto sm:max-w-56 sm:flex-1 sm:basis-36"
         />
         {(base || branchOnly) && (
           <Button
@@ -529,7 +529,7 @@ export function RepoCommits({
             Not in {base ?? "the default branch"}
           </Button>
         )}
-        <div className="flex min-w-0 flex-1 basis-64 items-center gap-2">
+        <div className="flex min-w-0 flex-1 basis-56 items-center gap-2">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input

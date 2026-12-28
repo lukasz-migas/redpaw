@@ -62,6 +62,9 @@ function itemHref(item: ActivityItem, slugs: ReadonlySet<string>): string | null
   return item.url;
 }
 
+/** Hides the text of a toolbar button, leaving its icon and tooltip, when the row lacks the room for it. */
+const TOOLBAR_TEXT = "@max-[54rem]/toolbar:sr-only";
+
 /** A button that copies `text`, and says so for a moment. */
 export function CopyButton({
   text,
@@ -78,6 +81,7 @@ export function CopyButton({
     <Button
       variant="outline"
       size={size}
+      title={label}
       onClick={() =>
         navigator.clipboard?.writeText(text).then(() => {
           setCopied(true);
@@ -85,7 +89,7 @@ export function CopyButton({
         })
       }
     >
-      {copied ? <Check /> : <Copy />} {copied ? "Copied" : label}
+      {copied ? <Check /> : <Copy />} <span className={TOOLBAR_TEXT}>{copied ? "Copied" : label}</span>
     </Button>
   );
 }
@@ -151,49 +155,58 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
 
   return (
     <section ref={list} aria-label="My activity" className="space-y-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Segmented
-          label="Period"
-          value={preset ?? undefined}
-          options={ACTIVITY_PRESETS.map((name: ActivityPreset) => ({
-            value: name,
-            label: ACTIVITY_PRESET_LABEL[name],
-          }))}
-          onChange={(period) => choose({ period })}
-        />
-        <Input
-          type="date"
-          aria-label="From"
-          className="w-36 pointer-coarse:h-11"
-          value={range.from}
-          max={range.to}
-          onChange={(event) => event.target.value && choose({ ...range, from: event.target.value })}
-        />
-        <span className="text-xs text-muted-foreground">to</span>
-        <Input
-          type="date"
-          aria-label="To"
-          className="w-36 pointer-coarse:h-11"
-          value={range.to}
-          min={range.from}
-          onChange={(event) => event.target.value && choose({ ...range, to: event.target.value })}
-        />
-        {items.length > 0 && (
-          <span className="ml-auto flex gap-1.5">
-            <CopyButton text={activityMarkdown(items)} label="Copy as markdown" size="control" />
-            {aiOn && (
-              <Button
-                variant="outline"
-                size="control"
-                disabled={standup.isPending}
-                title={`Sends this list to ${AI_PROVIDERS[config.summaryAi.provider]}`}
-                onClick={() => standup.mutate()}
-              >
-                <Sparkles /> {standup.isPending ? "Writing" : "Write standup"}
-              </Button>
-            )}
-          </span>
-        )}
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Segmented
+            label="Period"
+            value={preset ?? undefined}
+            options={ACTIVITY_PRESETS.map((name: ActivityPreset) => ({
+              value: name,
+              label:
+                name === "24h" ? (
+                  <span>
+                    <span className="@max-[40rem]/toolbar:sr-only">Past </span>24 hours
+                  </span>
+                ) : (
+                  ACTIVITY_PRESET_LABEL[name]
+                ),
+            }))}
+            onChange={(period) => choose({ period })}
+          />
+          <Input
+            type="date"
+            aria-label="From"
+            className="w-36 pointer-coarse:h-11 pointer-fine:text-sm @max-[40rem]/toolbar:w-34"
+            value={range.from}
+            max={range.to}
+            onChange={(event) => event.target.value && choose({ ...range, from: event.target.value })}
+          />
+          <span className="text-xs text-muted-foreground">to</span>
+          <Input
+            type="date"
+            aria-label="To"
+            className="w-36 pointer-coarse:h-11 pointer-fine:text-sm @max-[40rem]/toolbar:w-34"
+            value={range.to}
+            min={range.from}
+            onChange={(event) => event.target.value && choose({ ...range, to: event.target.value })}
+          />
+          {items.length > 0 && (
+            <span className="ml-auto flex gap-1.5">
+              <CopyButton text={activityMarkdown(items)} label="Copy as markdown" size="control" />
+              {aiOn && (
+                <Button
+                  variant="outline"
+                  size="control"
+                  disabled={standup.isPending}
+                  title={`Write standup: sends this list to ${AI_PROVIDERS[config.summaryAi.provider]}`}
+                  onClick={() => standup.mutate()}
+                >
+                  <Sparkles /> <span className={TOOLBAR_TEXT}>{standup.isPending ? "Writing" : "Write standup"}</span>
+                </Button>
+              )}
+            </span>
+          )}
+        </div>
       </div>
 
       <ErrorText error={activity.error ?? standup.error} history={!activity.error} />

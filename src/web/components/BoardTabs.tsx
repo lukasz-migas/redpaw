@@ -100,6 +100,7 @@ import {
   FiltersPopover,
   MineToggles,
   SortMenu,
+  TOOLBAR_TEXT,
   TOUCH,
 } from "./SearchFilterBar.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
@@ -275,66 +276,75 @@ export function AttentionTab({
       reasons: scope.reasons.includes(reason) ? scope.reasons.filter((r) => r !== reason) : [...scope.reasons, reason],
     });
   return (
-    <div className="@container space-y-5">
+    <div className="@container/toolbar space-y-5">
+      {/* one row, as in SearchBrowser; the toggles and Save filter move to a second when the saved filters need the room */}
       <fieldset className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <legend className="sr-only">Attention filters</legend>
-        <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
-        <Segmented
-          label="Saved filters"
-          value={
-            sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
-          }
-          options={[
-            { value: EVERYTHING_NAME, label: "Everything" },
-            ...saved.map((filter) => ({
-              value: filter.name,
-              label: filter.name,
-              remove: {
-                label: `Delete the filter ${filter.name}`,
-                onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
-              },
-            })),
-          ]}
-          onChange={(name) => {
-            const filter = saved.find((other) => other.name === name);
-            setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
-          }}
-        />
-        <fieldset className="flex flex-wrap gap-1">
-          <legend className="sr-only">Show</legend>
-          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
-            const Icon = REASON_ICON[reason];
-            return (
-              <Button
-                key={reason}
-                type="button"
-                size="control"
-                variant="toggle"
-                aria-pressed={scope.reasons.includes(reason)}
-                onClick={() => toggleReason(reason)}
-              >
-                <Icon aria-hidden />
-                {INBOX_REASONS[reason]}
-              </Button>
-            );
-          })}
-          <Button
-            type="button"
-            size="control"
-            variant="toggle"
-            aria-pressed={scope.unseen}
-            onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
-          >
-            <BellDot aria-hidden />
-            Unseen only
-          </Button>
-        </fieldset>
-        {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
-          <SaveFilter
-            taken={saved.map((filter) => filter.name)}
-            onSave={(name) => saveFilters([...saved, { name, ...scope }])}
+        <div className="flex w-full min-w-0 items-center gap-2 @min-[36rem]/toolbar:w-auto">
+          <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
+          <Segmented
+            label="Saved filters"
+            className="min-w-0"
+            value={
+              sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
+            }
+            options={[
+              { value: EVERYTHING_NAME, label: "Everything" },
+              ...saved.map((filter) => ({
+                value: filter.name,
+                label: <span className="max-w-40 truncate">{filter.name}</span>,
+                title: filter.name,
+                remove: {
+                  label: `Delete the filter ${filter.name}`,
+                  onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
+                },
+              })),
+            ]}
+            onChange={(name) => {
+              const filter = saved.find((other) => other.name === name);
+              setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
+            }}
           />
-        )}
+        </div>
+        <div className="flex w-full items-center gap-x-1.5 @min-[36rem]/toolbar:w-auto @min-[36rem]/toolbar:grow @min-[36rem]/toolbar:gap-x-3">
+          <fieldset className="flex shrink-0 gap-1">
+            <legend className="sr-only">Show</legend>
+            {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
+              const Icon = REASON_ICON[reason];
+              return (
+                <Button
+                  key={reason}
+                  type="button"
+                  size="control"
+                  variant="toggle"
+                  aria-pressed={scope.reasons.includes(reason)}
+                  title={INBOX_REASONS[reason]}
+                  onClick={() => toggleReason(reason)}
+                >
+                  <Icon aria-hidden />
+                  <span className={TOOLBAR_TEXT}>{INBOX_REASONS[reason]}</span>
+                </Button>
+              );
+            })}
+            <Button
+              type="button"
+              size="control"
+              variant="toggle"
+              aria-pressed={scope.unseen}
+              title="Unseen only"
+              onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
+            >
+              <BellDot aria-hidden />
+              <span className={TOOLBAR_TEXT}>Unseen only</span>
+            </Button>
+          </fieldset>
+          {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
+            <SaveFilter
+              taken={saved.map((filter) => filter.name)}
+              onSave={(name) => saveFilters([...saved, { name, ...scope }])}
+            />
+          )}
+        </div>
       </fieldset>
       {shown.length === 0 ? (
         <Empty>{sameScope(scope, EVERYTHING) ? "Nothing needs you right now" : "No items match these filters"}</Empty>
@@ -665,7 +675,7 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
   const problem = taken.includes(clean) ? "A filter has that name" : null;
   return (
     <form
-      className="ml-auto flex items-center gap-1"
+      className="ml-auto flex min-w-32 flex-1 items-center gap-1 @min-[36rem]/toolbar:flex-none"
       onSubmit={(event) => {
         event.preventDefault();
         if (!clean || problem) return;
@@ -679,12 +689,12 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
         placeholder="Filter name"
         aria-label="Name of the filter to save"
         maxLength={60}
-        className={cn("w-32", TOUCH)}
+        className={cn("flex-1 @min-[36rem]/toolbar:w-32 @min-[36rem]/toolbar:flex-none", TOUCH)}
         title={problem ?? undefined}
       />
-      <Button type="submit" size="control" variant="outline" disabled={!clean || problem !== null}>
+      <Button type="submit" size="control" variant="outline" title="Save filter" disabled={!clean || problem !== null}>
         <BookmarkPlus aria-hidden />
-        Save filter
+        <span className={TOOLBAR_TEXT}>Save filter</span>
       </Button>
     </form>
   );
