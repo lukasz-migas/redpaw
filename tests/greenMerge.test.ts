@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { afterMergeInBackground } from "../src/server/afterMerge.ts";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
@@ -17,6 +18,11 @@ import { MergeNotDone } from "../src/server/pulls.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { GreenMerge, MergeMethod } from "../src/shared/types.ts";
 import { diffAlerts } from "../src/web/alerts.ts";
+
+vi.mock("../src/server/afterMerge.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/server/afterMerge.ts")>()),
+  afterMergeInBackground: vi.fn(),
+}));
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -420,6 +426,39 @@ describe("GreenMerger", () => {
     expect(history.list({}).entries).toHaveLength(1);
     await merger.checkSoon();
     expect(merger.list()).toMatchObject([{ state: "merged", note: "Merged on GitHub" }]);
+  });
+
+  it("runs what follows a merge once one GitHub took is merged, also after a restart (ADR 0034)", async () => {
+    const after = vi.mocked(afterMergeInBackground);
+    after.mockClear();
+    const cache = new Cache(":memory:");
+    const history = new ActionHistory(":memory:");
+    const slow = fakeGitHub(read({ checks: "PENDING" }), read());
+    slow.failNext(new MergeNotDone("GitHub is still merging it; look again in a moment"));
+    const first = new GreenMerger(fakeBoard().board, cache, history, slow.github);
+    await first.set("Org/App", 7, HEAD, null);
+    await first.checkSoon();
+    expect(after).not.toHaveBeenCalled();
+
+    const { board, refreshed } = fakeBoard();
+    const again = new GreenMerger(board, cache, history, fakeGitHub(read({ state: "MERGED" })).github);
+    await again.checkSoon();
+    expect(again.list()).toMatchObject([{ state: "merged" }]);
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(after.mock.calls[0]?.[2]).toMatchObject({ slug: "Org/App", number: 7, headSha: HEAD });
+    expect(refreshed).toEqual([["Org/App"]]);
+  });
+
+  it("leaves one merged elsewhere to whoever merged it", async () => {
+    const after = vi.mocked(afterMergeInBackground);
+    after.mockClear();
+    const { board } = fakeBoard();
+    const elsewhere = fakeGitHub(read({ checks: "PENDING" }), read({ state: "MERGED" }));
+    const merger = new GreenMerger(board, new Cache(":memory:"), new ActionHistory(":memory:"), elsewhere.github);
+    await merger.set("Org/App", 7, HEAD, null);
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "merged", note: "Merged on GitHub" }]);
+    expect(after).not.toHaveBeenCalled();
   });
 
   it("keeps waiting ones across a restart, and forgets one that was stopped", async () => {

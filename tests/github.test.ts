@@ -257,6 +257,25 @@ describe("GitHub writes", () => {
       await expect(mergePull("o/r", 11, "squash", "abc", noWait)).rejects.toThrow(MergeNotDone);
     });
 
+    it("stops waiting after a minute, however slow the reads of the result are", async () => {
+      stacked({ status: 202, body: pending });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const slow = async () => void vi.setSystemTime(Date.now() + 31_000);
+        await expect(mergePull("o/r", 11, "squash", "abc", slow)).rejects.toThrow(MergeNotDone);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(calls.filter((call) => call.url.endsWith(UUID))).toHaveLength(2);
+    });
+
+    it("waits for the merge already under way when GitHub has one", async () => {
+      const exists = { status: "pending", details: { message: "A merge request already exists.", uuid: UUID } };
+      stacked({ status: 409, body: exists }, { body: { status: "merged", details: { message: "Merged." } } });
+      await mergePull("o/r", 11, "squash", "abc", noWait);
+      expect(sent()).toHaveLength(1);
+    });
+
     it("goes on waiting when a read of the result fails", async () => {
       stacked(
         { status: 202, body: pending },

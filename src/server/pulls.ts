@@ -790,8 +790,9 @@ export async function reviewPull(
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Times the result of a stacked pull request's merge is read, and the wait before each read. */
+/** Times the result of a stacked pull request's merge is read, for how long at most, and the wait before each read. */
 const MERGE_RESULT_READS = 60;
+const MERGE_RESULT_MS = 60_000;
 const MERGE_RESULT_WAIT_MS = 1000;
 
 /** GitHub took the merge but has not made it yet, so nothing that follows a merge may run. */
@@ -826,6 +827,16 @@ export async function mergePull(
 /** Why a pull request above the lowest open one of its stack, `lowest`, is not merged. */
 export const stackedAbove = (lowest: number): string => `It is stacked on #${lowest}; merge #${lowest} first`;
 
+/** The GraphQL field of a pull request that `lowestBelow` reads. */
+export const STACK_FIELD = "stack { entries(first: 100) { nodes { pullRequest { number state } } } }";
+
+/** The lowest open pull request of a GraphQL pull request's stack, or null when that is `number` itself or it has none. */
+export function lowestBelow(pull: Json, number: number): number | null {
+  const entries: Json[] = pull.stack?.entries?.nodes ?? [];
+  const lowest = entries.find((entry) => entry?.pullRequest?.state === "OPEN")?.pullRequest.number ?? number;
+  return lowest === number ? null : lowest;
+}
+
 /** Merge with GitHub's asynchronous endpoint, the only one it takes for a stack, and wait for the result. */
 async function mergeStacked(
   path: string,
@@ -836,7 +847,8 @@ async function mergeStacked(
   const body = { merge_method: method, merge_action: "direct_merge", sha: headSha };
   let result = await restSend("PUT", `${path}/merge-async`, body);
   const uuid = result.details?.uuid;
-  for (let read = 0; result.status === "pending" && read < MERGE_RESULT_READS; read += 1) {
+  const until = Date.now() + MERGE_RESULT_MS;
+  for (let read = 0; result.status === "pending" && read < MERGE_RESULT_READS && Date.now() < until; read += 1) {
     await wait(MERGE_RESULT_WAIT_MS);
     // a read that fails says nothing about the merge, which GitHub already took
     result = await restGet(null, `${path}/merge-async/${uuid}`).catch(() => result);

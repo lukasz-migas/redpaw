@@ -22,7 +22,9 @@ pull request below the one named, all or none, and its `sha` guards only the nam
   every second for up to a minute. Only "merged" counts as merged: until then no branch is deleted
   and no local clone is updated.
 - One GitHub is still merging, or has in a merge queue, is reported as such. Merge when green keeps
-  it waiting, and a later read finds it merged.
+  it waiting, and a later read finds it merged and does what follows a merge. Asked again meanwhile,
+  GitHub names the merge already under way, which is then waited for.
+- A batch checks the stack before it approves a bot's pull request, so a refused one is not approved.
 - Merge when green, where redpaw keeps the pull request itself, refuses one above another open one
   and stops one that became so: GitHub rebases it after the merge below, and a new head stops it
   anyway (ADR 0025).

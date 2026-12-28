@@ -406,6 +406,20 @@ describe("dependency batches against GitHub", () => {
     expect(writes().map((call) => call.url)).toEqual(["/repos/o/a/pulls/7/merge-async"]);
   });
 
+  it("does not approve one above another open one of its stack (ADR 0034)", async () => {
+    const entries = [6, 7].map((number) => ({ pullRequest: { number, state: "OPEN" } }));
+    answers["graphql DepPullNow"] = now({ stack: { entries: { nodes: entries } } });
+    answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean", stack: { number: 3 } };
+    answers["GET /repos/o/a/stacks/3"] = {
+      pull_requests: [
+        { number: 6, state: "open" },
+        { number: 7, state: "open" },
+      ],
+    };
+    await expect(mergeDepPull(target, noWait)).rejects.toThrow("merge #6 first");
+    expect(writes()).toEqual([]);
+  });
+
   it("does not approve twice", async () => {
     answers["graphql DepPullNow"] = now({ viewerLatestReview: { state: "APPROVED" } });
     answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };

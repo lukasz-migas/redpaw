@@ -11,7 +11,15 @@ import type { Board } from "./board.ts";
 import type { Cache } from "./config.ts";
 import { checkState, graphql, type Json, RateLimitError } from "./github.ts";
 import { type ActionHistory, Refusal } from "./history.ts";
-import { enablePullAutoMerge, MergeNotDone, mergeMethodsOf, mergePull, stackedAbove } from "./pulls.ts";
+import {
+  enablePullAutoMerge,
+  lowestBelow,
+  MergeNotDone,
+  mergeMethodsOf,
+  mergePull,
+  STACK_FIELD,
+  stackedAbove,
+} from "./pulls.ts";
 
 /** How often the waiting pull requests are read while a page is shown, and while every page is hidden. */
 const CHECK_EVERY_MS = 60_000;
@@ -39,7 +47,7 @@ query GreenMergePull($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       title state isDraft headRefOid mergeable mergeStateStatus reviewDecision
       autoMergeRequest { enabledAt }
-      stack { entries(first: 100) { nodes { pullRequest { number state } } } }
+      ${STACK_FIELD}
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
   }
@@ -82,8 +90,6 @@ export async function readPull(slug: string, number: number): Promise<PullRead |
   }
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
   const hasChecks = Boolean(repository.defaultBranchRef?.target?.statusCheckRollup);
-  const stack: Json[] = pull.stack?.entries?.nodes ?? [];
-  const lowest = stack.find((entry) => entry?.pullRequest?.state === "OPEN")?.pullRequest.number ?? number;
   return {
     title: String(pull.title ?? ""),
     state: pull.state,
@@ -96,7 +102,7 @@ export async function readPull(slug: string, number: number): Promise<PullRead |
     autoMergeAllowed: repository.autoMergeAllowed === true,
     methods: mergeMethodsOf(repository),
     canMerge: ["ADMIN", "MAINTAIN", "WRITE"].includes(String(repository.viewerPermission)),
-    stackedOn: lowest === number ? null : lowest,
+    stackedOn: lowestBelow(pull, number),
   };
 }
 
@@ -341,7 +347,13 @@ export class GreenMerger {
       if (stopped || !this.board.config.mergeWhenGreen) continue;
       if (verdict.kind === "wait") merge.note = verdict.note;
       else if (verdict.kind === "stop") this.end(merge, "stopped", verdict.note);
-      else if (verdict.kind === "merged") this.end(merge, "merged", verdict.note);
+      else if (verdict.kind === "merged") {
+        this.end(merge, "merged", verdict.note);
+        if (merge.accepted) {
+          afterMergeInBackground(this.board, this.history, merge);
+          merged.push(merge.slug);
+        }
+      }
       // its note already says what holds it back
       else if ((this.heldUntil.get(keyOf(merge.slug, merge.number)) ?? 0) > Date.now()) continue;
       else if (await this.mergeNow(merge)) merged.push(merge.slug);
@@ -396,6 +408,7 @@ export class GreenMerger {
         this.heldUntil.set(keyOf(merge.slug, merge.number), error.until);
       } else if (error instanceof MergeNotDone) {
         merge.note = error.message;
+        merge.accepted = true;
         this.heldUntil.set(keyOf(merge.slug, merge.number), Date.now() + NOT_DONE_HOLD_MS);
       } else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;

@@ -1029,7 +1029,8 @@ export async function restSend(
   }
   done(response.ok);
   const payload = (await response.json().catch(() => null)) as Json;
-  if (!response.ok) {
+  // a merge already under way is answered 409, with the one to wait for
+  if (!response.ok && payload?.status !== "pending") {
     // an asynchronous merge puts its explanation in `details`
     const why = payload?.message ?? payload?.details?.message;
     throw new Error(why ?? `GitHub responded ${response.status} ${response.statusText}`);
