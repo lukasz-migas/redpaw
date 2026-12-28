@@ -30,6 +30,7 @@ import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { RepoWorktrees } from "./RepoWorktrees.tsx";
+import { TOOLBAR_TEXT } from "./SearchFilterBar.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { ChecksLink } from "./status.tsx";
 
@@ -493,7 +494,7 @@ export function RepoPage({
             repo={remote.slug}
             aside={
               <Button size="control" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
-                <CirclePlus /> New issue
+                <CirclePlus /> <span className={TOOLBAR_TEXT}>New issue</span>
               </Button>
             }
           />

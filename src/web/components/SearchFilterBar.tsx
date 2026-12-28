@@ -77,6 +77,9 @@ const CHIP_ICON: Partial<Record<ActiveFilter["key"], LucideIcon>> = { noLabel: T
 // a touch screen gets 44px targets; a mouse keeps the compact row
 export const TOUCH = "pointer-coarse:h-11";
 
+/** Hides the text of a control, leaving its icon and tooltip, when the browser's toolbar lacks the room for it. */
+export const TOOLBAR_TEXT = "@max-[66rem]/toolbar:sr-only";
+
 /** "Assigned to me" and "Created by me", each a toggle of `@me` in its field, with its key in the tooltip. */
 export function MineToggles({
   fields,
@@ -92,7 +95,7 @@ export function MineToggles({
     { field: "author", icon: UserPen, label: "Created by me", action: "listCreated" },
   ] as const;
   return (
-    <fieldset className="flex gap-1">
+    <fieldset className="flex shrink-0 gap-1">
       <legend className="sr-only">Mine</legend>
       {toggles.map(({ field, icon: Icon, label, action }) => {
         const on = fields[field].trim() === "@me";
@@ -104,10 +107,11 @@ export function MineToggles({
             variant="toggle"
             aria-pressed={on}
             title={`${label}${shortcutHint(shortcuts?.[action] ?? [])}`}
+            className="pointer-coarse:min-w-11"
             onClick={() => onChange({ [field]: on ? "" : "@me" })}
           >
             <Icon aria-hidden />
-            {label}
+            <span className={TOOLBAR_TEXT}>{label}</span>
           </Button>
         );
       })}
@@ -375,15 +379,23 @@ const MENU = "z-50 min-w-52 rounded-lg border bg-popover p-1 text-sm text-popove
 const ITEM =
   "flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 outline-none select-none data-highlighted:bg-muted pointer-coarse:min-h-11";
 
-/** The order of a browser: a button with the order chosen written under "Sort", opening a menu of the orders. */
+/**
+ * The order of a browser: a button with the order chosen written under "Sort", opening a menu of the
+ * orders. In a narrow toolbar only the icon stays.
+ */
 export function SortMenu({ sort, onChange }: { sort: SearchSort; onChange: (sort: SearchSort) => void }) {
   const Current = SORT_ICON[sort];
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <Button type="button" variant="ghost" className={`h-8 gap-2 px-2 ${TOUCH}`}>
+        <Button
+          type="button"
+          variant="ghost"
+          title={`Sort: ${SORT_LABEL[sort]}`}
+          className={`h-8 gap-2 px-2 pointer-coarse:min-w-11 ${TOUCH}`}
+        >
           <ArrowDownUp aria-hidden className="text-muted-foreground" />
-          <span className="flex flex-col items-start leading-tight">
+          <span className={cn("flex flex-col items-start leading-tight", TOOLBAR_TEXT)}>
             <span className="text-[0.65rem] font-normal text-muted-foreground">Sort</span>
             <span className="flex items-center gap-1 text-xs">
               <Current aria-hidden className="size-3" />

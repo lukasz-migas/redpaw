@@ -798,18 +798,21 @@ const STATE_SHORTCUT = {
   all: "listAll",
 } as const satisfies Record<(typeof PULL_STATES)[number], ShortcutAction>;
 
-/** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
+/** The icon of each state filter of a browser, drawn as in its list, or in the text colour when chosen; "all" has none. */
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
-    open: <CircleDot aria-hidden className="size-3 shrink-0 text-ok" />,
-    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-merged" />,
+    open: <CircleDot aria-hidden className="size-3 shrink-0 text-ok in-aria-pressed:text-current" />,
+    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-merged in-aria-pressed:text-current" />,
   },
   pulls: {
-    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-ok" />,
-    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-merged" />,
-    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-bad" />,
+    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-ok in-aria-pressed:text-current" />,
+    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-merged in-aria-pressed:text-current" />,
+    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-bad in-aria-pressed:text-current" />,
   },
 };
+
+/** Hides the text of a state, leaving its icon, in a narrow toolbar. */
+const STATE_TEXT = "@max-[44rem]/toolbar:sr-only";
 
 /**
  * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
@@ -1229,51 +1232,57 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
   ticksNow.current = ticks;
   return (
     <section aria-label={TAB_LABEL[tab]} className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex w-full items-center gap-2 sm:w-auto">
-          <FiltersPopover
-            fields={fields}
-            active={active}
-            suggest={suggest}
-            onChange={change}
-            repoPicker={
-              !fixedRepo && (
-                <RepoFilter
-                  repo={repo}
-                  slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
-                  onChoose={chooseRepo}
-                />
-              )
-            }
+      {/* one row: as it narrows, first the toggles and the sort lose their text, then the states; a phone gets two */}
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 @min-[36rem]/toolbar:flex-nowrap @min-[36rem]/toolbar:gap-x-3">
+          <div className="flex w-full min-w-0 items-center gap-2 @min-[36rem]/toolbar:w-74 @min-[36rem]/toolbar:shrink">
+            <FiltersPopover
+              fields={fields}
+              active={active}
+              suggest={suggest}
+              onChange={change}
+              repoPicker={
+                !fixedRepo && (
+                  <RepoFilter
+                    repo={repo}
+                    slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
+                    onChoose={chooseRepo}
+                  />
+                )
+              }
+            />
+            <FilterBox
+              value={fields.text}
+              onChange={(text) => set({ text })}
+              onEnter={sendToGitHub}
+              label={`Search ${many} or #number`}
+              className="w-auto min-w-0 flex-1 sm:w-auto"
+              shortcut={fixedRepo ? "repoFilter" : "filter"}
+            />
+          </div>
+          <Segmented
+            label="State"
+            className="shrink-0"
+            value={fields.state}
+            options={states.map((state) => ({
+              value: state,
+              title: `Show ${state === "all" ? "any state" : state}${shortcutHint(shortcuts?.[STATE_SHORTCUT[state as keyof typeof STATE_SHORTCUT]] ?? [])}`,
+              label: (
+                <>
+                  {STATE_ICON[tab][state]}
+                  <span className={state in STATE_ICON[tab] ? STATE_TEXT : undefined}>
+                    {STATE_LABEL[state as keyof typeof STATE_LABEL]}
+                  </span>
+                </>
+              ),
+            }))}
+            onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
           />
-          <FilterBox
-            value={fields.text}
-            onChange={(text) => set({ text })}
-            onEnter={sendToGitHub}
-            label={`Search ${many} or #number`}
-            className="min-w-0 flex-1 sm:w-64 sm:flex-none"
-            shortcut={fixedRepo ? "repoFilter" : "filter"}
-          />
-        </div>
-        <Segmented
-          label="State"
-          value={fields.state}
-          options={states.map((state) => ({
-            value: state,
-            title: `Show ${state === "all" ? "any state" : state}${shortcutHint(shortcuts?.[STATE_SHORTCUT[state as keyof typeof STATE_SHORTCUT]] ?? [])}`,
-            label: (
-              <>
-                {STATE_ICON[tab][state]}
-                {STATE_LABEL[state as keyof typeof STATE_LABEL]}
-              </>
-            ),
-          }))}
-          onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
-        />
-        <MineToggles fields={fields} shortcuts={shortcuts} onChange={change} />
-        <div className="ml-auto flex flex-wrap items-center gap-1">
-          <SortMenu sort={fields.sort ?? SEARCH_SORTS[0]} onChange={(sort) => change({ sort })} />
-          {aside}
+          <MineToggles fields={fields} shortcuts={shortcuts} onChange={change} />
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <SortMenu sort={fields.sort ?? SEARCH_SORTS[0]} onChange={(sort) => change({ sort })} />
+            {aside}
+          </div>
         </div>
       </div>
       <FilterChips active={active} onChange={change} />
