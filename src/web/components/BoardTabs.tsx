@@ -100,6 +100,7 @@ import {
   FiltersPopover,
   MineToggles,
   SortMenu,
+  TOOLBAR_TEXT,
   TOUCH,
 } from "./SearchFilterBar.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
@@ -275,66 +276,75 @@ export function AttentionTab({
       reasons: scope.reasons.includes(reason) ? scope.reasons.filter((r) => r !== reason) : [...scope.reasons, reason],
     });
   return (
-    <div className="@container space-y-5">
+    <div className="@container/toolbar space-y-5">
+      {/* one row, as in SearchBrowser; the toggles and Save filter move to a second when the saved filters need the room */}
       <fieldset className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <legend className="sr-only">Attention filters</legend>
-        <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
-        <Segmented
-          label="Saved filters"
-          value={
-            sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
-          }
-          options={[
-            { value: EVERYTHING_NAME, label: "Everything" },
-            ...saved.map((filter) => ({
-              value: filter.name,
-              label: filter.name,
-              remove: {
-                label: `Delete the filter ${filter.name}`,
-                onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
-              },
-            })),
-          ]}
-          onChange={(name) => {
-            const filter = saved.find((other) => other.name === name);
-            setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
-          }}
-        />
-        <fieldset className="flex flex-wrap gap-1">
-          <legend className="sr-only">Show</legend>
-          {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
-            const Icon = REASON_ICON[reason];
-            return (
-              <Button
-                key={reason}
-                type="button"
-                size="control"
-                variant="toggle"
-                aria-pressed={scope.reasons.includes(reason)}
-                onClick={() => toggleReason(reason)}
-              >
-                <Icon aria-hidden />
-                {INBOX_REASONS[reason]}
-              </Button>
-            );
-          })}
-          <Button
-            type="button"
-            size="control"
-            variant="toggle"
-            aria-pressed={scope.unseen}
-            onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
-          >
-            <BellDot aria-hidden />
-            Unseen only
-          </Button>
-        </fieldset>
-        {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
-          <SaveFilter
-            taken={saved.map((filter) => filter.name)}
-            onSave={(name) => saveFilters([...saved, { name, ...scope }])}
+        <div className="flex w-full min-w-0 items-center gap-2 @min-[36rem]/toolbar:w-auto">
+          <RepoPicker rows={rows} chosen={scope.repos} onChange={(repos) => setScope({ ...scope, repos })} />
+          <Segmented
+            label="Saved filters"
+            className="min-w-0"
+            value={
+              sameScope(scope, EVERYTHING) ? EVERYTHING_NAME : saved.find((filter) => sameScope(scope, filter))?.name
+            }
+            options={[
+              { value: EVERYTHING_NAME, label: "Everything" },
+              ...saved.map((filter) => ({
+                value: filter.name,
+                label: <span className="max-w-40 truncate">{filter.name}</span>,
+                title: filter.name,
+                remove: {
+                  label: `Delete the filter ${filter.name}`,
+                  onClick: () => saveFilters(saved.filter((other) => other.name !== filter.name)),
+                },
+              })),
+            ]}
+            onChange={(name) => {
+              const filter = saved.find((other) => other.name === name);
+              setScope(filter ? { repos: filter.repos, reasons: filter.reasons, unseen: filter.unseen } : EVERYTHING);
+            }}
           />
-        )}
+        </div>
+        <div className="flex w-full items-center gap-x-1.5 @min-[36rem]/toolbar:w-auto @min-[36rem]/toolbar:grow @min-[36rem]/toolbar:gap-x-3">
+          <fieldset className="flex shrink-0 gap-1">
+            <legend className="sr-only">Show</legend>
+            {(Object.keys(INBOX_REASONS) as InboxReason[]).map((reason) => {
+              const Icon = REASON_ICON[reason];
+              return (
+                <Button
+                  key={reason}
+                  type="button"
+                  size="control"
+                  variant="toggle"
+                  aria-pressed={scope.reasons.includes(reason)}
+                  title={INBOX_REASONS[reason]}
+                  onClick={() => toggleReason(reason)}
+                >
+                  <Icon aria-hidden />
+                  <span className={TOOLBAR_TEXT}>{INBOX_REASONS[reason]}</span>
+                </Button>
+              );
+            })}
+            <Button
+              type="button"
+              size="control"
+              variant="toggle"
+              aria-pressed={scope.unseen}
+              title="Unseen only"
+              onClick={() => setScope({ ...scope, unseen: !scope.unseen })}
+            >
+              <BellDot aria-hidden />
+              <span className={TOOLBAR_TEXT}>Unseen only</span>
+            </Button>
+          </fieldset>
+          {!sameScope(scope, EVERYTHING) && !saved.some((filter) => sameScope(scope, filter)) && (
+            <SaveFilter
+              taken={saved.map((filter) => filter.name)}
+              onSave={(name) => saveFilters([...saved, { name, ...scope }])}
+            />
+          )}
+        </div>
       </fieldset>
       {shown.length === 0 ? (
         <Empty>{sameScope(scope, EVERYTHING) ? "Nothing needs you right now" : "No items match these filters"}</Empty>
@@ -665,7 +675,7 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
   const problem = taken.includes(clean) ? "A filter has that name" : null;
   return (
     <form
-      className="ml-auto flex items-center gap-1"
+      className="ml-auto flex min-w-32 flex-1 items-center gap-1 @min-[36rem]/toolbar:flex-none"
       onSubmit={(event) => {
         event.preventDefault();
         if (!clean || problem) return;
@@ -679,12 +689,12 @@ function SaveFilter({ taken, onSave }: { taken: string[]; onSave: (name: string)
         placeholder="Filter name"
         aria-label="Name of the filter to save"
         maxLength={60}
-        className={cn("w-32", TOUCH)}
+        className={cn("flex-1 @min-[36rem]/toolbar:w-32 @min-[36rem]/toolbar:flex-none", TOUCH)}
         title={problem ?? undefined}
       />
-      <Button type="submit" size="control" variant="outline" disabled={!clean || problem !== null}>
+      <Button type="submit" size="control" variant="outline" title="Save filter" disabled={!clean || problem !== null}>
         <BookmarkPlus aria-hidden />
-        Save filter
+        <span className={TOOLBAR_TEXT}>Save filter</span>
       </Button>
     </form>
   );
@@ -798,18 +808,21 @@ const STATE_SHORTCUT = {
   all: "listAll",
 } as const satisfies Record<(typeof PULL_STATES)[number], ShortcutAction>;
 
-/** The icon of each state filter of a browser, drawn as in its list; "all" has none. */
+/** The icon of each state filter of a browser, drawn as in its list, or in the text colour when chosen; "all" has none. */
 const STATE_ICON: Record<SearchTab, Partial<Record<string, ReactNode>>> = {
   issues: {
-    open: <CircleDot aria-hidden className="size-3 shrink-0 text-ok" />,
-    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-merged" />,
+    open: <CircleDot aria-hidden className="size-3 shrink-0 text-ok in-aria-pressed:text-current" />,
+    closed: <CircleCheck aria-hidden className="size-3 shrink-0 text-merged in-aria-pressed:text-current" />,
   },
   pulls: {
-    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-ok" />,
-    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-merged" />,
-    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-bad" />,
+    open: <GitPullRequest aria-hidden className="size-3 shrink-0 text-ok in-aria-pressed:text-current" />,
+    merged: <GitMerge aria-hidden className="size-3 shrink-0 text-merged in-aria-pressed:text-current" />,
+    closed: <GitPullRequestClosed aria-hidden className="size-3 shrink-0 text-bad in-aria-pressed:text-current" />,
   },
 };
+
+/** Hides the text of a state, leaving its icon, in a narrow toolbar. */
+const STATE_TEXT = "@max-[44rem]/toolbar:sr-only";
 
 /**
  * `value`, once it has stopped changing for `ms` milliseconds. A null `value` (one that is not
@@ -1229,51 +1242,57 @@ function SearchBrowser<State extends string, Item extends FoundIssue | FoundPull
   ticksNow.current = ticks;
   return (
     <section aria-label={TAB_LABEL[tab]} className="space-y-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="flex w-full items-center gap-2 sm:w-auto">
-          <FiltersPopover
-            fields={fields}
-            active={active}
-            suggest={suggest}
-            onChange={change}
-            repoPicker={
-              !fixedRepo && (
-                <RepoFilter
-                  repo={repo}
-                  slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
-                  onChoose={chooseRepo}
-                />
-              )
-            }
+      {/* one row: as it narrows, first the toggles and the sort lose their text, then the states; a phone gets two */}
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-2 @min-[36rem]/toolbar:flex-nowrap @min-[36rem]/toolbar:gap-x-3">
+          <div className="flex w-full min-w-0 items-center gap-2 @min-[36rem]/toolbar:w-74 @min-[36rem]/toolbar:shrink">
+            <FiltersPopover
+              fields={fields}
+              active={active}
+              suggest={suggest}
+              onChange={change}
+              repoPicker={
+                !fixedRepo && (
+                  <RepoFilter
+                    repo={repo}
+                    slugs={rows.flatMap((row) => (row.remote ? [row.remote.slug] : []))}
+                    onChoose={chooseRepo}
+                  />
+                )
+              }
+            />
+            <FilterBox
+              value={fields.text}
+              onChange={(text) => set({ text })}
+              onEnter={sendToGitHub}
+              label={`Search ${many} or #number`}
+              className="w-auto min-w-0 flex-1 sm:w-auto"
+              shortcut={fixedRepo ? "repoFilter" : "filter"}
+            />
+          </div>
+          <Segmented
+            label="State"
+            className="shrink-0"
+            value={fields.state}
+            options={states.map((state) => ({
+              value: state,
+              title: `Show ${state === "all" ? "any state" : state}${shortcutHint(shortcuts?.[STATE_SHORTCUT[state as keyof typeof STATE_SHORTCUT]] ?? [])}`,
+              label: (
+                <>
+                  {STATE_ICON[tab][state]}
+                  <span className={state in STATE_ICON[tab] ? STATE_TEXT : undefined}>
+                    {STATE_LABEL[state as keyof typeof STATE_LABEL]}
+                  </span>
+                </>
+              ),
+            }))}
+            onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
           />
-          <FilterBox
-            value={fields.text}
-            onChange={(text) => set({ text })}
-            onEnter={sendToGitHub}
-            label={`Search ${many} or #number`}
-            className="min-w-0 flex-1 sm:w-64 sm:flex-none"
-            shortcut={fixedRepo ? "repoFilter" : "filter"}
-          />
-        </div>
-        <Segmented
-          label="State"
-          value={fields.state}
-          options={states.map((state) => ({
-            value: state,
-            title: `Show ${state === "all" ? "any state" : state}${shortcutHint(shortcuts?.[STATE_SHORTCUT[state as keyof typeof STATE_SHORTCUT]] ?? [])}`,
-            label: (
-              <>
-                {STATE_ICON[tab][state]}
-                {STATE_LABEL[state as keyof typeof STATE_LABEL]}
-              </>
-            ),
-          }))}
-          onChange={(state) => set({ state } as Partial<SearchFields<State>>)}
-        />
-        <MineToggles fields={fields} shortcuts={shortcuts} onChange={change} />
-        <div className="ml-auto flex flex-wrap items-center gap-1">
-          <SortMenu sort={fields.sort ?? SEARCH_SORTS[0]} onChange={(sort) => change({ sort })} />
-          {aside}
+          <MineToggles fields={fields} shortcuts={shortcuts} onChange={change} />
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <SortMenu sort={fields.sort ?? SEARCH_SORTS[0]} onChange={(sort) => change({ sort })} />
+            {aside}
+          </div>
         </div>
       </div>
       <FilterChips active={active} onChange={change} />

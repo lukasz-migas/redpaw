@@ -358,6 +358,9 @@ function RefreshFailed({ error }: { error: Error | null }) {
   return error && <ErrorText error={`Could not refresh, so this may be out of date. ${error.message}`} />;
 }
 
+/** Hides the text of a toolbar button, leaving its icon and tooltip, when the row lacks the room for it. */
+const TOOLBAR_TEXT = "@max-[66rem]/toolbar:sr-only";
+
 /** The release train tab: libraries in the order to release them, each with its state, changelog and next tag. */
 export function ReleasesTab({
   now,
@@ -407,48 +410,52 @@ export function ReleasesTab({
   return (
     <section aria-label="Release train" className="space-y-2">
       <RefreshFailed error={lastError} />
-      <div className="flex flex-wrap items-center gap-2">
-        <FilterBox value={needle} onChange={setNeedle} label="Filter libraries" className="sm:w-56" />
-        <Segmented
-          label="Release state"
-          value={state}
-          options={[
-            { value: "all", label: <Counted count={train.length}>all</Counted> },
-            ...STATES.filter((name) => count(name) > 0).map((name) => ({
-              value: name,
-              label: (
-                <Counted count={count(name)}>
-                  <StateIcon state={name} />
-                  {STATE[name].label}
-                </Counted>
-              ),
-            })),
-          ]}
-          onChange={setState}
-        />
-        <Button
-          variant="outline"
-          size="control"
-          className="ml-auto"
-          disabled={run?.state === "running"}
-          title={
-            run?.state === "running"
-              ? "One release run at a time"
-              : "Release several repos in order, each once the ones it needs are published"
-          }
-          onClick={() => setPlanning(true)}
-        >
-          <Rocket /> Plan release run
-        </Button>
-        <Button
-          variant="outline"
-          size="control"
-          title="Fetch every clone on the train, for tags and releases made on GitHub"
-          disabled={fetchAll.isPending}
-          onClick={() => fetchAll.mutate(undefined)}
-        >
-          <RefreshCw className={cn(fetchAll.isPending && "animate-spin")} /> Fetch
-        </Button>
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-2">
+          <FilterBox value={needle} onChange={setNeedle} label="Filter libraries" className="sm:w-56" />
+          <Segmented
+            label="Release state"
+            value={state}
+            options={[
+              { value: "all", label: <Counted count={train.length}>all</Counted> },
+              ...STATES.filter((name) => count(name) > 0).map((name) => ({
+                value: name,
+                title: STATE[name].label,
+                label: (
+                  <Counted count={count(name)}>
+                    <StateIcon state={name} />
+                    <span className="@max-[50rem]/toolbar:sr-only">{STATE[name].label}</span>
+                  </Counted>
+                ),
+              })),
+            ]}
+            onChange={setState}
+          />
+          <Button
+            variant="outline"
+            size="control"
+            className="ml-auto"
+            disabled={run?.state === "running"}
+            title={
+              run?.state === "running"
+                ? "One release run at a time"
+                : "Plan release run: release several repos in order, each once the ones it needs are published"
+            }
+            onClick={() => setPlanning(true)}
+          >
+            <Rocket /> <span className={TOOLBAR_TEXT}>Plan release run</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="control"
+            title="Fetch every clone on the train, for tags and releases made on GitHub"
+            disabled={fetchAll.isPending}
+            onClick={() => fetchAll.mutate(undefined)}
+          >
+            <RefreshCw className={cn(fetchAll.isPending && "animate-spin")} />{" "}
+            <span className={TOOLBAR_TEXT}>Fetch</span>
+          </Button>
+        </div>
       </div>
       <p className="text-xs text-muted-foreground">
         Upstream first, read from each default branch as last fetched; CI counts only when GitHub reports it for that

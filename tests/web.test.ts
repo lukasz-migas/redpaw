@@ -2000,9 +2000,11 @@ describe("PullPage", () => {
   it("shows a segmented control for the allowed merge methods with the first selected", () => {
     const html = render(pull);
     expect(html).toContain('<fieldset aria-label="Merge method" data-slot="segmented"');
-    expect(html).toMatch(/aria-pressed="true"[^>]*>Squash and merge<\/button>/);
-    expect(html).toMatch(/aria-pressed="false"[^>]*>Merge commit<\/button>/);
-    expect(html).not.toContain("Rebase and merge");
+    // " and merge" is in a span of its own, which narrow rows hide, so compare the text without the inner tags
+    const buttons = html.replace(/<(?!\/?button)[^>]*>/g, "");
+    expect(buttons).toMatch(/aria-pressed="true"[^>]*>Squash and merge<\/button>/);
+    expect(buttons).toMatch(/aria-pressed="false"[^>]*>Merge commit<\/button>/);
+    expect(buttons).not.toContain("Rebase and merge");
     expect(render({ ...pull, mergeMethods: ["squash"] })).not.toContain('aria-label="Merge method"');
   });
 

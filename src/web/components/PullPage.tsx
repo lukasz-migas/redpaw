@@ -325,6 +325,9 @@ const METHOD: Record<MergeMethod, string> = {
   rebase: "Rebase and merge",
 };
 
+/** Hides the text of a lesser action, leaving its icon and tooltip, when the row lacks the room for it. */
+const LESSER_TEXT = "@max-[48rem]/toolbar:sr-only";
+
 /** The pull request a confirmation acts on, in words: its title, branches and repo. */
 function pullInWords(pull: PullDetail): string {
   return `"${pull.title}" (${pull.headRef} into ${pull.baseRef} in ${pull.slug})`;
@@ -791,6 +794,7 @@ function Actions({
     );
   const busy = act.isPending || greenAct.isPending;
   const hasText = text.trim() !== "";
+  const closeLabel = hasText ? "Close with comment" : "Close pull request";
   const mergeQueued = retries.some((item) => item.action === "merge");
   const askMerge = () => {
     setDeleteBranch(deleteByDefault);
@@ -847,164 +851,186 @@ function Actions({
         }}
         placeholder="Leave a comment (markdown)"
       />
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          size="control"
-          disabled={busy || !hasText}
-          title="Ctrl or Cmd + Enter"
-          onClick={() => run("comment")}
-        >
-          Comment
-        </Button>
-        {!pull.viewerIsAuthor && (
-          <>
-            <Button
-              variant="outline"
-              size="control"
-              disabled={busy}
-              title={`Approve${shortcutHint(shortcuts?.pullApprove ?? [])}`}
-              onClick={askApprove}
-            >
-              Approve
-            </Button>
-            <Button
-              variant="outline"
-              size="control"
-              disabled={busy || !text.trim()}
-              title="Needs a comment saying what should change"
-              onClick={() => run("request-changes")}
-            >
-              Request changes
-            </Button>
-          </>
-        )}
-        {clonePath && (
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
             size="control"
-            disabled={busy}
-            title={`Switches ${clonePath} to this pull request's branch`}
-            onClick={() => run("checkout")}
+            disabled={busy || !hasText}
+            title="Ctrl or Cmd + Enter"
+            onClick={() => run("comment")}
           >
-            Check out locally
+            Comment
           </Button>
-        )}
-        <div className="ml-auto flex flex-wrap gap-2">
-          {pull.can.edit && !pull.isDraft && (
+          {!pull.viewerIsAuthor && (
+            <>
+              <Button
+                variant="outline"
+                size="control"
+                disabled={busy}
+                title={`Approve${shortcutHint(shortcuts?.pullApprove ?? [])}`}
+                onClick={askApprove}
+              >
+                Approve
+              </Button>
+              <Button
+                variant="outline"
+                size="control"
+                disabled={busy || !text.trim()}
+                title="Needs a comment saying what should change"
+                onClick={() => run("request-changes")}
+              >
+                Request changes
+              </Button>
+            </>
+          )}
+          {clonePath && (
             <Button
-              variant="ghost"
+              variant="outline"
               size="control"
               disabled={busy}
-              title="Mark it a work in progress again; it cannot be merged until it is ready"
-              onClick={() => run("convert-to-draft")}
+              title={`Check out locally: switches ${clonePath} to this pull request's branch`}
+              onClick={() => run("checkout")}
             >
-              <GitPullRequestDraft /> Convert to draft
+              <GitBranch /> <span className="@max-[36rem]/toolbar:sr-only">Check out locally</span>
             </Button>
           )}
-          {pull.can.close && (
-            <Button variant="outline" size="control" disabled={busy} onClick={() => setAsking("close")}>
-              <GitPullRequestClosed className="text-bad" /> {text.trim() ? "Close with comment" : "Close pull request"}
-            </Button>
-          )}
+          <div className="ml-auto flex flex-wrap gap-2">
+            {pull.can.edit && !pull.isDraft && (
+              <Button
+                variant="ghost"
+                size="control"
+                disabled={busy}
+                title="Convert to draft: mark it a work in progress again; it cannot be merged until it is ready"
+                onClick={() => run("convert-to-draft")}
+              >
+                <GitPullRequestDraft /> <span className={LESSER_TEXT}>Convert to draft</span>
+              </Button>
+            )}
+            {pull.can.close && (
+              <Button
+                variant="outline"
+                size="control"
+                title={closeLabel}
+                disabled={busy}
+                onClick={() => setAsking("close")}
+              >
+                <GitPullRequestClosed className="text-bad" /> <span className={LESSER_TEXT}>{closeLabel}</span>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-        {pull.isDraft && pull.can.edit && (
-          <Button size="control" disabled={busy} onClick={() => run("ready")}>
-            <GitPullRequest /> Ready for review
-          </Button>
-        )}
-        {canUpdateBranch && (
-          <UpdatePullBranch
-            key={pull.baseRef}
-            slug={pull.slug}
-            pull={pull}
-            behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
-            disabled={busy}
-            size="control"
-          />
-        )}
-        {pull.mergeMethods.length > 1 && (
-          <Segmented
-            label="Merge method"
-            value={method}
-            options={pull.mergeMethods.map((value) => ({ value, label: METHOD[value] }))}
-            onChange={setMethod}
-          />
-        )}
-        {!mergeQueued && (
-          <Button
-            size="control"
-            disabled={busy || blocked !== null}
-            title={`Merge${shortcutHint(shortcuts?.pullMerge ?? [])}`}
-            onClick={askMerge}
-          >
-            <GitMerge /> Merge
-          </Button>
-        )}
-        {retries.map((item) => (
-          <QueuedRetry key={item.id} item={item} disabled={busy} />
-        ))}
-        {canMergeWhenGreen && (
-          <Button
-            variant="outline"
-            size="control"
-            disabled={busy}
-            title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
-            onClick={() => {
-              setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
-              setAsking("merge-when-green");
-            }}
-          >
-            <Timer /> Auto-merge
-          </Button>
-        )}
-        {waiting && (
-          <span className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-merged">
-              redpaw merges it ({METHOD[waiting.method].toLowerCase()}) once its checks pass, while a page is open
-            </span>
-            {waiting.note && <span className="text-muted-foreground">{waiting.note}</span>}
+      <div className="@container/toolbar">
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          {pull.isDraft && pull.can.edit && (
+            <Button size="control" disabled={busy} onClick={() => run("ready")}>
+              <GitPullRequest /> Ready for review
+            </Button>
+          )}
+          {canUpdateBranch && (
+            <UpdatePullBranch
+              key={pull.baseRef}
+              slug={pull.slug}
+              pull={pull}
+              behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
+              disabled={busy}
+              size="control"
+            />
+          )}
+          {pull.mergeMethods.length > 1 && (
+            <Segmented
+              label="Merge method"
+              value={method}
+              options={pull.mergeMethods.map((value) => ({
+                value,
+                title: METHOD[value],
+                label:
+                  value === "merge" ? (
+                    METHOD.merge
+                  ) : (
+                    <span>
+                      {value === "squash" ? "Squash" : "Rebase"}
+                      <span className="@max-[36rem]/toolbar:sr-only"> and merge</span>
+                    </span>
+                  ),
+              }))}
+              onChange={setMethod}
+            />
+          )}
+          {!mergeQueued && (
+            <Button
+              size="control"
+              disabled={busy || blocked !== null}
+              title={`Merge${shortcutHint(shortcuts?.pullMerge ?? [])}`}
+              onClick={askMerge}
+            >
+              <GitMerge /> Merge
+            </Button>
+          )}
+          {retries.map((item) => (
+            <QueuedRetry key={item.id} item={item} disabled={busy} />
+          ))}
+          {canMergeWhenGreen && (
             <Button
               variant="outline"
               size="control"
               disabled={busy}
-              onClick={() =>
-                greenAct.mutate({ slug: pull.slug, number: pull.number, headSha: waiting.headSha, stop: true })
-              }
+              title={`Merges it (${METHOD[canMergeWhenGreen].toLowerCase()}) once its checks pass: GitHub's auto-merge where branch protection waits for them, otherwise redpaw, while a redpaw page is open`}
+              onClick={() => {
+                setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
+                setAsking("merge-when-green");
+              }}
             >
-              Stop
+              <Timer /> Auto-merge
             </Button>
-          </span>
-        )}
-        {!mergeWhenGreen && canAutoMerge && (
-          <Button
-            variant="outline"
-            size="control"
-            disabled={busy}
-            title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
-            onClick={() => {
-              setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
-              setAsking("auto-merge");
-            }}
-          >
-            <Timer /> Auto-merge
-          </Button>
-        )}
-        {pull.autoMerge && (
-          <span className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-merged">
-              Auto-merge is on ({METHOD[pull.autoMerge.method].toLowerCase()}
-              {pull.autoMerge.by ? `, by ${pull.autoMerge.by}` : ""})
+          )}
+          {waiting && (
+            <span className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-merged">
+                redpaw merges it ({METHOD[waiting.method].toLowerCase()}) once its checks pass, while a page is open
+              </span>
+              {waiting.note && <span className="text-muted-foreground">{waiting.note}</span>}
+              <Button
+                variant="outline"
+                size="control"
+                disabled={busy}
+                onClick={() =>
+                  greenAct.mutate({ slug: pull.slug, number: pull.number, headSha: waiting.headSha, stop: true })
+                }
+              >
+                Stop
+              </Button>
             </span>
-            <Button variant="outline" size="control" disabled={busy} onClick={() => run("disable-auto-merge")}>
-              Turn off
+          )}
+          {!mergeWhenGreen && canAutoMerge && (
+            <Button
+              variant="outline"
+              size="control"
+              disabled={busy}
+              title={`GitHub merges it (${METHOD[canAutoMerge].toLowerCase()}) once its checks and required reviews pass`}
+              onClick={() => {
+                setRerunFailed(rerunByDefault && pull.checks === "FAILURE");
+                setAsking("auto-merge");
+              }}
+            >
+              <Timer /> Auto-merge
             </Button>
-          </span>
-        )}
-        {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+          )}
+          {pull.autoMerge && (
+            <span className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-merged">
+                Auto-merge is on ({METHOD[pull.autoMerge.method].toLowerCase()}
+                {pull.autoMerge.by ? `, by ${pull.autoMerge.by}` : ""})
+              </span>
+              <Button variant="outline" size="control" disabled={busy} onClick={() => run("disable-auto-merge")}>
+                Turn off
+              </Button>
+            </span>
+          )}
+          {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+        </div>
       </div>
 
       <ConfirmDialog

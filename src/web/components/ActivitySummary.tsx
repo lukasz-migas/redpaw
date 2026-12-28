@@ -250,7 +250,7 @@ function RepoPlot({ repos }: { repos: ActivityBar[] }) {
   const max = Math.max(1, ...repos.map((repo) => repo.total));
   const scale = Math.max(0, width) / max;
   return (
-    <div className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-2 gap-y-1.5">
+    <div className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5">
       {/* measures the bar column */}
       <div ref={ref} className="col-start-2 h-0" />
       {repos.map((repo, index) => (

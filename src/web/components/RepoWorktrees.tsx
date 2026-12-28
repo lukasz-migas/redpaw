@@ -132,47 +132,49 @@ export function RepoWorktrees({
   return (
     <div className="space-y-2">
       {local.worktrees.length > 1 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          {/* not the board's FilterBox: its shortcut works on the board only */}
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && filter) {
-                  event.stopPropagation();
-                  setFilter("");
-                }
-              }}
-              placeholder="Filter by branch or folder"
-              aria-label="Filter worktrees"
-              className="pl-8 pointer-coarse:h-11"
-            />
-          </div>
-          <Segmented label="Sort worktrees" value={sort} options={SORT_OPTIONS} onChange={setSort} />
-          <Button
-            type="button"
-            size="control"
-            variant="toggle"
-            aria-pressed={hideClean}
-            title="Hide worktrees with nothing to commit, push or pull"
-            onClick={() => setParams({ hideClean: hideClean ? undefined : "1" })}
-          >
-            Hide clean{cleanCount > 0 && ` (${cleanCount})`}
-          </Button>
-          {onCommitMany && dirty > 0 && (
+        <div className="@container/toolbar">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            {/* not the board's FilterBox: its shortcut works on the board only */}
+            <div className="relative w-full sm:w-auto sm:max-w-64 sm:min-w-40 sm:flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && filter) {
+                    event.stopPropagation();
+                    setFilter("");
+                  }
+                }}
+                placeholder="Filter by branch or folder"
+                aria-label="Filter worktrees"
+                className="pl-8 pointer-coarse:h-11"
+              />
+            </div>
+            <Segmented label="Sort worktrees" value={sort} options={SORT_OPTIONS} onChange={setSort} />
             <Button
               type="button"
               size="control"
-              variant="outline"
-              className="sm:ml-auto"
-              title="Choose the files of each worktree, write the messages (with AI if it is on), then commit and push them all"
-              onClick={onCommitMany}
+              variant="toggle"
+              aria-pressed={hideClean}
+              title="Hide worktrees with nothing to commit, push or pull"
+              onClick={() => setParams({ hideClean: hideClean ? undefined : "1" })}
             >
-              <GitCommit /> {commitManyLabel(1, dirty)}
+              Hide clean{cleanCount > 0 && ` (${cleanCount})`}
             </Button>
-          )}
+            {onCommitMany && dirty > 0 && (
+              <Button
+                type="button"
+                size="control"
+                variant="outline"
+                className="sm:ml-auto"
+                title="Commit in several worktrees: choose the files of each worktree, write the messages (with AI if it is on), then commit and push them all"
+                onClick={onCommitMany}
+              >
+                <GitCommit /> <span className="@max-[54rem]/toolbar:sr-only">{commitManyLabel(1, dirty)}</span>
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {shown.length === 0 && shownIdle.length === 0 ? (

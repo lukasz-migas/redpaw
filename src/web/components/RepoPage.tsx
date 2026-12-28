@@ -30,6 +30,7 @@ import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { RepoHealthPanel } from "./RepoHealth.tsx";
 import { RepoWorktrees } from "./RepoWorktrees.tsx";
+import { TOOLBAR_TEXT } from "./SearchFilterBar.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
 import { ChecksLink } from "./status.tsx";
 
@@ -40,6 +41,9 @@ const MultiCommitDialog = lazy(() =>
 const InsightsTab = lazy(() => import("./InsightsTab.tsx").then((module) => ({ default: module.InsightsTab })));
 
 export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" | "release" | "health" | "insights";
+
+/** Hides the text of a button beside the title, leaving its icon and tooltip, when the row lacks the room for it. */
+const HEADER_TEXT = "@max-[44rem]/toolbar:sr-only";
 
 /** The names of a repo address that belong to each tab: its search, filters and sort. */
 const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
@@ -250,11 +254,11 @@ export function RepoPage({
     <Button
       variant="outline"
       size="sm"
-      title="Read this repository's local and GitHub state again"
+      title="Refresh: read this repository's local and GitHub state again"
       disabled={readOnly || refresh.isPending}
       onClick={() => refresh.mutate()}
     >
-      <RefreshCw className={cn(refresh.isPending && "animate-spin")} /> Refresh
+      <RefreshCw className={cn(refresh.isPending && "animate-spin")} /> <span className={HEADER_TEXT}>Refresh</span>
     </Button>
   );
   const githubStatus = slug && (
@@ -299,50 +303,58 @@ export function RepoPage({
     <article className="space-y-6">
       <header className="space-y-2">
         {back}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div className="flex min-w-0 items-center gap-1">
-            <h1 className="flex min-w-0 items-center gap-2 text-2xl leading-tight font-semibold tracking-tight sm:text-3xl">
-              <span className="truncate">
-                <span className="font-normal text-muted-foreground">{row.owner}/</span>
-                {row.name}
-              </span>
-              {remote && <ChecksLink repoKey={repoKey} state={remote.defaultBranchChecks} />}
-              {hidden && <Badge variant="outline">hidden</Badge>}
-            </h1>
-            <div className="flex shrink-0 items-center text-muted-foreground">
-              {remote && <GitHubLink href={remote.url} />}
-              {onSaveGroups && onEditGroups && (
-                <RepoGroupsButton repoKey={row.key} groups={groups} onSave={onSaveGroups} onEdit={onEditGroups} />
-              )}
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={hidden ? "Show on board" : "Hide from board"}
-                title={hidden ? "Show on board" : "Hide from board"}
-                onClick={onToggleHidden}
-              >
-                {hidden ? <Eye /> : <EyeOff />}
-              </Button>
+        <div className="@container/toolbar">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex min-w-0 items-center gap-1 sm:flex-1 sm:basis-80">
+              <h1 className="flex min-w-0 items-center gap-2 text-2xl leading-tight font-semibold tracking-tight md:text-3xl">
+                <span className="truncate" title={`${row.owner}/${row.name}`}>
+                  <span className="font-normal text-muted-foreground">{row.owner}/</span>
+                  {row.name}
+                </span>
+                {remote && <ChecksLink repoKey={repoKey} state={remote.defaultBranchChecks} />}
+                {hidden && <Badge variant="outline">hidden</Badge>}
+              </h1>
+              <div className="flex shrink-0 items-center text-muted-foreground">
+                {remote && <GitHubLink href={remote.url} />}
+                {onSaveGroups && onEditGroups && (
+                  <RepoGroupsButton repoKey={row.key} groups={groups} onSave={onSaveGroups} onEdit={onEditGroups} />
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={hidden ? "Show on board" : "Hide from board"}
+                  title={hidden ? "Show on board" : "Hide from board"}
+                  onClick={onToggleHidden}
+                >
+                  {hidden ? <Eye /> : <EyeOff />}
+                </Button>
+              </div>
             </div>
-          </div>
-          <div className="flex flex-wrap gap-2 sm:ml-auto">
-            {refreshButton}
-            {local?.origin && !local.error && (
-              <Button
-                variant="outline"
-                size="sm"
-                title="Fetch from the remotes"
-                disabled={fetchRemotes.isPending}
-                onClick={() => fetchRemotes.mutate(local.path)}
-              >
-                <CloudDownload className={cn(fetchRemotes.isPending && "animate-pulse")} /> Fetch
-              </Button>
-            )}
-            {local?.origin && prunePaths.length > 0 && (
-              <Button variant="outline" size="sm" title="Prune worktrees and branches" onClick={() => setPruning(true)}>
-                <GitBranchMinus /> Prune
-              </Button>
-            )}
+            <div className="flex flex-wrap gap-2 sm:ml-auto">
+              {refreshButton}
+              {local?.origin && !local.error && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  title="Fetch from the remotes"
+                  disabled={fetchRemotes.isPending}
+                  onClick={() => fetchRemotes.mutate(local.path)}
+                >
+                  <CloudDownload className={cn(fetchRemotes.isPending && "animate-pulse")} />{" "}
+                  <span className={HEADER_TEXT}>Fetch</span>
+                </Button>
+              )}
+              {local?.origin && prunePaths.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  title="Prune worktrees and branches"
+                  onClick={() => setPruning(true)}
+                >
+                  <GitBranchMinus /> <span className={HEADER_TEXT}>Prune</span>
+                </Button>
+              )}
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -493,7 +505,7 @@ export function RepoPage({
             repo={remote.slug}
             aside={
               <Button size="control" onClick={onNewIssue} title={`New issue${shortcutHint(newIssueKeys)}`}>
-                <CirclePlus /> New issue
+                <CirclePlus /> <span className={TOOLBAR_TEXT}>New issue</span>
               </Button>
             }
           />
