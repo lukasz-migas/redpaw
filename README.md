@@ -61,6 +61,8 @@ you ask for help.
 - Get alerts when a pinned workflow starts or finishes, a review is requested, an issue is assigned
   to you, or you're mentioned in an issue or comment. Open the bell to turn issue assignments and
   mentions on or off separately or enable browser notifications.
+- See a dot on the browser tab when something changed on the board while you were in another tab or
+  window. It goes away when you come back.
 
 See [docs/PLAN.md](docs/PLAN.md) for what comes next and [docs/adr](docs/adr) for why it is built
 this way.

@@ -66,4 +66,9 @@ out its account-based relay, which is the one part that cannot be free to run.
   the bell and in the page title, and as browser notifications when the user turns those on.
   Nothing is sent while the page is closed. Phone browsers mostly cannot show notifications from a
   page without a service worker, so on a phone the count is what there is.
+- **The tab is marked** (2026-12-28) with a dot on its icon and in its title when an alert comes in or
+  the board changes while the user is in another tab or window, until they are back. A change is an
+  issue or pull request that opened, closed or was updated, or checks that ended. Local edits do not
+  count: they are mostly the user's own and would keep the dot on. Both the icon and the title are
+  set, as a pinned tab shows only the icon and Safari may not follow a changed icon.
 - The simple account was discussed on 2026-12-05 and is not needed for now.

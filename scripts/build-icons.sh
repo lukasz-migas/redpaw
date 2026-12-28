@@ -4,11 +4,13 @@
 #   assets/icon/redpaw.svg          dark icon, the main one
 #   assets/icon/redpaw-light.svg    light icon
 #   assets/icon/redpaw-favicon.svg  head only, for small sizes (browser tabs)
+#   assets/icon/redpaw-favicon-changed.svg  the same with a dot, for changes not looked at yet
 #   assets/icon/redpaw-tray.svg     monochrome glyph for the macOS menu bar
 #
 # Web (public/, copied into dist/ by Vite):
 #   favicon.svg, favicon-light.svg   full logos used inside the app, picked by color scheme
 #   favicon-tab.svg                  tab icon, outlined so it reads on light and dark tabs
+#   favicon-tab-changed.svg          tab icon while the board has changes not looked at yet
 #   favicon.ico                      16/32/48 fallback for older browsers
 #   apple-touch-icon.png             180px, square: iOS rounds the corners itself
 #   icon-192.png, icon-512.png       web app manifest icons
@@ -81,6 +83,7 @@ square "$SRC/redpaw.svg" "$TMP/square.svg"
 cp "$SRC/redpaw.svg" "$WEB/favicon.svg"
 cp "$SRC/redpaw-light.svg" "$WEB/favicon-light.svg"
 cp "$SRC/redpaw-favicon.svg" "$WEB/favicon-tab.svg"
+cp "$SRC/redpaw-favicon-changed.svg" "$WEB/favicon-tab-changed.svg"
 render "$TMP/square.svg" 180 "$WEB/apple-touch-icon.png"
 render "$SRC/redpaw.svg" 192 "$WEB/icon-192.png"
 render "$SRC/redpaw.svg" 512 "$WEB/icon-512.png"
