@@ -316,7 +316,7 @@ async function mergeRead(target: DepTarget, now: PullNow, wait: (ms: number) => 
   if (lifts) state = await mergeState(target, (read) => read === "unknown" || read === "blocked", wait);
   const refusal = mergeRefusal(state);
   if (refusal) throw new Error(refusal);
-  await mergePull(target.slug, target.number, now.method, target.headSha);
+  await mergePull(target.slug, target.number, now.method, target.headSha, wait);
   return `${approve ? "Approved and merged" : "Merged"} #${target.number} (${now.method})`;
 }
 

@@ -10,11 +10,20 @@ import {
   GreenMerger,
   NO_CHECKS_GRACE_MS,
   type PullRead,
+  readPull,
 } from "../src/server/greenMerge.ts";
 import { ActionHistory, Refusal } from "../src/server/history.ts";
+import { MergeNotDone } from "../src/server/pulls.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { GreenMerge, MergeMethod } from "../src/shared/types.ts";
 import { diffAlerts } from "../src/web/alerts.ts";
+
+// the token normally comes from `gh auth token`
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFile: (_file: string, _args: string[], _options: unknown, done: (e: null, out: string, err: string) => void) =>
+    done(null, "test-token\n", ""),
+}));
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -32,6 +41,7 @@ function read(change: Partial<PullRead> = {}): PullRead {
     autoMergeAllowed: false,
     methods: ["squash", "merge"],
     canMerge: true,
+    stackedOn: null,
     ...change,
   };
 }
@@ -70,6 +80,29 @@ describe("decide", () => {
     expect(decide(merge, read({ state: "CLOSED" }))).toMatchObject({ kind: "stop" });
     expect(decide(merge, null)).toMatchObject({ kind: "stop" });
     expect(decide(merge, read({ state: "MERGED" }))).toMatchObject({ kind: "merged" });
+  });
+});
+
+describe("readPull", () => {
+  it("names the lowest open pull request of a stack, unless it is the one read (ADR 0034)", async () => {
+    const entries = [
+      { number: 10, state: "MERGED" },
+      { number: 11, state: "OPEN" },
+      { number: 12, state: "OPEN" },
+    ].map((pullRequest) => ({ pullRequest }));
+    let stack: unknown = { entries: { nodes: entries } };
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(JSON.stringify({ data: { repository: { pullRequest: { state: "OPEN", stack } } } })),
+    );
+    try {
+      expect((await readPull("org/app", 12))?.stackedOn).toBe(11);
+      expect((await readPull("org/app", 11))?.stackedOn).toBeNull();
+      stack = null;
+      expect((await readPull("org/app", 7))?.stackedOn).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -359,6 +392,34 @@ describe("GreenMerger", () => {
     vi.useRealTimers();
     expect(merger.list()).toMatchObject([{ state: "merged" }]);
     expect(limited.writes).toEqual([{ kind: "merge", method: "squash", headSha: HEAD }]);
+  });
+
+  it("refuses one stacked on another open one, and stops one that became so (ADR 0034)", async () => {
+    const above = fakeGitHub(read({ stackedOn: 6 }));
+    const merger = new GreenMerger(
+      fakeBoard().board,
+      new Cache(":memory:"),
+      new ActionHistory(":memory:"),
+      above.github,
+    );
+    await expect(merger.set("Org/App", 7, HEAD, null)).rejects.toThrow("merge #6 first");
+    expect(decide({ headSha: HEAD }, read({ stackedOn: 6 }))).toMatchObject({ kind: "stop", note: /merge #6 first/ });
+    expect(above.writes).toEqual([]);
+  });
+
+  it("keeps waiting while GitHub is still merging one, and notes it merged later (ADR 0034)", async () => {
+    const slow = fakeGitHub(read({ checks: "PENDING" }), read(), read(), read({ state: "MERGED" }));
+    slow.failNext(new MergeNotDone("GitHub is still merging it; look again in a moment"));
+    const history = new ActionHistory(":memory:");
+    const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), history, slow.github);
+    await merger.set("Org/App", 7, HEAD, null);
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "waiting", note: /still merging/ }]);
+    // the next read leaves it alone, and the one after finds it merged
+    await merger.checkSoon();
+    expect(history.list({}).entries).toHaveLength(1);
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "merged", note: "Merged on GitHub" }]);
   });
 
   it("keeps waiting ones across a restart, and forgets one that was stopped", async () => {

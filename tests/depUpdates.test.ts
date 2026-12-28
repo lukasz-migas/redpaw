@@ -391,6 +391,21 @@ describe("dependency batches against GitHub", () => {
     ]);
   });
 
+  it("merges the lowest open one of a stack with GitHub's asynchronous endpoint (ADR 0034)", async () => {
+    answers["graphql DepPullNow"] = now({ viewerLatestReview: { state: "APPROVED" } });
+    answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean", stack: { number: 3 } };
+    answers["GET /repos/o/a/stacks/3"] = {
+      pull_requests: [
+        { number: 7, state: "open" },
+        { number: 8, state: "open" },
+      ],
+    };
+    answers["PUT /repos/o/a/pulls/7/merge-async"] = { status: "pending", details: { uuid: "u1" } };
+    answers["GET /repos/o/a/pulls/7/merge-async/u1"] = { status: "merged", details: { sha: "def" } };
+    expect(await mergeDepPull(target, noWait)).toBe("Merged #7 (squash)");
+    expect(writes().map((call) => call.url)).toEqual(["/repos/o/a/pulls/7/merge-async"]);
+  });
+
   it("does not approve twice", async () => {
     answers["graphql DepPullNow"] = now({ viewerLatestReview: { state: "APPROVED" } });
     answers["GET /repos/o/a/pulls/7"] = { head: { sha: HEAD }, mergeable_state: "clean" };

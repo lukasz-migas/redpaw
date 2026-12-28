@@ -788,19 +788,68 @@ export async function reviewPull(
   await restSend("POST", `/repos/${slug}/pulls/${number}/reviews`, { event, body });
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Times the result of a stacked pull request's merge is read, and the wait before each read. */
+const MERGE_RESULT_READS = 60;
+const MERGE_RESULT_WAIT_MS = 1000;
+
+/** GitHub took the merge but has not made it yet, so nothing that follows a merge may run. */
+export class MergeNotDone extends Error {}
+
 /**
  * Merge a pull request. `headSha` is the head commit the user was looking at; GitHub refuses the
- * merge if the branch has moved since, so nothing unseen is merged.
+ * merge if the branch has moved since, so nothing unseen is merged. One in a GitHub stack is merged
+ * only when it is the lowest open one (ADR 0034). Throws MergeNotDone when GitHub took the merge
+ * but had not made it within a minute.
  */
-export async function mergePull(slug: string, number: number, method: MergeMethod, headSha: string): Promise<void> {
-  await restSend("PUT", `/repos/${slug}/pulls/${number}/merge`, { merge_method: method, sha: headSha });
+export async function mergePull(
+  slug: string,
+  number: number,
+  method: MergeMethod,
+  headSha: string,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<void> {
+  const path = `/repos/${slug}/pulls/${number}`;
+  const { stack } = await restGet(null, path);
+  if (!stack) {
+    await restSend("PUT", `${path}/merge`, { merge_method: method, sha: headSha });
+    return;
+  }
+  // GitHub merges every open one below too, at heads the user was not shown
+  const { pull_requests: members } = await restGet(null, `/repos/${slug}/stacks/${stack.number}`);
+  const lowest = (members as Json[]).find((member) => member.state === "open");
+  if (lowest && lowest.number !== number) throw new Error(stackedAbove(lowest.number));
+  await mergeStacked(path, method, headSha, wait);
+}
+
+/** Why a pull request above the lowest open one of its stack, `lowest`, is not merged. */
+export const stackedAbove = (lowest: number): string => `It is stacked on #${lowest}; merge #${lowest} first`;
+
+/** Merge with GitHub's asynchronous endpoint, the only one it takes for a stack, and wait for the result. */
+async function mergeStacked(
+  path: string,
+  method: MergeMethod,
+  headSha: string,
+  wait: (ms: number) => Promise<void>,
+): Promise<void> {
+  const body = { merge_method: method, merge_action: "direct_merge", sha: headSha };
+  let result = await restSend("PUT", `${path}/merge-async`, body);
+  const uuid = result.details?.uuid;
+  for (let read = 0; result.status === "pending" && read < MERGE_RESULT_READS; read += 1) {
+    await wait(MERGE_RESULT_WAIT_MS);
+    // a read that fails says nothing about the merge, which GitHub already took
+    result = await restGet(null, `${path}/merge-async/${uuid}`).catch(() => result);
+  }
+  if (result.status === "merged") return;
+  if (result.status === "pending") throw new MergeNotDone("GitHub is still merging it; look again in a moment");
+  if (result.status === "enqueued") throw new MergeNotDone("It is in GitHub's merge queue, which merges it later");
+  throw new Error(result.details?.message ?? "GitHub did not merge it");
 }
 
 /** Times `mergeable` is read while GitHub is still working it out, and the wait between. */
 const MERGEABLE_READS = 3;
 const MERGEABLE_WAIT_MS = 2000;
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * Merge a pull request from its page, after asking GitHub again whether it conflicts with its
@@ -822,7 +871,7 @@ export async function mergeCheckedPull(
     if (pull.mergeable === true || read === MERGEABLE_READS) break;
     await wait(MERGEABLE_WAIT_MS);
   }
-  await mergePull(slug, number, method, headSha);
+  await mergePull(slug, number, method, headSha, wait);
 }
 
 /** What a merged pull request says about its branches, for the local clean-up after a merge. */
