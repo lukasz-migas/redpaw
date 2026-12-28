@@ -112,6 +112,7 @@ import {
 } from "./route.ts";
 import { currentPullRow, moveRow, openRowOnGitHub } from "./rowNav.ts";
 import { actionFor, comboOf, emitShortcut, formatCombo, shortcutHint } from "./shortcuts.ts";
+import { useTabMark } from "./tabMark.ts";
 import { setDark, useApplyTheme, useDark } from "./theme.ts";
 import { onOpenFailedHistory, showToast, timeOfDay } from "./toast.ts";
 import { markWhatsNewSeen, unseenReleases, WHATS_NEW, type WhatsNewRelease, whatsNewSeen } from "./whatsNew.ts";
@@ -453,6 +454,7 @@ function Board({
     issueNotifications: snapshot?.issueNotifications,
     local: shownLocal,
   });
+  useTabMark(snapshot?.remoteAt ? shown : null, alerts);
 
   /** Row key of the repo the current page is about, if any. */
   const routeKey = route ? (route.page === "repo" ? route.key : route.slug.toLowerCase()) : null;

@@ -380,7 +380,7 @@ function show(alert: Alert): void {
 
 /**
  * Collect alerts as the board changes, newest first, and show them as browser notifications when
- * the user turned those on. The count is also put in the page title.
+ * the user turned those on. The count is also put in the page title (tabMark.ts).
  */
 export function useAlerts(watched: Watched): {
   alerts: Alert[];
@@ -465,10 +465,6 @@ export function useAlerts(watched: Watched): {
       for (const timer of pending.values()) clearTimeout(timer);
     };
   }, []);
-
-  useEffect(() => {
-    document.title = alerts.length > 0 ? `(${alerts.length}) ${APP_NAME}` : APP_NAME;
-  }, [alerts.length]);
 
   useEffect(() => {
     const sync = (event: StorageEvent): void => {
