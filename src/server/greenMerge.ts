@@ -11,13 +11,23 @@ import type { Board } from "./board.ts";
 import type { Cache } from "./config.ts";
 import { checkState, graphql, type Json, RateLimitError } from "./github.ts";
 import { type ActionHistory, Refusal } from "./history.ts";
-import { enablePullAutoMerge, mergeMethodsOf, mergePull } from "./pulls.ts";
+import {
+  enablePullAutoMerge,
+  lowestBelow,
+  MergeNotDone,
+  mergeMethodsOf,
+  mergePull,
+  STACK_FIELD,
+  stackedAbove,
+} from "./pulls.ts";
 
 /** How often the waiting pull requests are read while a page is shown, and while every page is hidden. */
 const CHECK_EVERY_MS = 60_000;
 const HIDDEN_CHECK_EVERY_MS = 180_000;
 /** How long a merged or stopped one stays in the snapshot, so pages can say what happened. */
 const ENDED_KEEP_MS = 60 * 60_000;
+/** How long one GitHub took but had not merged yet is left alone before it is tried again. */
+const NOT_DONE_HOLD_MS = 10 * 60_000;
 const CACHE_KEY = "greenMerges";
 /**
  * How long a head with no checks at all must stay that way, across reads, before it counts as
@@ -37,6 +47,7 @@ query GreenMergePull($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       title state isDraft headRefOid mergeable mergeStateStatus reviewDecision
       autoMergeRequest { enabledAt }
+      ${STACK_FIELD}
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
   }
@@ -61,6 +72,8 @@ export interface PullRead {
   /** Allowed merge methods, the viewer's default first. */
   methods: MergeMethod[];
   canMerge: boolean;
+  /** The lowest open pull request of its GitHub stack, when that is another one, which must merge first. */
+  stackedOn: number | null;
 }
 
 /** Read one pull request now; null when GitHub has no such pull request. */
@@ -89,6 +102,7 @@ export async function readPull(slug: string, number: number): Promise<PullRead |
     autoMergeAllowed: repository.autoMergeAllowed === true,
     methods: mergeMethodsOf(repository),
     canMerge: ["ADMIN", "MAINTAIN", "WRITE"].includes(String(repository.viewerPermission)),
+    stackedOn: lowestBelow(pull, number),
   };
 }
 
@@ -111,6 +125,8 @@ export function decide(merge: Pick<GreenMerge, "headSha">, now: PullRead | null)
   if (now.state === "CLOSED") return { kind: "stop", note: "It was closed" };
   if (now.headSha !== merge.headSha)
     return { kind: "stop", note: "New commits were pushed; set it again to merge them" };
+  // GitHub rebases it once the one below is merged, and the new head would stop it anyway
+  if (now.stackedOn !== null) return { kind: "stop", note: stackedAbove(now.stackedOn) };
   if (now.isDraft) return { kind: "wait", note: "It is a draft" };
   if (now.checks === "FAILURE" || now.checks === "ERROR") {
     return { kind: "wait", note: "Its checks failed; a rerun that passes merges it" };
@@ -175,10 +191,11 @@ export class GreenMerger {
   /** By `slug#number`, the head last read with no checks and when it was first read so; memory only. */
   private readonly noChecksSince = new Map<string, { headSha: string; at: number }>();
   /**
-   * By `slug#number`, until when (ms since epoch) a rate limit refused its merge (ADR 0028), so it
-   * is not tried, and recorded as failed, on each read before then; memory only.
+   * By `slug#number`, until when (ms since epoch) its merge is not tried again, and recorded as
+   * failed, on each read: a rate limit refused it (ADR 0028), or GitHub is still making it (ADR
+   * 0034). Memory only.
    */
-  private readonly limitedUntil = new Map<string, number>();
+  private readonly heldUntil = new Map<string, number>();
 
   constructor(board: Board, cache: Cache, history: ActionHistory, github: GreenMergeGitHub = GITHUB) {
     this.board = board;
@@ -265,7 +282,7 @@ export class GreenMerger {
     if (merge?.state !== "waiting") return false;
     this.merges.delete(keyOf(slug, number));
     this.noChecksSince.delete(keyOf(slug, number));
-    this.limitedUntil.delete(keyOf(slug, number));
+    this.heldUntil.delete(keyOf(slug, number));
     this.save();
     this.publish();
     return true;
@@ -330,9 +347,15 @@ export class GreenMerger {
       if (stopped || !this.board.config.mergeWhenGreen) continue;
       if (verdict.kind === "wait") merge.note = verdict.note;
       else if (verdict.kind === "stop") this.end(merge, "stopped", verdict.note);
-      else if (verdict.kind === "merged") this.end(merge, "merged", verdict.note);
-      // its note already says that a rate limit holds it back
-      else if ((this.limitedUntil.get(keyOf(merge.slug, merge.number)) ?? 0) > Date.now()) continue;
+      else if (verdict.kind === "merged") {
+        this.end(merge, "merged", verdict.note);
+        if (merge.accepted) {
+          afterMergeInBackground(this.board, this.history, merge);
+          merged.push(merge.slug);
+        }
+      }
+      // its note already says what holds it back
+      else if ((this.heldUntil.get(keyOf(merge.slug, merge.number)) ?? 0) > Date.now()) continue;
       else if (await this.mergeNow(merge)) merged.push(merge.slug);
     }
     this.save();
@@ -359,7 +382,7 @@ export class GreenMerger {
   /**
    * Merge a waiting one, recorded in the action history; one GitHub refuses stops with GitHub's
    * reason. A rate limit only makes it wait (ADR 0028): GitHub changed nothing, and the next read
-   * tries it again.
+   * tries it again. So does a merge GitHub took but has not made yet: a later read finds it merged.
    */
   private async mergeNow(merge: GreenMerge): Promise<boolean> {
     try {
@@ -382,7 +405,11 @@ export class GreenMerger {
     } catch (error) {
       if (error instanceof RateLimitError) {
         merge.note = `${error.message}; it stays waiting`;
-        this.limitedUntil.set(keyOf(merge.slug, merge.number), error.until);
+        this.heldUntil.set(keyOf(merge.slug, merge.number), error.until);
+      } else if (error instanceof MergeNotDone) {
+        merge.note = error.message;
+        merge.accepted = true;
+        this.heldUntil.set(keyOf(merge.slug, merge.number), Date.now() + NOT_DONE_HOLD_MS);
       } else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;
     }
@@ -393,7 +420,7 @@ export class GreenMerger {
     merge.note = note;
     merge.endedAt = new Date().toISOString();
     this.noChecksSince.delete(keyOf(merge.slug, merge.number));
-    this.limitedUntil.delete(keyOf(merge.slug, merge.number));
+    this.heldUntil.delete(keyOf(merge.slug, merge.number));
   }
 
   /** Drop those that ended over ENDED_KEEP_MS ago; true when any went. */

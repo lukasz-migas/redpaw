@@ -2029,6 +2029,8 @@ export interface GreenMerge {
   state: "waiting" | "merged" | "stopped";
   /** What a waiting one waits for, or why it stopped or how it merged; null before the first check. */
   note: string | null;
+  /** GitHub took redpaw's merge of it but had not made it yet (ADR 0034). */
+  accepted?: boolean;
   /** When it was set, ISO 8601. */
   since: string;
   /** When it merged or stopped, ISO 8601; null while waiting. */

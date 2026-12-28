@@ -42,6 +42,7 @@ import {
   deletePullBranch,
   keepBranchReason,
   type MergedHead,
+  MergeNotDone,
   mapPull,
   mergeCheckedPull,
   mergePull,
@@ -186,8 +187,104 @@ describe("GitHub writes", () => {
       { method: "POST", url: "/repos/o/r/issues/5/comments", body: { body: "Looks good" } },
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "APPROVE", body: "" } },
       { method: "POST", url: "/repos/o/r/pulls/5/reviews", body: { event: "REQUEST_CHANGES", body: "Please rename" } },
+      // whether it is in a stack
+      { method: "GET", url: "/repos/o/r/pulls/5", body: undefined },
       { method: "PUT", url: "/repos/o/r/pulls/5/merge", body: { merge_method: "squash", sha: "abc123" } },
     ]);
+  });
+
+  describe("a pull request in a GitHub stack (ADR 0034)", () => {
+    const UUID = "630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42";
+    const pending = { status: "pending", details: { message: "Merge request enqueued.", uuid: UUID } };
+    const noWait = async () => undefined;
+
+    /** GitHub with a stack of #10 (merged), #11 and #12; `results` answer the merge, then each read of it. */
+    function stacked(...results: { status?: number; body: unknown }[]) {
+      const states = { 10: "closed", 11: "open", 12: "open" };
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        const path = url.replace("https://api.github.com", "");
+        const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+        calls.push({ method: init.method ?? "GET", url: path, body, authorization: undefined });
+        if (path.includes("/merge-async")) {
+          const result = results.length > 1 ? results.shift() : results[0];
+          return new Response(JSON.stringify(result?.body), { status: result?.status ?? 200 });
+        }
+        const answer = path.endsWith("/stacks/3")
+          ? { pull_requests: Object.entries(states).map(([number, state]) => ({ number: Number(number), state })) }
+          : {
+              head: { sha: "abc" },
+              mergeable: true,
+              stack: { number: 3, position: 2, size: 3, base: { ref: "main" } },
+            };
+        return new Response(JSON.stringify(answer), { status: 200 });
+      });
+    }
+    const sent = () => calls.filter((call) => call.method !== "GET");
+
+    it("merges the lowest open one with the asynchronous endpoint, and waits until it is merged", async () => {
+      const merged = { status: "merged", details: { message: "Merged.", sha: "def" } };
+      stacked({ status: 202, body: pending }, { body: pending }, { body: merged });
+      await mergePull("o/r", 11, "squash", "abc", noWait);
+      expect(sent()).toMatchObject([
+        {
+          method: "PUT",
+          url: "/repos/o/r/pulls/11/merge-async",
+          body: { merge_method: "squash", merge_action: "direct_merge", sha: "abc" },
+        },
+      ]);
+      expect(calls.filter((call) => call.url === `/repos/o/r/pulls/11/merge-async/${UUID}`)).toHaveLength(2);
+    });
+
+    it("refuses one above another open one without any write, naming the one to merge first", async () => {
+      stacked();
+      await expect(mergePull("o/r", 12, "squash", "abc", noWait)).rejects.toThrow("merge #11 first");
+      await expect(mergeCheckedPull("o/r", 12, "squash", "abc", noWait)).rejects.toThrow("merge #11 first");
+      expect(sent()).toEqual([]);
+    });
+
+    it("fails with GitHub's reason, whether it refuses at once or while merging", async () => {
+      const failed = (message: string) => ({ status: "failed", details: { message } });
+      stacked({ status: 400, body: failed("Pull request is closed.") });
+      await expect(mergePull("o/r", 11, "squash", "abc", noWait)).rejects.toThrow("Pull request is closed.");
+      stacked({ status: 202, body: pending }, { body: failed("A required check is missing.") });
+      await expect(mergePull("o/r", 11, "squash", "abc", noWait)).rejects.toThrow("A required check is missing.");
+    });
+
+    it("does not call it merged while GitHub is still merging it or keeps it in a merge queue", async () => {
+      stacked({ status: 202, body: pending });
+      await expect(mergePull("o/r", 11, "squash", "abc", noWait)).rejects.toThrow(MergeNotDone);
+      stacked({ body: { status: "enqueued", details: { message: "Already in the merge queue." } } });
+      await expect(mergePull("o/r", 11, "squash", "abc", noWait)).rejects.toThrow(MergeNotDone);
+    });
+
+    it("stops waiting after a minute, however slow the reads of the result are", async () => {
+      stacked({ status: 202, body: pending });
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const slow = async () => void vi.setSystemTime(Date.now() + 31_000);
+        await expect(mergePull("o/r", 11, "squash", "abc", slow)).rejects.toThrow(MergeNotDone);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(calls.filter((call) => call.url.endsWith(UUID))).toHaveLength(2);
+    });
+
+    it("waits for the merge already under way when GitHub has one", async () => {
+      const exists = { status: "pending", details: { message: "A merge request already exists.", uuid: UUID } };
+      stacked({ status: 409, body: exists }, { body: { status: "merged", details: { message: "Merged." } } });
+      await mergePull("o/r", 11, "squash", "abc", noWait);
+      expect(sent()).toHaveLength(1);
+    });
+
+    it("goes on waiting when a read of the result fails", async () => {
+      stacked(
+        { status: 202, body: pending },
+        { status: 502, body: {} },
+        { body: { status: "merged", details: { message: "Merged.", sha: "def" } } },
+      );
+      await mergePull("o/r", 11, "squash", "abc", noWait);
+      expect(sent()).toHaveLength(1);
+    });
   });
 
   it("turns on GitHub's deleting of merged branches, and fails when GitHub did not", async () => {
@@ -249,6 +346,8 @@ describe("GitHub writes", () => {
     await mergeCheckedPull("o/r", 6, "merge", "abc", noWait);
     expect(calls.map((call) => `${call.method} ${call.url.replace("https://api.github.com", "")}`)).toEqual([
       "GET /repos/o/r/pulls/6",
+      "GET /repos/o/r/pulls/6",
+      // whether it is in a stack
       "GET /repos/o/r/pulls/6",
       "PUT /repos/o/r/pulls/6/merge",
     ]);

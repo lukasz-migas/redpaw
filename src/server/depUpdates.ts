@@ -16,7 +16,15 @@ import {
   type MergePreview,
 } from "../shared/types.ts";
 import { checkState, graphql, type Json, mergeableOf, oneSearchAtATime, restGet } from "./github.ts";
-import { AUTO_MERGE_MUTATION, mergeMethodsOf, mergePull, reviewPull } from "./pulls.ts";
+import {
+  AUTO_MERGE_MUTATION,
+  lowestBelow,
+  mergeMethodsOf,
+  mergePull,
+  reviewPull,
+  STACK_FIELD,
+  stackedAbove,
+} from "./pulls.ts";
 
 /**
  * Owners named in one search. A search names owners (`user:`), not repos: a `repo:` term per repo
@@ -147,6 +155,7 @@ query DepPullNow($owner: String!, $name: String!, $number: Int!) {
     defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
     pullRequest(number: $number) {
       id state isDraft headRefOid reviewDecision
+      ${STACK_FIELD}
       author { __typename login }
       viewerLatestReview { state }
       autoMergeRequest { enabledAt }
@@ -175,6 +184,8 @@ interface PullNow {
   /** Opened by Renovate or Dependabot, so a batch may approve it. */
   bot: boolean;
   changesRequested: boolean;
+  /** The open pull request of its GitHub stack that must merge first, if any. */
+  stackedOn: number | null;
 }
 
 /** Whether a pull request's GraphQL `author` is Renovate or Dependabot; a person's account of that name is not. */
@@ -224,6 +235,7 @@ async function pullNow(target: DepTarget, botsOnly = true): Promise<PullNow> {
     autoMerge: Boolean(pull.autoMergeRequest),
     bot,
     changesRequested: pull.reviewDecision === "CHANGES_REQUESTED",
+    stackedOn: lowestBelow(pull, target.number),
   };
 }
 
@@ -304,6 +316,8 @@ export async function mergePickedPull(target: DepTarget, wait: (ms: number) => P
 /** The checks and writes of a batch merge on a pull request just read; only a bot's is ever approved. */
 async function mergeRead(target: DepTarget, now: PullNow, wait: (ms: number) => Promise<void>): Promise<string> {
   const approve = now.bot && !now.approved;
+  // mergePull refuses it too, but only after the approval
+  if (now.stackedOn !== null) throw new Error(stackedAbove(now.stackedOn));
   if (now.checks === "EXPECTED") throw new Error("Its checks have not registered yet; try again in a few minutes");
   if (now.checks !== "SUCCESS" && now.checks !== null) {
     throw new Error(`Its checks are not green (${now.checks.toLowerCase()})`);
@@ -316,7 +330,7 @@ async function mergeRead(target: DepTarget, now: PullNow, wait: (ms: number) => 
   if (lifts) state = await mergeState(target, (read) => read === "unknown" || read === "blocked", wait);
   const refusal = mergeRefusal(state);
   if (refusal) throw new Error(refusal);
-  await mergePull(target.slug, target.number, now.method, target.headSha);
+  await mergePull(target.slug, target.number, now.method, target.headSha, wait);
   return `${approve ? "Approved and merged" : "Merged"} #${target.number} (${now.method})`;
 }
 
