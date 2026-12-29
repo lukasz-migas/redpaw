@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
@@ -12,6 +12,11 @@ import { pruneBranch } from "../src/server/gitActions.ts";
 import { type GitHubLookups, pruneCandidates } from "../src/server/prune.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { BulkEvent, LocalRepo, PruneList, PruneRequest } from "../src/shared/types.ts";
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
 const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
@@ -198,6 +203,32 @@ describe("pruneBranch", () => {
     expect(run(dir, "rev-parse", "done")).toBe(sha);
   });
 
+  it("finds initialized submodules after more than 16 MiB of ordinary index entries", async () => {
+    const { root, dir, wt } = makeClone();
+    const worktree = wt("done");
+    addSubmodule(worktree, path.join(root, "upstream.git"), "vendor");
+    const sha = run(dir, "rev-parse", "done");
+    const index = execFileSync("git", ["ls-files", "-v", "--stage", "-z"], { cwd: worktree }).toString("base64");
+    const script = `
+      const entry = 'H 100644 ' + '0'.repeat(40) + ' 0\\tordinary.txt\\0';
+      process.stdout.write(entry.repeat(Math.ceil(17 * 1024 * 1024 / entry.length)));
+      process.stdout.write(Buffer.from(process.argv[1], 'base64'));
+    `;
+    const launch = vi.mocked(spawn);
+    const original = launch.getMockImplementation()!;
+    launch.mockImplementation((command, args, options) =>
+      command === "git" && args?.includes("ls-files") && options?.cwd === worktree
+        ? original(process.execPath, ["-e", script, index], options)
+        : original(command, args, options),
+    );
+    try {
+      await expect(pruneBranch(dir, "done", sha, worktree)).resolves.toBe("Removed the worktree and the branch");
+      expect(existsSync(worktree)).toBe(false);
+    } finally {
+      launch.mockImplementation(original);
+    }
+  });
+
   it("checks nested submodules even when Git is configured to hide their changes", async () => {
     const { root, dir, wt } = makeClone();
     const outerOrigin = path.join(root, "outer");
@@ -353,6 +384,8 @@ describe("POST /api/git/prune", () => {
     expect(existsSync(draft)).toBe(true);
     expect(run(dir, "rev-parse", "done")).toBe(sha);
 
+    repo = await readClone(root);
+    expect(repo.worktrees.find(({ branch }) => branch === "done")?.untracked).toBe(1);
     rmSync(draft);
     const { body } = await prune(request);
 

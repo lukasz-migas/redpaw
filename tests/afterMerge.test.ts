@@ -154,7 +154,8 @@ describe("pruneAfterMerge", () => {
     );
     run(worktree, "commit", "-qm", "add a submodule");
     const headSha = run(worktree, "rev-parse", "HEAD");
-    if (dirty) writeFileSync(join(worktree, "vendor", "a.txt"), "keep the local edit");
+    const submodule = join(worktree, "vendor");
+    writeFileSync(join(submodule, "a.txt"), "keep the local edit");
     const repo = board.snapshot.local[0]!;
     repo.worktrees.push({
       path: worktree,
@@ -163,11 +164,12 @@ describe("pruneAfterMerge", () => {
       upstream: null,
       ahead: 0,
       behind: 0,
-      changed: dirty ? 1 : 0,
+      changed: 1,
       untracked: 0,
       conflicted: 0,
       isMain: false,
     });
+    if (!dirty) run(submodule, "restore", "a.txt");
 
     const result = await pruneAfterMerge(board, "acme/app", headSha, FEATURE);
 

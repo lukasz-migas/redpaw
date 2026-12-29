@@ -3,6 +3,7 @@
 import type { Stats } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { git, NO_PROMPT_ENV } from "./git.ts";
 
 const INSPECT_ENV = { ...NO_PROMPT_ENV, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" };
@@ -46,9 +47,9 @@ async function checkModuleStorage(directory: string, inspected: Set<string>): Pr
 async function checkCheckout(root: string, directory: string, parentModules?: string): Promise<string> {
   const name = parentModules ? `Submodule ${JSON.stringify(path.relative(root, directory))}` : "The worktree";
   const problem = (reason: string): Error => new Error(`${name}: ${reason}`);
-  const read = async (args: string[], okCodes?: number[]): Promise<string> => {
+  const read = async (args: string[], okCodes?: number[], onStdout?: (chunk: Buffer) => void): Promise<string> => {
     try {
-      return await git(directory, args, { env: INSPECT_ENV, okCodes });
+      return await git(directory, args, { env: INSPECT_ENV, okCodes, onStdout });
     } catch (error) {
       throw problem(error instanceof Error ? error.message : String(error));
     }
@@ -79,13 +80,29 @@ async function checkCheckout(root: string, directory: string, parentModules?: st
     }
   }
 
+  const decoder = new StringDecoder("utf8");
+  const gitlinks: string[] = [];
+  let remainder = "";
+  let unverified: string | undefined;
+  await read(["ls-files", "-v", "--stage", "-z"], undefined, (chunk) => {
+    if (unverified !== undefined) return;
+    const records = (remainder + decoder.write(chunk)).split("\0");
+    remainder = records.pop() ?? "";
+    for (const record of records) {
+      if (record[0] === "H" && !record.startsWith("H 160000 ")) continue;
+      const file = record.slice(record.indexOf("\t") + 1);
+      if (record[0] !== "H") {
+        unverified = file;
+        return;
+      }
+      gitlinks.push(file);
+    }
+  });
+  if (unverified !== undefined) throw problem(`could not verify the index entry for ${JSON.stringify(unverified)}`);
+  if (remainder || decoder.end()) throw problem("Git's index listing was incomplete");
+
   const inspected = new Set<string>();
-  const index = await read(["ls-files", "-v", "--stage", "-z"]);
-  for (const record of index.split("\0")) {
-    if (!record) continue;
-    const file = record.slice(record.indexOf("\t") + 1);
-    if (record[0] !== "H") throw problem(`could not verify the index entry for ${JSON.stringify(file)}`);
-    if (!record.startsWith("H 160000 ")) continue;
+  for (const file of gitlinks) {
     const child = path.join(directory, file);
     const stat = await statIfPresent(child);
     if (!stat) continue;

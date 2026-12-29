@@ -112,6 +112,7 @@ export interface RunOptions {
   maxBuffer: number;
   env?: Record<string, string>;
   group?: boolean;
+  onStdout?: (chunk: Buffer) => void;
 }
 
 /** The process groups started with `group` that are still running, by the pid that leads each. */
@@ -162,7 +163,8 @@ function unwatchGroup(pid: number): void {
 /**
  * Run a program once and wait until it and everything holding its output have ended. On a
  * timeout, or output above `maxBuffer` (stdout and stderr each), it is sent SIGTERM and, if it is
- * still there GROUP_KILL_GRACE_MS later, SIGKILL.
+ * still there GROUP_KILL_GRACE_MS later, SIGKILL. When `onStdout` is supplied, stdout is streamed
+ * to that callback instead of being buffered or counting against `maxBuffer`.
  *
  * With `group`, it runs in a process group (and session) of its own, so without a terminal, and
  * those signals go to the whole group: the hooks git started too. Stopping git alone leaves a
@@ -209,7 +211,7 @@ export function runProcess(command: string, args: string[], cwd: string, options
       if (sizes[stream] > options.maxBuffer) stop("too large");
       else into.push(chunk);
     };
-    child.stdout.on("data", collect("stdout", stdout));
+    child.stdout.on("data", options.onStdout ?? collect("stdout", stdout));
     child.stderr.on("data", collect("stderr", stderr));
     const timer = setTimeout(() => stop("timeout"), options.timeout);
 
@@ -263,6 +265,7 @@ function hookedOutput(outcome: Outcome): string | undefined {
  * timeout (see runGit); writes use it. Commands that talk to a remote always run as a group,
  * with networkEnv. `expectedBranch` guards a pull against checkout changes while waiting for its
  * network slot. `onOutput` receives bounded terminal output from commands that run hooks.
+ * `onStdout` streams raw stdout to the caller and leaves the returned string empty.
  */
 export async function git(
   cwd: string,
@@ -273,6 +276,7 @@ export async function git(
     okCodes?: number[];
     group?: boolean;
     onOutput?: (output: string) => void;
+    onStdout?: (chunk: Buffer) => void;
     expectedBranch?: string;
   } = {},
 ): Promise<string> {
@@ -297,6 +301,7 @@ export async function git(
       timeout,
       maxBuffer: 16 * 1024 * 1024,
       env,
+      onStdout: options.onStdout,
       // without a terminal, and a timeout stops ssh too, which would hold git's output open
       group: options.group ?? network,
     });
