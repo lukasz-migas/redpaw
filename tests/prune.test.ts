@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
@@ -13,6 +13,11 @@ import { type GitHubLookups, pruneCandidates } from "../src/server/prune.ts";
 import { Remote } from "../src/server/remote.ts";
 import type { BulkEvent, LocalRepo, PruneList, PruneRequest } from "../src/shared/types.ts";
 
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
 const commitAs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
 
@@ -20,6 +25,12 @@ function commitFile(cwd: string, name: string, text: string) {
   writeFileSync(path.join(cwd, name), text);
   run(cwd, "add", name);
   run(cwd, ...commitAs, "commit", "-qm", `add ${name}`);
+}
+
+function addSubmodule(worktree: string, source: string, name: string): string {
+  run(worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, name);
+  run(worktree, ...commitAs, "commit", "-qm", `add ${name}`);
+  return path.join(worktree, name);
 }
 
 const roots: string[] = [];
@@ -180,6 +191,108 @@ describe("pruneBranch", () => {
     expect(existsSync(wt("done"))).toBe(true);
     expect(run(dir, "branch", "--list", "done")).not.toBe("");
   });
+
+  it("keeps a locked worktree containing an initialized submodule", async () => {
+    const { root, dir, wt } = makeClone();
+    const submodule = addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor");
+    const sha = run(dir, "rev-parse", "done");
+    run(dir, "worktree", "lock", wt("done"));
+
+    await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow("locked working tree");
+    expect(existsSync(submodule)).toBe(true);
+    expect(run(dir, "rev-parse", "done")).toBe(sha);
+  });
+
+  it("finds initialized submodules after more than 16 MiB of ordinary index entries", async () => {
+    const { root, dir, wt } = makeClone();
+    const worktree = wt("done");
+    addSubmodule(worktree, path.join(root, "upstream.git"), "vendor");
+    const sha = run(dir, "rev-parse", "done");
+    const index = execFileSync("git", ["ls-files", "-v", "--stage", "-z"], { cwd: worktree }).toString("base64");
+    const script = `
+      const entry = 'H 100644 ' + '0'.repeat(40) + ' 0\\tordinary.txt\\0';
+      process.stdout.write(entry.repeat(Math.ceil(17 * 1024 * 1024 / entry.length)));
+      process.stdout.write(Buffer.from(process.argv[1], 'base64'));
+    `;
+    const launch = vi.mocked(spawn);
+    const original = launch.getMockImplementation()!;
+    launch.mockImplementation((command, args, options) =>
+      command === "git" && args?.includes("ls-files") && options?.cwd === worktree
+        ? original(process.execPath, ["-e", script, index], options)
+        : original(command, args, options),
+    );
+    try {
+      await expect(pruneBranch(dir, "done", sha, worktree)).resolves.toBe("Removed the worktree and the branch");
+      expect(existsSync(worktree)).toBe(false);
+    } finally {
+      launch.mockImplementation(original);
+    }
+  });
+
+  it("checks nested submodules even when Git is configured to hide their changes", async () => {
+    const { root, dir, wt } = makeClone();
+    const outerOrigin = path.join(root, "outer");
+    run(root, "clone", "-q", "upstream.git", outerOrigin);
+    addSubmodule(outerOrigin, path.join(root, "upstream.git"), "inner");
+    run(outerOrigin, "config", "-f", ".gitmodules", "submodule.inner.ignore", "all");
+    run(outerOrigin, ...commitAs, "commit", "-qam", "ignore nested changes");
+    const outer = addSubmodule(wt("done"), outerOrigin, "vendor");
+    run(wt("done"), "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive");
+    run(wt("done"), "config", "submodule.vendor.ignore", "all");
+    run(outer, "config", "status.showUntrackedFiles", "no");
+    const notes = path.join(outer, "inner", "notes.txt");
+    writeFileSync(notes, "local work");
+    const sha = run(dir, "rev-parse", "done");
+
+    expect(run(wt("done"), "status", "--porcelain")).toBe("");
+    await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow(
+      `Submodule ${JSON.stringify(path.join("vendor", "inner"))}: modified or untracked files`,
+    );
+    expect(existsSync(notes)).toBe(true);
+    expect(run(dir, "rev-parse", "done")).toBe(sha);
+
+    rmSync(notes);
+    expect(await pruneBranch(dir, "done", sha, wt("done"))).toBe("Removed the worktree and the branch");
+    expect(existsSync(wt("done"))).toBe(false);
+  });
+
+  it.each(["branch", "reflog", "stash"])("keeps submodule work in a %s after its index is clean", async (kind) => {
+    const { root, dir, wt } = makeClone();
+    const submodule = addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor");
+    const pinned = run(submodule, "rev-parse", "HEAD");
+    if (kind === "stash") {
+      writeFileSync(path.join(submodule, "a.txt"), "stash this");
+      run(submodule, ...commitAs, "stash", "push");
+    } else {
+      run(submodule, "switch", "--detach", pinned);
+      run(submodule, ...commitAs, "commit", "--allow-empty", "-qm", "local commit");
+      if (kind === "branch") run(submodule, "branch", "keep-local");
+      run(submodule, "switch", "--detach", pinned);
+      if (kind === "branch") run(submodule, "reflog", "expire", "--expire=all", "--all");
+    }
+    const sha = run(dir, "rev-parse", "done");
+
+    expect(run(wt("done"), "status", "--porcelain", "--ignore-submodules=none")).toBe("");
+    await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow(
+      kind === "stash" ? 'Submodule "vendor": it has a stash' : 'Submodule "vendor": it has Git history outside',
+    );
+    expect(existsSync(submodule)).toBe(true);
+    expect(run(dir, "rev-parse", "done")).toBe(sha);
+  });
+
+  it("keeps a deinitialized submodule's unverified repository", async () => {
+    const { root, dir, wt } = makeClone();
+    const submodule = addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor");
+    const gitDir = run(submodule, "rev-parse", "--absolute-git-dir");
+    run(wt("done"), "submodule", "deinit", "--", "vendor");
+    const sha = run(dir, "rev-parse", "done");
+
+    await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow(
+      /unverified submodule repository at .*vendor/,
+    );
+    expect(existsSync(gitDir)).toBe(true);
+    expect(run(dir, "rev-parse", "done")).toBe(sha);
+  });
 });
 
 describe("POST /api/git/prune", () => {
@@ -242,13 +355,45 @@ describe("POST /api/git/prune", () => {
       ["x", false, "Not a clone on the board"],
       ["done", true, "Removed the worktree and the branch"],
       ["old", false, "old has moved since it was listed"],
-      ["dirty", false, "Its worktree has uncommitted or untracked files"],
+      ["dirty", false, expect.stringContaining("contains modified or untracked files")],
       ["fresh", false, "Not finished any more, or checked out in the main clone"],
       ["main", false, "Not finished any more, or checked out in the main clone"],
     ]);
     expect(existsSync(wt("done"))).toBe(false);
     expect(run(dir, "branch", "--list", "old")).not.toBe("");
     expect(refreshed).toEqual([`layout ${dir}`]);
+  });
+
+  it("uses live status before removing an initialized submodule through manual Prune", async () => {
+    const { root, dir, wt } = clone;
+    addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor/space here");
+    run(dir, ...commitAs, "merge", "-q", "--no-ff", "-m", "merge with submodule", "done");
+    run(dir, "push", "-q", "origin", "main");
+    run(dir, "-c", "protocol.file.allow=always", "submodule", "update", "--init");
+    repo = await readClone(root);
+    const sha = run(dir, "rev-parse", "done");
+    const request = [{ clone: dir, branch: "done", sha }];
+
+    const draft = path.join(wt("done"), "draft.txt");
+    run(dir, "config", "status.showUntrackedFiles", "no");
+    writeFileSync(draft, "keep this");
+    const blocked = await prune(request);
+    expect(blocked.body).toMatchObject([
+      { name: "done", ok: false, message: 'The worktree: modified or untracked files ("draft.txt")' },
+    ]);
+    expect(existsSync(draft)).toBe(true);
+    expect(run(dir, "rev-parse", "done")).toBe(sha);
+
+    repo = await readClone(root);
+    expect(repo.worktrees.find(({ branch }) => branch === "done")?.untracked).toBe(1);
+    rmSync(draft);
+    const { body } = await prune(request);
+
+    expect(body).toMatchObject([{ name: "done", ok: true, message: "Removed the worktree and the branch" }]);
+    expect(existsSync(wt("done"))).toBe(false);
+    expect(run(dir, "branch", "--list", "done")).toBe("");
+    expect(run(dir, "submodule", "status")).toContain(" vendor/space here");
+    expect(existsSync(path.join(dir, "vendor", "space here", "a.txt"))).toBe(true);
   });
 
   it("lists each clone once, however many of its worktrees name it, and refuses a folder not on the board", async () => {

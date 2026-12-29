@@ -877,7 +877,6 @@ export function gitRoutes(
                     throw new Error(unchecked ?? "Not finished any more, or checked out in the main clone");
                   }
                   if (candidate.sha !== item.sha) throw new Error(`${item.branch} has moved since it was listed`);
-                  if (candidate.changes > 0) throw new Error("Its worktree has uncommitted or untracked files");
                   const prune = () => pruneBranch(repo.path, candidate.branch, candidate.sha, candidate.worktree);
                   return candidate.worktree ? withWorktree(candidate.worktree, prune) : prune();
                 });

@@ -30,6 +30,7 @@ import {
 import { listRefs, MissingFile, readBlob } from "./commits.ts";
 import { failureText, git, NO_PROMPT_ENV, networkEnv, parseStatus, runProcess, succeeded } from "./git.ts";
 import { commandText, noteCommand } from "./history.ts";
+import { checkSubmoduleWorktree } from "./pruneWorktree.ts";
 
 /** Hooks, signing and network round trips can be slow. */
 const WRITE_TIMEOUT_MS = 120_000;
@@ -404,11 +405,10 @@ export async function startBranch(
 }
 
 /**
- * Remove a finished branch (ADR 0018): first its linked worktree, with `git worktree remove`,
- * which refuses while anything in it is modified or untracked; then the local branch. The caller
- * has checked that the commit `sha` landed in the default branch; the branch is deleted only while
- * its tip is still that commit, and the worktree removed only while it still has the branch
- * checked out (the board's view of it may be a few seconds old). Returns what was removed.
+ * Remove a finished branch and its linked worktree (ADR 0018). Try ordinary Git removal first.
+ * For the submodule refusal, check the entire checkout before retrying with one `--force`.
+ * The caller has checked that `sha` landed. Check the branch tip and worktree again before
+ * removing it, then check the tip before deleting the branch. Returns what was removed.
  */
 export async function pruneBranch(
   clone: string,
@@ -420,9 +420,35 @@ export async function pruneBranch(
     (await git(clone, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`]).catch(() => "")).trim();
   if ((await tip()) !== sha) throw new Error(`${branch} has moved since it was checked`);
   if (worktree) {
-    const head = (await git(worktree, ["symbolic-ref", "-q", "HEAD"]).catch(() => "")).trim();
-    if (head !== `refs/heads/${branch}`) throw new Error(`The worktree is no longer on ${branch}`);
-    await write(clone, ["worktree", "remove", worktree]);
+    const checkHead = async () => {
+      const head = (await git(worktree, ["symbolic-ref", "-q", "HEAD"]).catch(() => "")).trim();
+      if (head !== `refs/heads/${branch}`) throw new Error(`The worktree is no longer on ${branch}`);
+    };
+    const remove = (force: boolean) =>
+      git(
+        clone,
+        ["-c", "status.showUntrackedFiles=all", "worktree", "remove", ...(force ? ["--force"] : []), "--", worktree],
+        {
+          timeout: WRITE_TIMEOUT_MS,
+          group: true,
+          env: { ...WRITE_ENV, LC_ALL: "C" },
+        },
+      );
+    await checkHead();
+    try {
+      await remove(false);
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error.message !== "fatal: working trees containing submodules cannot be moved or removed"
+      ) {
+        throw error;
+      }
+      await checkSubmoduleWorktree(worktree);
+      if ((await tip()) !== sha) throw new Error(`${branch} has moved since it was checked`);
+      await checkHead();
+      await remove(true);
+    }
   }
   if ((await tip()) !== sha) {
     throw new Error(

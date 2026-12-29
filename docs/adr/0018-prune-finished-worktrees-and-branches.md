@@ -36,19 +36,25 @@ Offered, but unchecked, with the reason shown (a "doubt"):
 
 ## Write scope
 
-Two writes to the clone, in this order, one branch at a time per clone:
+Removal runs in this order, one branch at a time per clone:
 
-- `git worktree remove <worktree>`, without `--force`, only while the worktree still has the
-  branch checked out (the board's view may be up to 30 seconds old): git refuses while anything in
-  the worktree is modified or untracked, and for a locked worktree. Ignored files go with the
-  folder.
+- `git worktree remove <worktree>`, only while the worktree still has the branch checked out
+  (the board's view may be up to 30 seconds old). Git refuses modified or untracked files and
+  locked worktrees. Ignored files go with the folder.
+- If Git refuses because of initialized submodules, manual Prune and opt-in cleanup after
+  merge use the same checks. Read the worktree and each nested submodule for tracked and
+  untracked changes, regardless of submodule ignore settings. Keep the worktree if a submodule
+  has a stash, commits in its refs or reflogs outside its local remote-tracking branches, or
+  repository storage we cannot verify. The prune result names the path and reason. After the
+  checks, recheck the branch and its tip and retry with one `--force`. Git still refuses locked
+  worktrees. These checks use local Git state and run under Redpaw's worktree claim. External Git
+  processes can still change state during removal.
 - `git branch -D <branch>`, only while the tip is still the commit that was checked. `-D` because
   git cannot see a squash-merged branch as merged; the check above stands in for git's own, and git
   still refuses a branch checked out in any worktree.
 
-Still never: forcing, deleting the branch on GitHub, removing the main clone, deleting a branch
-that is not finished. (A merge from redpaw can delete the merged branch on GitHub; see ADR 0026.
-Prune itself still leaves GitHub alone.)
+Prune preserves locked worktrees, the main clone, unfinished branches, and branches on GitHub.
+ADR 0026 describes branch deletion on GitHub when redpaw merges a pull request.
 
 ## Consequences
 
