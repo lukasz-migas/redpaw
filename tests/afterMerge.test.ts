@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -136,6 +136,50 @@ describe("pruneAfterMerge", () => {
     const { board, clone } = fixture({ pull: false, prune: true });
     expect(await pruneAfterMerge(board, "acme/app", "0".repeat(40), FEATURE)).toEqual({ note: null, touched: [] });
     expect(run(clone, "branch", "--list", "feature")).toContain("feature");
+  });
+
+  it.each([false, true])("checks initialized submodules during post-merge cleanup (dirty: %s)", async (dirty) => {
+    const { board, clone } = fixture({ pull: false, prune: true });
+    const worktree = join(clone, "..", "feature");
+    run(clone, "worktree", "add", "-q", worktree, "feature");
+    run(
+      worktree,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "-q",
+      join(clone, "..", "origin.git"),
+      "vendor",
+    );
+    run(worktree, "commit", "-qm", "add a submodule");
+    const headSha = run(worktree, "rev-parse", "HEAD");
+    if (dirty) writeFileSync(join(worktree, "vendor", "a.txt"), "keep the local edit");
+    const repo = board.snapshot.local[0]!;
+    repo.worktrees.push({
+      path: worktree,
+      branch: "feature",
+      head: headSha.slice(0, 7),
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      changed: dirty ? 1 : 0,
+      untracked: 0,
+      conflicted: 0,
+      isMain: false,
+    });
+
+    const result = await pruneAfterMerge(board, "acme/app", headSha, FEATURE);
+
+    if (dirty) {
+      expect(result?.note).toContain('Submodule "vendor": modified or untracked files ("a.txt")');
+      expect(result?.touched).toEqual([]);
+      expect(run(clone, "rev-parse", "feature")).toBe(headSha);
+    } else {
+      expect(result).toEqual({ note: "removed the local branch feature and its worktree", touched: [clone] });
+      expect(run(clone, "branch", "--list", "feature")).toBe("");
+    }
+    expect(existsSync(worktree)).toBe(dirty);
   });
 
   it("removes nothing when the branches are not known or are a fork's", async () => {

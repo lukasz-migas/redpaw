@@ -127,8 +127,6 @@ export async function pruneAfterMerge(
         notes.push(`kept the local branch ${branch}: its worktree could not be read`);
       } else if (worktree?.isMain) {
         notes.push(`kept the local branch ${branch}: it is checked out in the main clone`);
-      } else if (worktree && (worktree.changed > 0 || worktree.untracked > 0 || worktree.conflicted > 0)) {
-        notes.push(`kept the local branch ${branch}: its worktree has changes`);
       } else {
         const prune = () => pruneBranch(repo.path, branch, headSha, worktree?.path ?? null);
         await (worktree ? withWorktree(worktree.path, prune) : prune());
