@@ -189,6 +189,8 @@ export class GreenMerger {
   private readonly github: GreenMergeGitHub;
   /** By lower-cased `slug#number`, waiting first-come, then those that ended recently. */
   private readonly merges = new Map<string, GreenMerge>();
+  /** `slug#number` of the one being merged right now. */
+  private merging: string | null = null;
   private checkedAt = 0;
   private checking: Promise<void> | null = null;
   /** Another check was asked for while one ran. */
@@ -280,6 +282,11 @@ export class GreenMerger {
     this.publish();
     void this.checkSoon().catch(logCheckFailure);
     return { via: "redpaw", method, summary: `Set #${number} to merge when its checks pass (${method})` };
+  }
+
+  /** Whether it is being merged right now, which `stop` no longer prevents. */
+  isMerging(slug: string, number: number): boolean {
+    return this.merging === keyOf(slug, number);
   }
 
   /** Stop a waiting one; false when it was not waiting. */
@@ -391,6 +398,7 @@ export class GreenMerger {
    * tries it again. So does a merge GitHub took but has not made yet: a later read finds it merged.
    */
   private async mergeNow(merge: GreenMerge): Promise<boolean> {
+    this.merging = keyOf(merge.slug, merge.number);
     try {
       await this.history.record(
         {
@@ -418,6 +426,8 @@ export class GreenMerger {
         this.heldUntil.set(keyOf(merge.slug, merge.number), Date.now() + NOT_DONE_HOLD_MS);
       } else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;
+    } finally {
+      this.merging = null;
     }
   }
 

@@ -186,6 +186,15 @@ export function isEditDraft(value: unknown): value is EditDraft {
   );
 }
 
+/** The repo and base an AI draft of a new pull request was written for; kept with its texts, but not one of them. */
+export interface DraftedFor {
+  destination: string;
+}
+
+export function isDraftedFor(value: unknown): value is DraftedFor {
+  return typeof value === "object" && value !== null && typeof (value as DraftedFor).destination === "string";
+}
+
 /** The form and target recoverable from a draft's existing storage key. */
 export type DraftTarget =
   | { kind: "new-issue" | "legacy" }
@@ -220,7 +229,9 @@ function identify(key: string): Pick<SavedDraft, "id" | "target"> {
       target: { kind, slug, number: Number(number) },
     };
   }
-  const pair = /^(new-issue|commit-many|commit-many:.+|commit:.+|new-pull:.+:[^:]*):(title|body)$/.exec(key)?.[1];
+  const pair = /^(new-issue|commit-many|commit-many:.+|commit:.+|new-pull:.+:[^:]*):(title|body|drafted-for)$/.exec(
+    key,
+  )?.[1];
   if (pair === "new-issue") return { id: pair, target: { kind: "new-issue" } };
   if (pair === "commit-many") return { id: pair, target: { kind: "commit-many", path: null } };
   if (pair?.startsWith("commit-many:")) return { id: pair, target: { kind: "commit-many", path: pair.slice(12) } };
@@ -291,6 +302,7 @@ export function discardDraft(draft: SavedDraft): boolean {
     for (const key of draft.fields) {
       localStorage.removeItem(PREFIX + key);
     }
+    localStorage.removeItem(`${PREFIX}${draft.id}:drafted-for`);
     return true;
   } catch {
     return false;

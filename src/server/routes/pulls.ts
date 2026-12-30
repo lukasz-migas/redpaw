@@ -465,6 +465,9 @@ export function pullRoutes(
         summary: `Change the base branch of #${number} from ${was} to ${base}`,
         run: async (known) => {
           const note = await changePullBase(slug, number, base, was, () => {
+            if (retries.isMerging(slug, number) || greenMerger.isMerging(slug, number)) {
+              throw new Refusal("redpaw is merging it right now; look again in a moment");
+            }
             const kept = greenMerger.stop(slug, number);
             return retries.dropMerges(slug, number) || kept;
           });

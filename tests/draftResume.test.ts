@@ -11,6 +11,7 @@ import { IssueDialog } from "../src/web/components/IssueDialog.tsx";
 import { NewPullDialog } from "../src/web/components/NewPullDialog.tsx";
 import { RepoRelease } from "../src/web/components/ReleasesTab.tsx";
 import { resolveDraft, useDraftEditorFocus } from "../src/web/draftResume.ts";
+import { discardDraft, draftText, listDrafts } from "../src/web/drafts.ts";
 
 const path = "/repos/app/feature:worktree";
 const worktree = { path, branch: "feature/one", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
@@ -256,6 +257,23 @@ describe("an AI draft of a new pull request", () => {
     await act(async () => select(base, "main"));
     expect(document.body.textContent).toContain("was written for maintenance");
     expect(title.value).toBe("Written by AI");
+
+    // opened again later, on the default branch
+    await act(async () => root.unmount());
+    root = createRoot(mount);
+    await act(async () =>
+      root.render(
+        createElement(QueryClientProvider, { client }, createElement(NewPullDialog, { path, onClose: () => {} })),
+      ),
+    );
+    expect(document.querySelector<HTMLInputElement>("input[data-draft-key]")?.value).toBe("Written by AI");
+    expect(document.body.textContent).toContain("was written for maintenance");
+    // it is part of the form's draft, not one of its texts, and goes with it
+    const [saved, ...others] = listDrafts();
+    expect(others).toEqual([]);
+    expect(saved && draftText(saved)).toBe("Written by AI\n\nText");
+    await act(async () => void (saved && discardDraft(saved)));
+    expect(localStorage).toHaveLength(0);
   });
 });
 

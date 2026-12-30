@@ -211,6 +211,7 @@ describe("pull request confirmations", () => {
     await openBase();
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("GitHub stack");
+    expect(dialog.textContent).toContain("Someone who may push to the repository has to unstack it first.");
     expect(dialog.querySelector("select")).toBeNull();
     expect(button(dialog, "Change base branch").disabled).toBe(true);
   });
@@ -281,7 +282,11 @@ describe("pull request confirmations", () => {
     const open = await vi.waitFor(() => button(mount, "Unstack"));
     await act(async () => open.click());
     const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("#4, #5 will no longer be in a stack. Those already merged stay in it.");
+    expect.soft(dialog.textContent).toContain("#4, #5 will no longer be in a stack, except one queued to merge.");
+    // one stacked on top meanwhile is not taken out unseen: the server refuses the list shown
+    await showPull({ stack: { ...stack, pulls: [...pulls, stackedPull(6, "New")] }, can: { ...pull.can, push: true } });
+    await vi.waitFor(() => expect(mount.textContent).toContain("3 of 4 from the bottom"));
+    expect.soft(dialog.textContent).toContain("#4, #5 will no longer be");
     clock.mockReturnValue(1_000 + CONFIRM_GRACE_MS + 100);
     await act(async () => button(dialog, "Unstack").click());
     expect(write).toHaveBeenCalledExactlyOnceWith(

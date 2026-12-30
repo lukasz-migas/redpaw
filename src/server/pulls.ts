@@ -458,9 +458,10 @@ export class PullChanged extends Error {}
 
 /**
  * Change the base branch of an open pull request from `was`, the one the page showed, to `base`
- * (ADR 0035). Whatever would merge it without asking again was set for the old base, so GitHub's
- * auto-merge is turned off and `stopWaiting` (which says whether it stopped anything) is called
- * before the change is sent. Returns a note for the user when one of them was.
+ * (ADR 0035). Whatever would merge it without asking again was set for the old base, so `stopWaiting`
+ * (which says whether it stopped anything, and throws when one is merging it now) is called and
+ * GitHub's auto-merge is turned off before the change is sent. Returns a note for the user when one
+ * of them was.
  */
 export async function changePullBase(
   slug: string,
@@ -480,17 +481,22 @@ export async function changePullBase(
   if (pull.head?.ref === base && pull.head?.repo?.full_name?.toLowerCase() === slug.toLowerCase()) {
     throw new Refusal("That is the branch of the pull request itself");
   }
-  // first, as one left on could merge it into the new base before it is turned off
-  if (pull.auto_merge) await disablePullAutoMerge(slug, number);
-  const stopped = stopWaiting() || Boolean(pull.auto_merge);
-  const note = stopped ? "it no longer merges by itself; set that again if you still want it" : undefined;
+  let stopped = stopWaiting();
+  const note = () => (stopped ? "it no longer merges by itself; set that again if you still want it" : undefined);
   try {
+    // first, as one left on could merge it into the new base before it is turned off
+    if (pull.auto_merge) {
+      await disablePullAutoMerge(slug, number);
+      stopped = true;
+    }
     await restSend("PATCH", path, { base });
   } catch (error) {
-    if (!note) throw error;
-    throw new Error(`${error instanceof Error ? error.message : String(error)}. The base is as it was, but ${note}`);
+    if (!stopped) throw error;
+    throw new Error(`${error instanceof Error ? error.message : String(error)}. Also, ${note()}`);
+  } finally {
+    recentPulls.delete(`${slug}#${number}`);
   }
-  return note;
+  return note();
 }
 
 /** Request a branch update after checking the base the user confirmed. GitHub checks the head. */
@@ -898,8 +904,7 @@ export function mapStack(pull: Json): PullStack | null {
 
 /** The lowest open pull request of a GraphQL pull request's stack, or null when that is `number` itself or it has none. */
 export function lowestBelow(pull: Json, number: number): number | null {
-  const entries: Json[] = pull.stack?.entries?.nodes ?? [];
-  const lowest = entries.find((entry) => entry?.pullRequest?.state === "OPEN")?.pullRequest.number ?? number;
+  const lowest = mapStack(pull)?.pulls.find((other) => other.state === "OPEN")?.number ?? number;
   return lowest === number ? null : lowest;
 }
 

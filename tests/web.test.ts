@@ -1624,6 +1624,7 @@ describe("PullPage", () => {
             number: 5,
             head: "f00",
             base: undefined,
+            baseRef: "main",
             file,
             threads,
             diffStyle: "unified",

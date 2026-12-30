@@ -682,7 +682,7 @@ function ChangeBase({ pull }: { pull: PullDetail }) {
         title={`Change the base branch of pull request #${pull.number}?`}
         description={
           pull.stack ? (
-            <>It is in a GitHub stack, which sets its base branch. Unstack it first, under Stack on this page.</>
+            `It is in a GitHub stack, which sets its base branch. ${pull.can.push ? "Unstack it first, under Stack on this page." : "Someone who may push to the repository has to unstack it first."}`
           ) : (
             <>
               It goes into <code>{pull.baseRef}</code> now. Another base changes which commits and files it shows, and
@@ -739,13 +739,16 @@ function ChangeBase({ pull }: { pull: PullDetail }) {
  * of another, the offer to stack it there, after a dialog that shows the stack it would make (ADR 0036).
  */
 function StackSection({ pull }: { pull: PullDetail }) {
-  const [open, setOpen] = useState(false);
+  // each dialog its own, as the page is read again while one is open and may then offer the other
+  const [open, setOpen] = useState<"stack" | "unstack" | null>(null);
+  /** Those the open dialog names, which stay the ones asked about whatever is read meanwhile. */
+  const [leaving, setLeaving] = useState<number[]>([]);
   const act = usePullAct(pull, null);
-  const plan = useStackPlan(pull.slug, pull.number, open && !pull.stack);
+  const plan = useStackPlan(pull.slug, pull.number, open === "stack" && !pull.stack);
   const { stack } = pull;
   if (stack) {
     const position = stack.pulls.findIndex((other) => other.number === pull.number) + 1;
-    const leaving = stack.pulls.filter((other) => other.state !== "MERGED").map((other) => other.number);
+    const unmerged = stack.pulls.filter((other) => other.state !== "MERGED").map((other) => other.number);
     return (
       <Section
         title="Stack"
@@ -756,20 +759,28 @@ function StackSection({ pull }: { pull: PullDetail }) {
         }
       >
         <StackList slug={pull.slug} pulls={stack.pulls} base={stack.base} current={pull.number} />
-        {pull.can.push && leaving.length > 0 && (
-          <Button variant="outline" size="control" disabled={act.isPending} onClick={() => setOpen(true)}>
+        {pull.can.push && unmerged.length > 0 && (
+          <Button
+            variant="outline"
+            size="control"
+            disabled={act.isPending}
+            onClick={() => {
+              setLeaving(unmerged);
+              setOpen("unstack");
+            }}
+          >
             <Unlink /> Unstack
           </Button>
         )}
         <ConfirmDialog
-          open={open}
+          open={open === "unstack"}
           title="Take this stack apart?"
-          description={`${leaving.map((number) => `#${number}`).join(", ")} will no longer be in a stack.${leaving.length < stack.pulls.length ? " Those already merged stay in it." : ""} Each keeps the branch it goes into, so all but the lowest then merge into the branch of the one below, also by auto-merge.`}
+          description={`${leaving.map((number) => `#${number}`).join(", ")} will no longer be in a stack, except one queued to merge. Each keeps the branch it goes into, so all but the lowest then merge into the branch of the one below, also by auto-merge.`}
           confirmLabel="Unstack"
           disabled={act.isPending}
-          onCancel={() => setOpen(false)}
+          onCancel={() => setOpen(null)}
           onConfirm={() => {
-            setOpen(false);
+            setOpen(null);
             act.mutate({ action: "unstack", leaving });
           }}
         />
@@ -789,19 +800,19 @@ function StackSection({ pull }: { pull: PullDetail }) {
         </a>
         , but the two are not in a GitHub stack.
       </p>
-      <Button variant="outline" size="control" disabled={act.isPending} onClick={() => setOpen(true)}>
+      <Button variant="outline" size="control" disabled={act.isPending} onClick={() => setOpen("stack")}>
         <Layers /> Stack on #{below.number}
       </Button>
       <ConfirmDialog
-        open={open}
+        open={open === "stack"}
         title={`Stack pull request #${pull.number} on #${below.number}?`}
         description="GitHub then shows them as one stack, and they merge one at a time from the bottom up. You can unstack them again later."
         confirmLabel="Stack"
         // the list may be one read before, until it is read again
         disabled={!shown || shown.blocked !== null || plan.isFetching || plan.isError || act.isPending}
-        onCancel={() => setOpen(false)}
+        onCancel={() => setOpen(null)}
         onConfirm={() => {
-          setOpen(false);
+          setOpen(null);
           if (shown) act.mutate({ action: "stack", under: shown.under.map((other) => other.number) });
         }}
       >

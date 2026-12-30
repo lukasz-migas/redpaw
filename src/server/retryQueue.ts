@@ -274,6 +274,15 @@ export class RetryQueue {
     if (waiting.length > 0) this.changed();
   }
 
+  /** Whether a queued merge, or turning on auto-merge, is being sent again right now. */
+  isMerging(slug: string, number: number): boolean {
+    return this.items.some(
+      (item) =>
+        item.state === "running" &&
+        (sameWrite(item, slug, number, "merge") || sameWrite(item, slug, number, "auto-merge")),
+    );
+  }
+
   /**
    * The pull request is getting another base branch: end its queued merges, which were asked for
    * with the old one. A branch update checks its base itself. False when there was none.

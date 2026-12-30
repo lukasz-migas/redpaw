@@ -122,11 +122,12 @@ describe("decide, on another base branch", () => {
 
 describe("readPull", () => {
   it("names the lowest open pull request of a stack, unless it is the one read (ADR 0034)", async () => {
+    // GitHub does not say in which order it lists them
     const entries = [
-      { number: 10, state: "MERGED" },
-      { number: 11, state: "OPEN" },
       { number: 12, state: "OPEN" },
-    ].map((pullRequest) => ({ pullRequest }));
+      { number: 11, state: "OPEN" },
+      { number: 10, state: "MERGED" },
+    ].map((pullRequest, index) => ({ position: 3 - index, pullRequest }));
     let stack: unknown = { entries: { nodes: entries } };
     vi.stubGlobal(
       "fetch",

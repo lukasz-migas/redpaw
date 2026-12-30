@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
 import { useAiFlash } from "../aiFlash.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
-import { isText, useDraft, worktreeDraftKey } from "../drafts.ts";
+import { isDraftedFor, isText, useDraft, worktreeDraftKey } from "../drafts.ts";
 import { navigate, pullHref } from "../route.ts";
 import { searchesChanged, updateSearches, viewerLogin } from "../searchCache.ts";
 import { showToast, tracked } from "../toast.ts";
@@ -115,6 +115,8 @@ export function NewPullDialog({
   const draftKey = `${worktreeDraftKey("new-pull", path)}:${data?.head ?? ""}`;
   const [title, setTitle, titleRestored] = useDraft(`${draftKey}:title`, isText);
   const [body, setBody, bodyRestored] = useDraft(`${draftKey}:body`, isText);
+  /** Where the AI draft in the form was written for; null without one. */
+  const [draftedFor, setDraftedFor] = useDraft(`${draftKey}:drafted-for`, isDraftedFor);
   const { flashing, flash, clear } = useAiFlash();
   // opened elsewhere, such as on GitHub: nothing is left to create from the draft
   const existing = data?.existing !== null && data?.existing !== undefined;
@@ -122,7 +124,8 @@ export function NewPullDialog({
     if (!existing || resumeBranch !== undefined) return;
     setTitle(null);
     setBody(null);
-  }, [existing, resumeBranch, setTitle, setBody]);
+    setDraftedFor(null);
+  }, [existing, resumeBranch, setTitle, setBody, setDraftedFor]);
   const [draft, setDraft] = useState(false);
   const [stack, setStack] = useState(false);
   const [reviewers, setReviewers] = useState<Set<string>>(new Set());
@@ -141,8 +144,6 @@ export function NewPullDialog({
   const destination = `${target || (data?.target ?? "")}:${base || (data?.base ?? "")}`;
   const latest = useRef(destination);
   latest.current = destination;
-  /** Where the AI draft in the form was written for; null without one. */
-  const [draftedFor, setDraftedFor] = useState<string | null>(null);
   const write = useMutation({
     onMutate: () => clear("draft"),
     mutationFn: (_sentFor: string) =>
@@ -157,7 +158,7 @@ export function NewPullDialog({
         return;
       }
       flash("draft");
-      setDraftedFor(sentFor);
+      setDraftedFor({ destination: sentFor });
       setTitle(answer.title);
       // the draft knows nothing of the linked issue, so its "Closes #N" is kept
       setBody(withCloses(answer.body, data?.closes ?? null));
@@ -203,6 +204,7 @@ export function NewPullDialog({
     onSuccess: (created) => {
       setTitle(null);
       setBody(null);
+      setDraftedFor(null);
       // listed at once, as GitHub search finds a new pull request only a while later; when a step
       // after creating it failed (a label or reviewer refused), only GitHub knows what it has
       if (created.existing || created.warnings.length > 0) searchesChanged(client);
@@ -395,10 +397,11 @@ export function NewPullDialog({
                 setBody(null);
               }}
             />
-            {draftedFor !== null && draftedFor !== destination && (title !== null || body !== null) && (
+            {draftedFor !== null && draftedFor.destination !== destination && (title !== null || body !== null) && (
               <p role="status" className="flex items-start gap-1.5 text-xs text-warn">
                 <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> The AI text below was written for{" "}
-                {draftedFor.slice(draftedFor.indexOf(":") + 1)}. Write it again to match the new base, or edit it.
+                {draftedFor.destination.slice(draftedFor.destination.indexOf(":") + 1)}. Write it again to match the new
+                base, or edit it.
               </p>
             )}
             <Field label="Title">
