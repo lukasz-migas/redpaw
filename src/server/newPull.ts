@@ -11,6 +11,7 @@ import { git, parseSlug, parseStatus } from "./git.ts";
 import { push, pushTo } from "./gitActions.ts";
 import { type Json, listBranches, restGet, restSend } from "./github.ts";
 import { linkedIssueOf } from "./issues.ts";
+import { stackNewPull, stackUnder } from "./stacks.ts";
 import { COMMIT_DIFF_BUDGET, type CommitFile, commitMaterial } from "./summaries.ts";
 
 /** Where GitHub looks for a pull request template, in the order it looks. */
@@ -118,7 +119,8 @@ async function localBase(cwd: string, slug: string, target: string, base: string
   return target.toLowerCase() === slug.toLowerCase() && refs.local.includes(base) ? base : null;
 }
 
-interface Prepared extends PullPlan {
+interface Prepared extends Omit<PullPlan, "stackPlan"> {
+  defaultBranch: string | null;
   /** The head branch as GitHub names it in the target: `branch`, or `owner:branch` from a fork. */
   headRef: string;
   /** The base branch of the open pull request of the branch, when there is one. */
@@ -166,6 +168,7 @@ async function prepare(
     head: state.branch,
     remoteBranch: state.remoteBranch,
     headRef,
+    defaultBranch,
     existingBase: existing ? branchName(open[0]?.base?.ref) : null,
     baseBranches,
     base,
@@ -193,12 +196,22 @@ export async function planPull(
   slug: string,
   wanted: { target?: string; base?: string } = {},
 ): Promise<PullPlan> {
-  const { headRef: _headRef, existingBase: _existingBase, ...plan } = await prepare(cache, cwd, slug, wanted);
-  return plan;
+  const {
+    headRef: _headRef,
+    existingBase: _existingBase,
+    defaultBranch,
+    ...plan
+  } = await prepare(cache, cwd, slug, wanted);
+  // GitHub stacks no pull request of a fork; without an answer it can still be stacked from its page
+  const stackPlan =
+    plan.target === slug && plan.base !== defaultBranch
+      ? await stackUnder(slug, plan.remoteBranch, plan.base).catch(() => null)
+      : null;
+  return { ...plan, stackPlan };
 }
 
 /** The commit messages and as much of the diff as fits, for an AI draft of the title and description. */
-export async function pullDraftMaterial(cwd: string, plan: PullPlan): Promise<string> {
+export async function pullDraftMaterial(cwd: string, plan: Omit<PullPlan, "stackPlan">): Promise<string> {
   if (!plan.mergeBase) throw new Error(`Fetch ${plan.base} first, so the commits of the branch are known`);
   if (plan.commits.length === 0) throw new Error(`${plan.head} has no commits that ${plan.base} lacks`);
   const messages = await rangeMessages(cwd, plan.mergeBase, plan.headSha);
@@ -218,7 +231,7 @@ export async function pullDraftMaterial(cwd: string, plan: PullPlan): Promise<st
 
 /**
  * Push the worktree's branch when it needs it, open the pull request, then ask for the reviewers
- * and set the labels and assignees. Those last steps may fail without undoing the pull request;
+ * and set the labels and assignees, and stack it when asked to. Those last steps may fail without undoing the pull request;
  * each failure is reported as a warning. An open pull request of the branch is refused, or with
  * `reuseOpen` returned as it is when it goes into the same base, so a retry never opens a second one.
  */
@@ -252,13 +265,14 @@ export async function createPull(
     throw new Error("GitHub did not say which pull request it opened; look for it on GitHub before trying again");
   }
   const warnings: string[] = [];
-  const step = async (what: string, pathname: string, body: unknown) => {
+  const attempt = async (what: string, work: () => Promise<unknown>) => {
     try {
-      await restSend("POST", pathname, body);
+      await work();
     } catch (error) {
       warnings.push(`${what}: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
+  const step = (what: string, pathname: string, body: unknown) => attempt(what, () => restSend("POST", pathname, body));
   if (request.reviewers.length > 0) {
     await step("Reviewers", `/repos/${plan.target}/pulls/${number}/requested_reviewers`, {
       reviewers: request.reviewers,
@@ -269,6 +283,10 @@ export async function createPull(
   }
   if (request.assignees.length > 0) {
     await step("Assignees", `/repos/${plan.target}/issues/${number}/assignees`, { assignees: request.assignees });
+  }
+  const { stackOn } = request;
+  if (stackOn) {
+    await attempt("Stack", () => stackNewPull(plan.target, number, plan.headRef, plan.base, stackOn));
   }
   return { slug: plan.target, number, url: created.html_url, warnings };
 }

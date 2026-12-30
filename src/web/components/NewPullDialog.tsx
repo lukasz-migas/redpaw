@@ -21,14 +21,15 @@ import { cn } from "@/lib/utils";
 import type { CreatedPull, PullPlan } from "../../shared/types.ts";
 import { useAiFlash } from "../aiFlash.ts";
 import { post, useConfig, useIssueOptions, usePullPlan } from "../api.ts";
-import { isText, useDraft, worktreeDraftKey } from "../drafts.ts";
+import { isDraftedFor, isText, useDraft, worktreeDraftKey } from "../drafts.ts";
 import { navigate, pullHref } from "../route.ts";
 import { searchesChanged, updateSearches, viewerLogin } from "../searchCache.ts";
-import { tracked } from "../toast.ts";
+import { showToast, tracked } from "../toast.ts";
 import { ErrorText, Field, RestoredDraft, SELECT, Toggles, toggled } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { CommitFileDiff, lineCounts } from "./RepoCommits.tsx";
+import { StackList, stackPlanInWords } from "./StackList.tsx";
 import { KIND } from "./WorktreeChanges.tsx";
 
 /** A branch name as a title: the last part, words split at dashes and underscores, capitalised. */
@@ -114,6 +115,8 @@ export function NewPullDialog({
   const draftKey = `${worktreeDraftKey("new-pull", path)}:${data?.head ?? ""}`;
   const [title, setTitle, titleRestored] = useDraft(`${draftKey}:title`, isText);
   const [body, setBody, bodyRestored] = useDraft(`${draftKey}:body`, isText);
+  /** Where the AI draft in the form was written for; null without one. */
+  const [draftedFor, setDraftedFor] = useDraft(`${draftKey}:drafted-for`, isDraftedFor);
   const { flashing, flash, clear } = useAiFlash();
   // opened elsewhere, such as on GitHub: nothing is left to create from the draft
   const existing = data?.existing !== null && data?.existing !== undefined;
@@ -121,8 +124,10 @@ export function NewPullDialog({
     if (!existing || resumeBranch !== undefined) return;
     setTitle(null);
     setBody(null);
-  }, [existing, resumeBranch, setTitle, setBody]);
+    setDraftedFor(null);
+  }, [existing, resumeBranch, setTitle, setBody, setDraftedFor]);
   const [draft, setDraft] = useState(false);
+  const [stack, setStack] = useState(false);
   const [reviewers, setReviewers] = useState<Set<string>>(new Set());
   const [labels, setLabels] = useState<Set<string>>(new Set());
   const [assignees, setAssignees] = useState<Set<string>>(new Set());
@@ -135,16 +140,25 @@ export function NewPullDialog({
   const shownTitle = title ?? (data ? defaultPullTitle(data) : "");
   const shownBody = body ?? (data ? defaultPullBody(data) : "");
 
+  // the repo and branch chosen now, which a draft being written may no longer be for
+  const destination = `${target || (data?.target ?? "")}:${base || (data?.base ?? "")}`;
+  const latest = useRef(destination);
+  latest.current = destination;
   const write = useMutation({
     onMutate: () => clear("draft"),
-    mutationFn: () =>
+    mutationFn: (_sentFor: string) =>
       post<{ title: string; body: string; provider: string }>("/api/pull/draft", {
         path,
         target: data?.target,
         base: data?.base,
       }),
-    onSuccess: (answer) => {
+    onSuccess: (answer, sentFor) => {
+      if (sentFor !== latest.current) {
+        showToast("info", "The base branch changed while the text was being written, so it was not used");
+        return;
+      }
       flash("draft");
+      setDraftedFor({ destination: sentFor });
       setTitle(answer.title);
       // the draft knows nothing of the linked issue, so its "Closes #N" is kept
       setBody(withCloses(answer.body, data?.closes ?? null));
@@ -161,6 +175,9 @@ export function NewPullDialog({
     };
   }, []);
 
+  const stackPlan = data?.stackPlan ?? null;
+  const below = stackPlan?.under.at(-1);
+  const stacking = stack && stackPlan && !stackPlan.blocked ? stackPlan : null;
   const create = useMutation({
     mutationFn: () =>
       tracked(
@@ -172,6 +189,7 @@ export function NewPullDialog({
             title: shownTitle.trim(),
             body: shownBody,
             draft,
+            ...(stacking ? { stackOn: stacking.under.map((pull) => pull.number) } : {}),
             reviewers: [...reviewers],
             labels: [...labels],
             assignees: [...assignees],
@@ -186,6 +204,7 @@ export function NewPullDialog({
     onSuccess: (created) => {
       setTitle(null);
       setBody(null);
+      setDraftedFor(null);
       // listed at once, as GitHub search finds a new pull request only a while later; when a step
       // after creating it failed (a label or reviewer refused), only GitHub knows what it has
       if (created.existing || created.warnings.length > 0) searchesChanged(client);
@@ -213,9 +232,14 @@ export function NewPullDialog({
     },
   });
 
+  const chooseBase = (next: string) => {
+    setBase(next);
+    // another base is another stack, or none
+    setStack(false);
+  };
   const chooseTarget = (next: string) => {
     setTarget(next);
-    setBase("");
+    chooseBase("");
     // labels and people belong to one repo
     setReviewers(new Set());
     setLabels(new Set());
@@ -330,7 +354,7 @@ export function NewPullDialog({
                   className={SELECT}
                   value={base || (resuming ? "" : data.base)}
                   disabled={!targetChosen || !targetMatches}
-                  onChange={(event) => setBase(event.target.value)}
+                  onChange={(event) => chooseBase(event.target.value)}
                 >
                   {resuming && (
                     <option value="" disabled>
@@ -373,6 +397,13 @@ export function NewPullDialog({
                 setBody(null);
               }}
             />
+            {draftedFor !== null && draftedFor.destination !== destination && (title !== null || body !== null) && (
+              <p role="status" className="flex items-start gap-1.5 text-xs text-warn">
+                <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> The AI text below was written for{" "}
+                {draftedFor.destination.slice(draftedFor.destination.indexOf(":") + 1)}. Write it again to match the new
+                base, or edit it.
+              </p>
+            )}
             <Field label="Title">
               <div className="flex gap-1">
                 <Input
@@ -390,7 +421,7 @@ export function NewPullDialog({
                     aria-label="Write the title and description with AI"
                     title="Write the title and description with AI from the commits and the diff"
                     disabled={!destinationReady || write.isPending || data.commits.length === 0}
-                    onClick={() => write.mutate()}
+                    onClick={() => write.mutate(destination)}
                   >
                     <Sparkles className={cn(write.isPending && "animate-pulse")} />
                   </Button>
@@ -412,6 +443,30 @@ export function NewPullDialog({
               <input type="checkbox" checked={draft} onChange={(event) => setDraft(event.target.checked)} />
               Draft (not ready for review yet)
             </label>
+            {destinationReady && stackPlan && (
+              <div className="space-y-2">
+                <label className="flex items-center gap-1.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={stacking !== null}
+                    disabled={stackPlan.blocked !== null}
+                    onChange={(event) => setStack(event.target.checked)}
+                  />
+                  {below ? `Stack on #${below.number} on GitHub` : "Stack on GitHub"}
+                </label>
+                {(stacking || stackPlan.blocked) && (
+                  <p className="text-xs text-muted-foreground">{stackPlanInWords(stackPlan)}</p>
+                )}
+                {stacking && (
+                  <StackList
+                    slug={data.target}
+                    pulls={stacking.under}
+                    base={stacking.base}
+                    top={shownTitle.trim() || "This pull request"}
+                  />
+                )}
+              </div>
+            )}
             <Toggles
               label="Reviewers"
               options={people}

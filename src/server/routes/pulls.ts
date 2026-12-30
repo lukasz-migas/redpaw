@@ -22,12 +22,13 @@ import type { AppEnv } from "../app.ts";
 import { rerunFailedAtHead } from "../ci.ts";
 import { autoMergeDepPull, fetchDepUpdates, fetchMergePreviews, mergeDepPull, mergePickedPull } from "../depUpdates.ts";
 import { checkoutPull, pullConflicts } from "../gitActions.ts";
-import { attachmentLocation, searchPulls } from "../github.ts";
+import { attachmentLocation, listBranches, searchPulls } from "../github.ts";
 import type { SetResult } from "../greenMerge.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
 import { CommentNotPosted, changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
+  changePullBase,
   changeReviewers,
   commentOnPull,
   deleteMergedBranch,
@@ -37,7 +38,7 @@ import {
   fetchBehind,
   fetchPull,
   mergeCheckedPull,
-  PullBaseChanged,
+  PullChanged,
   pullBlob,
   pullChanges,
   pullText,
@@ -49,12 +50,14 @@ import {
   updatePullBranch,
 } from "../pulls.ts";
 import { Queued, type RetrySpec } from "../retryQueue.ts";
+import { planStack, stackPull, unstackPulls } from "../stacks.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import {
   attempt,
   blob,
   message,
   newPullOf,
+  pullNumbers,
   type RouteContext,
   readBody,
   searchRequest,
@@ -454,6 +457,50 @@ export function pullRoutes(
         run: () => withWorktree(clone.path, () => checkoutPull(clone.path, number, slug)),
       };
     },
+    base: (slug, number, body) => {
+      const { base, was } = body;
+      if (typeof base !== "string" || !base) throw new Error("base is missing");
+      if (typeof was !== "string" || !was) throw new Error("was is missing");
+      return {
+        summary: `Change the base branch of #${number} from ${was} to ${base}`,
+        run: async (known) => {
+          const note = await changePullBase(slug, number, base, was, () => {
+            if (retries.isMerging(slug, number) || greenMerger.isMerging(slug, number)) {
+              throw new Refusal("redpaw is merging it right now; look again in a moment");
+            }
+            const kept = greenMerger.stop(slug, number);
+            return retries.dropMerges(slug, number) || kept;
+          });
+          known.summary = `Changed the base branch of #${number} from ${was} to ${base}`;
+          return note;
+        },
+      };
+    },
+    stack: (slug, number, body) => {
+      const under = pullNumbers(body.under);
+      if (!under?.length) throw new Error("under must list the pull requests below it");
+      const on = `#${number} on #${under.at(-1)}`;
+      return {
+        summary: `Stack ${on}`,
+        run: async (known) => {
+          await stackPull(slug, number, under);
+          known.summary = `Stacked ${on}`;
+        },
+      };
+    },
+    unstack: (slug, number, body) => {
+      const leaving = pullNumbers(body.leaving);
+      if (!leaving?.length) throw new Error("leaving must list the pull requests to take out of the stack");
+      const which = leaving.map((other) => `#${other}`).join(", ");
+      return {
+        summary: `Unstack ${which}`,
+        run: async (known) => {
+          const note = await unstackPulls(slug, number, leaving);
+          known.summary = `Unstacked ${which}${note ? `; ${note}` : ""}`;
+          return note;
+        },
+      };
+    },
     edit: (slug, number, body) => {
       const field = body.field === "title" || body.field === "body" ? body.field : null;
       if (!field) throw new Error("field must be title or body");
@@ -466,6 +513,20 @@ export function pullRoutes(
       };
     },
   };
+  /** Branches of a repo on the board, for changing the base of a pull request. */
+  app.get("/api/pull/bases", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return c.json({ error: "slug must be a repository on the board" }, 400);
+    return attempt(c, 502, async () => ({ branches: await listBranches(cache, slug) }));
+  });
+
+  /** What stacking a pull request on the one whose branch it goes into would do (ADR 0036). */
+  app.get("/api/pull/stack-plan", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownPull(c);
+    return attempt(c, 502, () => planStack(target.slug, target.number));
+  });
+
   for (const [name, plan] of Object.entries(pullActions)) {
     app.post(`/api/pull/${name}`, async (c) => {
       const body = await readBody(c);
@@ -505,10 +566,10 @@ export function pullRoutes(
       } catch (error) {
         // not sent: the page says when it is tried again
         if (error instanceof Queued) return c.json({ queued: error.item, message: error.message }, 202);
-        if (error instanceof CommentNotPosted || error instanceof PullBaseChanged) {
+        if (error instanceof CommentNotPosted || error instanceof PullChanged) {
           void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
         }
-        const conflict = error instanceof EditConflict || error instanceof PullBaseChanged;
+        const conflict = error instanceof EditConflict || error instanceof PullChanged;
         return c.json({ error: message(error) }, error instanceof Refusal ? 400 : conflict ? 409 : 502);
       }
       return c.json(typeof note === "string" ? { ok: true, note } : { ok: true });

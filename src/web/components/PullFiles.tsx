@@ -208,6 +208,7 @@ function useFilesLoader(
   number: number,
   head: string,
   base: string | null | undefined,
+  baseRef: string,
   { path, from, status, patch }: PullFile,
 ) {
   return useMemo(() => {
@@ -215,7 +216,7 @@ function useFilesLoader(
     return async () => {
       try {
         const [before, after] = await Promise.all([
-          readText(pullTextUrl(slug, number, head, path, from ?? null, "before", base)),
+          readText(pullTextUrl(slug, number, head, path, from ?? null, "before", base, baseRef)),
           readText(pullTextUrl(slug, number, head, path, null, "after", base)),
         ]);
         if (before === null || after === null) throw new Error("GitHub does not have the file at this commit");
@@ -227,7 +228,7 @@ function useFilesLoader(
         throw error;
       }
     };
-  }, [slug, number, head, base, path, from, status, patch]);
+  }, [slug, number, head, base, baseRef, path, from, status, patch]);
 }
 
 /**
@@ -240,6 +241,7 @@ export const FileDiff = memo(function FileDiff({
   number,
   head,
   base,
+  baseRef,
   file,
   threads,
   diffStyle,
@@ -257,6 +259,8 @@ export const FileDiff = memo(function FileDiff({
    * none (the diff of a root commit).
    */
   base: string | null | undefined;
+  /** The branch the pull request goes into. */
+  baseRef: string;
   file: PullFile;
   threads: PullThread[];
   diffStyle: DiffStyle;
@@ -274,7 +278,7 @@ export const FileDiff = memo(function FileDiff({
     const inline = threads.filter((thread) => sides.has(`${thread.side}:${thread.line}`));
     return [inline, threads.filter((thread) => !inline.includes(thread))];
   }, [file.patch, threads]);
-  const loadFiles = useFilesLoader(slug, number, head, base, file);
+  const loadFiles = useFilesLoader(slug, number, head, base, baseRef, file);
   const generated = generatedKind(file.path);
   const unresolved = threads.filter((thread) => !thread.isResolved).length;
   return (
@@ -358,7 +362,7 @@ export const FileDiff = memo(function FileDiff({
             before={
               file.status === "added" || base === null
                 ? null
-                : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before", base)
+                : pullBlobUrl(slug, number, head, file.path, file.from ?? null, "before", base, baseRef)
             }
             after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after", base)}
             text={() =>
@@ -874,6 +878,7 @@ export function PullFiles({
               number={pull.number}
               head={range?.head ?? pull.headSha}
               base={range ? (changes.data?.base ?? null) : undefined}
+              baseRef={pull.baseRef}
               file={file}
               // review comments sit on lines of the whole diff, so they are left out of the others
               threads={range ? NO_THREADS : (threadsByFile.get(file.path) ?? NO_THREADS)}

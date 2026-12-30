@@ -12,6 +12,10 @@ import {
   FilePlus,
   GitBranch,
   GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  Layers,
   LoaderCircle,
   TriangleAlert,
 } from "lucide-react";
@@ -21,11 +25,14 @@ import { cn } from "@/lib/utils";
 import { localTotals } from "../../shared/board.ts";
 import type {
   CheckState,
+  FoundPull,
   HealthStatus,
   LocalRepo,
   Mergeable,
   PruneCandidate,
+  PullDetail,
   RunSummary,
+  StackPlace,
   WorktreeState,
 } from "../../shared/types.ts";
 import { navigate, repoHref, runHref } from "../route.ts";
@@ -120,6 +127,37 @@ export function MergeBadge({ mergeable, isDraft }: { mergeable: Mergeable | unde
     <Badge variant="outline" className="shrink-0 text-ok" title="Merges into its base branch without conflicts">
       <CircleCheck />
       ready
+    </Badge>
+  );
+}
+
+/** Open, draft, merged or closed, with GitHub's usual icon and colour. */
+export function PullStateIcon({
+  state,
+  isDraft,
+}: {
+  state: FoundPull["state"] | PullDetail["state"];
+  isDraft: boolean;
+}) {
+  const now = state.toLowerCase();
+  if (now === "merged") return <GitMerge className="size-4 shrink-0 text-merged" aria-label="Merged" />;
+  if (now === "closed") return <GitPullRequestClosed className="size-4 shrink-0 text-bad" aria-label="Closed" />;
+  if (isDraft) return <GitPullRequestDraft className="size-4 shrink-0 text-muted-foreground" aria-label="Draft" />;
+  return <GitPullRequest className="size-4 shrink-0 text-ok" aria-label="Open" />;
+}
+
+/** The place of a pull request in its GitHub stack, "2/3"; nothing for one in no stack. */
+export function StackBadge({ stack }: { stack: StackPlace | undefined }) {
+  if (!stack) return null;
+  const { position, size } = stack;
+  return (
+    <Badge
+      variant="outline"
+      className="shrink-0 text-muted-foreground tabular-nums"
+      title={`Number ${position} of ${size} in a GitHub stack, counted from the bottom, which merges first`}
+    >
+      <Layers aria-hidden />
+      <span className="sr-only">stack</span> {position}/{size}
     </Badge>
   );
 }

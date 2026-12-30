@@ -13,9 +13,11 @@ import type {
   PullFile,
   PullForcePush,
   PullReviewer,
+  PullStack,
 } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
 import { checkState, GitHubError, graphql, type Json, restDownload, restGet, restSend } from "./github.ts";
+import { Refusal } from "./history.ts";
 import { changeStateWithComment } from "./issues.ts";
 
 /** Files fetched per pull request: three pages of 100. */
@@ -46,12 +48,17 @@ const MAX_VIEWER_REVIEWS = 100;
 /** Files GitHub's REST API sends at most for one commit or one comparison, in its first answer. */
 const MAX_REST_DIFF_FILES = 300;
 
+/** The GraphQL field of a pull request that `mapStack` and `lowestBelow` read. */
+export const STACK_FIELD =
+  "stack { number baseRefName entries(first: 100) { nodes { position pullRequest { number title state isDraft } } } }";
+
 const PULL_QUERY = `
 query PullPage($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed viewerDefaultMergeMethod
     autoMergeAllowed viewerPermission deleteBranchOnMerge
+    defaultBranchRef { name }
     pullRequest(number: $number) {
       number title url body state isDraft mergeable reviewDecision isCrossRepository
       createdAt updatedAt additions deletions changedFiles
@@ -60,6 +67,8 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
       headRef { id }
       author { login }
       autoMergeRequest { mergeMethod enabledBy { login } }
+      ${STACK_FIELD}
+      baseRef { associatedPullRequests(states: OPEN, first: 5) { nodes { number title } } }
       labels(first: 100) { nodes { name color } }
       assignees(first: 100) { nodes { login } }
       reviewRequests(first: 50) {
@@ -258,6 +267,12 @@ export function mapPull(
   const checkNodes = rollup?.contexts?.nodes ?? [];
   const allowed = mergeMethodsOf(repository);
   const autoMethod = String(pull.autoMergeRequest?.mergeMethod ?? "").toLowerCase();
+  // GitHub stacks no pull request of a fork, and one from the default branch is not work to stack on
+  const stackable =
+    pull.state === "OPEN" &&
+    !pull.stack &&
+    pull.isCrossRepository !== true &&
+    pull.baseRefName !== repository.defaultBranchRef?.name;
 
   return {
     slug,
@@ -280,6 +295,10 @@ export function mapPull(
     headRef: pull.headRefName,
     baseRef: pull.baseRefName,
     crossRepository: pull.isCrossRepository === true,
+    stack: mapStack(pull),
+    stackableOn: stackable
+      ? (pull.baseRef?.associatedPullRequests?.nodes ?? []).map(({ number, title }: Json) => ({ number, title }))
+      : [],
     deleteBranchOnMerge: repository.deleteBranchOnMerge === true,
     headSha: pull.headRefOid,
     mergeable: MERGEABLE.has(pull.mergeable) ? pull.mergeable : "UNKNOWN",
@@ -434,15 +453,58 @@ export async function setPullDraft(slug: string, number: number, draft: boolean)
   );
 }
 
-/** The pull request was retargeted after the page read it. */
-export class PullBaseChanged extends Error {}
+/** The pull request, or one it depends on, is no longer as the page showed it, so nothing was done. */
+export class PullChanged extends Error {}
+
+/**
+ * Change the base branch of an open pull request from `was`, the one the page showed, to `base`
+ * (ADR 0035). Whatever would merge it without asking again was set for the old base, so `stopWaiting`
+ * (which says whether it stopped anything, and throws when one is merging it now) is called and
+ * GitHub's auto-merge is turned off before the change is sent. Returns a note for the user when one
+ * of them was.
+ */
+export async function changePullBase(
+  slug: string,
+  number: number,
+  base: string,
+  was: string,
+  stopWaiting: () => boolean,
+): Promise<string | undefined> {
+  const path = `/repos/${slug}/pulls/${number}`;
+  const pull = await restGet(null, path);
+  if (pull.state !== "open") throw new Refusal("Only an open pull request can change its base branch");
+  if (pull.base?.ref !== was) {
+    throw new PullChanged("The pull request's base branch changed. Review the current base and choose again.");
+  }
+  if (base === was) throw new Refusal(`It already goes into ${base}`);
+  if (pull.stack) throw new Refusal("It is in a GitHub stack, which sets its base branch; unstack it first");
+  if (pull.head?.ref === base && pull.head?.repo?.full_name?.toLowerCase() === slug.toLowerCase()) {
+    throw new Refusal("That is the branch of the pull request itself");
+  }
+  let stopped = stopWaiting();
+  const note = () => (stopped ? "it no longer merges by itself; set that again if you still want it" : undefined);
+  try {
+    // first, as one left on could merge it into the new base before it is turned off
+    if (pull.auto_merge) {
+      await disablePullAutoMerge(slug, number);
+      stopped = true;
+    }
+    await restSend("PATCH", path, { base });
+  } catch (error) {
+    if (!stopped) throw error;
+    throw new Error(`${error instanceof Error ? error.message : String(error)}. Also, ${note()}`);
+  } finally {
+    recentPulls.delete(`${slug}#${number}`);
+  }
+  return note();
+}
 
 /** Request a branch update after checking the base the user confirmed. GitHub checks the head. */
 export async function updatePullBranch(slug: string, number: number, headSha: string, baseRef: string): Promise<void> {
   const path = `/repos/${slug}/pulls/${number}`;
   const pull = await restGet(null, path);
   if (pull.base?.ref !== baseRef) {
-    throw new PullBaseChanged("The pull request's base branch changed. Review the current base and confirm again.");
+    throw new PullChanged("The pull request's base branch changed. Review the current base and confirm again.");
   }
   await restSend("PUT", `${path}/update-branch`, { expected_head_sha: headSha });
 }
@@ -827,13 +889,22 @@ export async function mergePull(
 /** Why a pull request above the lowest open one of its stack, `lowest`, is not merged. */
 export const stackedAbove = (lowest: number): string => `It is stacked on #${lowest}; merge #${lowest} first`;
 
-/** The GraphQL field of a pull request that `lowestBelow` reads. */
-export const STACK_FIELD = "stack { entries(first: 100) { nodes { pullRequest { number state } } } }";
+/** The stack of a GraphQL pull request, or null when it is in none. */
+export function mapStack(pull: Json): PullStack | null {
+  if (!pull.stack) return null;
+  const entries: Json[] = (pull.stack.entries?.nodes ?? []).filter((entry: Json) => entry?.pullRequest);
+  return {
+    number: pull.stack.number,
+    base: pull.stack.baseRefName,
+    pulls: entries
+      .sort((a, b) => a.position - b.position)
+      .map(({ pullRequest: { number, title, state, isDraft } }) => ({ number, title, state, isDraft })),
+  };
+}
 
 /** The lowest open pull request of a GraphQL pull request's stack, or null when that is `number` itself or it has none. */
 export function lowestBelow(pull: Json, number: number): number | null {
-  const entries: Json[] = pull.stack?.entries?.nodes ?? [];
-  const lowest = entries.find((entry) => entry?.pullRequest?.state === "OPEN")?.pullRequest.number ?? number;
+  const lowest = mapStack(pull)?.pulls.find((other) => other.state === "OPEN")?.number ?? number;
   return lowest === number ? null : lowest;
 }
 

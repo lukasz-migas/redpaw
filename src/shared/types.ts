@@ -383,6 +383,14 @@ export interface PullSummary {
   headSha: string;
   /** GitHub's own auto-merge is on. */
   autoMerge: boolean;
+  /** Its place in its GitHub stack; missing when it is in none. */
+  stack?: StackPlace;
+}
+
+/** The place of a pull request in its GitHub stack, counted from 1 at the bottom. */
+export interface StackPlace {
+  position: number;
+  size: number;
 }
 
 export interface IssueSummary {
@@ -446,6 +454,8 @@ export interface FoundPull extends Omit<FoundIssue, "state"> {
   mergeable?: Mergeable;
   /** The checks of its head, read and missing as `mergeable` is. */
   checks?: CheckState;
+  /** Its place in its GitHub stack, read as `mergeable` is; also missing when it is in none. */
+  stack?: StackPlace;
 }
 
 /** Results per page of the issue and pull request browsers. */
@@ -1522,6 +1532,8 @@ export interface PullPlan {
   existing: { number: number; url: string } | null;
   /** The issue the branch is linked to on GitHub, for "Closes #N"; only when the target is the clone's repo. */
   closes: number | null;
+  /** How it could be stacked on the open pull request whose branch is `base` (ADR 0036); null when there is none. */
+  stackPlan: StackPlan | null;
 }
 
 export interface NewPull {
@@ -1534,6 +1546,8 @@ export interface NewPull {
   reviewers: string[];
   labels: string[];
   assignees: string[];
+  /** Also stack it on these pull requests, the ones the dialog showed, bottom first. */
+  stackOn?: number[];
 }
 
 export interface CreatedPull {
@@ -1666,6 +1680,38 @@ export interface PullChanges {
   truncated: boolean;
 }
 
+/** A pull request as a stack lists it. */
+export interface StackedPull {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+}
+
+/** A GitHub stack: pull requests that each go into the branch of the one below. */
+export interface PullStack {
+  /** Its number in the repo, which is not a pull request's. */
+  number: number;
+  /** The branch the bottom one goes into. */
+  base: string;
+  /** Bottom first, those already merged included. */
+  pulls: StackedPull[];
+}
+
+/** What stacking a pull request on the one whose branch it goes into would do (ADR 0036). */
+export interface StackPlan {
+  /** Everything that would be below it, bottom first. */
+  under: StackedPull[];
+  /** The branch the bottom one goes into. */
+  base: string;
+  /** The stack it would join on top; null when a new one would be made. */
+  joins: number | null;
+  /** Those of `under` in no stack yet, which would go in with it, bottom first. */
+  added: number[];
+  /** Why GitHub cannot stack it, or null when it can. */
+  blocked: string | null;
+}
+
 /** Everything the pull request page shows. */
 export interface PullDetail {
   slug: string;
@@ -1694,6 +1740,10 @@ export interface PullDetail {
   baseRef: string;
   /** The head branch is in a fork, so a merge from redpaw never deletes it. */
   crossRepository: boolean;
+  /** The GitHub stack it is in; its base branch is then not changed here (ADR 0035). */
+  stack: PullStack | null;
+  /** Open pull requests whose branch it goes into, when it could be stacked on them (ADR 0036). */
+  stackableOn: { number: number; title: string }[];
   /** GitHub deletes the head branch itself once the pull request is merged. */
   deleteBranchOnMerge: boolean;
   /** Full commit id of the head; merging is refused if it has moved since the page loaded. */
@@ -1731,6 +1781,14 @@ export interface PullDetail {
   reviewers: PullReviewer[];
   /** Issues that merging it closes. */
   closingIssues: IssueLink[];
+}
+
+/**
+ * What an AI summary of a pull request is made from: its head commit and its base branch, as
+ * another base is another diff.
+ */
+export function pullSubject(pull: Pick<PullDetail, "headSha" | "baseRef">): string {
+  return `${pull.headSha}:${pull.baseRef}`;
 }
 
 /** The files a pull request conflicts on with its base, as worked out on this machine. */
@@ -2025,6 +2083,8 @@ export interface GreenMerge {
   title: string;
   /** The head it was set at; a push past it stops it. */
   headSha: string;
+  /** The base branch it was set at; another base stops it. Missing on one kept from before redpaw noted it. */
+  baseRef?: string;
   method: MergeMethod;
   state: "waiting" | "merged" | "stopped";
   /** What a waiting one waits for, or why it stopped or how it merged; null before the first check. */

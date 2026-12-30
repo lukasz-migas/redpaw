@@ -1352,6 +1352,8 @@ describe("PullPage", () => {
     headRef: "thing",
     baseRef: "main",
     crossRepository: false,
+    stack: null,
+    stackableOn: [],
     deleteBranchOnMerge: false,
     headSha: "f00",
     mergeable: "MERGEABLE",
@@ -1622,6 +1624,7 @@ describe("PullPage", () => {
             number: 5,
             head: "f00",
             base: undefined,
+            baseRef: "main",
             file,
             threads,
             diffStyle: "unified",
@@ -1938,6 +1941,7 @@ describe("PullPage", () => {
       state: "open" as const,
       autoMerge: false,
       reviewRequested: [],
+      stack: { position: 2, size: 3 },
     };
     const rows: RepoRow[] = [
       {
@@ -1977,6 +1981,7 @@ describe("PullPage", () => {
     );
     expect(html).toContain("Update PR branch");
     expect(html).toContain('title="Merge main into thing on GitHub"');
+    expect(html).toContain("Number 2 of 3 in a GitHub stack");
   });
 
   it("offers to delete the branch of a finished pull request and to reopen a closed one", () => {

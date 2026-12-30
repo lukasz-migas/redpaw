@@ -19,10 +19,13 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Layers,
   MessageSquare,
+  Pencil,
   RotateCcw,
   Timer,
   Trash2,
+  Unlink,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
@@ -44,6 +47,7 @@ import type {
   PullReviewer,
   ShortcutAction,
 } from "../../shared/types.ts";
+import { pullSubject } from "../../shared/types.ts";
 import {
   ago,
   greenMergeKey,
@@ -57,13 +61,15 @@ import {
   useGreenMergeAction,
   useGreenMerges,
   usePull,
+  usePullBases,
   usePullConflicts,
   usePullsBehind,
   useRetries,
+  useStackPlan,
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { takeMergeRequest } from "../listPlace.ts";
-import { type Route, runHref, runIdOf } from "../route.ts";
+import { pullHref, type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { emitShortcut, shortcutHint, useShortcut } from "../shortcuts.ts";
 import { PULL_ABOUT, setSetting, useSetting } from "../theme.ts";
@@ -72,7 +78,7 @@ import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { ConflictBanner } from "./ConflictBanner.tsx";
 import { EditableDescription, EditableTitle, type TextEdit } from "./EditableText.tsx";
-import { ErrorText, RestoredDraft } from "./form.tsx";
+import { ErrorText, Field, RestoredDraft, SELECT } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -82,6 +88,7 @@ import { commitsSinceReview, type DiffScope, PullFiles } from "./PullFiles.tsx";
 import { QueuedRetry } from "./RetryQueue.tsx";
 import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
+import { StackList, stackPlanInWords } from "./StackList.tsx";
 import { SummaryPanel } from "./Summary.tsx";
 import { CheckIcon, runLabel, runTone, ToneIcon } from "./status.tsx";
 import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
@@ -99,6 +106,9 @@ type PullAction =
   | "ready"
   | "convert-to-draft"
   | "delete-branch"
+  | "base"
+  | "stack"
+  | "unstack"
   | "reviewers"
   | "labels"
   | "assignees";
@@ -117,6 +127,9 @@ const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
   ready: { busy: "Marking ready for review:", done: "Marked ready for review:" },
   "convert-to-draft": { busy: "Converting to a draft:", done: "Converted to a draft:" },
   "delete-branch": { busy: "Deleting the branch of", done: "Deleted the branch of" },
+  base: { busy: "Changing the base branch of", done: "Changed the base branch of" },
+  stack: { busy: "Stacking", done: "Stacked" },
+  unstack: { busy: "Taking apart the stack of", done: "Took apart the stack of" },
   reviewers: { busy: "Saving the reviewers of", done: "Saved the reviewers of" },
   labels: { busy: "Saving the labels of", done: "Saved the labels of" },
   assignees: { busy: "Saving the assignees of", done: "Saved the assignees of" },
@@ -131,6 +144,7 @@ const CHANGES_DEPS: ReadonlySet<PullAction> = new Set([
   "reopen",
   "ready",
   "convert-to-draft",
+  "base",
 ]);
 
 /** Open, draft, merged or closed, each with GitHub's usual icon and colour. */
@@ -247,13 +261,13 @@ function Description({ pull, now, resume }: { pull: PullDetail; now: number; res
         />
       </div>
       <div hidden={shown !== "summary"}>
-        {/* keyed by head commit, so a summary being written for an older head stays with that one */}
+        {/* keyed by head commit and base, so a summary being written for an older one stays with that one */}
         <SummaryPanel
-          key={pull.headSha}
+          key={pullSubject(pull)}
           kind="pull"
           slug={pull.slug}
           id={pull.number}
-          subject={pull.headSha}
+          subject={pullSubject(pull)}
           now={now}
           header={header}
         />
@@ -276,6 +290,10 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       deleteBranch?: boolean;
       add?: string[];
       remove?: string[];
+      base?: string;
+      was?: string;
+      under?: number[];
+      leaving?: number[];
     }) => {
       const name = `pull request #${pull.number}`;
       return tracked(
@@ -300,10 +318,16 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       if (action === "checkout" || isQueued(answer)) return;
       if (action === "merge") mergedPull(client, pull.slug, pull.number);
       if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
+      // the others of the stack changed with it, so their pages are read again when opened
+      if (action === "stack" || action === "unstack") {
+        void client.invalidateQueries({ queryKey: ["pull", pull.slug.toLowerCase()], refetchType: "none" });
+      }
       await reloadAfterWrite(client, pull);
     },
-    // a close whose comment failed did close it, which the page then shows
-    onError: (_error, { action }) => (action === "close" ? reloadAfterWrite(client, pull) : undefined),
+    // a close whose comment failed did close it, and a base or a stack may have been changed elsewhere,
+    // or auto-merge turned off before GitHub refused it; the page then shows that
+    onError: (_error, { action }) =>
+      ["close", "base", "stack", "unstack"].includes(action) ? reloadAfterWrite(client, pull) : undefined,
   });
 }
 
@@ -627,6 +651,186 @@ function BranchName({ name }: { name: string }) {
   );
 }
 
+/** Changes the base branch of an open pull request, after a dialog that says what else that does (ADR 0035). */
+function ChangeBase({ pull }: { pull: PullDetail }) {
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState("");
+  const act = usePullAct(pull, null);
+  const bases = usePullBases(open && !pull.stack ? pull.slug : null);
+  const waiting = useGreenMerges().get(greenMergeKey(pull.slug, pull.number))?.state === "waiting";
+  if (pull.state !== "OPEN" || !pull.can.edit) return null;
+  const choices = (bases.data?.branches ?? []).filter(
+    (name) => name !== pull.baseRef && (pull.crossRepository || name !== pull.headRef),
+  );
+  return (
+    <>
+      <button
+        type="button"
+        title="Change the base branch"
+        aria-label={`Change the base branch, now ${pull.baseRef}`}
+        disabled={act.isPending}
+        onClick={() => {
+          setChosen("");
+          setOpen(true);
+        }}
+        className="inline-flex size-4 cursor-pointer items-center justify-center rounded-sm align-middle hover:text-foreground disabled:opacity-50"
+      >
+        <Pencil className="size-3" />
+      </button>
+      <ConfirmDialog
+        open={open}
+        title={`Change the base branch of pull request #${pull.number}?`}
+        description={
+          pull.stack ? (
+            `It is in a GitHub stack, which sets its base branch. ${pull.can.push ? "Unstack it first, under Stack on this page." : "Someone who may push to the repository has to unstack it first."}`
+          ) : (
+            <>
+              It goes into <code>{pull.baseRef}</code> now. Another base changes which commits and files it shows, and
+              can leave review comments outdated.
+            </>
+          )
+        }
+        confirmLabel="Change base branch"
+        disabled={!choices.includes(chosen) || act.isPending}
+        onCancel={() => setOpen(false)}
+        onConfirm={() => {
+          setOpen(false);
+          act.mutate({ action: "base", base: chosen, was: pull.baseRef });
+        }}
+      >
+        {!pull.stack && (
+          <div className="space-y-2">
+            <Field label="New base branch">
+              <select
+                className={SELECT}
+                value={chosen}
+                disabled={!bases.data}
+                onChange={(event) => setChosen(event.target.value)}
+              >
+                <option value="" disabled>
+                  {bases.isLoading ? "Loading branches" : "Choose a branch"}
+                </option>
+                {choices.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {bases.data && choices.length === 0 && (
+              <p className="text-xs text-muted-foreground">{pull.slug} has no other branch on GitHub.</p>
+            )}
+            {(pull.autoMerge || waiting) && (
+              <p className="text-xs text-warn">
+                It is set to merge once its checks pass. That is turned off, as it was set for{" "}
+                <code>{pull.baseRef}</code>.
+              </p>
+            )}
+            <ErrorText error={bases.error} />
+          </div>
+        )}
+      </ConfirmDialog>
+    </>
+  );
+}
+
+/**
+ * The GitHub stack of the pull request, and taking it apart; for one in none that goes into the branch
+ * of another, the offer to stack it there, after a dialog that shows the stack it would make (ADR 0036).
+ */
+function StackSection({ pull }: { pull: PullDetail }) {
+  // each dialog its own, as the page is read again while one is open and may then offer the other
+  const [open, setOpen] = useState<"stack" | "unstack" | null>(null);
+  /** Those the open dialog names, which stay the ones asked about whatever is read meanwhile. */
+  const [leaving, setLeaving] = useState<number[]>([]);
+  const act = usePullAct(pull, null);
+  const plan = useStackPlan(pull.slug, pull.number, open === "stack" && !pull.stack);
+  const { stack } = pull;
+  if (stack) {
+    const position = stack.pulls.findIndex((other) => other.number === pull.number) + 1;
+    const unmerged = stack.pulls.filter((other) => other.state !== "MERGED").map((other) => other.number);
+    return (
+      <Section
+        title="Stack"
+        aside={
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {position} of {stack.pulls.length} from the bottom
+          </span>
+        }
+      >
+        <StackList slug={pull.slug} pulls={stack.pulls} base={stack.base} current={pull.number} />
+        {pull.can.push && unmerged.length > 0 && (
+          <Button
+            variant="outline"
+            size="control"
+            disabled={act.isPending}
+            onClick={() => {
+              setLeaving(unmerged);
+              setOpen("unstack");
+            }}
+          >
+            <Unlink /> Unstack
+          </Button>
+        )}
+        <ConfirmDialog
+          open={open === "unstack"}
+          title="Take this stack apart?"
+          description={`${leaving.map((number) => `#${number}`).join(", ")} will no longer be in a stack, except one queued to merge. Each keeps the branch it goes into, so all but the lowest then merge into the branch of the one below, also by auto-merge.`}
+          confirmLabel="Unstack"
+          disabled={act.isPending}
+          onCancel={() => setOpen(null)}
+          onConfirm={() => {
+            setOpen(null);
+            act.mutate({ action: "unstack", leaving });
+          }}
+        />
+      </Section>
+    );
+  }
+  const below = pull.stackableOn[0];
+  if (!below || !pull.can.push) return null;
+  const shown = plan.data;
+  const self = { number: pull.number, title: pull.title, state: pull.state, isDraft: pull.isDraft };
+  return (
+    <Section title="Stack">
+      <p className="text-sm text-muted-foreground">
+        It goes into the branch of{" "}
+        <a className="underline" href={pullHref(pull.slug, below.number)} title={below.title}>
+          #{below.number}
+        </a>
+        , but the two are not in a GitHub stack.
+      </p>
+      <Button variant="outline" size="control" disabled={act.isPending} onClick={() => setOpen("stack")}>
+        <Layers /> Stack on #{below.number}
+      </Button>
+      <ConfirmDialog
+        open={open === "stack"}
+        title={`Stack pull request #${pull.number} on #${below.number}?`}
+        description="GitHub then shows them as one stack, and they merge one at a time from the bottom up. You can unstack them again later."
+        confirmLabel="Stack"
+        // the list may be one read before, until it is read again
+        disabled={!shown || shown.blocked !== null || plan.isFetching || plan.isError || act.isPending}
+        onCancel={() => setOpen(null)}
+        onConfirm={() => {
+          setOpen(null);
+          if (shown) act.mutate({ action: "stack", under: shown.under.map((other) => other.number) });
+        }}
+      >
+        {plan.isLoading && <p className="text-sm text-muted-foreground">Reading the pull requests below it</p>}
+        {shown && !plan.isError && (
+          <div className="space-y-2">
+            <p className="text-sm">{stackPlanInWords(shown)}</p>
+            {!shown.blocked && (
+              <StackList slug={pull.slug} pulls={[...shown.under, self]} base={shown.base} current={pull.number} />
+            )}
+          </div>
+        )}
+        <ErrorText error={plan.error} />
+      </ConfirmDialog>
+    </Section>
+  );
+}
+
 /**
  * A prompt for a coding agent to resolve the conflicts of a pull request with its base branch.
  * The names come from GitHub and could say anything, so the agent is told to read them as names.
@@ -813,6 +1017,9 @@ function Actions({
   });
   const canUpdateBranch = pull.viewerIsAuthor || (!pull.crossRepository && pull.can.push);
   const behind = usePullsBehind(canUpdateBranch && !pull.isDraft && pull.mergeable === "MERGEABLE" ? [pull] : []);
+  // redpaw merges a stack from the bottom, one at a time (ADR 0034)
+  const lowest = pull.stack?.pulls.find((other) => other.state === "OPEN")?.number ?? pull.number;
+  const stacked = lowest === pull.number ? null : `It is stacked on #${lowest}; merge #${lowest} first.`;
   const blocked = pull.isDraft
     ? "Draft pull requests cannot be merged."
     : pull.mergeable === "CONFLICTING"
@@ -821,7 +1028,7 @@ function Actions({
         ? "Checking with GitHub whether this branch conflicts with the base branch."
         : !method
           ? "This repository allows no merge method."
-          : null;
+          : stacked;
   // auto-merge waits for GitHub to work out whether it conflicts, so only these hold it back
   const canAutoMerge =
     pull.autoMergeAllowed && !pull.autoMerge && !pull.isDraft && pull.mergeable !== "CONFLICTING" && method;
@@ -829,6 +1036,7 @@ function Actions({
   // one redpaw just merged stays open here until the page reads it again
   const canMergeWhenGreen =
     mergeWhenGreen &&
+    !stacked &&
     !pull.autoMerge &&
     !waiting &&
     green?.state !== "merged" &&
@@ -1376,7 +1584,8 @@ export function PullPage({
             <StateBadge pull={pull} />
             <span>
               {pull.slug}: {pull.author ?? "unknown"} wants to merge <BranchName name={pull.headRef} /> into{" "}
-              <BranchName name={pull.baseRef} />, updated {ago(pull.updatedAt, now)} ago
+              <BranchName name={pull.baseRef} />
+              <ChangeBase pull={pull} />, updated {ago(pull.updatedAt, now)} ago
             </span>
             {pull.reviewDecision && <Badge variant="outline">{DECISION[pull.reviewDecision]}</Badge>}
             {pull.mergeable === "CONFLICTING" && <ConflictBadge pull={pull} local={local} />}
@@ -1450,6 +1659,7 @@ export function PullPage({
                 />
               </div>
               <aside className="space-y-6">
+                <StackSection pull={pull} />
                 <Section title="Checks">
                   {checkSummary ? (
                     <Button

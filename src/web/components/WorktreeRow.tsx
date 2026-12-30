@@ -33,7 +33,7 @@ import { CommandOutput } from "./CommandOutput.tsx";
 import { ConflictBanner } from "./ConflictBanner.tsx";
 import { ErrorText, OpenWorktreeTerminal } from "./form.tsx";
 import { OverlapBadge } from "./Overlaps.tsx";
-import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
+import { CheckIcon, MergeBadge, MergedBadge, REVIEW_LABEL, StackBadge, WorkChips } from "./status.tsx";
 import { WorktreeChanges, type WorktreeOperation } from "./WorktreeChanges.tsx";
 
 /** Ask an agent to safely finish an interrupted Git operation or reconcile a diverged worktree. */
@@ -433,6 +433,7 @@ function PullLine({ slug, pull }: { slug: string; pull: PullSummary }) {
             .join(", ")}
         </span>
       )}
+      <StackBadge stack={pull.stack} />
       <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />
     </a>
   );

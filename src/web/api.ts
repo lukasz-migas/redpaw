@@ -70,6 +70,7 @@ import type {
   Session,
   SetupTools,
   Snapshot,
+  StackPlan,
   Summary,
   SummaryKind,
   TestReport,
@@ -295,7 +296,8 @@ export function worktreeBlobUrl(
  * Address of a picture or rich text file a pull request changed, before or after. `head` is the
  * pull request's head commit, so a push gives a new address instead of an old cached file. With
  * `base`, the before side is read at that commit and the after side at `head`, in place of the
- * pull request's merge base and head; a null `base` is for a commit with no parent.
+ * pull request's merge base and head; a null `base` is for a commit with no parent. `baseRef`, the
+ * branch it goes into, gives a new address when that is changed, as the merge base may be another.
  */
 export function pullBlobUrl(
   slug: string,
@@ -305,6 +307,7 @@ export function pullBlobUrl(
   from: string | null,
   side: "before" | "after",
   base?: string | null,
+  baseRef = "",
 ): string {
   const query = new URLSearchParams({
     slug,
@@ -313,7 +316,7 @@ export function pullBlobUrl(
     file,
     side,
     ...(from ? { from } : {}),
-    ...(base !== undefined ? { base: base ?? "none" } : {}),
+    ...(base !== undefined ? { base: base ?? "none" } : baseRef ? { baseRef } : {}),
   });
   return `/api/pull/blob?${query}`;
 }
@@ -403,6 +406,24 @@ export function usePullPlan(path: string, target: string, base: string) {
   return useQuery({
     ...pullPlanQuery(path, target, base),
     placeholderData: (previous) => previous,
+  });
+}
+
+/** The branches of a repo on GitHub that a pull request can go into; null asks for nothing. */
+export function usePullBases(slug: string | null) {
+  return useQuery({
+    queryKey: ["pull-bases", slug?.toLowerCase()],
+    queryFn: () => json<{ branches: string[] }>(`/api/pull/bases?slug=${encodeURIComponent(slug ?? "")}`),
+    enabled: slug !== null,
+  });
+}
+
+/** What stacking a pull request on the one whose branch it goes into would do (ADR 0036), read while `enabled`. */
+export function useStackPlan(slug: string, number: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ["stack-plan", slug.toLowerCase(), number],
+    queryFn: () => json<StackPlan>(`/api/pull/stack-plan?slug=${encodeURIComponent(slug)}&number=${number}`),
+    enabled,
   });
 }
 

@@ -45,7 +45,7 @@ query GreenMergePull($owner: String!, $name: String!, $number: Int!) {
     viewerPermission
     defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
     pullRequest(number: $number) {
-      title state isDraft headRefOid mergeable mergeStateStatus reviewDecision
+      title state isDraft headRefOid baseRefName mergeable mergeStateStatus reviewDecision
       autoMergeRequest { enabledAt }
       ${STACK_FIELD}
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -59,6 +59,7 @@ export interface PullRead {
   state: "OPEN" | "CLOSED" | "MERGED";
   isDraft: boolean;
   headSha: string;
+  baseRef: string;
   /** GitHub's `mergeStateStatus`, such as CLEAN, BLOCKED or BEHIND. */
   mergeState: string;
   reviewDecision: string | null;
@@ -95,6 +96,7 @@ export async function readPull(slug: string, number: number): Promise<PullRead |
     state: pull.state,
     isDraft: Boolean(pull.isDraft),
     headSha: String(pull.headRefOid ?? ""),
+    baseRef: String(pull.baseRefName ?? ""),
     mergeState: String(pull.mergeStateStatus ?? "UNKNOWN"),
     reviewDecision: pull.reviewDecision ?? null,
     checks: rollup || !hasChecks ? checkState(rollup?.state) : "EXPECTED",
@@ -116,15 +118,18 @@ export type Verdict =
 /**
  * What to do with a waiting pull request. It is merged only at the head it was set at, with every
  * check passed, and when GitHub reports it CLEAN or HAS_HOOKS: BLOCKED is never merged, as an
- * admin's merge through the API would go past branch protection. A push past the head stops it, so
- * nothing the user did not see is merged; failed checks only make it wait, for a rerun.
+ * admin's merge through the API would go past branch protection. A push past the head, or another
+ * base branch, stops it, so nothing is merged that, or where, the user did not see; failed checks
+ * only make it wait, for a rerun.
  */
-export function decide(merge: Pick<GreenMerge, "headSha">, now: PullRead | null): Verdict {
+export function decide(merge: Pick<GreenMerge, "headSha" | "baseRef">, now: PullRead | null): Verdict {
   if (!now) return { kind: "stop", note: "GitHub no longer has it" };
   if (now.state === "MERGED") return { kind: "merged", note: "Merged on GitHub" };
   if (now.state === "CLOSED") return { kind: "stop", note: "It was closed" };
   if (now.headSha !== merge.headSha)
     return { kind: "stop", note: "New commits were pushed; set it again to merge them" };
+  if (merge.baseRef !== undefined && now.baseRef !== merge.baseRef)
+    return { kind: "stop", note: `It now goes into ${now.baseRef}; set it again to merge it there` };
   // GitHub rebases it once the one below is merged, and the new head would stop it anyway
   if (now.stackedOn !== null) return { kind: "stop", note: stackedAbove(now.stackedOn) };
   if (now.isDraft) return { kind: "wait", note: "It is a draft" };
@@ -184,6 +189,8 @@ export class GreenMerger {
   private readonly github: GreenMergeGitHub;
   /** By lower-cased `slug#number`, waiting first-come, then those that ended recently. */
   private readonly merges = new Map<string, GreenMerge>();
+  /** `slug#number` of the one being merged right now. */
+  private merging: string | null = null;
   private checkedAt = 0;
   private checking: Promise<void> | null = null;
   /** Another check was asked for while one ran. */
@@ -264,6 +271,7 @@ export class GreenMerger {
       number,
       title: now.title,
       headSha,
+      baseRef: now.baseRef,
       method,
       state: "waiting",
       note: verdict.kind === "merge" ? "Its checks passed" : null,
@@ -274,6 +282,11 @@ export class GreenMerger {
     this.publish();
     void this.checkSoon().catch(logCheckFailure);
     return { via: "redpaw", method, summary: `Set #${number} to merge when its checks pass (${method})` };
+  }
+
+  /** Whether it is being merged right now, which `stop` no longer prevents. */
+  isMerging(slug: string, number: number): boolean {
+    return this.merging === keyOf(slug, number);
   }
 
   /** Stop a waiting one; false when it was not waiting. */
@@ -385,6 +398,7 @@ export class GreenMerger {
    * tries it again. So does a merge GitHub took but has not made yet: a later read finds it merged.
    */
   private async mergeNow(merge: GreenMerge): Promise<boolean> {
+    this.merging = keyOf(merge.slug, merge.number);
     try {
       await this.history.record(
         {
@@ -412,6 +426,8 @@ export class GreenMerger {
         this.heldUntil.set(keyOf(merge.slug, merge.number), Date.now() + NOT_DONE_HOLD_MS);
       } else this.end(merge, "stopped", `GitHub refused the merge: ${message(error)}`);
       return false;
+    } finally {
+      this.merging = null;
     }
   }
 

@@ -96,8 +96,8 @@ export function withUserInstructions(instructions: string, extra: string): strin
 
 /**
  * The cache key of a summary. `ref` is what the summary was made from and changes when that
- * changes: the head commit of a pull request, "runId:attempt" of a run, or "jobId:step" of a step
- * (a job id is new for every attempt).
+ * changes: the head commit and base of a pull request (`pullSubject`), "runId:attempt" of a run, or
+ * "jobId:step" of a step (a job id is new for every attempt).
  */
 export function summaryKey(kind: SummaryKind, slug: string, ref: string): string {
   return `summary:${kind}:${slug.toLowerCase()}:${ref}`;

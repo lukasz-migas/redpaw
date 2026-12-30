@@ -761,6 +761,20 @@ Merge the pull requests of a repo, dependency updates above all, in one go. Deci
 Left out: moving on by itself after an approval or a merge, keys for closing, drafts and deleting
 the branch, a list of all shortcuts on `?`.
 
+## Step 25 - Base branches and stacks
+
+- [x] The base branch of an open pull request can be changed on its page, which first stops whatever
+      was set to merge it into the old one (ADR 0035)
+- [x] AI summaries are kept per base; an AI draft of a new pull request says when it was written for
+      another base, and one still being written for it is not used
+- [x] Try a change of base for real
+- [x] An open pull request that goes into the branch of another can be stacked on it, from its page
+      or while it is created (ADR 0036)
+- [x] Stacks are shown: the position in lists, the whole stack on the pull request page
+- [x] Try making a stack, and adding to one, for real
+- [x] A stack can be taken apart from the page of a pull request in it (ADR 0036)
+- [ ] Try taking a stack apart for real
+
 ## Review findings (2026-12-05)
 
 From a code review that read only the step 1 code. All ten were checked against the current code

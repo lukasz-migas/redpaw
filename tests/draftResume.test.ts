@@ -11,6 +11,7 @@ import { IssueDialog } from "../src/web/components/IssueDialog.tsx";
 import { NewPullDialog } from "../src/web/components/NewPullDialog.tsx";
 import { RepoRelease } from "../src/web/components/ReleasesTab.tsx";
 import { resolveDraft, useDraftEditorFocus } from "../src/web/draftResume.ts";
+import { discardDraft, draftText, listDrafts } from "../src/web/drafts.ts";
 
 const path = "/repos/app/feature:worktree";
 const worktree = { path, branch: "feature/one", changed: 1, untracked: 0, conflicted: 0 } as WorktreeState;
@@ -146,6 +147,7 @@ const pullPlan: PullPlan = {
   uncommitted: 0,
   existing: null,
   closes: null,
+  stackPlan: null,
 };
 
 describe("resuming a new pull request", () => {
@@ -210,6 +212,68 @@ describe("resuming a new pull request", () => {
       base: "maintenance",
       title: "Resume this PR",
     });
+  });
+});
+
+describe("an AI draft of a new pull request", () => {
+  it("is dropped when the base changed while it was written, and marked once it changes after", async () => {
+    let written = Promise.withResolvers<Response>();
+    const plan = {
+      ...pullPlan,
+      targets: ["org/app"],
+      commits: [{ sha: "abc1234", shortSha: "abc1234", subject: "One" }],
+    };
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/pull/draft") return written.promise;
+      if (url.startsWith("/api/issue-options?")) return Response.json({ labels: [], assignees: [] });
+      const base = new URLSearchParams(url.split("?")[1]).get("base");
+      return Response.json({ ...plan, base: base || "main" });
+    });
+    client.setQueryData(["config"], { summaryAi: { provider: "ollama" } });
+    client.setQueryData(["pull-plan", path, "", ""], plan);
+    await act(async () =>
+      root.render(
+        createElement(QueryClientProvider, { client }, createElement(NewPullDialog, { path, onClose: () => {} })),
+      ),
+    );
+    const base = document.querySelector("select");
+    const title = document.querySelector<HTMLInputElement>("input[data-draft-key]");
+    const ai = document.querySelector<HTMLButtonElement>('button[aria-label^="Write the title"]');
+    if (!base || !title || !ai) throw new Error("Missing PR form");
+    const answer = () => Response.json({ title: "Written by AI", body: "Text", provider: "Test" });
+
+    await vi.waitFor(() => expect(ai.disabled).toBe(false));
+    await act(async () => ai.click());
+    await act(async () => select(base, "maintenance"));
+    await act(async () => written.resolve(answer()));
+    await vi.waitFor(() => expect(ai.disabled).toBe(false));
+    expect(title.value).toBe("One");
+
+    written = Promise.withResolvers<Response>();
+    await act(async () => ai.click());
+    await act(async () => written.resolve(answer()));
+    await vi.waitFor(() => expect(title.value).toBe("Written by AI"));
+    expect(document.body.textContent).not.toContain("was written for");
+    await act(async () => select(base, "main"));
+    expect(document.body.textContent).toContain("was written for maintenance");
+    expect(title.value).toBe("Written by AI");
+
+    // opened again later, on the default branch
+    await act(async () => root.unmount());
+    root = createRoot(mount);
+    await act(async () =>
+      root.render(
+        createElement(QueryClientProvider, { client }, createElement(NewPullDialog, { path, onClose: () => {} })),
+      ),
+    );
+    expect(document.querySelector<HTMLInputElement>("input[data-draft-key]")?.value).toBe("Written by AI");
+    expect(document.body.textContent).toContain("was written for maintenance");
+    // it is part of the form's draft, not one of its texts, and goes with it
+    const [saved, ...others] = listDrafts();
+    expect(others).toEqual([]);
+    expect(saved && draftText(saved)).toBe("Written by AI\n\nText");
+    await act(async () => void (saved && discardDraft(saved)));
+    expect(localStorage).toHaveLength(0);
   });
 });
 
@@ -363,5 +427,46 @@ describe("the Drafts dialog", () => {
     expect(clipboard).toHaveBeenCalledWith("Recover this");
     expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Draft text"]')?.value).toBe("Recover this");
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("stacking a new pull request", () => {
+  it("is asked for with a tick, shown before it is created, and dropped with the base it was for", async () => {
+    const under = [{ number: 7, title: "Below", state: "OPEN" as const, isDraft: false }];
+    const plan = { ...pullPlan, targets: ["org/app"] };
+    const stackPlan = { under, base: "main", joins: null, added: [7], blocked: null };
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Response.json({ slug: "org/app", number: 9, warnings: ["fixture"] });
+      if (url.startsWith("/api/issue-options?")) return Response.json({ labels: [], assignees: [] });
+      const base = new URLSearchParams(url.split("?")[1]).get("base");
+      return Response.json(base === "maintenance" ? { ...plan, base, stackPlan } : plan);
+    });
+    vi.stubGlobal("fetch", fetch);
+    client.setQueryData(["pull-plan", path, "", ""], plan);
+    await act(async () =>
+      root.render(
+        createElement(QueryClientProvider, { client }, createElement(NewPullDialog, { path, onClose: () => {} })),
+      ),
+    );
+    const base = document.querySelector("select");
+    if (!base) throw new Error("Missing PR form");
+    const tick = () =>
+      [...document.querySelectorAll("label")]
+        .find((label) => label.textContent === "Stack on #7 on GitHub")
+        ?.querySelector("input");
+    expect(tick()).toBeUndefined();
+    await act(async () => select(base, "maintenance"));
+    await vi.waitFor(() => expect(tick()?.checked).toBe(false));
+    await act(async () => tick()?.click());
+    expect(document.body.textContent).toContain("GitHub makes a new stack of 2 pull requests.");
+
+    await act(async () => select(base, "main"));
+    await vi.waitFor(() => expect(tick()).toBeUndefined());
+    await act(async () => select(base, "maintenance"));
+    await vi.waitFor(() => expect(tick()?.checked).toBe(false));
+    await act(async () => tick()?.click());
+    await act(async () => button("Create pull request").click());
+    const create = fetch.mock.calls.find(([url]) => url === "/api/pull/create");
+    expect(JSON.parse(String(create?.[1]?.body))).toMatchObject({ base: "maintenance", stackOn: [7] });
   });
 });
