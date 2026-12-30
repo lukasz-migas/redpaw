@@ -43,6 +43,9 @@ describe("creating a pull request from a worktree", () => {
   let manyBranches: boolean;
   /** Branches GitHub lists as linked to issue 12. */
   let linked: string[];
+  /** Open pull requests GitHub lists from the branch `dev`. */
+  let fromDev: unknown[];
+  let refuseStack: boolean;
   const cache = new Cache(":memory:");
   const commit = (message: string) =>
     run(dir, "-c", "user.name=T", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qam", message);
@@ -99,11 +102,21 @@ describe("creating a pull request from a worktree", () => {
     refuseReviewers = false;
     manyBranches = false;
     linked = [];
+    fromDev = [];
+    refuseStack = false;
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       const method = init.method ?? "GET";
       calls.push({ method, url, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
       const { pathname } = new URL(url);
       const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      if (pathname === "/graphql" && String(init.body).includes("StackBelow")) {
+        const { ref } = (calls.at(-1)?.body as { variables: { ref: string } }).variables;
+        const nodes = ref === "refs/heads/dev" ? fromDev : [];
+        return reply({
+          data: { repository: { defaultBranchRef: { name: "main" }, ref: { associatedPullRequests: { nodes } } } },
+        });
+      }
+      if (pathname.endsWith("/stacks") && refuseStack) return reply({ message: "Not now" }, 422);
       if (pathname === "/graphql") {
         const nodes = linked.map((name) => ({ ref: { name } }));
         return reply({ data: { repository: { id: "R", issue: { id: "I", linkedBranches: { nodes } } } } });
@@ -197,6 +210,34 @@ describe("creating a pull request from a worktree", () => {
       base: "main",
       draft: true,
     });
+  });
+
+  it("offers to stack it on the pull request of the base branch, and does so when asked", async () => {
+    const pull = { number: 7, title: "Dev", state: "OPEN", isDraft: false, baseRefName: "main", stack: null };
+    expect((await planPull(cache, dir, "org/app", { base: "dev" })).stackPlan).toBeNull();
+    fromDev = [pull];
+    // the default base is asked nothing
+    expect((await planPull(cache, dir, "org/app")).stackPlan).toBeNull();
+    expect((await planPull(cache, dir, "org/app", { base: "dev" })).stackPlan).toMatchObject({
+      under: [{ number: 7 }],
+      base: "main",
+      joins: null,
+      blocked: null,
+    });
+    const stacks = () => calls.filter((call) => call.url.includes("/stacks"));
+    expect((await createPull(cache, dir, "org/app", request({ base: "dev" }))).warnings).toEqual([]);
+    expect(stacks()).toEqual([]);
+    const created = await createPull(cache, dir, "org/app", request({ base: "dev", stackOn: [7] }));
+    expect(created.warnings).toEqual([]);
+    expect(stacks()).toMatchObject([{ method: "POST", body: { pull_requests: [7, 42] } }]);
+
+    // the pull request stays when it cannot be stacked
+    refuseStack = true;
+    const kept = await createPull(cache, dir, "org/app", request({ base: "dev", stackOn: [7] }));
+    expect(kept).toMatchObject({ number: 42, warnings: ["Stack: Not now"] });
+    fromDev = [];
+    const moved = await createPull(cache, dir, "org/app", request({ base: "dev", stackOn: [7] }));
+    expect(moved).toMatchObject({ number: 42, warnings: [expect.stringContaining("changed")] });
   });
 
   it("does not push a branch that is up to date", async () => {

@@ -17,7 +17,6 @@ import {
   GitMerge,
   GitPullRequest,
   GitPullRequestClosed,
-  GitPullRequestDraft,
   type LucideIcon,
   Search,
   Timer,
@@ -104,7 +103,7 @@ import {
   TOUCH,
 } from "./SearchFilterBar.tsx";
 import { SuggestBox } from "./SuggestBox.tsx";
-import { CheckIcon, MergeBadge, REVIEW_LABEL, WorkChips } from "./status.tsx";
+import { CheckIcon, MergeBadge, PullStateIcon, REVIEW_LABEL, StackBadge, WorkChips } from "./status.tsx";
 import { UpdatePullBranch } from "./UpdatePullBranch.tsx";
 
 function List({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
@@ -765,6 +764,7 @@ export function ReviewsTab({
             title={pull.title}
             detail={`${row.owner}/${row.name} #${pull.number} by ${pull.author ?? "unknown"}, updated ${ago(pull.updatedAt, now)} ago`}
           />
+          <StackBadge stack={pull.stack} />
           {pull.isDraft && <Badge variant="outline">draft</Badge>}
         </Item>
       ))}
@@ -1503,17 +1503,6 @@ function IssueList({ issues, now, ticks }: { issues: FoundIssue[]; now: number; 
   );
 }
 
-function PullStateIcon({ pull }: { pull: FoundPull }) {
-  if (pull.state === "merged") return <GitMerge className="size-4 shrink-0 text-merged" aria-label="Merged" />;
-  if (pull.state === "closed") {
-    return <GitPullRequestClosed className="size-4 shrink-0 text-bad" aria-label="Closed" />;
-  }
-  if (pull.isDraft) {
-    return <GitPullRequestDraft className="size-4 shrink-0 text-muted-foreground" aria-label="Draft" />;
-  }
-  return <GitPullRequest className="size-4 shrink-0 text-ok" aria-label="Open" />;
-}
-
 /** What a row's own buttons do to one of the viewer's pull requests, with their toasts. */
 const MY_PULL_ACTIONS = {
   ready: { busy: "Marking ready for review:", done: "Marked ready for review:" },
@@ -1723,7 +1712,7 @@ function PullList({
               ))
             }
           >
-            <PullStateIcon pull={pull} />
+            <PullStateIcon state={pull.state} isDraft={pull.isDraft} />
             {checks !== undefined && <CheckIcon state={checks} />}
             <Lines
               title={pull.title}
@@ -1739,6 +1728,7 @@ function PullList({
                 {nudge.text}
               </Badge>
             ))}
+            <StackBadge stack={(polled ?? pull).stack} />
             {pull.isDraft && pull.state === "open" && <Badge variant="outline">draft</Badge>}
             {pull.state === "open" && <MergeBadge mergeable={pull.mergeable} isDraft={pull.isDraft} />}
             <Labels labels={pull.labels} />

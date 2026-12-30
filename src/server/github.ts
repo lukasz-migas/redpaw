@@ -28,6 +28,7 @@ import type {
   RequestTally,
   SearchFilters,
   SearchPage,
+  StackPlace,
 } from "../shared/types.ts";
 import { APP_NAME, INBOX_REASONS, ISSUE_PAGE_SIZE } from "../shared/types.ts";
 import type { Cache } from "./config.ts";
@@ -482,6 +483,15 @@ export async function attachmentLocation(url: string): Promise<string | null> {
   return response.status >= 300 && response.status < 400 && location?.startsWith("https://") ? location : null;
 }
 
+/** The fields of a pull request that `stackPlace` reads; they cost nothing, being no connections. */
+const STACK_PLACE_FIELDS = "stack { size } stackEntry { position }";
+
+/** Where a GraphQL pull request is in its stack, or undefined when it is in none. */
+function stackPlace(pull: Json): StackPlace | undefined {
+  const [position, size] = [pull.stackEntry?.position, pull.stack?.size];
+  return typeof position === "number" && typeof size === "number" ? { position, size } : undefined;
+}
+
 const REPO_FIELDS = `
   nameWithOwner url isPrivate isArchived deleteBranchOnMerge viewerCanAdminister
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
@@ -490,6 +500,7 @@ const REPO_FIELDS = `
     nodes {
       number title url isDraft updatedAt createdAt headRefName headRefOid baseRefName reviewDecision mergeable
       autoMergeRequest { enabledAt }
+      ${STACK_PLACE_FIELDS}
       headRef { target { ... on Commit { oid statusCheckRollup { state } } } }
       author { login }
       reviewRequests(first: 10) { nodes { requestedReviewer { ... on User { login } } } }
@@ -519,7 +530,10 @@ const FINGERPRINT_FIELDS = `
   defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { state } } } }
   pullRequests(states: OPEN, first: ${ITEMS_PER_REPO}, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
-    nodes { updatedAt mergeable headRef { target { ... on Commit { oid statusCheckRollup { state } } } } }
+    nodes {
+      updatedAt mergeable headRef { target { ... on Commit { oid statusCheckRollup { state } } } }
+      ${STACK_PLACE_FIELDS}
+    }
   }
   issues(states: OPEN, first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) {
     totalCount
@@ -542,7 +556,12 @@ function fingerprintOf(node: Json): string {
     pullRequests,
     issues,
   } = node;
-  const pulls = (pullRequests?.nodes ?? []).map((pull: Json) => [pull.updatedAt, pull.mergeable, pull.headRef ?? null]);
+  const pulls = (pullRequests?.nodes ?? []).map((pull: Json) => [
+    pull.updatedAt,
+    pull.mergeable,
+    pull.headRef ?? null,
+    stackPlace(pull) ?? null,
+  ]);
   return JSON.stringify([
     nameWithOwner,
     url,
@@ -654,6 +673,7 @@ export function mapRepository(node: Json): RemoteRepo {
       mergeable: mergeableOf(pull.mergeable),
       headSha: pull.headRefOid ?? "",
       autoMerge: Boolean(pull.autoMergeRequest),
+      stack: stackPlace(pull),
     }),
   );
   const issues: IssueSummary[] = (node.issues?.nodes ?? []).map(
@@ -1011,6 +1031,7 @@ export async function restSend(
   method: "POST" | "PUT" | "PATCH" | "DELETE",
   pathname: string,
   body?: unknown,
+  headers: Record<string, string> = {},
 ): Promise<Json> {
   // noted once a request slot is free, so its time is GitHub's and not the queue's
   let done: (ok: boolean) => void = () => undefined;
@@ -1018,7 +1039,7 @@ export async function restSend(
   try {
     response = await request(
       `${API}${pathname}`,
-      { method, body: body === undefined ? undefined : JSON.stringify(body) },
+      { method, headers, body: body === undefined ? undefined : JSON.stringify(body) },
       () => {
         done = noteCommand(() => `${method} ${pathname}`);
       },
@@ -1033,6 +1054,11 @@ export async function restSend(
   if (!response.ok && payload?.status !== "pending") {
     // an asynchronous merge puts its explanation in `details`
     const why = payload?.message ?? payload?.details?.message;
+    // "Validation Failed" alone says nothing; the reasons GitHub words are in `errors`
+    const reasons = (Array.isArray(payload?.errors) ? (payload.errors as Json[]) : [])
+      .map((error) => error?.message)
+      .filter((reason) => typeof reason === "string" && reason);
+    if (why && reasons.length > 0) throw new Error(`${why}: ${reasons.join("; ")}`);
     throw new Error(why ?? `GitHub responded ${response.status} ${response.statusText}`);
   }
   return payload;
@@ -1164,15 +1190,21 @@ export async function searchPulls(filters: PullFilters, page: number): Promise<P
 }
 
 /** What GitHub search does not say of an open pull request. */
-type OpenState = Required<Pick<FoundPull, "mergeable" | "checks">>;
+type OpenState = Pick<FoundPull, "mergeable" | "checks" | "stack">;
 
-/** Whether pull requests, by GraphQL node id, merge without conflicts, and their checks; one query for them all. */
+/**
+ * Whether pull requests, by GraphQL node id, merge without conflicts, their checks and their place in
+ * a stack; one query for them all.
+ */
 async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
   if (ids.length === 0) return new Map();
   const payload = await graphql(
     `query PullMergeable($ids: [ID!]!) {
       nodes(ids: $ids) {
-        ... on PullRequest { id mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } }
+        ... on PullRequest {
+          id mergeable ${STACK_PLACE_FIELDS}
+          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        }
       }
     }`,
     { ids },
@@ -1182,7 +1214,7 @@ async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
     nodes.flatMap((node): [string, OpenState][] => {
       if (typeof node?.id !== "string") return [];
       const checks = checkState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
-      return [[node.id, { mergeable: mergeableOf(node.mergeable), checks }]];
+      return [[node.id, { mergeable: mergeableOf(node.mergeable), checks, stack: stackPlace(node) }]];
     }),
   );
 }

@@ -4,7 +4,7 @@
  */
 
 import type { Hono } from "hono";
-import type { Summary } from "../../shared/types.ts";
+import { pullSubject, type Summary } from "../../shared/types.ts";
 import { aiStatus } from "../ai.ts";
 import type { AppEnv } from "../app.ts";
 import { type ActionFields, Refusal } from "../history.ts";
@@ -23,6 +23,10 @@ import {
 import { jobReport } from "../testview.ts";
 import { attempt, type RouteContext, readBody, unknownNumbered } from "./shared.ts";
 
+/** What a summary's subject looks like; a pull request's ends in a branch name, up to 255 characters. */
+const SUBJECT = /^[\w:.-]{1,80}$/;
+const PULL_SUBJECT = /^[0-9a-f]{40}:\S{1,255}$/;
+
 /** Register the routes of AI summaries. */
 export function summaryRoutes(
   app: Hono<AppEnv>,
@@ -30,12 +34,19 @@ export function summaryRoutes(
 ): void {
   app.get("/api/ai", (c) => attempt(c, 500, aiStatus));
 
-  /** The summary made earlier from the given commit, run attempt or job step, if any. Never calls a provider. */
+  /**
+   * The summary made earlier from the given pull request subject (`pullSubject`), run attempt or job
+   * step, if any. Never calls a provider.
+   */
   app.get("/api/summary", (c) => {
     const kind = c.req.query("kind");
     const slug = trackedSlug(c.req.query("slug"));
     const ref = c.req.query("ref") ?? "";
-    if ((kind !== "pull" && kind !== "run" && kind !== "step") || !slug || !/^[\w:.-]{1,80}$/.test(ref)) {
+    if (
+      (kind !== "pull" && kind !== "run" && kind !== "step") ||
+      !slug ||
+      !(kind === "pull" ? PULL_SUBJECT : SUBJECT).test(ref)
+    ) {
       return c.json({ error: "kind, slug and ref are required" }, 400);
     }
     return c.json({ summary: cache.get<Summary>(summaryKey(kind, slug, ref)) });
@@ -44,7 +55,8 @@ export function summaryRoutes(
   /**
    * Write a summary of a pull request, a failed run, or one failed step of a job (`id` the job,
    * `step` its number) with the provider from the settings. Answers with the summary and the
-   * subject it was made from: the head commit or attempt read now, which can be newer than the page's.
+   * subject it was made from: the head commit and base, or attempt, read now, which can be
+   * newer than the page's.
    */
   app.post("/api/summary", async (c) => {
     const body = await readBody(c);
@@ -89,7 +101,7 @@ export function summaryRoutes(
         };
         if (body.kind === "pull") {
           const pull = await fetchPull(slug, id);
-          const subject = pull.headSha;
+          const subject = pullSubject(pull);
           const key = summaryKey("pull", slug, subject);
           const summary = await summarise(cache, key, provider, pullInstructions, pullMaterial(pull), shared);
           return { summary, subject };

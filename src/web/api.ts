@@ -70,6 +70,7 @@ import type {
   Session,
   SetupTools,
   Snapshot,
+  StackPlan,
   Summary,
   SummaryKind,
   TestReport,
@@ -403,6 +404,24 @@ export function usePullPlan(path: string, target: string, base: string) {
   return useQuery({
     ...pullPlanQuery(path, target, base),
     placeholderData: (previous) => previous,
+  });
+}
+
+/** The branches of a repo on GitHub that a pull request can go into; null asks for nothing. */
+export function usePullBases(slug: string | null) {
+  return useQuery({
+    queryKey: ["pull-bases", slug?.toLowerCase()],
+    queryFn: () => json<{ branches: string[] }>(`/api/pull/bases?slug=${encodeURIComponent(slug ?? "")}`),
+    enabled: slug !== null,
+  });
+}
+
+/** What stacking a pull request on the one whose branch it goes into would do (ADR 0036), read while `enabled`. */
+export function useStackPlan(slug: string, number: number, enabled: boolean) {
+  return useQuery({
+    queryKey: ["stack-plan", slug.toLowerCase(), number],
+    queryFn: () => json<StackPlan>(`/api/pull/stack-plan?slug=${encodeURIComponent(slug)}&number=${number}`),
+    enabled,
   });
 }
 

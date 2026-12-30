@@ -239,6 +239,8 @@ const pull: PullDetail = {
   viewerIsAuthor: false,
   can: { edit: true, close: true, reopen: false, deleteBranch: false, push: true, triage: true },
   crossRepository: false,
+  stack: null,
+  stackableOn: [],
   deleteBranchOnMerge: false,
   headSha: sha,
   mergeable: "MERGEABLE",

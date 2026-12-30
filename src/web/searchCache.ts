@@ -211,7 +211,7 @@ export function foundIssue(issue: IssueDetail): FoundIssue {
 
 /** What a pull request's page knows of it, as the pull request browser lists it; it has no labels or assignees. */
 export function foundPull(pull: PullDetail): FoundPatch {
-  const { slug, number, title, url, updatedAt, author, isDraft, mergeable } = pull;
+  const { slug, number, title, url, updatedAt, author, isDraft, mergeable, stack } = pull;
   const state = pull.state === "OPEN" ? "open" : pull.state === "MERGED" ? "merged" : "closed";
   return {
     slug,
@@ -223,6 +223,10 @@ export function foundPull(pull: PullDetail): FoundPatch {
     isDraft,
     state,
     mergeable: state === "open" ? mergeable : undefined,
+    stack:
+      state === "open" && stack
+        ? { position: stack.pulls.findIndex((other) => other.number === number) + 1, size: stack.pulls.length }
+        : undefined,
   };
 }
 

@@ -160,7 +160,13 @@ export function newPullOf(body: Record<string, unknown>, path: string, slug: str
     reviewers: strings(body.reviewers),
     labels: strings(body.labels),
     assignees: strings(body.assignees),
+    ...(body.stackOn === undefined ? {} : { stackOn: pullNumbers(body.stackOn) ?? [] }),
   };
+}
+
+/** The pull request numbers of a request, or null when it is not a list of them. */
+export function pullNumbers(value: unknown): number[] | null {
+  return Array.isArray(value) && value.every((item) => Number.isSafeInteger(item) && item > 0) ? value : null;
 }
 
 /** The JSON object of a request body, or an empty object when the body is not one. */

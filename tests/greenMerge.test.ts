@@ -40,6 +40,7 @@ function read(change: Partial<PullRead> = {}): PullRead {
     state: "OPEN",
     isDraft: false,
     headSha: HEAD,
+    baseRef: "main",
     mergeState: "CLEAN",
     reviewDecision: null,
     checks: "SUCCESS",
@@ -86,6 +87,36 @@ describe("decide", () => {
     expect(decide(merge, read({ state: "CLOSED" }))).toMatchObject({ kind: "stop" });
     expect(decide(merge, null)).toMatchObject({ kind: "stop" });
     expect(decide(merge, read({ state: "MERGED" }))).toMatchObject({ kind: "merged" });
+  });
+});
+
+describe("decide, on another base branch", () => {
+  it("stops one that goes elsewhere now, but not one kept from before the base was noted", () => {
+    const now = read({ baseRef: "release" });
+    expect(decide({ headSha: HEAD, baseRef: "main" }, now)).toEqual({
+      kind: "stop",
+      note: "It now goes into release; set it again to merge it there",
+    });
+    expect(decide({ headSha: HEAD, baseRef: "release" }, now)).toEqual({ kind: "merge" });
+    expect(decide({ headSha: HEAD }, now)).toEqual({ kind: "merge" });
+  });
+
+  it("notes the base when it is set, and never merges it into another", async () => {
+    const merges: number[] = [];
+    let baseRef = "main";
+    const github: GreenMergeGitHub = {
+      read: async () => read({ checks: baseRef === "main" ? "PENDING" : "SUCCESS", baseRef }),
+      merge: async (_slug, number) => void merges.push(number),
+      autoMerge: async () => undefined,
+    };
+    const merger = new GreenMerger(fakeBoard().board, new Cache(":memory:"), new ActionHistory(":memory:"), github);
+    await merger.set("Org/App", 7, HEAD, null);
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "waiting", baseRef: "main" }]);
+    baseRef = "release";
+    await merger.checkSoon();
+    expect(merger.list()).toMatchObject([{ state: "stopped" }]);
+    expect(merges).toEqual([]);
   });
 });
 
