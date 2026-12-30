@@ -733,6 +733,7 @@ describe("write routes", () => {
       ["/api/issue/edit", { slug: "org/app", number: -1, field: "title", value: "t", was: "" }],
       ["/api/pull/edit", { slug: "other/repo", number: 1, field: "title", value: "t", was: "" }],
       ["/api/pull/close", { slug: "other/repo", number: 1 }],
+      ["/api/repo/prune-branches", { slug: "other/repo", items: [{ branch: "old", sha: "a".repeat(40) }] }],
       ["/api/pull/reviewers", { slug: "other/repo", number: 1, add: ["bob"], remove: [] }],
       ["/api/pull/viewed", { slug: "other/repo", number: 1, path: "a.ts", viewed: true }],
     ] as const) {
@@ -800,6 +801,22 @@ describe("write routes", () => {
       ["/api/pull/auto-merge", { slug: "org/app", number: 1, method: "squash" }, "headSha is missing"],
       ["/api/pull/delete-branch", { slug: "org/app", number: 1 }, "branch is missing"],
       ["/api/repo/delete-merged-branches", { slug: "org/elsewhere" }, "slug must be a repository on the board"],
+      [
+        "/api/repo/prune-branches",
+        { slug: "org/app", items: [{ branch: "old", sha: "main" }] },
+        "Each item needs a branch name and a full commit SHA",
+      ],
+      [
+        "/api/repo/prune-branches",
+        {
+          slug: "org/app",
+          items: [
+            { branch: "old", sha: head },
+            { branch: "old", sha: head },
+          ],
+        },
+        "old is listed twice",
+      ],
       [
         "/api/pull/viewed",
         { slug: "org/app", number: 1, path: "a.ts", viewed: "yes" },

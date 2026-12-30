@@ -252,7 +252,7 @@ function BatchLine({
 }) {
   const newest = row.entries[0] as ActionEntry;
   const Icon = CATEGORY_ICON[actionCategory(newest.type)];
-  const noun = row.label === "Prune" ? "branches" : "repositories";
+  const noun = ["Prune", "Prune GitHub branches"].includes(row.label) ? "branches" : "repositories";
   return (
     <div className={cn("flex items-center rounded-md", selected && "bg-muted")}>
       <button

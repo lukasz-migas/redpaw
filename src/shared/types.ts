@@ -1425,6 +1425,22 @@ export interface BulkResult {
  */
 export type BulkEvent = { total: number } | { result: BulkResult };
 
+/** Maximum number of GitHub branch deletions per request. */
+export const REMOTE_PRUNE_BATCH_LIMIT = 1000;
+
+/** The GitHub branch and exact tip selected for pruning. */
+export interface RemotePruneRequest {
+  branch: string;
+  sha: string;
+}
+
+/** A GitHub branch with a merged pull request for its current tip. */
+export interface RemotePruneCandidate extends RemotePruneRequest {
+  /** The branch the pull request merged into. */
+  base: string;
+  pull: number;
+}
+
 /**
  * A local branch whose work has landed, with the worktree it is checked out in, offered for
  * removal (ADR 0018). The main clone's branch and the default branch are never offered.

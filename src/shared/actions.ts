@@ -25,6 +25,7 @@ export const ACTION_TYPES = [
   "git.branch",
   "git.merge",
   "git.prune",
+  "git.prune-remote",
   "git.start-work",
   "git.tag",
   "git.release-run",

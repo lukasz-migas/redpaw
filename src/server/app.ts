@@ -31,6 +31,7 @@ import { overviewRoutes } from "./routes/overview.ts";
 import { pullRoutes } from "./routes/pulls.ts";
 import { releaseRoutes } from "./routes/releases.ts";
 import { remoteRoutes } from "./routes/remote.ts";
+import { remotePruneRoutes } from "./routes/remotePrune.ts";
 import { routeContext } from "./routes/shared.ts";
 import { summaryRoutes } from "./routes/summaries.ts";
 import { driftRoutes } from "./routes/versionDrift.ts";
@@ -134,6 +135,7 @@ export function createApp(
   remoteRoutes(app, context);
   boardRoutes(app, context);
   gitRoutes(app, context);
+  remotePruneRoutes(app, context);
   overviewRoutes(app, context);
   releaseRoutes(app, context);
   driftRoutes(app, context, bumpFile);

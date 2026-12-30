@@ -4,7 +4,8 @@
  */
 
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
-import { CirclePlus, CloudDownload, Eye, EyeOff, GitBranchMinus, RefreshCw } from "lucide-react";
+import { ChevronDown, CirclePlus, CloudDownload, Eye, EyeOff, GitBranchMinus, RefreshCw, Trash2 } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ import { InsightsLoading } from "./PageLoading.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
 import { ReadStatus } from "./ReadStatus.tsx";
 import { RepoRelease } from "./ReleasesTab.tsx";
+import { RemotePruneDialog } from "./RemotePruneDialog.tsx";
 import { RepoActions } from "./RepoActions.tsx";
 import { RepoCommits } from "./RepoCommits.tsx";
 import { RepoHealthPanel } from "./RepoHealth.tsx";
@@ -44,6 +46,8 @@ export type RepoTab = "worktrees" | "commits" | "pulls" | "issues" | "actions" |
 
 /** Hides the text of a button beside the title, leaving its icon and tooltip, when the row lacks the room for it. */
 const HEADER_TEXT = "@max-[44rem]/toolbar:sr-only";
+const PRUNE_MENU_ITEM =
+  "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 outline-none data-highlighted:bg-accent data-highlighted:text-accent-foreground data-disabled:opacity-50";
 
 /** The names of a repo address that belong to each tab: its search, filters and sort. */
 const TAB_PARAMS: Partial<Record<RepoTab, readonly (keyof RepoParams)[]>> = {
@@ -246,8 +250,10 @@ export function RepoPage({
       }
     },
   });
-  const [pruning, setPruning] = useState(false);
+  const [pruning, setPruning] = useState<"local" | "github" | null>(null);
   const prunePaths = local ? clonePaths(local) : [];
+  const canPruneLocal = Boolean(local?.origin && prunePaths.length > 0);
+  const canPruneGitHub = Boolean(signedIn && onGitHub && !onGitHub.isArchived);
   const [committing, setCommitting] = useState(false);
   const back = <Breadcrumbs />;
   const refreshButton = (
@@ -344,15 +350,37 @@ export function RepoPage({
                   <span className={HEADER_TEXT}>Fetch</span>
                 </Button>
               )}
-              {local?.origin && prunePaths.length > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  title="Prune worktrees and branches"
-                  onClick={() => setPruning(true)}
-                >
-                  <GitBranchMinus /> <span className={HEADER_TEXT}>Prune</span>
-                </Button>
+              {(canPruneLocal || canPruneGitHub) && (
+                <DropdownMenu.Root modal={false}>
+                  <DropdownMenu.Trigger asChild>
+                    <Button variant="outline" size="sm" title="Prune" disabled={readOnly}>
+                      <GitBranchMinus /> <span className={HEADER_TEXT}>Prune</span>
+                      <ChevronDown className="size-3 text-muted-foreground" />
+                    </Button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content
+                      align="end"
+                      sideOffset={4}
+                      className="z-50 min-w-52 rounded-lg border bg-popover p-1 text-sm text-popover-foreground shadow-md outline-none"
+                    >
+                      <DropdownMenu.Item
+                        className={PRUNE_MENU_ITEM}
+                        disabled={!canPruneLocal}
+                        onSelect={() => setPruning("local")}
+                      >
+                        <GitBranchMinus className="size-4" /> Prune worktrees and branches
+                      </DropdownMenu.Item>
+                      <DropdownMenu.Item
+                        className={PRUNE_MENU_ITEM}
+                        disabled={!canPruneGitHub}
+                        onSelect={() => setPruning("github")}
+                      >
+                        <Trash2 className="size-4" /> Prune GitHub branches
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
               )}
             </div>
           </div>
@@ -374,16 +402,17 @@ export function RepoPage({
           {githubStatus}
         </div>
         <ErrorText error={refresh.error} />
-        {pruning && local && (
+        {pruning === "local" && local && (
           // one worktree of each clone on this row names that clone; a row can hold several clones
           <PruneDialog
             paths={prunePaths}
             onClose={() => {
-              setPruning(false);
+              setPruning(null);
               void queryClient.invalidateQueries({ queryKey: ["finished"] });
             }}
           />
         )}
+        {pruning === "github" && onGitHub && <RemotePruneDialog repo={onGitHub} onClose={() => setPruning(null)} />}
         {committing && (
           // outside the worktrees tab, so switching tabs keeps its choices and drafts
           <Suspense fallback={null}>
@@ -432,7 +461,7 @@ export function RepoPage({
             onGitHub={onGitHub}
             params={params}
             now={now}
-            onPrune={() => setPruning(true)}
+            onPrune={() => setPruning("local")}
             onCommitMany={() => setCommitting(true)}
           />
         </div>
