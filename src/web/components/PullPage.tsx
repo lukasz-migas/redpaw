@@ -25,6 +25,7 @@ import {
   RotateCcw,
   Timer,
   Trash2,
+  Unlink,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { type ReactElement, useEffect, useRef, useState } from "react";
@@ -107,6 +108,7 @@ type PullAction =
   | "delete-branch"
   | "base"
   | "stack"
+  | "unstack"
   | "reviewers"
   | "labels"
   | "assignees";
@@ -127,6 +129,7 @@ const ACTION_TEXT: Record<PullAction, { busy: string; done: string }> = {
   "delete-branch": { busy: "Deleting the branch of", done: "Deleted the branch of" },
   base: { busy: "Changing the base branch of", done: "Changed the base branch of" },
   stack: { busy: "Stacking", done: "Stacked" },
+  unstack: { busy: "Taking apart the stack of", done: "Took apart the stack of" },
   reviewers: { busy: "Saving the reviewers of", done: "Saved the reviewers of" },
   labels: { busy: "Saving the labels of", done: "Saved the labels of" },
   assignees: { busy: "Saving the assignees of", done: "Saved the assignees of" },
@@ -290,6 +293,7 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       base?: string;
       was?: string;
       under?: number[];
+      leaving?: number[];
     }) => {
       const name = `pull request #${pull.number}`;
       return tracked(
@@ -314,12 +318,16 @@ function usePullAct(pull: PullDetail, clonePath: string | null) {
       if (action === "checkout" || isQueued(answer)) return;
       if (action === "merge") mergedPull(client, pull.slug, pull.number);
       if (CHANGES_DEPS.has(action)) void client.invalidateQueries({ queryKey: ["deps"] });
+      // the others of the stack changed with it, so their pages are read again when opened
+      if (action === "stack" || action === "unstack") {
+        void client.invalidateQueries({ queryKey: ["pull", pull.slug.toLowerCase()], refetchType: "none" });
+      }
       await reloadAfterWrite(client, pull);
     },
     // a close whose comment failed did close it, and a base or a stack may have been changed elsewhere,
     // or auto-merge turned off before GitHub refused it; the page then shows that
     onError: (_error, { action }) =>
-      action === "close" || action === "base" || action === "stack" ? reloadAfterWrite(client, pull) : undefined,
+      ["close", "base", "stack", "unstack"].includes(action) ? reloadAfterWrite(client, pull) : undefined,
   });
 }
 
@@ -674,13 +682,7 @@ function ChangeBase({ pull }: { pull: PullDetail }) {
         title={`Change the base branch of pull request #${pull.number}?`}
         description={
           pull.stack ? (
-            <>
-              It is in a GitHub stack, which sets its base branch, so it is not changed here.{" "}
-              <a className="underline" href={pull.url} target="_blank" rel="noreferrer">
-                Open it on GitHub
-              </a>
-              .
-            </>
+            <>It is in a GitHub stack, which sets its base branch. Unstack it first, under Stack on this page.</>
           ) : (
             <>
               It goes into <code>{pull.baseRef}</code> now. Another base changes which commits and files it shows, and
@@ -733,16 +735,17 @@ function ChangeBase({ pull }: { pull: PullDetail }) {
 }
 
 /**
- * The GitHub stack of the pull request; for one in none that goes into the branch of another, the
- * offer to stack it there, after a dialog that shows the stack it would make (ADR 0036).
+ * The GitHub stack of the pull request, and taking it apart; for one in none that goes into the branch
+ * of another, the offer to stack it there, after a dialog that shows the stack it would make (ADR 0036).
  */
 function StackSection({ pull }: { pull: PullDetail }) {
   const [open, setOpen] = useState(false);
   const act = usePullAct(pull, null);
-  const plan = useStackPlan(pull.slug, pull.number, open);
+  const plan = useStackPlan(pull.slug, pull.number, open && !pull.stack);
   const { stack } = pull;
   if (stack) {
     const position = stack.pulls.findIndex((other) => other.number === pull.number) + 1;
+    const leaving = stack.pulls.filter((other) => other.state !== "MERGED").map((other) => other.number);
     return (
       <Section
         title="Stack"
@@ -753,6 +756,23 @@ function StackSection({ pull }: { pull: PullDetail }) {
         }
       >
         <StackList slug={pull.slug} pulls={stack.pulls} base={stack.base} current={pull.number} />
+        {pull.can.push && leaving.length > 0 && (
+          <Button variant="outline" size="control" disabled={act.isPending} onClick={() => setOpen(true)}>
+            <Unlink /> Unstack
+          </Button>
+        )}
+        <ConfirmDialog
+          open={open}
+          title="Take this stack apart?"
+          description={`${leaving.map((number) => `#${number}`).join(", ")} will no longer be in a stack.${leaving.length < stack.pulls.length ? " Those already merged stay in it." : ""} Each keeps the branch it goes into, so all but the lowest then merge into the branch of the one below, also by auto-merge.`}
+          confirmLabel="Unstack"
+          disabled={act.isPending}
+          onCancel={() => setOpen(false)}
+          onConfirm={() => {
+            setOpen(false);
+            act.mutate({ action: "unstack", leaving });
+          }}
+        />
       </Section>
     );
   }
@@ -775,7 +795,7 @@ function StackSection({ pull }: { pull: PullDetail }) {
       <ConfirmDialog
         open={open}
         title={`Stack pull request #${pull.number} on #${below.number}?`}
-        description="GitHub then shows them as one stack, and they merge one at a time from the bottom up. A stack can be taken apart again on GitHub, not here."
+        description="GitHub then shows them as one stack, and they merge one at a time from the bottom up. You can unstack them again later."
         confirmLabel="Stack"
         // the list may be one read before, until it is read again
         disabled={!shown || shown.blocked !== null || plan.isFetching || plan.isError || act.isPending}

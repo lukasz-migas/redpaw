@@ -476,7 +476,7 @@ export async function changePullBase(
     throw new PullChanged("The pull request's base branch changed. Review the current base and choose again.");
   }
   if (base === was) throw new Refusal(`It already goes into ${base}`);
-  if (pull.stack) throw new Refusal("It is in a GitHub stack, which sets its base branch, so it is not changed here");
+  if (pull.stack) throw new Refusal("It is in a GitHub stack, which sets its base branch; unstack it first");
   if (pull.head?.ref === base && pull.head?.repo?.full_name?.toLowerCase() === slug.toLowerCase()) {
     throw new Refusal("That is the branch of the pull request itself");
   }

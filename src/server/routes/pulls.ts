@@ -50,7 +50,7 @@ import {
   updatePullBranch,
 } from "../pulls.ts";
 import { Queued, type RetrySpec } from "../retryQueue.ts";
-import { planStack, stackPull } from "../stacks.ts";
+import { planStack, stackPull, unstackPulls } from "../stacks.ts";
 import { PULL_DRAFT_INSTRUCTIONS, parseCommitMessage, withUserInstructions } from "../summaries.ts";
 import {
   attempt,
@@ -482,6 +482,19 @@ export function pullRoutes(
         run: async (known) => {
           await stackPull(slug, number, under);
           known.summary = `Stacked ${on}`;
+        },
+      };
+    },
+    unstack: (slug, number, body) => {
+      const leaving = pullNumbers(body.leaving);
+      if (!leaving?.length) throw new Error("leaving must list the pull requests to take out of the stack");
+      const which = leaving.map((other) => `#${other}`).join(", ");
+      return {
+        summary: `Unstack ${which}`,
+        run: async (known) => {
+          const note = await unstackPulls(slug, number, leaving);
+          known.summary = `Unstacked ${which}${note ? `; ${note}` : ""}`;
+          return note;
         },
       };
     },

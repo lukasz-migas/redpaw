@@ -28,4 +28,8 @@ the branch of another is not in a stack by itself: GitHub has to be asked, and o
   one, with the one to merge first named; the server checks that again (ADR 0034).
 - Lists show the position from the bottom, such as 2/3. It is part of the cheap check for changes too,
   as GitHub does not say whether stacking counts as an update of the pull request.
-- Taking a stack apart is left to GitHub.
+- A stack is taken apart from the page of any pull request in it, after a dialog that names those that
+  leave. GitHub has no way to take out only some: all that are not merged leave, except those queued to
+  merge, which are then named. They keep their base branches, so one can be merged into the branch
+  below it, which GitHub does not do within a stack. When the stack is no longer the one shown,
+  nothing is sent.

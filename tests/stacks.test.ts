@@ -31,6 +31,8 @@ describe("stacking pull requests (ADR 0036)", () => {
   let history: ActionHistory;
   let plan: (number: number) => Promise<Response>;
   let stack: (number: number, under: unknown) => Promise<Response>;
+  let unstack: (number: number, leaving: unknown) => Promise<Response>;
+  let left: Response;
 
   const node = (pull: Pull): Record<string, unknown> => {
     const members = pulls.filter((other) => pull.stack && other.stack === pull.stack);
@@ -61,11 +63,13 @@ describe("stacking pull requests (ADR 0036)", () => {
     ];
     sent = [];
     refusal = null;
+    left = new Response(null, { status: 204 });
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       const path = url.replace("https://api.github.com", "");
       const body = JSON.parse(String(init.body ?? "null"));
       if (path !== "/graphql") {
         sent.push({ path, body, version: new Headers(init.headers).get("X-GitHub-Api-Version") ?? "" });
+        if (!refusal && path.endsWith("/unstack")) return left;
         return refusal
           ? Response.json({ message: refusal.message }, { status: refusal.status })
           : Response.json({ number: 9 }, { status: 201 });
@@ -98,10 +102,12 @@ describe("stacking pull requests (ADR 0036)", () => {
     const headers = { host: "127.0.0.1:4317", "content-type": "application/json" };
     plan = async (number) =>
       app.request(`/api/pull/stack-plan?slug=org/app&number=${number}`, { headers }, { local: true });
-    stack = async (number, under) => {
-      const body = JSON.stringify({ slug: "org/app", number, under });
-      return app.request("/api/pull/stack", { method: "POST", headers, body }, { local: true });
+    const send = async (action: string, fields: Record<string, unknown>) => {
+      const body = JSON.stringify({ slug: "org/app", ...fields });
+      return app.request(`/api/pull/${action}`, { method: "POST", headers, body }, { local: true });
     };
+    stack = (number, under) => send("stack", { number, under });
+    unstack = (number, leaving) => send("unstack", { number, leaving });
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -177,6 +183,35 @@ describe("stacking pull requests (ADR 0036)", () => {
     expect(refused.status).toBe(502);
     expect(await refused.json()).toEqual({ error: "Stack is being modified" });
     expect(history.list({}).entries[0]).toMatchObject({ status: "failed", summary: "Stack #2 on #1" });
+  });
+
+  it("takes a stack apart, from any pull request in it", async () => {
+    pulls = pulls.map((pull) => ({ ...pull, stack: 9 }));
+    const done = await unstack(2, [1, 2, 3]);
+    expect(done.status).toBe(200);
+    expect(await done.json()).toEqual({ ok: true });
+    expect(sent).toEqual([{ path: "/repos/Org/App/stacks/9/unstack", body: null, version: "2026-03-10" }]);
+    expect(history.list({}).entries[0]).toMatchObject({ type: "pull.unstack", summary: "Unstacked #1, #2, #3" });
+  });
+
+  it("leaves merged ones in the stack, and names one GitHub kept", async () => {
+    pulls = pulls.map((pull) => ({ ...pull, stack: 9, state: pull.number === 1 ? "MERGED" : "OPEN" }));
+    left = Response.json({
+      pull_requests: [
+        { number: 1, merged_at: "2026-12-30T10:00:00Z" },
+        { number: 2, merged_at: null },
+      ],
+    });
+    const done = await unstack(3, [2, 3]);
+    expect(await done.json()).toEqual({ ok: true, note: expect.stringContaining("kept #2 in the stack") });
+  });
+
+  it("takes nothing apart when the stack is no longer the one the page showed", async () => {
+    expect((await unstack(2, [1, 2])).status).toBe(409); // in no stack
+    pulls = pulls.map((pull) => ({ ...pull, stack: 9 }));
+    expect((await unstack(2, [1, 2])).status).toBe(409);
+    expect((await unstack(2, [])).status).toBe(400);
+    expect(sent).toEqual([]);
   });
 
   it("lists a stack bottom first, whatever order GitHub answers in", () => {

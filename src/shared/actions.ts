@@ -38,6 +38,7 @@ export const ACTION_TYPES = [
   "pull.edit",
   "pull.base",
   "pull.stack",
+  "pull.unstack",
   "pull.close",
   "pull.reopen",
   "pull.ready",

@@ -767,11 +767,13 @@ the branch, a list of all shortcuts on `?`.
       was set to merge it into the old one (ADR 0035)
 - [x] AI summaries are kept per base; an AI draft of a new pull request says when it was written for
       another base, and one still being written for it is not used
-- [ ] Try a change of base for real
+- [x] Try a change of base for real
 - [x] An open pull request that goes into the branch of another can be stacked on it, from its page
       or while it is created (ADR 0036)
 - [x] Stacks are shown: the position in lists, the whole stack on the pull request page
-- [ ] Try making a stack, and adding to one, for real
+- [x] Try making a stack, and adding to one, for real
+- [x] A stack can be taken apart from the page of a pull request in it (ADR 0036)
+- [ ] Try taking a stack apart for real
 
 ## Review findings (2026-12-05)
 

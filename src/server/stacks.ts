@@ -1,4 +1,4 @@
-/** Making GitHub stacks from open pull requests that go into each other's branches (ADR 0036). */
+/** Making GitHub stacks from open pull requests that go into each other's branches, and taking them apart (ADR 0036). */
 
 import type { StackPlan } from "../shared/types.ts";
 import { graphql, type Json, restSend } from "./github.ts";
@@ -122,4 +122,31 @@ export async function stackNewPull(
   under: number[],
 ): Promise<void> {
   await sendStack(slug, number, await stackUnder(slug, head, base), under);
+}
+
+/**
+ * Take the stack of a pull request apart: every one not merged leaves it and keeps its base branch.
+ * `leaving` are those the page showed, bottom first. Returns a note when GitHub kept one of them.
+ */
+export async function unstackPulls(slug: string, number: number, leaving: number[]): Promise<string | undefined> {
+  const repository = await repositoryOf(
+    `query Unstack($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${STACK_FIELD} } }
+    }`,
+    slug,
+    { number },
+  );
+  const stack = mapStack(repository.pullRequest ?? {});
+  const now = stack?.pulls.filter((pull) => pull.state !== "MERGED").map((pull) => pull.number);
+  if (!stack || now?.join() !== leaving.join()) {
+    throw new PullChanged("The stack changed. Look at it again before taking it apart.");
+  }
+  // answers nothing when the whole stack is gone, or else what is left of it
+  const left = await restSend("POST", `/repos/${slug}/stacks/${stack.number}/unstack`, undefined, STACKS_API);
+  const kept = ((left?.pull_requests ?? []) as Json[])
+    .filter((pull) => leaving.includes(pull.number) && !pull.merged_at)
+    .map((pull) => `#${pull.number}`);
+  return kept.length > 0
+    ? `GitHub kept ${kept.join(", ")} in the stack, as it does with one queued to merge`
+    : undefined;
 }

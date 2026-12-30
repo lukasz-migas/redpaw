@@ -268,4 +268,25 @@ describe("pull request confirmations", () => {
     expect(mount.textContent).toContain("It is stacked on #4; merge #4 first.");
     expect(button(mount, "Merge").disabled).toBe(true);
   });
+
+  it("takes the stack apart once confirmed, and only for who may push", async () => {
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const pulls = [stackedPull(3, "First", "MERGED"), stackedPull(4, "Below"), stackedPull(5, "Add a feature")];
+    const stack = { number: 9, base: "main", pulls };
+    await showPull({ stack });
+    await vi.waitFor(() => expect(mount.textContent).toContain("3 of 3 from the bottom"));
+    expect(mount.textContent).not.toContain("Unstack");
+    await showPull({ stack, can: { ...pull.can, push: true } });
+    const open = await vi.waitFor(() => button(mount, "Unstack"));
+    await act(async () => open.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("#4, #5 will no longer be in a stack. Those already merged stay in it.");
+    clock.mockReturnValue(1_000 + CONFIRM_GRACE_MS + 100);
+    await act(async () => button(dialog, "Unstack").click());
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      "/api/pull/unstack",
+      expect.objectContaining({ slug: pull.slug, number: pull.number, leaving: [4, 5] }),
+    );
+  });
 });
