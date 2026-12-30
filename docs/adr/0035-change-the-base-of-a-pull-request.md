@@ -17,6 +17,8 @@ right on GitHub. With several branches in work at once, one often goes into anot
   auto-merge, merge when green (ADR 0025) and merges in the retry queue (ADR 0028). They stay stopped
   when GitHub then refuses the change, and the error says so. The other order could merge it into a
   base nobody approved.
+- While redpaw is merging it (merge when green, or the retry queue), the change is refused, as that merge
+  could still land in the new base.
 - Merge when green also notes the base it was set at and stops on another, for a base changed on
   GitHub. That includes GitHub itself moving a pull request whose base branch was deleted.
 - An AI summary is kept per head commit and base, since another base is another diff. Summaries
