@@ -1038,13 +1038,13 @@ export async function restSend(
   return payload;
 }
 
-/** Pages of 100 branches read at most: a thousand branches. */
+/** Default number of pages of 100 branches to read. */
 const MAX_BRANCH_PAGES = 10;
 
-/** Branch names of a repo (up to a thousand), for the pin picker and the base of a pull request. */
-export async function listBranches(cache: Cache, slug: string): Promise<string[]> {
+/** Branch names of a repo. The default cap suits pickers, and Infinity reads all pages. */
+export async function listBranches(cache: Cache, slug: string, maxPages = MAX_BRANCH_PAGES): Promise<string[]> {
   const names: string[] = [];
-  for (let page = 1; page <= MAX_BRANCH_PAGES; page += 1) {
+  for (let page = 1; page <= maxPages; page += 1) {
     const body = (await restGet(cache, `/repos/${slug}/branches?per_page=100&page=${page}`)) as Json[];
     names.push(...body.map((branch) => branch.name));
     if (body.length < 100) break;

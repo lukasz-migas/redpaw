@@ -10,7 +10,13 @@ const BRANCHES_PER_QUERY = 20;
 
 type BranchCheck = RemotePruneCandidate | string;
 
-function checkBranch(repo: Json, branch: string, index: number): BranchCheck {
+async function checkBranch(
+  slug: string,
+  repo: Json,
+  branch: string,
+  index: number,
+  before: string | null,
+): Promise<BranchCheck> {
   if (branch === repo.defaultBranchRef.name) return "It is the default branch";
   const ref = repo[`ref${index}`];
   if (!ref || ref.name !== branch || ref.prefix !== "refs/heads/") return "The branch is gone";
@@ -31,15 +37,30 @@ function checkBranch(repo: Json, branch: string, index: number): BranchCheck {
       pull.headRefName === branch &&
       pull.headRefOid === sha,
   );
-  if (!merged) return "The current tip was not merged into the default branch through a pull request";
+  if (!merged) {
+    const page = ref.mergedHeads?.pageInfo;
+    if (!page?.hasPreviousPage) return "The current tip was not merged into the default branch through a pull request";
+    const cursor = page.startCursor;
+    if (typeof cursor !== "string" || !cursor || cursor === before) {
+      throw new Error("GitHub did not provide a cursor for older merged pull requests");
+    }
+    // Check the live branch again on each page, including immediately before a delete.
+    const older = await inspectBranches(slug, [branch], cursor);
+    if (older.repo !== repo.id) throw new Error("The repository changed while checking the branch");
+    return older.checks[0] ?? "GitHub did not report the branch";
+  }
   if (merged.viewerCanDeleteHeadRef !== true) return "GitHub does not let you delete the branch";
   return { branch, sha, base: merged.baseRefName, pull: merged.number };
 }
 
 /** Use the same live eligibility checks in the preview and just before a delete. */
-async function inspectBranches(slug: string, branches: string[]): Promise<{ repo: string; checks: BranchCheck[] }> {
+async function inspectBranches(
+  slug: string,
+  branches: string[],
+  before: string | null = null,
+): Promise<{ repo: string; checks: BranchCheck[] }> {
   const [owner, name] = slug.split("/");
-  const variables: Record<string, unknown> = { owner, name };
+  const variables: Record<string, unknown> = { owner, name, before };
   const parameters: string[] = [];
   const fields = branches.map((branch, index) => {
     variables[`branch${index}`] = branch;
@@ -51,13 +72,14 @@ async function inspectBranches(slug: string, branches: string[]): Promise<{ repo
         name prefix target { oid }
         refUpdateRule { pattern allowsDeletions }
         openHeads: associatedPullRequests(states: OPEN, first: 1) { totalCount }
-        mergedHeads: associatedPullRequests(states: MERGED, last: 20) {
+        mergedHeads: associatedPullRequests(states: MERGED, last: 20, before: $before) {
           nodes { number state isCrossRepository repository { id } baseRefName headRefName headRefOid viewerCanDeleteHeadRef }
+          pageInfo { hasPreviousPage startCursor }
         }
       }`;
   });
   const payload = await graphql(
-    `query RemotePruneBranches($owner: String!, $name: String!, ${parameters.join(", ")}) {
+    `query RemotePruneBranches($owner: String!, $name: String!, $before: String, ${parameters.join(", ")}) {
       repository(owner: $owner, name: $name) {
         id isArchived viewerPermission defaultBranchRef { name }
         ${fields.join("\n")}
@@ -73,12 +95,14 @@ async function inspectBranches(slug: string, branches: string[]): Promise<{ repo
   if (!["WRITE", "MAINTAIN", "ADMIN"].includes(repo.viewerPermission)) {
     throw new Error("GitHub write access is required to prune branches");
   }
-  return { repo: repo.id, checks: branches.map((branch, index) => checkBranch(repo, branch, index)) };
+  const checks: BranchCheck[] = [];
+  for (const [index, branch] of branches.entries()) checks.push(await checkBranch(slug, repo, branch, index, before));
+  return { repo: repo.id, checks };
 }
 
 /** Preview still-present GitHub branches with a same-repository merge for their exact tip. */
 export async function remotePruneCandidates(cache: Cache, slug: string): Promise<RemotePruneCandidate[]> {
-  const branches = [...new Set(await listBranches(cache, slug))];
+  const branches = [...new Set(await listBranches(cache, slug, Infinity))];
   const candidates: RemotePruneCandidate[] = [];
   for (let start = 0; start < branches.length; start += BRANCHES_PER_QUERY) {
     const { checks } = await inspectBranches(slug, branches.slice(start, start + BRANCHES_PER_QUERY));

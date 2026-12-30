@@ -10,7 +10,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
-import type { BulkEvent, BulkResult, RemotePruneRequest, RemoteRepo } from "../../shared/types.ts";
+import {
+  type BulkEvent,
+  type BulkResult,
+  REMOTE_PRUNE_BATCH_LIMIT,
+  type RemotePruneRequest,
+  type RemoteRepo,
+} from "../../shared/types.ts";
 import { postLines, useRemotePruneCandidates } from "../api.ts";
 import { errorMessage, finishSteps, showProgress, showToast } from "../toast.ts";
 import { ErrorText } from "./form.tsx";
@@ -36,12 +42,15 @@ export function RemotePruneDialog({ repo, onClose }: { repo: RemoteRepo; onClose
       const toast = showProgress(label, 0, items.length);
       setProgress(0);
       try {
-        await postLines<BulkEvent>("/api/repo/prune-branches", { slug, items }, (event) => {
-          if ("total" in event) return;
-          results.push(event.result);
-          setProgress(results.length);
-          showProgress(label, results.length, items.length, toast);
-        });
+        for (let start = 0; start < items.length; start += REMOTE_PRUNE_BATCH_LIMIT) {
+          const batch = items.slice(start, start + REMOTE_PRUNE_BATCH_LIMIT);
+          await postLines<BulkEvent>("/api/repo/prune-branches", { slug, items: batch }, (event) => {
+            if ("total" in event) return;
+            results.push(event.result);
+            setProgress(results.length);
+            showProgress(label, results.length, items.length, toast);
+          });
+        }
       } catch (error) {
         showToast("error", errorMessage(error), toast, { history: true });
         throw error;

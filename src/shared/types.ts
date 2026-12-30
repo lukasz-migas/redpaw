@@ -1415,6 +1415,9 @@ export interface BulkResult {
  */
 export type BulkEvent = { total: number } | { result: BulkResult };
 
+/** Maximum number of GitHub branch deletions per request. */
+export const REMOTE_PRUNE_BATCH_LIMIT = 1000;
+
 /** The GitHub branch and exact tip selected for pruning. */
 export interface RemotePruneRequest {
   branch: string;

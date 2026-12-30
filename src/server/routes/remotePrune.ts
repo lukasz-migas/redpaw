@@ -2,7 +2,7 @@
 
 import type { Hono } from "hono";
 import { stream } from "hono/streaming";
-import type { BulkEvent, RemotePruneRequest } from "../../shared/types.ts";
+import { type BulkEvent, REMOTE_PRUNE_BATCH_LIMIT, type RemotePruneRequest } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
 import { newBatch } from "../history.ts";
 import { pruneRemoteBranch, remotePruneCandidates } from "../remotePrune.ts";
@@ -21,8 +21,8 @@ export function remotePruneRoutes(app: Hono<AppEnv>, { cache, history, record, t
     const slug = trackedSlug(body.slug);
     if (!slug) return unknownRepo(c);
     const items: unknown[] = Array.isArray(body.items) ? body.items : [];
-    if (items.length === 0 || items.length > 1000) {
-      return c.json({ error: "items must list 1 to 1000 GitHub branches" }, 400);
+    if (items.length === 0 || items.length > REMOTE_PRUNE_BATCH_LIMIT) {
+      return c.json({ error: `items must list 1 to ${REMOTE_PRUNE_BATCH_LIMIT} GitHub branches` }, 400);
     }
     const selected = new Map<string, RemotePruneRequest>();
     for (const item of items) {

@@ -12,6 +12,7 @@ import {
   graphql,
   inboxPaths,
   issueSearchQuery,
+  listBranches,
   listMentions,
   mapRepository,
   pullSearchQuery,
@@ -97,9 +98,12 @@ describe("pruning merged branches on GitHub", () => {
   ];
   const writes: Record<string, unknown>[] = [];
 
-  function stub({ open = false, pushed = false, refused = false } = {}) {
-    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      if (!init.body) return Response.json(branchNames.map((name) => ({ name })));
+  function stub({ open = false, pushed = false, refused = false, olderMerge = false, pages = [branchNames] } = {}) {
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!init.body) {
+        const page = Number(new URL(url).searchParams.get("page"));
+        return Response.json((pages[page - 1] ?? []).map((name) => ({ name })));
+      }
       const { query, variables } = JSON.parse(String(init.body));
       if (query.includes("updateRefs")) {
         writes.push(variables);
@@ -109,6 +113,7 @@ describe("pruning merged branches on GitHub", () => {
             : { data: { updateRefs: { clientMutationId: null } } },
         );
       }
+      if (variables.before) expect(variables.before).toBe("older-merge");
       const repository: Record<string, unknown> = {
         id: "REPO",
         isArchived: false,
@@ -117,6 +122,8 @@ describe("pruning merged branches on GitHub", () => {
       };
       for (let index = 0; variables[`branch${index}`]; index += 1) {
         const name = variables[`branch${index}`];
+        const tip = name === "moved" || name === "older/done" || pushed ? newer : sha;
+        const hasOlderMerge = olderMerge && name === "feature/done" && !variables.before;
         expect(variables[`ref${index}`]).toBe(`refs/heads/${name}`);
         repository[`base${index}`] = { totalCount: name === "stack-base" || open ? 1 : 0 };
         repository[`ref${index}`] =
@@ -125,15 +132,17 @@ describe("pruning merged branches on GitHub", () => {
             : {
                 name,
                 prefix: "refs/heads/",
-                target: { oid: name === "moved" || pushed ? newer : sha },
+                target: { oid: tip },
                 refUpdateRule: name === "protected" ? { pattern: name, allowsDeletions: false } : null,
-                openHeads: { totalCount: name === "open-head" ? 1 : 0 },
+                openHeads: { totalCount: name === "open-head" || name.startsWith("open/") ? 1 : 0 },
                 mergedHeads: {
+                  pageInfo: { hasPreviousPage: hasOlderMerge, startCursor: hasOlderMerge ? "older-merge" : null },
                   nodes: [
                     {
                       ...merged,
                       headRefName: name,
-                      headRefOid: pushed ? newer : sha,
+                      headRefOid: name === "moved" ? sha : hasOlderMerge ? newer : tip,
+                      number: name === "older/done" ? 43 : merged.number,
                       isCrossRepository: name === "fork",
                       baseRefName: name === "other-base" ? "develop" : "main",
                     },
@@ -156,6 +165,32 @@ describe("pruning merged branches on GitHub", () => {
       { branch: "feature/done", sha, base: "main", pull: 42 },
     ]);
     expect(writes).toEqual([]);
+  });
+
+  it("previews branches beyond the picker limit with the right merge evidence across inspection batches", async () => {
+    const pages = Array.from({ length: 10 }, (_, page) =>
+      Array.from({ length: 100 }, (_, offset) =>
+        page === 0 && offset === 0 ? "feature/done" : `open/${page}-${offset}`,
+      ),
+    );
+    stub({ pages: [...pages, ["older/done"]] });
+    const cache = new Cache(":memory:");
+    expect(await listBranches(cache, "o/r")).toHaveLength(1000);
+    expect(await remotePruneCandidates(cache, "o/r")).toEqual([
+      { branch: "feature/done", sha, base: "main", pull: 42 },
+      { branch: "older/done", sha: newer, base: "main", pull: 43 },
+    ]);
+    expect(writes).toEqual([]);
+  });
+
+  it("finds an older matching merge in both preview and deletion rechecks", async () => {
+    stub({ olderMerge: true });
+    const branch = "feature/done";
+    expect(await remotePruneCandidates(new Cache(":memory:"), "o/r")).toEqual([
+      { branch, sha, base: "main", pull: 42 },
+    ]);
+    await pruneRemoteBranch("o/r", { branch, sha });
+    expect(writes).toEqual([{ repo: "REPO", ref: `refs/heads/${branch}`, before: sha, after: "0".repeat(40) }]);
   });
 
   it("checks the selected branch again and refuses a new pull request or a changed tip", async () => {
