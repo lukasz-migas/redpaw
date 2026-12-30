@@ -19,9 +19,10 @@ you ask for help.
   at once, or commit across several repos with optional pushes and pull requests. Retry a failed
   repo from the step that failed.
 - Open worktrees in your editor or terminal, switch or create branches, and use **Start work** on an
-  open issue to create a branch in a new or existing worktree. **Prune** removes selected finished
-  local branches and their clean linked worktrees, including branches merged by squash. Branches
-  on GitHub stay in place.
+  open issue to create a branch in a new or existing worktree. Open **Prune** in a repository's
+  header. **Prune worktrees and branches** removes selected finished local branches and their clean
+  linked worktrees, including branches merged by squash. **Prune GitHub branches** lets you review
+  and delete branches whose current tip was merged into the default branch through a pull request.
 - Search issues and pull requests across the board. Create an issue with `c`, then manage its
   description, comments, labels, assignees and state from its page, alongside its timeline and
   linked pull requests. Open pull requests from worktrees, inspect checks and unified or

@@ -634,6 +634,20 @@ export function keepBranchReason(head: MergedHead, headSha: string): string | nu
 /** The commit id that, as a ref's new value, deletes the ref. */
 const NO_COMMIT = "0".repeat(40);
 
+/** Delete a branch on GitHub only if it is still at the verified tip. */
+export async function deleteBranchAtTip(repo: string, branch: string, headSha: string): Promise<void> {
+  await mutate(
+    `mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) {
+      updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: $after }] }) {
+        clientMutationId
+      }
+    }`,
+    { repo, ref: `refs/heads/${branch}`, before: headSha, after: NO_COMMIT },
+    "updateRefs",
+    "GitHub did not delete the branch",
+  );
+}
+
 /**
  * Delete the branch of a pull request redpaw just merged at `headSha`, unless keepBranchReason
  * says to keep it. Never throws: the merge is done either way, so it answers with what happened,
@@ -681,17 +695,7 @@ export async function deleteMergedBranch(slug: string, number: number, headSha: 
       headSha,
     );
     if (reason) return `kept the branch ${branch}: ${reason}`;
-    // only while the branch is still at the merged head: GitHub refuses it if a push came since
-    await mutate(
-      `mutation($repo: ID!, $ref: GitRefname!, $before: GitObjectID!, $after: GitObjectID!) {
-        updateRefs(input: { repositoryId: $repo, refUpdates: [{ name: $ref, beforeOid: $before, afterOid: $after }] }) {
-          clientMutationId
-        }
-      }`,
-      { repo: repository.id, ref: `refs/heads/${branch}`, before: headSha, after: NO_COMMIT },
-      "updateRefs",
-      "GitHub did not delete the branch",
-    );
+    await deleteBranchAtTip(repository.id, branch, headSha);
     return `deleted the branch ${branch}`;
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);

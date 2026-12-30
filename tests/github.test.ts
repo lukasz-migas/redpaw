@@ -54,6 +54,7 @@ import {
   setPullState,
   turnOnBranchDeletion,
 } from "../src/server/pulls.ts";
+import { pruneRemoteBranch, remotePruneCandidates } from "../src/server/remotePrune.ts";
 import { MAX_TEXT_BYTES } from "../src/shared/files.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
 
@@ -70,6 +71,108 @@ interface Call {
   body: unknown;
   authorization: string | undefined;
 }
+
+describe("pruning merged branches on GitHub", () => {
+  const sha = "a".repeat(40);
+  const newer = "b".repeat(40);
+  const merged = {
+    number: 42,
+    state: "MERGED",
+    isCrossRepository: false,
+    repository: { id: "REPO" },
+    baseRefName: "main",
+    headRefOid: sha,
+    viewerCanDeleteHeadRef: true,
+  };
+  const branchNames = [
+    "main",
+    "feature/done",
+    "moved",
+    "stack-base",
+    "open-head",
+    "protected",
+    "fork",
+    "other-base",
+    "missing",
+  ];
+  const writes: Record<string, unknown>[] = [];
+
+  function stub({ open = false, pushed = false, refused = false } = {}) {
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      if (!init.body) return Response.json(branchNames.map((name) => ({ name })));
+      const { query, variables } = JSON.parse(String(init.body));
+      if (query.includes("updateRefs")) {
+        writes.push(variables);
+        return Response.json(
+          refused
+            ? { data: { updateRefs: null }, errors: [{ message: "Branch tip changed" }] }
+            : { data: { updateRefs: { clientMutationId: null } } },
+        );
+      }
+      const repository: Record<string, unknown> = {
+        id: "REPO",
+        isArchived: false,
+        viewerPermission: "WRITE",
+        defaultBranchRef: { name: "main" },
+      };
+      for (let index = 0; variables[`branch${index}`]; index += 1) {
+        const name = variables[`branch${index}`];
+        expect(variables[`ref${index}`]).toBe(`refs/heads/${name}`);
+        repository[`base${index}`] = { totalCount: name === "stack-base" || open ? 1 : 0 };
+        repository[`ref${index}`] =
+          name === "missing"
+            ? null
+            : {
+                name,
+                prefix: "refs/heads/",
+                target: { oid: name === "moved" || pushed ? newer : sha },
+                refUpdateRule: name === "protected" ? { pattern: name, allowsDeletions: false } : null,
+                openHeads: { totalCount: name === "open-head" ? 1 : 0 },
+                mergedHeads: {
+                  nodes: [
+                    {
+                      ...merged,
+                      headRefName: name,
+                      headRefOid: pushed ? newer : sha,
+                      isCrossRepository: name === "fork",
+                      baseRefName: name === "other-base" ? "develop" : "main",
+                    },
+                  ],
+                },
+              };
+      }
+      return Response.json({ data: { repository } });
+    });
+  }
+
+  beforeEach(() => {
+    writes.length = 0;
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("previews only existing same-repo branches merged at their current tip and unused by open pull requests", async () => {
+    stub();
+    expect(await remotePruneCandidates(new Cache(":memory:"), "o/r")).toEqual([
+      { branch: "feature/done", sha, base: "main", pull: 42 },
+    ]);
+    expect(writes).toEqual([]);
+  });
+
+  it("checks the selected branch again and refuses a new pull request or a changed tip", async () => {
+    const selection = { branch: "feature/done", sha };
+    stub({ open: true });
+    await expect(pruneRemoteBranch("o/r", selection)).rejects.toThrow("1 open pull request targets it");
+    stub({ pushed: true });
+    await expect(pruneRemoteBranch("o/r", selection)).rejects.toThrow("The branch moved since the preview");
+    expect(writes).toEqual([]);
+  });
+
+  it("asks GitHub to delete at the selected SHA and reports a concurrent update", async () => {
+    stub({ refused: true });
+    await expect(pruneRemoteBranch("o/r", { branch: "feature/done", sha })).rejects.toThrow("Branch tip changed");
+    expect(writes).toEqual([{ repo: "REPO", ref: "refs/heads/feature/done", before: sha, after: "0".repeat(40) }]);
+  });
+});
 
 describe("GitHub writes", () => {
   let calls: Call[];

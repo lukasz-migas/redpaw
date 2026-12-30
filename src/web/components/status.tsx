@@ -86,10 +86,14 @@ export function HealthIcon({ status, label, className }: { status: HealthStatus;
 }
 
 /**
- * How a finished branch landed in the default branch: through a merged pull request, or merged
- * into it directly. The title says why it may still be in use, when it may.
+ * Where a finished branch landed. When given a pull request number, the badge shows that number.
+ * The title says why the branch may still be in use, when it may.
  */
-export function MergedBadge({ candidate }: { candidate: Pick<PruneCandidate, "base" | "pull" | "doubt"> }) {
+export function MergedBadge({
+  candidate,
+}: {
+  candidate: Pick<PruneCandidate, "base"> & Partial<Pick<PruneCandidate, "pull" | "doubt">>;
+}) {
   return (
     <Badge
       variant="outline"

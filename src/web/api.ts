@@ -57,6 +57,7 @@ import type {
   QueueMark,
   ReleaseRepo,
   ReleaseRun,
+  RemotePruneCandidate,
   RemoteStatus,
   RepoCommitMatches,
   RepoHealth,
@@ -460,6 +461,16 @@ export function usePruneList(paths: string[] | null) {
     enabled: paths === null || paths.length > 0,
     staleTime: 0,
     gcTime: 0,
+  });
+}
+
+/** GitHub branches eligible for explicit cleanup in one repository. */
+export function useRemotePruneCandidates(slug: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["remote-prune", slug],
+    queryFn: ({ signal }) =>
+      json<RemotePruneCandidate[]>(`/api/repo/prune-branches?slug=${encodeURIComponent(slug)}`, { signal }),
+    enabled,
   });
 }
 
