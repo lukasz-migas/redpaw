@@ -104,6 +104,16 @@ describe("resolving a target", () => {
     ).toContain("different commit");
   });
 
+  it.each([
+    ["abc1234", 0],
+    ["def5678", 1],
+  ] as const)("resumes prepared notes for the latest tag at branch head %s", async (sha, commitCount) => {
+    vi.stubGlobal("fetch", async () => Response.json([{ ...release, tagSha: release.sha, sha, commitCount }]));
+    expect(
+      await resolveDraft({ kind: "release", repoKey: "org/app", sha: "abc1234" }, rows, snapshot, client),
+    ).toMatchObject({ kind: "release", href: "#/repo/org/app?tab=release&releaseTag=v1.0.0" });
+  });
+
   it("reopens an issue comment and PR edit, but cannot open a closed PR's composer", async () => {
     vi.stubGlobal("fetch", async (url: string) =>
       url.startsWith("/api/issue?")
@@ -377,6 +387,13 @@ it("resumes GitHub notes after reopening the train and shows missing assets for 
   expect(document.querySelector('a[title="abc1234"]')).toBeTruthy();
   expect(button("Save draft notes").disabled).toBe(true);
   await act(async () => button("Use prepared notes").click());
+  await act(async () => button("Hide release details").click());
+  await act(async () => button("Release details").click());
+  await vi.waitFor(() => {
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Release notes"]')?.value).toBe(
+      "Prepared elsewhere",
+    );
+  });
   await act(async () => button("Save draft notes").click());
   await vi.waitFor(() => expect(button("Save draft notes").disabled).toBe(true));
   const request = fetch.mock.calls.find(([, init]) => init?.method === "POST");
@@ -387,6 +404,7 @@ it("resumes GitHub notes after reopening the train and shows missing assets for 
     notes: "Prepared elsewhere",
     previous: { id: 42, notes: "Notes on GitHub" },
   });
+  expect(listDrafts()).toEqual([]);
 
   await act(async () => root.render(null));
   await renderCard({ ...afterTag, mode: "ci-release" }, false);
@@ -396,6 +414,57 @@ it("resumes GitHub notes after reopening the train and shows missing assets for 
   expect(document.querySelector('textarea[aria-label="Release notes"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Save draft notes");
   expect(document.body.textContent).not.toContain("Create GitHub draft");
+});
+
+it("does not fetch the clone after opening a draft from the recent release links", async () => {
+  const older = { id: 43, tag: "v0.9.0", draft: true, url: "https://github.com/org/app/releases/tag/v0.9.0" };
+  const fetch = vi.fn(async (url: string) =>
+    url === "/api/releases/fetch" ? new Response('{"total":0}\n') : Response.json([older]),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await act(async () =>
+    root.render(createElement(QueryClientProvider, { client }, createElement(ReleaseCard, { release, now }))),
+  );
+  const link = await vi.waitFor(() => {
+    const result = document.querySelector<HTMLAnchorElement>(`a[href="${older.url}"]`);
+    expect(result).not.toBeNull();
+    return result;
+  });
+  link?.addEventListener("click", (event) => event.preventDefault());
+  await act(async () => link?.click());
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/releases/fetch")).toHaveLength(0);
+});
+
+it("keeps expected asset filenames read-only while saving and clears the saved indicator on edits", async () => {
+  const reply = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url === "/api/config") return reply.promise;
+    return Response.json(url.includes("&tag=") ? { release: null, tagSha: null } : []);
+  });
+  await act(async () =>
+    root.render(
+      createElement(QueryClientProvider, { client }, createElement(ReleaseCard, { release, now, defaultOpen: true })),
+    ),
+  );
+  function filenames() {
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[name="names"]');
+    if (!field) throw new Error("Expected filenames editor missing");
+    return field;
+  }
+  filenames().value = "app.zip";
+  await act(async () => button("Save expected filenames").click());
+  expect(filenames().readOnly).toBe(true);
+  await act(async () =>
+    reply.resolve(Response.json({ summaryAi: { provider: "none" }, releaseAssets: { "org/app": ["app.zip"] } })),
+  );
+  await vi.waitFor(() => expect(document.querySelector('form [role="status"]')?.textContent).toBe("Saved"));
+  await act(async () => {
+    filenames().value = "app.zip\napp.dmg";
+    filenames().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(document.querySelector('form [role="status"]')).toBeNull());
 });
 
 function button(label: string): HTMLButtonElement {

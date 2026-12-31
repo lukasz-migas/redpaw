@@ -12,6 +12,8 @@ export type Route =
 export interface RepoParams {
   /** The tab, by name; the page's first tab when missing. */
   tab?: string;
+  /** The tag selected on the Release tab. */
+  releaseTag?: string;
   /** The search of the commits, issues or pull requests tab. */
   q?: string;
   /** The commit opened in the commits tab. */
@@ -68,6 +70,7 @@ export interface RepoParams {
 
 const REPO_PARAMS = [
   "tab",
+  "releaseTag",
   "q",
   "commit",
   "worktree",

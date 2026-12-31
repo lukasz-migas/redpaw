@@ -51,6 +51,7 @@ page reads it (hidden repos left out), before anything is recorded:
 - the request's sha is still the commit assessed;
 - the tag is a valid ref name (`git check-ref-format`) and exists neither locally nor on origin
   (`git ls-remote --tags origin`);
+- an existing GitHub draft for the tag targets the assessed commit;
 - for `ci-release` and `ci-publish`, the tag matches one of the workflow's tag patterns, since a
   tag no workflow listens for would release nothing.
 

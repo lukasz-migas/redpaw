@@ -1,13 +1,20 @@
 /** The published or saved release for a selected tag, and the settings for its expected assets. */
 
 import { ExternalLink } from "lucide-react";
-import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { GitHubRelease, ReleaseLinkState } from "../../shared/releases.ts";
 import { useSaveReleaseAssets } from "../api.ts";
-import { ErrorText, Field, TEXTAREA } from "./form.tsx";
+import { useDraft } from "../drafts.ts";
+import { ErrorText, Field, RestoredDraft, TEXTAREA } from "./form.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+
+type ReleaseEdit = { notes: string; previous: string; sha: string };
+
+function isReleaseEdit(value: unknown): value is ReleaseEdit {
+  const edit = value as Partial<ReleaseEdit> | null;
+  return [edit?.notes, edit?.previous, edit?.sha].every((field) => typeof field === "string");
+}
 
 /** A link to the saved release or draft on GitHub. */
 export function GitHubReleaseLink({
@@ -82,7 +89,7 @@ export function SavedRelease({
   onOpen: () => void;
   onSave: (notes: string, previous: string, sha: string, done: () => void) => void;
 }) {
-  const [edit, setEdit] = useState<{ notes: string; previous: string; sha: string } | null>(null);
+  const [edit, setEdit, restored] = useDraft(`release-edit:${slug.toLowerCase()}:${release.id}:notes`, isReleaseEdit);
   const outdated = edit !== null && (edit.previous !== release.notes || edit.sha !== release.sha);
   const missing = expected.filter((name) => !release.assets.includes(name));
   const change = (notes: string) => {
@@ -106,6 +113,7 @@ export function SavedRelease({
       <MarkdownRepo value={slug}>
         {editable ? (
           <>
+            <RestoredDraft restored={restored} onDiscard={() => setEdit(null)} />
             <MarkdownEditor
               label="Release notes"
               className="min-h-40 font-mono text-xs"
@@ -123,7 +131,7 @@ export function SavedRelease({
               >
                 {saving ? "Saving" : "Save draft notes"}
               </Button>
-              {edit && (outdated || edit.notes !== release.notes) && (
+              {edit && !restored && (outdated || edit.notes !== release.notes) && (
                 <Button size="control" variant="outline" disabled={saving} onClick={() => setEdit(null)}>
                   Discard local edits
                 </Button>
@@ -158,7 +166,14 @@ export function ExpectedReleaseAssets({ slug, names }: { slug: string; names: st
         }}
       >
         <Field label="One filename per line">
-          <textarea key={JSON.stringify(names)} name="names" className={TEXTAREA} defaultValue={names.join("\n")} />
+          <textarea
+            key={JSON.stringify(names)}
+            name="names"
+            className={TEXTAREA}
+            defaultValue={names.join("\n")}
+            readOnly={save.isPending}
+            onInput={() => save.isSuccess && save.reset()}
+          />
         </Field>
         <ErrorText error={save.error} />
         <Button size="xs" variant="outline" type="submit" disabled={save.isPending}>

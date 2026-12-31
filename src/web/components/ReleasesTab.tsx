@@ -22,7 +22,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
 import { groupRows } from "../../shared/groups.ts";
-import { changelog, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
+import { changelog, draftTagRefusal, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
 import {
   AI_PROVIDERS,
   type ReleaseMode,
@@ -95,11 +95,13 @@ export function ReleaseCard({
   release,
   now,
   defaultOpen = false,
+  initialTag,
 }: {
   release: ReleaseRepo;
   now: number;
   /** Show the release draft without a click. */
   defaultOpen?: boolean;
+  initialTag?: string;
 }) {
   const config = useConfig();
   const run = useReleaseRun();
@@ -107,7 +109,7 @@ export function ReleaseCard({
   const inRun = run?.state === "running" && run.repos.some((repo) => repo.key === release.key);
   const [open, setOpen] = useState(defaultOpen);
   const [pushed, setPushed] = useState<string | null>(null);
-  const [pickedTag, setPickedTag] = useState<string | null>(null);
+  const [pickedTag, setPickedTag] = useState<string | null>(initialTag ?? null);
   const tag = pickedTag ?? pushed ?? (release.commitCount === 0 ? (release.tag ?? release.nextTag) : release.nextTag);
   const name = tag.trim();
   const [checkedTag, setCheckedTag] = useState(name);
@@ -140,9 +142,16 @@ export function ReleaseCard({
   const fetchClone = fetchTags.mutate;
   const [awaitingTag, setAwaitingTag] = useState<string | null>(null);
   useEffect(() => {
-    if (!awaitingTag || awaitingTag === release.tag) return;
-    const onFocus = () => fetchClone(release.key);
-    window.addEventListener("focus", onFocus);
+    if (!awaitingTag) return;
+    if (awaitingTag === release.tag) {
+      setAwaitingTag(null);
+      return;
+    }
+    const onFocus = () => {
+      setAwaitingTag(null);
+      fetchClone(release.key);
+    };
+    window.addEventListener("focus", onFocus, { once: true });
     return () => window.removeEventListener("focus", onFocus);
   }, [awaitingTag, release.tag, release.key, fetchClone]);
   const { flashing, flash, clear } = useAiFlash();
@@ -161,13 +170,14 @@ export function ReleaseCard({
     onSuccess: (_, name) => {
       setConfirming(false);
       setPushed(name);
-      if (release.mode !== "ci-release" && edited === null) setNotes(notes);
+      if (release.mode !== "ci-release" && edited === null && !saved) setNotes(notes);
       // bring the new tag down, so the card moves on to released
       fetchClone(release.key);
       void links.refetch();
     },
   });
-  const refusal = tagRefusal(release, tag.trim());
+  const draftRefusal = draftTagRefusal(saved, release.sha);
+  const refusal = tagRefusal(release, name) ?? draftRefusal;
   const ciReleases = release.mode !== "manual";
   const required = release.needs.filter((link) => !link.optional);
   const optional = release.needs.filter((link) => link.optional);
@@ -265,7 +275,7 @@ export function ReleaseCard({
       {!open && listed.length > 0 && (
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
           {listed.map((item) => (
-            <GitHubReleaseLink key={item.id} release={item} includeTag onOpen={() => setAwaitingTag(item.tag)} />
+            <GitHubReleaseLink key={item.id} release={item} includeTag />
           ))}
         </div>
       )}
@@ -317,6 +327,7 @@ export function ReleaseCard({
                   <Tag /> Push tag
                 </Button>
               </div>
+              {draftRefusal && name !== release.tag && <p className="text-xs text-bad">{draftRefusal}</p>}
               {[...new Set([...(release.tag ? [release.tag] : []), ...listed.map((item) => item.tag)])]
                 .filter((candidate) => candidate !== name)
                 .map((candidate) => (
@@ -368,11 +379,18 @@ export function ReleaseCard({
                   prepared={saved.sha === assessedSha && notes ? notes : null}
                   editable={ownsDraft && saved.draft && Boolean(saved.sha)}
                   saving={save.isPending}
-                  onOpen={() => setAwaitingTag(saved.tag)}
+                  onOpen={() => {
+                    if (saved.draft && status.data?.tagSha === null) setAwaitingTag(saved.tag);
+                  }}
                   onSave={(notes, previous, sha, done) =>
                     save.mutate(
                       { tag: saved.tag, sha, notes, previous: { id: saved.id, notes: previous } },
-                      { onSuccess: done },
+                      {
+                        onSuccess: () => {
+                          done();
+                          if (edited === notes && assessedSha === sha) setNotes(null);
+                        },
+                      },
                     )
                   }
                 />
@@ -602,10 +620,12 @@ export function RepoRelease({
   repoKey,
   now,
   verifiedVersion,
+  initialTag,
 }: {
   repoKey: string;
   now: number;
   verifiedVersion?: string;
+  initialTag?: string;
 }) {
   const { report: releases, lastError } = useReleases(verifiedVersion);
   if (!releases.data) {
@@ -627,7 +647,7 @@ export function RepoRelease({
     <div className="space-y-2">
       <RefreshFailed error={releases.error ?? lastError} />
       <ul className="overflow-hidden rounded-lg border bg-card">
-        <ReleaseCard release={release} now={now} defaultOpen />
+        <ReleaseCard key={initialTag} release={release} now={now} defaultOpen initialTag={initialTag} />
       </ul>
     </div>
   );

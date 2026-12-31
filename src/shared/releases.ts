@@ -23,6 +23,14 @@ export interface ReleaseDraftStatus {
   tagSha: string | null;
 }
 
+/** A tag push would override the target of this saved GitHub draft. */
+export function draftTagRefusal(draft: GitHubRelease | null | undefined, sha: string | null): string | null {
+  if (!draft?.draft || (draft.sha && draft.sha === sha)) return null;
+  return draft.sha
+    ? `The GitHub draft targets a different commit (${draft.sha.slice(0, 12)})`
+    : "The GitHub draft target could not be verified";
+}
+
 /** Conventional-commit types, in the order a changelog lists their sections. */
 const SECTIONS: [string, string[]][] = [
   ["Breaking changes", []],

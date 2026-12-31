@@ -154,9 +154,9 @@ export function releaseRoutes(app: Hono<AppEnv>, context: RouteContext): void {
     if (refusal) return c.json({ error: refusal }, 409);
     let problem: Awaited<ReturnType<typeof newTagProblem>>;
     try {
-      problem = await newTagProblem(local.path, tag);
+      problem = await newTagProblem(local.path, tag, release);
     } catch (error) {
-      return c.json({ error: `Could not ask origin about ${tag}: ${message(error)}` }, 502);
+      return c.json({ error: `Could not verify ${tag}: ${message(error)}` }, 502);
     }
     if (problem) return c.json({ error: problem.error }, problem.status);
     const sha = body.sha;
