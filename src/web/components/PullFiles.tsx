@@ -615,8 +615,8 @@ export function PullFiles({
       (!onlyOpenNow || (!thread.isResolved && !thread.pending)),
   );
   useShortcut("pullViewed", () => {
-    // the current row is one of these only while this tab is shown
-    const path = currentRowItem();
+    // Focus on an outside thread must not act on the last file visited.
+    const path = outsideThreadsBox.current?.contains(document.activeElement) ? null : currentRowItem();
     const file = shown.find((other) => other.path === path);
     if (!file) return showToast("info", "Move to a changed file first");
     if (range && !viewable.has(file.path))

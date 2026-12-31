@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PullDetail, PullThread, StackPlan } from "../src/shared/types.ts";
 import { CONFIRM_GRACE_MS } from "../src/web/components/ConfirmDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
+import { focusRow } from "../src/web/rowNav.ts";
 import { emitShortcut } from "../src/web/shortcuts.ts";
 
 const pull: PullDetail = {
@@ -277,6 +278,60 @@ describe("pull request confirmations", () => {
     expect(document.activeElement?.textContent).toContain("First open");
     await act(async () => emitShortcut("pullNextThread"));
     expect(document.activeElement?.textContent).toContain("Second open");
+  });
+
+  it("marks a changed file viewed only after leaving the outside-diff thread", async () => {
+    const outside: PullThread = {
+      id: "previous-thread",
+      path: "previous.ts",
+      line: null,
+      side: "RIGHT",
+      isResolved: false,
+      pending: false,
+      canReply: false,
+      canResolve: false,
+      canReopen: false,
+      omittedReplies: 0,
+      comments: [
+        {
+          author: "ann",
+          body: "Outside the diff",
+          createdAt: pull.createdAt,
+          url: `${pull.url}#previous-thread`,
+          pending: false,
+        },
+      ],
+    };
+    const file = {
+      path: "changed.ts",
+      patch: null,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      viewed: "UNVIEWED" as const,
+      url: `${pull.url}/files#changed`,
+    };
+    await showPull({ files: [file], changedFiles: 1, threads: [outside] });
+    await act(async () => emitShortcut("pullFiles"));
+    const row = await vi.waitFor(() => {
+      const summary = mount.querySelector<HTMLElement>('summary[data-item="changed.ts"]');
+      expect(summary).toBeTruthy();
+      return summary!;
+    });
+    vi.spyOn(row, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+    await act(async () => focusRow(row));
+    await act(async () => emitShortcut("pullNextThread"));
+    expect(document.activeElement?.textContent).toContain("Outside the diff");
+    await act(async () => emitShortcut("pullViewed"));
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => focusRow(row));
+    await act(async () => emitShortcut("pullViewed"));
+    expect(write).toHaveBeenCalledExactlyOnceWith("/api/pull/viewed", {
+      slug: pull.slug,
+      number: pull.number,
+      path: file.path,
+      viewed: true,
+    });
   });
   const pencil = () => mount.querySelector<HTMLButtonElement>('button[aria-label^="Change the base branch"]');
 
