@@ -63,6 +63,7 @@ import { headline, newBatch, Refusal } from "../history.ts";
 import { commitPushPull } from "../multiCommit.ts";
 import { createPull } from "../newPull.ts";
 import { pruneCandidates } from "../prune.ts";
+import { isStashOid, previewStash, recoverStash, StashApplyError, stashFileDiff } from "../stash.ts";
 import {
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
@@ -312,6 +313,54 @@ export function gitRoutes(
     return attempt(c, 500, () =>
       writeWorktree(clone.path, "layout", () => record(c, fields, () => createWorktree(clone.path, branch, start))),
     );
+  });
+
+  /** Use the clone's exact path since a GitHub repo may have several independent clones on the board. */
+  const stashClone = (clone: unknown) => board.snapshot.local.find((repo) => repo.path === clone && !repo.error);
+
+  app.get("/api/git/stash", async (c) => {
+    const { clone, oid } = c.req.query();
+    const repo = stashClone(clone);
+    if (!repo || !isStashOid(oid)) return c.json({ error: "Choose a stash in a clone on the board" }, 400);
+    return attempt(c, 500, () => previewStash(repo, oid));
+  });
+
+  app.get("/api/git/stash-diff", async (c) => {
+    const { clone, oid, file, untracked } = c.req.query();
+    const repo = stashClone(clone);
+    if (!repo || !isStashOid(oid) || !file || file.includes("\0")) {
+      return c.json({ error: "Choose a file in a stash on the board" }, 400);
+    }
+    return attempt(c, 500, () => stashFileDiff(repo.path, oid, file, untracked === "1"));
+  });
+
+  app.post("/api/git/stash-apply", async (c) => {
+    const { clone, oid, path, head, branch } = await readBody(c);
+    const repo = stashClone(clone);
+    if (!repo || !isStashOid(oid) || !isStashOid(head) || (branch !== null && typeof branch !== "string")) {
+      return c.json({ error: "Choose a stash and a previewed worktree on the board" }, 400);
+    }
+    const target = repo.worktrees.find((worktree) => worktree.path === path);
+    if (!target) return c.json({ error: "Choose a worktree in the same clone as the stash" }, 400);
+
+    return attempt(c, 500, async () => {
+      const fields = {
+        ...worktreeFields(repo, target),
+        branch,
+        type: "git.stash-apply" as const,
+        summary: `Applied stash ${oid.slice(0, 12)}`,
+        target: oid,
+      };
+      try {
+        return await writeWorktree(target.path, "worktree", () =>
+          record(c, fields, () => recoverStash(repo.path, oid, { path: target.path, head, branch })),
+        );
+      } catch (error) {
+        // A failed Git apply is a completed attempt with an outcome to display, including partial changes.
+        if (error instanceof StashApplyError) return error.result;
+        throw error;
+      }
+    });
   });
 
   /**

@@ -1022,11 +1022,52 @@ export interface ForgottenRepo {
   slug: string | null;
   /** Local branches with commits on no remote. */
   unpushed: { branch: string; ahead: number; date: string; subject: string; checkedOut: boolean }[];
-  stashes: { name: string; message: string; date: string }[];
+  stashes: StashEntry[];
   /** Worktrees whose uncommitted changes nobody touched for a while; `changedAt` is the newest change. */
   stale: { path: string; branch: string | null; changedAt: string; files: number }[];
   /** Local branches already merged into the default branch, not checked out anywhere. */
   merged: string[];
+}
+
+/** A stash reflog entry. Its name can move as entries are added or removed. */
+export interface StashEntry {
+  name: string;
+  oid: string;
+  message: string;
+  date: string;
+}
+
+export type StashFile = Pick<FileChange, "path" | "kind" | "from">;
+
+/** Live status of a target in the selected stash's clone. */
+export interface StashTarget {
+  path: string;
+  branch: string | null;
+  /** Full id of the checked-out commit. */
+  head: string | null;
+  changed: number;
+  untracked: number;
+  conflicted: number;
+  unavailable?: string;
+}
+
+export interface StashPreview {
+  stash: StashEntry;
+  files: StashFile[];
+  targets: StashTarget[];
+}
+
+export interface StashDiff {
+  patch: string;
+  tooLarge: boolean;
+}
+
+/** The outcome of an attempted apply, including any files Git left changed even on failure. */
+export interface StashApplyResult {
+  path: string;
+  files: FileChange[];
+  error?: string;
+  statusError?: string;
 }
 
 /** A branch with work in progress that conflicts with another: an open pull request, a worktree, or both. */

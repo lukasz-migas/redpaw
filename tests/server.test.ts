@@ -20,13 +20,14 @@ import { createApp } from "../src/server/app.ts";
 import { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
-import { Pool, readLocalRepos } from "../src/server/git.ts";
+import * as gitCommands from "../src/server/git.ts";
 import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
+import { claimWorktree } from "../src/server/worktreeWrites.ts";
 import {
   type BulkEvent,
   type BulkSyncPreview,
@@ -37,6 +38,7 @@ import {
   type ReleaseRepo,
   type RunDetail,
   type Snapshot,
+  type StashPreview,
   type Summary,
   TERMINALS,
 } from "../src/shared/types.ts";
@@ -1278,34 +1280,281 @@ describe("commit message route", () => {
 });
 
 describe("forgotten work route", () => {
-  let dir = "";
+  let root: string;
+  let dir: string;
+  let target: string;
+  let oid: string;
+  let history: ActionHistory;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-forgotten-route-")));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
-    git("init", "-q", "-b", "main");
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-forgotten-route-")));
+    dir = path.join(root, "app");
+    target = path.join(root, "linked worktree");
+    git(root, "init", "-q", "-b", "main", dir);
+    git(dir, "config", "user.name", "Test");
+    git(dir, "config", "user.email", "test@example.com");
+    git(dir, "config", "commit.gpgsign", "false");
+    git(dir, "config", "core.hooksPath", ".git/hooks");
     writeFileSync(path.join(dir, "a.txt"), "one\n");
-    git("add", ".");
-    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "First");
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "First");
+    git(dir, "worktree", "add", "-qb", "recovery", target);
+    writeFileSync(path.join(dir, "a.txt"), "staged\n");
+    git(dir, "add", "a.txt");
     writeFileSync(path.join(dir, "a.txt"), "half done\n");
-    git("-c", "user.name=t", "-c", "user.email=t@x", "stash", "-q");
+    writeFileSync(path.join(dir, "new [file].txt"), "stored untracked\n");
+    git(dir, "stash", "push", "-qu", "-m", "half done");
+    oid = git(dir, "rev-parse", "refs/stash");
+    history = new ActionHistory(":memory:");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    history.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function fixture(clones = [dir], hidden: string[] = []) {
+    const local = await gitCommands.readLocalRepos([], clones);
+    const refreshLocal = vi.fn(async () => undefined);
+    const board = {
+      snapshot: { local, remote: {} },
+      config: normaliseConfig({ forgottenKinds: ["stashes"], hidden }),
+      refreshLocal,
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), undefined, history);
+    const headers = { host: "127.0.0.1:4317" };
+    const get = (url: string, query?: Record<string, string>) =>
+      app.request(query ? `${url}?${new URLSearchParams(query)}` : url, { headers }, LOCAL);
+    const preview = async (): Promise<StashPreview> => {
+      const response = await get("/api/git/stash", { clone: dir, oid });
+      expect(response.status, await response.clone().text()).toBe(200);
+      return response.json();
+    };
+    const apply = (worktree: Pick<StashPreview["targets"][number], "path" | "head" | "branch">) =>
+      app.request(
+        "/api/git/stash-apply",
+        {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ clone: dir, oid, path: worktree.path, head: worktree.head, branch: worktree.branch }),
+        },
+        LOCAL,
+      );
+    return { refreshLocal, get, preview, apply };
+  }
+
+  function pushNewer() {
+    writeFileSync(path.join(dir, "a.txt"), "newer stash\n");
+    git(dir, "stash", "push", "-q", "-m", "newer");
+  }
 
   it("leaves out the repos hidden from the board", async () => {
-    const forgotten = async (hidden: string[]) => {
-      const board = {
-        snapshot: {
-          local: [{ path: dir, name: "app", slug: null, origin: null, worktrees: [], lastCommit: null }],
-          remote: {},
-        },
-        config: normaliseConfig({ forgottenKinds: ["stashes"], hidden }),
-      } as unknown as Board;
-      const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
-      return (await app.request("/api/forgotten", { headers: { host: "127.0.0.1:4317" } }, LOCAL)).json();
-    };
-    expect(await forgotten([])).toHaveLength(1);
-    expect(await forgotten([dir])).toEqual([]);
+    const shown = await fixture();
+    const hidden = await fixture([dir], [dir]);
+    expect(await (await shown.get("/api/forgotten")).json()).toMatchObject([
+      { path: dir, stashes: [{ name: "stash@{0}", oid }] },
+    ]);
+    expect(await (await hidden.get("/api/forgotten")).json()).toEqual([]);
   });
+
+  it("previews tracked and stored untracked files and applies the same stash after its index moves", async () => {
+    const { get, preview, apply, refreshLocal } = await fixture();
+    writeFileSync(path.join(dir, "a.txt"), "live edit\n");
+    const shown = await preview();
+    expect(shown.files).toEqual([
+      { path: "a.txt", kind: "modified" },
+      { path: "new [file].txt", kind: "untracked" },
+    ]);
+    expect(shown.targets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: dir, branch: "main", changed: 1 }),
+        expect.objectContaining({ path: target, branch: "recovery", changed: 0, untracked: 0, conflicted: 0 }),
+      ]),
+    );
+    const tracked = await get("/api/git/stash-diff", { clone: dir, oid, file: "a.txt" });
+    const untracked = await get("/api/git/stash-diff", { clone: dir, oid, file: "new [file].txt", untracked: "1" });
+    expect(await tracked.json()).toEqual({ patch: expect.stringContaining("+half done"), tooLarge: false });
+    expect(await untracked.json()).toEqual({ patch: expect.stringContaining("+stored untracked"), tooLarge: false });
+    expect((await get("/api/git/stash-diff", { clone: dir, oid, file: "../a.txt" })).status).toBe(400);
+
+    pushNewer();
+    expect((await preview()).stash).toMatchObject({ oid, name: "stash@{1}" });
+    const response = await apply(shown.targets.find((entry) => entry.path === target)!);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      path: target,
+      files: [
+        { path: "a.txt", kind: "modified", staged: false },
+        { path: "new [file].txt", kind: "untracked", staged: false },
+      ],
+    });
+    expect(readFileSync(path.join(target, "a.txt"), "utf8")).toBe("half done\n");
+    expect(readFileSync(path.join(target, "new [file].txt"), "utf8")).toBe("stored untracked\n");
+    expect(git(dir, "rev-parse", "stash@{1}")).toBe(oid);
+    expect(refreshLocal).toHaveBeenCalledWith([target], "worktree");
+    expect(history.list({ type: "git.stash-apply" }).entries).toMatchObject([
+      { status: "ok", path: target, target: oid },
+    ]);
+  });
+
+  it("refuses a dropped stash even when Git still has its object and another stash takes its slot", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    pushNewer();
+    git(dir, "stash", "drop", "-q", "stash@{1}");
+    expect(git(dir, "cat-file", "-t", oid)).toBe("commit");
+    const response = await apply(selected);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("no longer in this clone") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+  });
+
+  it("reports conflicted and recovered files in the target and records the failure", async () => {
+    writeFileSync(path.join(target, "a.txt"), "target change\n");
+    git(target, "commit", "-qam", "Diverge");
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const response = await apply(selected);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      path: target,
+      error: expect.any(String),
+      files: [
+        { path: "a.txt", kind: "conflicted" },
+        { path: "new [file].txt", kind: "untracked" },
+      ],
+    });
+    expect(git(target, "diff", "--name-only", "--diff-filter=U")).toBe("a.txt");
+    expect(git(dir, "rev-parse", "stash@{0}")).toBe(oid);
+    expect(history.list({ type: "git.stash-apply" }).entries).toMatchObject([{ status: "failed", path: target }]);
+  });
+
+  it("claims the target and rechecks both cleanliness and checkout before writing", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const release = claimWorktree(target)!;
+    try {
+      expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("in progress") });
+    } finally {
+      release();
+    }
+    writeFileSync(path.join(target, "local.txt"), "local edit\n");
+    expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("clean worktree") });
+    expect(readFileSync(path.join(target, "local.txt"), "utf8")).toBe("local edit\n");
+    rmSync(path.join(target, "local.txt"));
+    git(target, "switch", "-q", "--detach");
+    expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("checkout changed") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+    expect(history.list({ type: "git.stash-apply" }).entries).toEqual([]);
+  });
+
+  it("refuses a target that switches checkout during the stored-file scan", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const run = gitCommands.git;
+    const scan = vi.spyOn(gitCommands, "git").mockImplementation(async (cwd, args, options) => {
+      const output = await run(cwd, args, options);
+      if (args[0] === "diff-tree") git(target, "switch", "-q", "--detach");
+      return output;
+    });
+    try {
+      const response = await apply(selected);
+      expect(await response.json()).toMatchObject({ error: expect.stringContaining("checkout changed") });
+      expect(response.status).toBe(400);
+      expect(git(target, "status", "--porcelain")).toBe("");
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it("refuses a separate clone even if a stale board entry lists it as a linked worktree", async () => {
+    const other = path.join(root, "other clone");
+    git(root, "clone", "-q", dir, other);
+    const origin = "https://github.com/org/app.git";
+    git(dir, "remote", "add", "origin", origin);
+    git(other, "remote", "set-url", "origin", origin);
+    const { preview, apply } = await fixture([dir, other]);
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    expect((await apply({ ...selected, path: other })).status).toBe(400);
+    git(dir, "worktree", "remove", target);
+    git(root, "clone", "-q", dir, target);
+    const response = await apply(selected);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("same clone") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+    expect(git(dir, "rev-parse", "stash@{0}")).toBe(oid);
+  });
+
+  it("refuses the old location of a moved worktree even if its Git pointer still resolves", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const moved = path.join(root, "moved");
+    git(dir, "worktree", "move", target, moved);
+    mkdirSync(target);
+    writeFileSync(path.join(target, ".git"), readFileSync(path.join(moved, ".git")));
+    writeFileSync(path.join(target, "a.txt"), "one\n");
+    expect(git(target, "status", "--porcelain")).toBe("");
+    const response = await apply(selected);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("registered worktree") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+    expect(git(moved, "status", "--porcelain")).toBe("");
+  });
+
+  it("bounds oversized patches while keeping their file in the preview", async () => {
+    const large = "large.txt";
+    writeFileSync(path.join(dir, large), "stored untracked\n".repeat(25_000));
+    git(dir, "stash", "push", "-qu", "-m", "large file");
+    oid = git(dir, "rev-parse", "refs/stash");
+    const { get, preview } = await fixture();
+    expect((await preview()).files).toEqual([{ path: large, kind: "untracked" }]);
+    const diff = await get("/api/git/stash-diff", { clone: dir, oid, file: large, untracked: "1" });
+    expect(await diff.json()).toEqual({ patch: "", tooLarge: true });
+  });
+
+  it.each([false, true])(
+    "reports restored ignored files when an existing ignored file blocks apply: %s",
+    async (blocked) => {
+      writeFileSync(path.join(dir, ".git", "info", "exclude"), "*.ignored\n");
+      writeFileSync(path.join(dir, "restored.ignored"), "saved in stash\n");
+      writeFileSync(path.join(target, "unrelated.ignored"), "unrelated\n");
+      if (blocked) {
+        writeFileSync(path.join(dir, "existing.ignored"), "saved in stash\n");
+        writeFileSync(path.join(target, "existing.ignored"), "already in target\n");
+      }
+      git(dir, "stash", "push", "-qa", "-m", "ignored files");
+      oid = git(dir, "rev-parse", "refs/stash");
+      const { preview, apply } = await fixture();
+      const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+      const result = await (await apply(selected)).json();
+      expect(Boolean(result.error)).toBe(blocked);
+      expect(readFileSync(path.join(target, "restored.ignored"), "utf8")).toBe("saved in stash\n");
+      expect(result.files).toEqual([{ path: "restored.ignored", kind: "untracked", staged: false }]);
+      if (blocked) expect(readFileSync(path.join(target, "existing.ignored"), "utf8")).toBe("already in target\n");
+    },
+  );
+
+  it.each([
+    ["deletion", "a.txt", "-one"],
+    ["rename", "a.txt/renamed.txt", "rename from a.txt\nrename to a.txt/renamed.txt"],
+  ])(
+    "limits a %s diff to the selected path when a stash replaces a file with a directory",
+    async (kind, file, text) => {
+      rmSync(path.join(dir, "a.txt"));
+      mkdirSync(path.join(dir, "a.txt"));
+      if (kind === "rename") writeFileSync(path.join(dir, file), "one\n");
+      writeFileSync(path.join(dir, "a.txt", "large.txt"), "child file\n".repeat(30_000));
+      git(dir, "add", "-A");
+      git(dir, "stash", "push", "-q", "-m", "replace file with directory");
+      oid = git(dir, "rev-parse", "refs/stash");
+      const { get } = await fixture();
+      const diff = await (await get("/api/git/stash-diff", { clone: dir, oid, file })).json();
+      expect(diff.tooLarge).toBe(false);
+      expect(diff.patch).toContain(text);
+      expect(diff.patch).not.toContain("large.txt");
+    },
+  );
 });
 
 describe("review and explain routes", () => {
@@ -1980,7 +2229,7 @@ describe("bulk actions", () => {
     const config = normaliseConfig({});
     const refresh = vi.fn(async () => undefined);
     const board = {
-      snapshot: { local: await readLocalRepos([], paths), remote: {} },
+      snapshot: { local: await gitCommands.readLocalRepos([], paths), remote: {} },
       config,
       refreshLocal: refresh,
     } as unknown as Board;
@@ -2412,9 +2661,9 @@ describe("local actions", () => {
     expect(current()).toMatchObject({ branch: "topic", behind: 0 });
     git(publisher, "commit", "--allow-empty", "-qm", "Incoming");
     git(publisher, "push", "-q", "origin", "HEAD:main", "HEAD:topic");
-    const runs = vi.spyOn(Pool.prototype, "run");
+    const runs = vi.spyOn(gitCommands.Pool.prototype, "run");
     const network = await backgroundFetch(clone)
-      .then(() => runs.mock.contexts[0] as Pool)
+      .then(() => runs.mock.contexts[0] as gitCommands.Pool)
       .finally(() => runs.mockRestore());
     await board.run("local");
     expect(current()).toMatchObject({ branch: "topic", behind: 1 });
