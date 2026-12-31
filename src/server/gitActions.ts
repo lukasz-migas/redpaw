@@ -340,11 +340,13 @@ export async function push(cwd: string): Promise<string> {
 }
 
 /**
- * Push HEAD to `branch` on origin, whatever `push.default` says, for a branch whose upstream has
- * another name. Never forces.
+ * Push HEAD or an explicit local branch to `branch` on origin. An explicit same-name push sets
+ * the upstream. Never forces.
  */
-export async function pushTo(cwd: string, branch: string): Promise<void> {
-  await write(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+export async function pushTo(cwd: string, branch: string, fromBranch?: string): Promise<void> {
+  const from = fromBranch === undefined ? "HEAD" : `refs/heads/${fromBranch}`;
+  const track = fromBranch === branch ? ["--set-upstream"] : [];
+  await write(cwd, ["push", ...track, "origin", `${from}:refs/heads/${branch}`]);
 }
 
 /**
@@ -369,7 +371,7 @@ export async function switchBranch(cwd: string, branch: string, create: boolean)
 }
 
 /** Refuse a name `git check-ref-format --branch` would change, such as `@{-1}`, or one that reads as a flag. */
-async function checkBranchName(cwd: string, branch: string): Promise<void> {
+export async function checkBranchName(cwd: string, branch: string): Promise<void> {
   const valid = await git(cwd, ["check-ref-format", "--branch", branch]).then(
     (output) => output.trim() === branch,
     () => false,
@@ -432,11 +434,11 @@ export async function worktreeRefs(clone: string): Promise<string[]> {
 
 type PullStart = { slug: string; number: number; sha: string };
 
-/** Add a worktree on an existing local branch, or create a branch at a local ref or a PR head. */
+/** Add a worktree on a local branch, or create one at a ref, verified commit or PR head. */
 export async function createWorktree(
   clone: string,
   branch: string,
-  start: string | PullStart | null,
+  start: string | PullStart | { pinnedSha: string } | null,
 ): Promise<{ path: string }> {
   await checkBranchName(clone, branch);
   const dir = worktreeDir(clone, branch);
@@ -459,7 +461,11 @@ export async function createWorktree(
       await write(clone, ["worktree", "add", "--no-guess-remote", "--", dir, branch]);
     } else {
       const sha =
-        typeof start === "string" ? await resolveWorktreeStart(clone, start) : await fetchPullStart(clone, start);
+        typeof start === "string"
+          ? await resolveWorktreeStart(clone, start)
+          : "pinnedSha" in start
+            ? start.pinnedSha
+            : await fetchPullStart(clone, start);
       await write(clone, ["worktree", "add", "--no-track", "-b", branch, "--", dir, sha]);
     }
   } catch (error) {

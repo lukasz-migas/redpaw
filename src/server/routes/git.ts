@@ -115,6 +115,8 @@ export function gitRoutes(
     if (error) throw unreadableWorktree(error);
     return clone;
   };
+  // Commit objects are readable directly from a bare clone as well as a checked-out worktree.
+  const commitPath = (dir: unknown) => findWorktree(dir)?.worktree.path ?? findClone(dir)?.path;
 
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
@@ -194,15 +196,13 @@ export function gitRoutes(
    * (compared with `base` when given, for a range of commits); without, as in HEAD or on disk now.
    */
   app.get("/api/git/blob", async (c) => {
-    const found = findWorktree(c.req.query("path"));
-    if (!found) return unknownWorktree(c);
-    const { sha, file = "", base } = c.req.query();
+    const { path, sha, file = "", base } = c.req.query();
+    const cwd = sha ? commitPath(path) : findWorktree(path)?.worktree.path;
+    if (!cwd) return unknownWorktree(c);
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
     return blob(c, file, Boolean(sha), () =>
-      sha
-        ? commitBlob(found.worktree.path, sha, file, side, base || undefined)
-        : worktreeBlob(found.worktree.path, file, side),
+      sha ? commitBlob(cwd, sha, file, side, base || undefined) : worktreeBlob(cwd, file, side),
     );
   });
 
@@ -227,11 +227,11 @@ export function gitRoutes(
 
   /** The diff of one file a commit changed, or a range of commits changed when `base` is given. */
   app.get("/api/git/commit-diff", async (c) => {
-    const found = findWorktree(c.req.query("path"));
-    if (!found) return unknownWorktree(c);
-    const { sha = "", file = "", base } = c.req.query();
+    const { path, sha = "", file = "", base } = c.req.query();
+    const cwd = commitPath(path);
+    if (!cwd) return unknownWorktree(c);
     return attempt(c, 500, async () => ({
-      patch: await commitFileDiff(found.worktree.path, sha, file, base || undefined),
+      patch: await commitFileDiff(cwd, sha, file, base || undefined),
     }));
   });
 

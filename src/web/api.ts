@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
 import type { CommitFailures } from "../shared/ci.ts";
 import type { CommitHistory, GitHubHistory } from "../shared/insights.ts";
+import type { FollowUpCommit } from "../shared/pullFollowUp.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -428,6 +429,17 @@ export function usePullBases(slug: string | null) {
     queryKey: ["pull-bases", slug?.toLowerCase()],
     queryFn: () => json<{ branches: string[] }>(`/api/pull/bases?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
+  });
+}
+
+/** All original commits available to backport from a merged pull request. */
+export function useBackportCommits(slug: string, number: number, enabled: boolean) {
+  const params = new URLSearchParams({ slug, number: String(number) });
+  return useQuery({
+    queryKey: ["backport-commits", slug.toLowerCase(), number],
+    queryFn: () => json<{ headSha: string; commits: FollowUpCommit[] }>(`/api/pull/follow-up/commits?${params}`),
+    enabled,
+    retry: false,
   });
 }
 

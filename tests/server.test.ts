@@ -2159,6 +2159,44 @@ describe("local actions", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it("reads commit patches and blobs from a bare clone on the board", async () => {
+    git(root, "init", "-q", "-b", "main", "source");
+    const source = path.join(root, "source");
+    const bare = path.join(root, "bare.git");
+    git(source, "config", "user.name", "Test");
+    git(source, "config", "user.email", "test@example.com");
+    git(source, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(source, "change.md"), "before\n");
+    git(source, "add", "change.md");
+    git(source, "commit", "-qm", "before");
+    writeFileSync(path.join(source, "change.md"), "after\n");
+    git(source, "commit", "-qam", "after");
+    git(root, "clone", "-q", "--bare", source, bare);
+
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ repos: [bare] }), cache, noCi);
+    const app = createApp(board, cache, noCi, noRemote());
+    await board.run("local");
+    expect(board.snapshot.local).toMatchObject([{ path: bare, worktrees: [] }]);
+    const params = new URLSearchParams({
+      path: bare,
+      file: "change.md",
+      sha: git(bare, "rev-parse", "HEAD"),
+      base: git(bare, "rev-parse", "HEAD^"),
+      side: "after",
+    });
+    const get = (route: string) =>
+      app.request(`/api/git/${route}?${params}`, { headers: { host: "localhost" } }, LOCAL);
+    const diff = await get("commit-diff");
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toMatchObject({ patch: expect.stringContaining("-before\n+after") });
+    const blob = await get("blob");
+    expect(blob.status).toBe(200);
+    expect(await blob.text()).toBe("after\n");
+    params.delete("sha");
+    expect((await get("blob")).status).toBe(400);
+  });
+
   it("pulls only the branch the board names after a background fetch", async () => {
     git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
     git(root, "clone", "-q", "upstream.git", "publisher");

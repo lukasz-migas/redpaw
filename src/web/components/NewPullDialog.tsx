@@ -100,17 +100,20 @@ export function NewPullDialog({
   path,
   onClose,
   resumeBranch,
+  followUp,
 }: {
   path: string;
   onClose: () => void;
   resumeBranch?: string;
+  followUp?: { target: string; base: string; branch: string; title: string; reference: string };
 }) {
   // empty target and base ask the server for its defaults
-  const [target, setTarget] = useState("");
-  const [base, setBase] = useState("");
+  const [target, setTarget] = useState(followUp?.target ?? "");
+  const [base, setBase] = useState(followUp?.base ?? "");
   const plan = usePullPlan(path, target, base);
   const data = plan.data;
   const resuming = resumeBranch !== undefined;
+  const expectedBranch = resumeBranch ?? followUp?.branch;
   // null until typed or drafted: until then they follow the plan; kept per branch until it is created
   const draftKey = `${worktreeDraftKey("new-pull", path)}:${data?.head ?? ""}`;
   const [title, setTitle, titleRestored] = useDraft(`${draftKey}:title`, isText);
@@ -137,8 +140,9 @@ export function NewPullDialog({
   const client = useQueryClient();
   const config = useConfig();
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
-  const shownTitle = title ?? (data ? defaultPullTitle(data) : "");
-  const shownBody = body ?? (data ? defaultPullBody(data) : "");
+  const withReference = (text: string) => [followUp?.reference, text].filter(Boolean).join("\n\n");
+  const shownTitle = title ?? followUp?.title ?? (data ? defaultPullTitle(data) : "");
+  const shownBody = body ?? withReference(data ? defaultPullBody(data) : "");
 
   // the repo and branch chosen now, which a draft being written may no longer be for
   const destination = `${target || (data?.target ?? "")}:${base || (data?.base ?? "")}`;
@@ -161,11 +165,11 @@ export function NewPullDialog({
       setDraftedFor({ destination: sentFor });
       setTitle(answer.title);
       // the draft knows nothing of the linked issue, so its "Closes #N" is kept
-      setBody(withCloses(answer.body, data?.closes ?? null));
+      setBody(withReference(withCloses(answer.body, data?.closes ?? null)));
     },
   });
-  /** Open the new pull request in place of the dialog's history entry, so back skips the dialog. */
-  const openPull = (slug: string, number: number) => navigate(pullHref(slug, number), true);
+  /** Keep the original pull request in history when the composer opened from its follow-up dialog. */
+  const openPull = (slug: string, number: number) => navigate(pullHref(slug, number), !followUp);
   // a dialog gone by the time GitHub answers (the user went back) leaves the page alone; the toast says it was created
   const mounted = useRef(true);
   useEffect(() => {
@@ -184,6 +188,7 @@ export function NewPullDialog({
         () =>
           post<CreatedPull>("/api/pull/create", {
             path,
+            expectedBranch,
             target: data?.target,
             base: data?.base,
             title: shownTitle.trim(),
@@ -251,7 +256,8 @@ export function NewPullDialog({
   const destinationReady =
     targetMatches &&
     targetChosen &&
-    (!resuming || (base !== "" && data.head === resumeBranch)) &&
+    (!resuming || base !== "") &&
+    (expectedBranch === undefined || data.head === expectedBranch) &&
     (base === "" || data.base === base) &&
     plan.isSuccess &&
     !plan.isPlaceholderData;
@@ -308,8 +314,10 @@ export function NewPullDialog({
               </Button>
             </DialogFooter>
           </div>
-        ) : data && resumeBranch !== undefined && data.head !== resumeBranch ? (
-          <p role="status">The worktree moved to another branch. You can recover the saved text from Drafts.</p>
+        ) : data && expectedBranch !== undefined && data.head !== expectedBranch ? (
+          <p role="status">
+            The worktree moved to another branch.{resuming && " You can recover the saved text from Drafts."}
+          </p>
         ) : !data ? (
           plan.error ? (
             <ErrorText error={plan.error} />
