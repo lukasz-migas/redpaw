@@ -452,6 +452,12 @@ const noRemote = (): Remote => new Remote(4318, null);
 
 const noCi: CiProvider = {
   listWorkflows: async () => [],
+  planDispatch: async () => {
+    throw new Error("Unexpected workflow dispatch plan");
+  },
+  dispatch: async () => {
+    throw new Error("Unexpected workflow dispatch");
+  },
   listRuns: async () => [],
   listRepoRuns: async () => [],
   tagRuns: async () => [],
@@ -465,6 +471,73 @@ const noCi: CiProvider = {
   rerun: async () => undefined,
   cancel: async () => undefined,
 };
+
+describe("workflow dispatch routes", () => {
+  it("reads the tracked ref, rechecks the workflow file and records and links the accepted run", async () => {
+    const sha = "a".repeat(40);
+    const plan = {
+      name: "Build",
+      sha,
+      inputs: [
+        {
+          name: "flavor",
+          type: "choice" as const,
+          description: "",
+          required: true,
+          defaultValue: null,
+          options: ["full"],
+        },
+      ],
+    };
+    const ci = {
+      ...noCi,
+      planDispatch: vi.fn(async () => plan),
+      dispatch: vi.fn(async () => ({ runId: 123 })),
+    };
+    const run = vi.fn(async () => {});
+    const board = { snapshot: { local: [], remote: { "org/app": { slug: "Org/App" } } }, run } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), ci, noRemote());
+    const endpoint = "/api/workflows/dispatch";
+    const request = { slug: "org/app", workflowId: 5, ref: "refs/tags/v1", sha, inputs: { flavor: "full" } };
+    const post = (changes: object) =>
+      app.request(
+        endpoint,
+        {
+          method: "POST",
+          headers: { host: "localhost", "content-type": "application/json" },
+          body: JSON.stringify({ ...request, ...changes }),
+        },
+        LOCAL,
+      );
+    const query = new URLSearchParams({ slug: request.slug, workflowId: "5", ref: request.ref });
+    const preview = await app.request(`${endpoint}?${query}`, { headers: { host: "localhost" } }, LOCAL);
+    expect(await preview.json()).toEqual(plan);
+    expect(ci.planDispatch).toHaveBeenLastCalledWith("Org/App", 5, "refs/tags/v1");
+
+    expect((await post({ slug: "org/other" })).status).toBe(400);
+    expect((await post({ ref: "refs/pull/7/head" })).status).toBe(400);
+    expect((await post({ sha: "b".repeat(40) })).status).toBe(400);
+    for (const inputs of [{ flavor: true }, { flavor: "other" }, { surprise: "full" }, {}]) {
+      expect((await post({ inputs })).status).toBe(400);
+    }
+    expect(ci.dispatch).not.toHaveBeenCalled();
+
+    expect(await (await post({})).json()).toEqual({ runId: 123 });
+    expect(ci.dispatch).toHaveBeenCalledExactlyOnceWith("Org/App", 5, "refs/tags/v1", { flavor: "full" });
+    expect(run).toHaveBeenCalledWith("pins");
+    const history = await app.request("/api/actions?type=ci.dispatch", { headers: { host: "localhost" } }, LOCAL);
+    expect(await history.json()).toMatchObject({
+      entries: [
+        {
+          type: "ci.dispatch",
+          summary: "Started Build on tag v1",
+          status: "ok",
+          link: { page: "run", slug: "Org/App", number: 123 },
+        },
+      ],
+    });
+  });
+});
 
 describe("repo health route", () => {
   it("answers on its own path and leaves /api/health to the tray app", async () => {
@@ -650,6 +723,7 @@ describe("write routes", () => {
       "/api/git/pull-default",
       "/api/git/switch",
       "/api/git/fetch",
+      "/api/git/worktree",
       "/api/open",
     ]) {
       const response = await post(url, { path: "/etc", files: ["passwd"], message: "x", target: "editor" });
@@ -664,6 +738,7 @@ describe("write routes", () => {
       "/api/git/commit?path=/etc&sha=abcdef1",
       "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
       "/api/git/refs?path=/etc",
+      "/api/git/worktree-refs?path=/etc",
       `/api/git/has-commit?path=/etc&sha=${"a".repeat(40)}`,
       "/api/git/has-commit?path=/r/app&sha=HEAD",
       "/api/git/blob?path=/etc&file=a.png&side=after",
@@ -2132,6 +2207,44 @@ describe("local actions", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it("reads commit patches and blobs from a bare clone on the board", async () => {
+    git(root, "init", "-q", "-b", "main", "source");
+    const source = path.join(root, "source");
+    const bare = path.join(root, "bare.git");
+    git(source, "config", "user.name", "Test");
+    git(source, "config", "user.email", "test@example.com");
+    git(source, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(source, "change.md"), "before\n");
+    git(source, "add", "change.md");
+    git(source, "commit", "-qm", "before");
+    writeFileSync(path.join(source, "change.md"), "after\n");
+    git(source, "commit", "-qam", "after");
+    git(root, "clone", "-q", "--bare", source, bare);
+
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ repos: [bare] }), cache, noCi);
+    const app = createApp(board, cache, noCi, noRemote());
+    await board.run("local");
+    expect(board.snapshot.local).toMatchObject([{ path: bare, worktrees: [] }]);
+    const params = new URLSearchParams({
+      path: bare,
+      file: "change.md",
+      sha: git(bare, "rev-parse", "HEAD"),
+      base: git(bare, "rev-parse", "HEAD^"),
+      side: "after",
+    });
+    const get = (route: string) =>
+      app.request(`/api/git/${route}?${params}`, { headers: { host: "localhost" } }, LOCAL);
+    const diff = await get("commit-diff");
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toMatchObject({ patch: expect.stringContaining("-before\n+after") });
+    const blob = await get("blob");
+    expect(blob.status).toBe(200);
+    expect(await blob.text()).toBe("after\n");
+    params.delete("sha");
+    expect((await get("blob")).status).toBe(400);
+  });
+
   it("pulls only the branch the board names after a background fetch", async () => {
     git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
     git(root, "clone", "-q", "upstream.git", "publisher");
@@ -2259,5 +2372,14 @@ describe("local actions", () => {
     expect(await post("/api/git/switch", { path: clone, branch: "topic", create: true })).toEqual([
       `worktree ${clone}`,
     ]);
+    expect(await post("/api/git/worktree", { path: clone, branch: "parallel", startRef: "refs/heads/main" })).toEqual([
+      `layout ${clone}`,
+    ]);
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/topic");
+    expect(git(`${clone}-parallel`, "symbolic-ref", "HEAD")).toBe("refs/heads/parallel");
+    const actions = await app.request("/api/actions?type=git.worktree", { headers: { host: "localhost" } }, LOCAL);
+    expect(await actions.json()).toMatchObject({
+      entries: [{ type: "git.worktree", branch: "parallel", path: `${clone}-parallel`, status: "ok" }],
+    });
   });
 });

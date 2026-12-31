@@ -121,13 +121,14 @@ const GIT_TEXT: Record<GitOperation, { verb: string; busy: string; done: string 
 };
 
 /** A dialog of the app, opened by its id. */
-export type PaletteDialog = "tour" | "whats-new" | "groups" | "drafts";
+export type PaletteDialog = "tour" | "whats-new" | "groups" | "drafts" | "run-workflow";
 
 /** Items that open a dialog instead of following an href; last, so they are found by typing. */
 export const DIALOG_ITEMS: (PaletteItem & { id: PaletteDialog })[] = [
   { id: "tour", kind: "dialog", title: "Welcome tour", detail: `What ${APP_NAME} can do`, href: "" },
   { id: "whats-new", kind: "dialog", title: "What's new", detail: "Recent changes", href: "" },
   { id: "drafts", kind: "dialog", title: "Drafts", detail: "Resume or discard unsent text", href: "" },
+  { id: "run-workflow", kind: "dialog", title: "Run workflow", detail: "Start a GitHub Actions workflow", href: "" },
 ];
 
 /**
@@ -395,6 +396,7 @@ export interface PaletteContext {
   pull: number | null;
   /** The active pull request or issue list, where its filter shortcuts work. */
   listTab?: SearchTab;
+  readOnly?: boolean;
 }
 
 /**
@@ -432,7 +434,10 @@ export function allItems(
     }),
     ...groupItems(groups, currentGroup),
     ...others.flatMap((row) => repoActions(row, apps, false)),
-    ...DIALOG_ITEMS,
+    ...DIALOG_ITEMS.filter(
+      (item) =>
+        item.id !== "run-workflow" || (!context.readOnly && rows.some((row) => row.remote && !row.remote.isArchived)),
+    ),
   ];
 }
 

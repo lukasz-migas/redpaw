@@ -3,10 +3,13 @@
 import { useSyncExternalStore } from "react";
 
 export type Route =
-  | { page: "pull"; slug: string; number: number }
+  | { page: "pull"; slug: string; number: number; tab?: PullDetailTab }
   | { page: "issue"; slug: string; number: number }
   | { page: "run"; slug: string; runId: number }
   | ({ page: "repo"; key: string } & RepoParams);
+
+/** PR tabs that can be opened directly from the board. */
+export type PullDetailTab = "files" | "checks";
 
 /** What the repo page shows, kept in its address so back, reload and shared links return to it. */
 export interface RepoParams {
@@ -294,8 +297,8 @@ export function closeOverlay(href: string): void {
 }
 
 /** Link to the in-app page of a pull request. */
-export function pullHref(slug: string, number: number): string {
-  return `#/pull/${slug}/${number}`;
+export function pullHref(slug: string, number: number, tab?: PullDetailTab): string {
+  return withQuery(`#/pull/${slug}/${number}`, { tab });
 }
 
 /** Link to the in-app page of an issue; one that is a pull request goes on to that page. */
@@ -330,12 +333,18 @@ export function parseRoute(hash: string): Route | null {
       return null; // a malformed escape
     }
   }
-  const match = /^#\/(pull|issue|run)\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
+  const pull = /^#\/pull\/([\w.-]+\/[\w.-]+)\/(\d+)(?:\?.*)?$/.exec(hash);
+  if (pull) {
+    const slug = pull[1] as string;
+    const tab = hashQuery(hash).get("tab");
+    return { page: "pull", slug, number: Number(pull[2]), ...(tab === "files" || tab === "checks" ? { tab } : {}) };
+  }
+  const match = /^#\/(issue|run)\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
   if (!match) return null;
   const slug = match[2] as string;
   const id = Number(match[3]);
   if (match[1] === "run") return { page: "run", slug, runId: id };
-  return { page: match[1] as "pull" | "issue", slug, number: id };
+  return { page: "issue", slug, number: id };
 }
 
 /** The one-time code in a pairing link (`#/pair/<code>`), or null. */

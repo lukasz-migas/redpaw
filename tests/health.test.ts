@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { normaliseConfig } from "../src/server/config.ts";
+import { restGet } from "../src/server/github.ts";
 import {
   baseline,
   boardContext,
@@ -11,6 +12,7 @@ import {
   type CheckInput,
   ecosystemsOf,
   type HealthFacts,
+  healthBranchRules,
   parseUses,
   publishes,
   readFacts,
@@ -27,7 +29,12 @@ import {
   pinnedFloor,
   pythonFloor,
 } from "../src/shared/health.ts";
-import { HEALTH_CHECKS, type LocalRepo, type RepoHealth, type Snapshot } from "../src/shared/types.ts";
+import { HEALTH_CHECKS, type LocalRepo, type RemoteRepo, type RepoHealth } from "../src/shared/types.ts";
+
+vi.mock("../src/server/github.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/server/github.ts")>()),
+  restGet: vi.fn(),
+}));
 
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 
@@ -300,20 +307,25 @@ describe("health checks", () => {
       python: null,
       node: null,
       actions: new Map([
-        ["actions/checkout", 4],
+        ["actions/checkout", 5],
         ["actions/setup-node", 4],
       ]),
     };
     const uses = [
-      { action: "actions/checkout", major: 3 },
-      { action: "actions/checkout", major: 4 },
+      { action: "actions/checkout", major: 4, location: { file: "build.yml", line: 2 } },
+      { action: "actions/checkout", major: 3, location: { file: "test.yml", line: 7 } },
       { action: "actions/setup-node", major: 4 },
     ];
     expect(CHECKS.actions(input(facts({ uses }), { board }))).toMatchObject({
       status: "warn",
-      message: "actions/checkout@v3 (board uses v4)",
+      message: "actions/checkout@v3 (board uses v5)",
+      location: { file: "test.yml", line: 7 },
     });
-    expect(CHECKS.actions(input(facts({ uses: uses.slice(1) }), { board }))).toMatchObject({
+    const current = [
+      { action: "actions/checkout", major: 5 },
+      { action: "actions/setup-node", major: 4 },
+    ];
+    expect(CHECKS.actions(input(facts({ uses: current }), { board }))).toMatchObject({
       status: "pass",
       message: "2 actions, all on the board's newest major",
     });
@@ -418,7 +430,7 @@ describe("repoHealth in real repos", () => {
     run(good.path, "rm", "-q", "LICENSE");
     run(good.path, "commit", "-qm", "Drop the license, not fetched");
 
-    const snapshot = { local: [good, bare, web, hidden], remote: {} } as unknown as Snapshot;
+    const snapshot = { local: [good, bare, web, hidden], remote: {} };
     const config = normaliseConfig({ hidden: ["org/hidden"], healthPythonFloor: ">=3.10" });
     const health = await repoHealth(snapshot, config, NOW);
     expect(health.map((repo) => repo.key)).toEqual(["org/bare", "org/good", "org/web"]);
@@ -438,7 +450,9 @@ describe("repoHealth in real repos", () => {
       actions: "pass",
       "branch-cleanup": "n/a",
     });
-    expect(byKey.get("org/good")?.results[0]?.url).toBe("https://github.com/org/good/blob/main/LICENSE");
+    expect(byKey.get("org/good")?.results[0]?.url).toBe(
+      `https://github.com/org/good/blob/${run(good.path, "rev-parse", "origin/main")}/LICENSE`,
+    );
 
     // no origin/main: read from HEAD, and links point at the commit read
     expect(byKey.get("org/bare")).toMatchObject({ fromHead: true });
@@ -469,5 +483,393 @@ describe("repoHealth in real repos", () => {
     // checks turned off are left out
     const some = await repoHealth(snapshot, { ...config, healthChecks: ["readme", "license"] }, NOW);
     expect(some[0]?.results.map((result) => result.id)).toEqual(["license", "readme"]);
+
+    const disabled = await repoHealth(snapshot, { ...config, healthChecks: [] }, NOW);
+    expect(disabled.map(({ key, results }) => [key, results])).toEqual([
+      ["org/bare", []],
+      ["org/good", []],
+      ["org/web", []],
+    ]);
+  });
+
+  it("keeps directory checks and proof of publishing when a workflow exceeds the read limit", async () => {
+    const library = clone("oversized-workflow", {
+      LICENSE: "MIT\n",
+      "README.md": "# library\n",
+      "pyproject.toml": '[project]\nname = "lib"\nrequires-python = ">=3.10"\n',
+      ".github/workflows/large.yml": `on: push\n#${"x".repeat(256 * 1024)}\n`,
+      ".github/workflows/publish.yml":
+        "on:\n  push:\n    tags: ['v*']\njobs:\n  publish:\n    steps:\n      - run: twine upload dist/*\n",
+    });
+    run(library.path, "tag", "v1.0.0");
+    const snapshot = { local: [library], remote: {} };
+    const config = normaliseConfig({
+      healthChecks: ["license", "readme", "ci", "python", "actions", "release-workflow", "release-age"],
+      healthPythonFloor: "3.10",
+    });
+    const [health] = await repoHealth(snapshot, config, NOW);
+    expect(health?.error).toBeUndefined();
+    expect(Object.fromEntries(health!.results.map(({ id, status }) => [id, status]))).toEqual({
+      license: "pass",
+      readme: "pass",
+      ci: "pass",
+      python: "pass",
+      "release-workflow": "pass",
+      "release-age": "pass",
+      actions: "unavailable",
+    });
+    expect(health?.results.find(({ id }) => id === "actions")?.message).toContain(".github/workflows/large.yml");
+  });
+});
+
+describe("GitHub-only repo health", () => {
+  const get = vi.mocked(restGet);
+  const sha = "1".repeat(40);
+  const remote = (name: string, changes: Partial<RemoteRepo> = {}): RemoteRepo => ({
+    slug: `org/${name}`,
+    url: `https://github.com/org/${name}`,
+    isPrivate: false,
+    isArchived: false,
+    defaultBranch: "release/main",
+    defaultBranchSha: sha,
+    defaultBranchChecks: null,
+    pulls: [],
+    pullCount: 0,
+    issues: [],
+    issueCount: 0,
+    ...changes,
+  });
+
+  afterEach(() => get.mockReset());
+
+  it("checks the board's default-branch commit and pins manifest and workflow links to their lines", async () => {
+    const files: Record<string, string> = {
+      project: '[project]\nname = "lib"\nrequires-python = ">=3.9"\n',
+      npm: '{\n  "private": true,\n  "engines": {\n    "node": ">=18"\n  }\n}',
+      ci: "jobs:\n  ci:\n    steps:\n      - uses: actions/checkout@v3\n",
+      latest: "jobs:\n  ci:\n    steps:\n      - uses: actions/checkout@v4\n",
+    };
+    get.mockImplementation(async (_cache, url) => {
+      const [org, repo, , kind, oid] = url.slice("/repos/".length).split("/");
+      expect(org).toBe("org");
+      if (kind === "commits" && oid === sha) return { tree: { sha: "root" } };
+      if (kind === "trees" && oid === "root") {
+        return {
+          tree: [
+            { path: ".github", type: "tree", sha: "github" },
+            ...(repo === "old"
+              ? [
+                  { path: "pyproject.toml", type: "blob", sha: "project" },
+                  { path: "package.json", type: "blob", sha: "npm" },
+                ]
+              : []),
+          ],
+        };
+      }
+      if (kind === "trees" && oid === "github")
+        return { tree: [{ path: "workflows", type: "tree", sha: "workflows" }] };
+      if (kind === "trees" && oid === "workflows") {
+        return { tree: [{ path: "build ci.yml", type: "blob", sha: repo === "old" ? "ci" : "latest" }] };
+      }
+      if (kind === "blobs" && oid && files[oid]) {
+        return { encoding: "base64", content: Buffer.from(files[oid]).toString("base64") };
+      }
+      throw new Error(`Unexpected GitHub request ${url}`);
+    });
+    const snapshot = {
+      local: [],
+      remote: { "org/old": remote("old", { stale: "Refresh failed" }), "org/new": remote("new") },
+    };
+    const config = normaliseConfig({ healthPythonFloor: "3.10", healthNodeFloor: "20" });
+    const report = (await repoHealth(snapshot, config, NOW)).find(({ key }) => key === "org/old");
+    expect(report).toMatchObject({ sha, ref: "release/main", source: "github", stale: expect.any(String) });
+    const link = (file: string, line: number) => `https://github.com/org/old/blob/${sha}/${file}#L${line}`;
+    expect(report?.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "python", status: "warn", url: link("pyproject.toml", 3) }),
+        expect.objectContaining({ id: "node", status: "warn", url: link("package.json", 4) }),
+        expect.objectContaining({
+          id: "actions",
+          status: "warn",
+          location: { file: ".github/workflows/build ci.yml", line: 4 },
+          url: link(".github/workflows/build%20ci.yml", 4),
+        }),
+        expect.objectContaining({ id: "release-age", status: "unavailable" }),
+        expect.objectContaining({ id: "branch-cleanup", status: "unavailable" }),
+      ]),
+    );
+    get.mockClear();
+    await repoHealth(snapshot, config, NOW);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("isolates inaccessible and truncated trees from a repo with a complete empty tree", async () => {
+    get.mockImplementation(async (_cache, url) => {
+      if (url.startsWith("/repos/org/denied/")) throw new Error("GitHub responded 403 Forbidden");
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      return { tree: [], truncated: url.startsWith("/repos/org/truncated/") };
+    });
+    const snapshot = {
+      local: [],
+      remote: {
+        "org/denied": remote("denied"),
+        "org/empty": remote("empty"),
+        "org/truncated": remote("truncated"),
+        "org/no-tip": remote("no-tip", { defaultBranchSha: null }),
+        "org/hidden": remote("hidden"),
+      },
+    };
+    const config = normaliseConfig({ hidden: ["org/hidden"], healthChecks: ["license"] });
+    expect(await repoHealth(snapshot, config, NOW)).toMatchObject([
+      { key: "org/denied", error: "GitHub responded 403 Forbidden", results: [] },
+      { key: "org/empty", results: [{ id: "license", status: "fail" }] },
+      { key: "org/no-tip", error: expect.any(String), results: [] },
+      { key: "org/truncated", error: "GitHub did not return the complete directory.", results: [] },
+    ]);
+    expect(get.mock.calls.some(([, url]) => url.includes("/org/hidden/") || url.includes("/org/no-tip/"))).toBe(false);
+  });
+
+  it("ignores directories with names reserved for health check files", async () => {
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) {
+        return { tree: ["LICENSE", "README.md", ".github"].map((path) => ({ path, type: "tree", sha: path })) };
+      }
+      return { tree: [{ path: "dependabot.yml", type: "tree", sha: "deps" }] };
+    });
+    const snapshot = { local: [], remote: { "org/dirs": remote("dirs") } };
+    const config = normaliseConfig({ healthChecks: ["license", "readme", "deps-bot"] });
+    expect(await repoHealth(snapshot, config, NOW)).toMatchObject([
+      {
+        results: [
+          { id: "license", status: "fail" },
+          { id: "readme", status: "fail" },
+          { id: "deps-bot", status: "warn" },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps root findings when the workflows directory cannot be read", async () => {
+    vi.useFakeTimers();
+    const releaseTree = Promise.withResolvers<void>();
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) return { tree: [{ path: ".github", type: "tree", sha: "github" }] };
+      if (url.endsWith("/trees/github")) return { tree: [{ path: "workflows", type: "tree", sha: "workflows" }] };
+      await releaseTree.promise;
+      throw new Error("GitHub did not return the complete directory.");
+    });
+    const snapshot = { local: [], remote: { "org/slow-tree": remote("slow-tree") } };
+    const config = normaliseConfig({ healthChecks: ["license", "ci", "actions"] });
+    const report = repoHealth(snapshot, config, NOW);
+    try {
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(await report).toMatchObject([
+        {
+          results: [
+            { id: "license", status: "fail" },
+            { id: "ci", status: "unavailable" },
+            { id: "actions", status: "unavailable" },
+          ],
+        },
+      ]);
+    } finally {
+      releaseTree.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips directory reads when enabled checks only use the root", async () => {
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) return { tree: [{ path: ".github", type: "tree", sha: "github" }] };
+      throw new Error("GitHub did not return the complete directory.");
+    });
+    const snapshot = { local: [], remote: { "org/root-only": remote("root-only") } };
+    const config = normaliseConfig({ healthChecks: ["license"] });
+    expect(await repoHealth(snapshot, config, NOW)).toMatchObject([{ results: [{ id: "license", status: "fail" }] }]);
+    expect(get.mock.calls.map(([, url]) => url.split("/").at(-1))).toEqual([sha, "root"]);
+  });
+
+  it("bounds workflow downloads across repos and skips them for checks based on directory entries", async () => {
+    const files = Array.from({ length: 12 }, (_, index) => ({
+      path: `ci-${index}.yml`,
+      type: "blob",
+      sha: `ci-${index}`,
+    }));
+    const releaseBlobs = Promise.withResolvers<void>();
+    const blob = { encoding: "base64", content: Buffer.from("- uses: actions/checkout@v4\n").toString("base64") };
+    let downloads = 0;
+    let holdBlobs = false;
+    get.mockImplementation(async (_cache, url) => {
+      if (url.includes("/rules/branches/")) return [];
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) return { tree: [{ path: ".github", type: "tree", sha: "github" }] };
+      if (url.endsWith("/trees/github")) return { tree: [{ path: "workflows", type: "tree", sha: "workflows" }] };
+      if (url.endsWith("/trees/workflows")) return { tree: files };
+      if (url.includes("/blobs/")) {
+        downloads++;
+        if (holdBlobs) await releaseBlobs.promise;
+        return blob;
+      }
+      throw new Error(`Unexpected GitHub request ${url}`);
+    });
+    const snapshot = {
+      local: [],
+      remote: { "org/build-a": remote("build-a"), "org/build-b": remote("build-b") },
+    };
+    const treeChecks = await repoHealth(snapshot, normaliseConfig({ healthChecks: ["ci"] }), NOW);
+    expect(treeChecks.map(({ results }) => results[0]?.status)).toEqual(["pass", "pass"]);
+    expect(downloads).toBe(0);
+
+    holdBlobs = true;
+    const report = repoHealth(snapshot, normaliseConfig({ healthChecks: ["actions"] }), NOW);
+    try {
+      await vi.waitFor(() => expect(downloads).toBe(4));
+      await expect(healthBranchRules("org/other", "main")).resolves.toEqual({ branch: "main", rules: [] });
+      expect(downloads).toBe(4);
+    } finally {
+      releaseBlobs.resolve();
+      await report;
+    }
+    expect(downloads).toBe(24);
+    expect((await report).map(({ results }) => results[0]?.status)).toEqual(["pass", "pass"]);
+  });
+
+  it("returns completed checks by the GitHub deadline and stops queued workflow downloads", async () => {
+    vi.useFakeTimers();
+    const releaseBlobs = Promise.withResolvers<void>();
+    const activeSignals: AbortSignal[] = [];
+    const license = { path: "LICENSE", type: "blob", sha: "license" };
+    const workflowFiles = Array.from({ length: 24 }, (_, index) => ({
+      path: `ci-${index}.yml`,
+      type: "blob",
+      sha: `ci-${index}`,
+    }));
+    get.mockImplementation(async (_cache, url, signal) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) {
+        return {
+          tree: url.includes("/slow/") ? [license, { path: ".github", type: "tree", sha: "github" }] : [license],
+        };
+      }
+      if (url.endsWith("/trees/github")) return { tree: [{ path: "workflows", type: "tree", sha: "workflows" }] };
+      if (url.endsWith("/trees/workflows")) return { tree: workflowFiles };
+      if (url.includes("/blobs/") && signal) {
+        activeSignals.push(signal);
+        // Simulate a read that has not settled even after cancellation is requested.
+        await releaseBlobs.promise;
+        signal.throwIfAborted();
+      }
+      throw new Error(`Unexpected GitHub request ${url}`);
+    });
+    const snapshot = { local: [], remote: { "org/fast": remote("fast"), "org/slow": remote("slow") } };
+    const config = normaliseConfig({ healthChecks: ["license", "ci", "actions"] });
+    let result: RepoHealth[] | undefined;
+    const report = repoHealth(snapshot, config, NOW).then((health) => {
+      result = health;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(activeSignals).toHaveLength(4);
+      expect(result).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toMatchObject([
+        {
+          key: "org/fast",
+          results: [
+            { id: "license", status: "pass" },
+            { id: "ci", status: "fail" },
+            { id: "actions", status: "n/a" },
+          ],
+        },
+        {
+          key: "org/slow",
+          results: [
+            { id: "license", status: "pass" },
+            { id: "ci", status: "pass" },
+            { id: "actions", status: "unavailable", message: "GitHub reads timed out during the health audit." },
+          ],
+        },
+      ]);
+      expect(activeSignals.every((signal) => signal.aborted)).toBe(true);
+      releaseBlobs.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(activeSignals).toHaveLength(4);
+    } finally {
+      releaseBlobs.resolve();
+      vi.useRealTimers();
+      await report;
+    }
+  });
+
+  it("retries an unreadable manifest and preserves outcomes based on known files", async () => {
+    let denied = true;
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root"))
+        return {
+          tree: [
+            { path: "LICENSE", type: "blob", sha: "license" },
+            { path: "package.json", type: "blob", sha: "manifest" },
+          ],
+        };
+      if (url.endsWith("/blobs/manifest")) {
+        if (denied) throw new Error("GitHub responded 403 Forbidden");
+        const manifest = '{"name":"lib","renovate":{},"engines":{"node":">=20"}}';
+        return { encoding: "base64", content: Buffer.from(manifest).toString("base64") };
+      }
+      throw new Error(`Unexpected GitHub request ${url}`);
+    });
+    const snapshot = { local: [], remote: { "org/retry": remote("retry") } };
+    const config = normaliseConfig({
+      healthChecks: ["license", "deps-bot", "node", "release-workflow"],
+      healthNodeFloor: "20",
+    });
+    const outcomes = async () => {
+      const [health] = await repoHealth(snapshot, config, NOW);
+      expect(health?.error).toBeUndefined();
+      return Object.fromEntries(health!.results.map(({ id, status }) => [id, status]));
+    };
+    expect(await outcomes()).toEqual({
+      license: "pass",
+      "deps-bot": "unavailable",
+      node: "unavailable",
+      "release-workflow": "unavailable",
+    });
+    denied = false;
+    expect(await outcomes()).toEqual({ license: "pass", "deps-bot": "pass", node: "pass", "release-workflow": "warn" });
+  });
+
+  it("reads effective rules for a branch and keeps denied reads distinct from empty rulesets", async () => {
+    get
+      .mockResolvedValueOnce([
+        {
+          type: "required_status_checks",
+          ruleset_id: 1,
+          ruleset_source: "org",
+          parameters: { required_status_checks: [{ context: "tests" }] },
+        },
+        {
+          type: "pull_request",
+          ruleset_id: 2,
+          ruleset_source: "org/repo",
+          parameters: { required_approving_review_count: 2 },
+        },
+      ])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("GitHub responded 403 Forbidden"));
+    await expect(healthBranchRules("org/repo", "release/main")).resolves.toEqual({
+      branch: "release/main",
+      rules: [
+        { type: "required_status_checks", rulesetId: 1, source: "org", checks: ["tests"] },
+        { type: "pull_request", rulesetId: 2, source: "org/repo", approvals: 2 },
+      ],
+    });
+    expect(get).toHaveBeenNthCalledWith(1, null, "/repos/org/repo/rules/branches/release%2Fmain?per_page=100&page=1");
+    await expect(healthBranchRules("org/repo", "release/main")).resolves.toEqual({ branch: "release/main", rules: [] });
+    await expect(healthBranchRules("org/denied", "release/main")).rejects.toThrow("403 Forbidden");
   });
 });

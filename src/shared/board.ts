@@ -43,6 +43,13 @@ export function mainReadError(clone: LocalRepo): string | undefined {
   return clone.error ?? clone.worktrees.find((worktree) => worktree.path === clone.path)?.error;
 }
 
+/** Main paths of the readable clones that can host a new worktree. */
+export function worktreeClonePaths(local: LocalRepo): string[] {
+  const primary = local.error ? [] : [local.path];
+  const paths = new Set([...primary, ...local.worktrees.flatMap(({ clone }) => clone ?? [])]);
+  return [...paths].filter((path) => !local.worktrees.some((tree) => tree.path === path && tree.error));
+}
+
 /** Id of a pinned workflow: one workflow on one branch of one repo, whatever the slug's case. */
 export function pinId(slug: string, workflowId: number, branch: string): string {
   return `${slug.toLowerCase()}#${workflowId}#${branch}`;

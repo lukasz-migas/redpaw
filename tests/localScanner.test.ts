@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocalScanner } from "../src/server/git.ts";
+import { worktreeClonePaths } from "../src/shared/board.ts";
 
 // pass every call through, so the test can see which git commands a scan ran
 vi.mock("node:child_process", async (importOriginal) => {
@@ -131,6 +132,7 @@ describe("LocalScanner", () => {
     const scanner = new LocalScanner();
     const [before] = await scanner.scan([], [proj], []);
     expect(before?.lastCommit?.subject).toBe("first");
+    expect(worktreeClonePaths(before!)).toEqual([before?.path]);
 
     git(main, "commit", "-q", "--allow-empty", "-m", "from the worktree");
     const [after] = await scanner.refresh([main], "worktree");

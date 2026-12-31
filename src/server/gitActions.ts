@@ -11,7 +11,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
-import { copyFile, lstat, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, rmdir, utimes } from "node:fs/promises";
 import os from "node:os";
 import path, { win32 } from "node:path";
 import { localKey, worktreeDir } from "../shared/board.ts";
@@ -37,7 +37,9 @@ import {
   lastFetch,
   NO_PROMPT_ENV,
   networkEnv,
+  parseSlug,
   parseStatus,
+  parseWorktreeList,
   readTrackedClone,
   runProcess,
   succeeded,
@@ -349,11 +351,13 @@ export async function push(cwd: string): Promise<string> {
 }
 
 /**
- * Push HEAD to `branch` on origin, whatever `push.default` says, for a branch whose upstream has
- * another name. Never forces.
+ * Push HEAD or an explicit local branch to `branch` on origin. An explicit same-name push sets
+ * the upstream. Never forces.
  */
-export async function pushTo(cwd: string, branch: string): Promise<void> {
-  await write(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+export async function pushTo(cwd: string, branch: string, fromBranch?: string): Promise<void> {
+  const from = fromBranch === undefined ? "HEAD" : `refs/heads/${fromBranch}`;
+  const track = fromBranch === branch ? ["--set-upstream"] : [];
+  await write(cwd, ["push", ...track, "origin", `${from}:refs/heads/${branch}`]);
 }
 
 /**
@@ -378,7 +382,7 @@ export async function switchBranch(cwd: string, branch: string, create: boolean)
 }
 
 /** Refuse a name `git check-ref-format --branch` would change, such as `@{-1}`, or one that reads as a flag. */
-async function checkBranchName(cwd: string, branch: string): Promise<void> {
+export async function checkBranchName(cwd: string, branch: string): Promise<void> {
   const valid = await git(cwd, ["check-ref-format", "--branch", branch]).then(
     (output) => output.trim() === branch,
     () => false,
@@ -422,6 +426,106 @@ export async function startBranch(
   else await write(clone, ["worktree", "add", "--no-track", "-b", branch, dir, start]);
   const sha = (await git(dir, ["rev-parse", "--verify", "HEAD"])).trim();
   return { path: dir, sha };
+}
+
+/** Local branches, remote-tracking branches and tags available as worktree starting refs. */
+export async function worktreeRefs(clone: string): Promise<string[]> {
+  const refs = await git(clone, [
+    "for-each-ref",
+    "--format=%(refname)%00%(symref)",
+    "refs/heads",
+    "refs/remotes",
+    "refs/tags",
+  ]);
+  return refs.split("\n").flatMap((line) => {
+    const [ref, symbolic] = line.split("\0");
+    return ref && !symbolic ? [ref] : [];
+  });
+}
+
+type PullStart = { slug: string; number: number; sha: string };
+
+/** Add a worktree on a local branch, or create one at a ref, verified commit or PR head. */
+export async function createWorktree(
+  clone: string,
+  branch: string,
+  start: string | PullStart | { pinnedSha: string } | null,
+): Promise<{ path: string }> {
+  await checkBranchName(clone, branch);
+  const dir = worktreeDir(clone, branch);
+  const entries = parseWorktreeList(await git(clone, ["worktree", "list", "--porcelain"]));
+  const checkedOut = entries.find((entry) => entry.branch === branch);
+  if (checkedOut) throw new Refusal(`${branch} is already checked out in ${checkedOut.path}.`);
+  if (entries.some((entry) => entry.path === dir)) throw new Refusal(`${dir} is already registered as a worktree.`);
+  const exists = (await worktreeRefs(clone)).includes(`refs/heads/${branch}`);
+  if (start === null && !exists) throw new Refusal(`The local branch ${branch} no longer exists.`);
+  if (start !== null && exists) throw new Refusal(`A local branch named ${branch} already exists.`);
+
+  try {
+    await mkdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Refusal(`The destination ${dir} already exists.`);
+    throw error;
+  }
+  try {
+    if (start === null) {
+      await write(clone, ["worktree", "add", "--no-guess-remote", "--", dir, branch]);
+    } else {
+      const sha =
+        typeof start === "string"
+          ? await resolveWorktreeStart(clone, start)
+          : "pinnedSha" in start
+            ? start.pinnedSha
+            : await fetchPullStart(clone, start);
+      await write(clone, ["worktree", "add", "--no-track", "-b", branch, "--", dir, sha]);
+    }
+  } catch (error) {
+    // Only remove the empty directory we reserved. A failed checkout or hook can leave files.
+    await rmdir(dir).catch(() => undefined);
+    throw error;
+  }
+  return { path: dir };
+}
+
+async function resolveWorktreeStart(clone: string, ref: string): Promise<string> {
+  if (ref !== "HEAD") {
+    const valid =
+      /^refs\/(heads|remotes|tags)\/.+/.test(ref) &&
+      (await git(clone, ["check-ref-format", ref]).then(
+        () => true,
+        () => false,
+      ));
+    if (!valid) throw new Refusal("Choose a branch or tag from the selected clone.");
+  }
+  const sha = await git(clone, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).catch(() => "");
+  if (!sha) throw new Refusal(`${ref} no longer points to a commit in the selected clone.`);
+  return sha.trim();
+}
+
+async function fetchPullStart(clone: string, { slug, number, sha }: PullStart): Promise<string> {
+  const origin = await git(clone, ["config", "--get", "remote.origin.url"]).catch(() => "");
+  if (parseSlug(origin)?.toLowerCase() !== slug.toLowerCase()) {
+    throw new Refusal("The selected clone's origin no longer matches this pull request's repository.");
+  }
+  // GitHub publishes the head in the base repository for fork and same-repository PRs alike.
+  const ref = `refs/redpaw/worktree/${randomUUID()}`;
+  try {
+    await write(clone, [
+      "fetch",
+      "--no-write-fetch-head",
+      "--no-tags",
+      "--no-prune",
+      "--no-recurse-submodules",
+      "--refmap=",
+      "origin",
+      `refs/pull/${number}/head:${ref}`,
+    ]);
+    const fetched = (await git(clone, ["rev-parse", "--verify", ref])).trim();
+    if (fetched !== sha) throw new Refusal("The pull request head changed. Reload the pull request and try again.");
+  } finally {
+    await write(clone, ["update-ref", "-d", ref]);
+  }
+  return sha;
 }
 
 /**
