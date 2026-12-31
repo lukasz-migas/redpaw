@@ -44,8 +44,10 @@ Removal runs in this order, one branch at a time per clone:
 - If Git refuses because of initialized submodules, manual Prune and opt-in cleanup after
   merge use the same checks. Read the worktree and each nested submodule for tracked and
   untracked changes, regardless of submodule ignore settings. Keep the worktree if a submodule
-  has a stash, commits in its refs or reflogs outside its local remote-tracking branches, or
-  repository storage we cannot verify. The prune result names the path and reason. After the
+  has a stash, commits on its HEAD, branches, tags or reflogs outside its local remote-tracking
+  branches, or repository storage we cannot verify. Refs elsewhere do not count and go with the
+  worktree: tools make them, such as a coding agent that snapshots every submodule on each turn,
+  changed or not. The prune result names the path and reason. After the
   checks, recheck the branch and its tip and retry with one `--force`. Git still refuses locked
   worktrees. These checks use local Git state and run under Redpaw's worktree claim. External Git
   processes can still change state during removal.

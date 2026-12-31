@@ -75,7 +75,8 @@ async function checkCheckout(root: string, directory: string, parentModules?: st
       throw problem("its Git repository uses a separate or shared worktree layout");
     }
     if (await read(["rev-parse", "--verify", "-q", "refs/stash"], [1])) throw problem("it has a stash");
-    if (await read(["rev-list", "-1", "HEAD", "--all", "--reflog", "--not", "--remotes"])) {
+    // Not --all: tools keep refs of their own, such as a coding agent's snapshot of every turn
+    if (await read(["rev-list", "-1", "HEAD", "--branches", "--tags", "--reflog", "--not", "--remotes"])) {
       throw problem("it has Git history outside its remote-tracking branches");
     }
   }

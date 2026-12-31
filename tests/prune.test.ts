@@ -280,6 +280,31 @@ describe("pruneBranch", () => {
     expect(run(dir, "rev-parse", "done")).toBe(sha);
   });
 
+  it("ignores refs a tool keeps in a submodule, but not a local branch or tag beside them", async () => {
+    const { root, dir, wt } = makeClone();
+    const submodule = addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor");
+    const checkpoint = (ordinal: number) => {
+      const commit = run(submodule, ...commitAs, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "checkpoint");
+      run(submodule, "update-ref", `refs/some-tool/checkpoints/${ordinal}`, commit);
+    };
+    checkpoint(0);
+    const local = run(submodule, ...commitAs, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "local work");
+    const sha = run(dir, "rev-parse", "done");
+
+    for (const ref of ["refs/heads/keep-local", "refs/tags/keep-local"]) {
+      run(submodule, "update-ref", ref, local);
+      await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow(
+        'Submodule "vendor": it has Git history outside',
+      );
+      expect(existsSync(submodule)).toBe(true);
+      run(submodule, "update-ref", "-d", ref);
+    }
+
+    checkpoint(1);
+    expect(await pruneBranch(dir, "done", sha, wt("done"))).toBe("Removed the worktree and the branch");
+    expect(existsSync(wt("done"))).toBe(false);
+  });
+
   it("keeps a deinitialized submodule's unverified repository", async () => {
     const { root, dir, wt } = makeClone();
     const submodule = addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor");
