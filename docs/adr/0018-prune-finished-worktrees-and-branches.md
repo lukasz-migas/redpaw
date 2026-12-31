@@ -45,7 +45,9 @@ Removal runs in this order, one branch at a time per clone:
   merge use the same checks. Read the worktree and each nested submodule for tracked and
   untracked changes, regardless of submodule ignore settings. Keep the worktree if a submodule
   has a stash, commits in its refs or reflogs outside its local remote-tracking branches, or
-  repository storage we cannot verify. The prune result names the path and reason. After the
+  repository storage we cannot verify. T3 Code's checkpoint refs (`refs/t3/*/checkpoints/*`) do
+  not count: it adds one to every submodule on each agent turn, changed or not, so they would block
+  every such worktree. They go with the worktree. The prune result names the path and reason. After the
   checks, recheck the branch and its tip and retry with one `--force`. Git still refuses locked
   worktrees. These checks use local Git state and run under Redpaw's worktree claim. External Git
   processes can still change state during removal.
