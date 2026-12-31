@@ -18,6 +18,7 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   type LucideIcon,
+  RefreshCw,
   Search,
   Timer,
   Undo2,
@@ -43,6 +44,7 @@ import {
   scopeQueue,
   snoozeTimes,
 } from "../../shared/nextUp.ts";
+import { groupPullQueue, PULL_QUEUE_GROUPS } from "../../shared/pullQueue.ts";
 import {
   type AttentionFilter,
   type FoundIssue,
@@ -54,6 +56,7 @@ import {
   ISSUE_STATES,
   LOGIN_FILTER,
   PULL_STATES,
+  type PullFilters,
   type PullSummary,
   type QueueMark,
   SCOPE_QUALIFIER,
@@ -440,6 +443,102 @@ export function AttentionTab({
         </p>
       )}
       {inboxError && <p className="text-xs text-muted-foreground">Could not read your inbox: {inboxError}</p>}
+    </div>
+  );
+}
+
+/** The viewer's authored and requested PRs for the active repository group. */
+export function PullQueueTab({ rows, now }: { rows: RepoRow[]; now: number }) {
+  const viewer = useViewer();
+  const merges = useGreenMerges();
+  const repos = rows.flatMap(({ remote, local }) => remote?.slug ?? local?.slug ?? []).sort();
+  const filters: PullFilters = { repos, state: "open", text: "", label: "", assignee: "", author: "" };
+  const authored = usePullSearch({ ...filters, author: "@me" }, viewer !== null, true);
+  const reviews = usePullSearch({ ...filters, text: "user-review-requested:@me" }, viewer !== null, true);
+  if (!viewer) return <Empty>Sign in to GitHub to see your pull request queue.</Empty>;
+  if (repos.length === 0) return <Empty>No GitHub repositories in this group.</Empty>;
+
+  const ownPages = authored.data?.pages ?? [];
+  const reviewPages = reviews.data?.pages ?? [];
+  const pages = [...ownPages, ...reviewPages];
+  const groups = groupPullQueue(
+    ownPages.flatMap((page) => page.items),
+    reviewPages.flatMap((page) => page.items),
+    merges,
+  );
+  const busy = authored.isFetching || reviews.isFetching;
+  const lastRead = Math.min(...pages.map((page) => page.readAt ?? now));
+  const stale = pages.length > 0 && (now - lastRead > 5 * 60_000 || authored.isRefetchError || reviews.isRefetchError);
+  const partial = pages.some((page) => page.incomplete || page.total > 1000);
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            void authored.refetch();
+            void reviews.refetch();
+          }}
+        >
+          <RefreshCw aria-hidden /> Refresh PR queue
+        </Button>
+        {pages.length > 0 && (
+          <p className={cn("text-xs", stale ? "text-warn" : "text-muted-foreground")} aria-live="polite">
+            {stale ? "Some results may be stale. " : ""}Oldest results read {ago(new Date(lastRead).toISOString(), now)}{" "}
+            ago.
+          </p>
+        )}
+      </div>
+      {authored.error && <ErrorText error={`Could not read your PRs. ${authored.error.message}`} />}
+      {reviews.error && <ErrorText error={`Could not read review requests. ${reviews.error.message}`} />}
+      {partial && (
+        <p className="text-xs text-warn">
+          GitHub returned partial results. Choose a smaller repo group to narrow the search.
+        </p>
+      )}
+      {pages.length === 0 && busy && <ListLoading label="Reading pull requests" />}
+      {groups.size === 0 && pages.length > 0 && !authored.isLoading && !reviews.isLoading && (
+        <Empty>No open pull requests or review requests found in these results.</Empty>
+      )}
+      {(Object.keys(PULL_QUEUE_GROUPS) as (keyof typeof PULL_QUEUE_GROUPS)[]).map((group) => {
+        const entries = groups.get(group);
+        if (!entries) return null;
+        return (
+          <List key={group} title={`${PULL_QUEUE_GROUPS[group]} (${entries.length})`}>
+            {entries.map(({ pull, reason }) => (
+              <Item
+                key={pull.url}
+                github={pull.url}
+                href={pullHref(
+                  pull.slug,
+                  pull.number,
+                  group === "review" ? "files" : group === "checks" ? "checks" : undefined,
+                )}
+              >
+                <PullStateIcon state={pull.state} isDraft={pull.isDraft} />
+                <Lines title={pull.title} detail={`${pull.slug} #${pull.number} · ${reason}`} />
+              </Item>
+            ))}
+          </List>
+        );
+      })}
+      {(authored.hasNextPage || reviews.hasNextPage) && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            if (authored.hasNextPage) void authored.fetchNextPage();
+            if (reviews.hasNextPage) void reviews.fetchNextPage();
+          }}
+        >
+          {authored.isFetchingNextPage || reviews.isFetchingNextPage ? "Loading more…" : "Load more pull requests"}
+        </Button>
+      )}
     </div>
   );
 }

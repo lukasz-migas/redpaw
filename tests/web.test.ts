@@ -639,6 +639,13 @@ describe("isAllowedImageUrl", () => {
 describe("routes", () => {
   it("round-trips a pull request link and ignores everything else", () => {
     expect(parseRoute(pullHref("Org/my.app", 12))).toEqual({ page: "pull", slug: "Org/my.app", number: 12 });
+    expect(parseRoute(pullHref("Org/my.app", 12, "checks"))).toEqual({
+      page: "pull",
+      slug: "Org/my.app",
+      number: 12,
+      tab: "checks",
+    });
+    expect(parseRoute("#/pull/Org/app/12?tab=unknown")).toEqual({ page: "pull", slug: "Org/app", number: 12 });
     expect(parseRoute("")).toBeNull();
     expect(parseRoute("#/pull/Org/app/x")).toBeNull();
     expect(parseRoute("#/pull/Org/app/12/extra")).toBeNull();

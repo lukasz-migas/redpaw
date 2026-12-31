@@ -64,7 +64,15 @@ import {
 import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
 import { BoardNavigation, TAB_SHORTCUT } from "./components/BoardNavigation.tsx";
-import { AttentionTab, IssuesTab, LocalTab, PullsTab, ReviewsTab, scopeIssues } from "./components/BoardTabs.tsx";
+import {
+  AttentionTab,
+  IssuesTab,
+  LocalTab,
+  PullQueueTab,
+  PullsTab,
+  ReviewsTab,
+  scopeIssues,
+} from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
 import {
   CommandPalette,
@@ -353,7 +361,8 @@ function Board({
   // the Repositories tab keeps its filter and "show hidden" in its address, so back and reload keep them
   // elsewhere, the address the tab had last; "show hidden" also lets the palette list hidden repos
   const query = useHashQuery();
-  const attentionView = query.get("view") === "health-queue" ? "health-queue" : "inbox";
+  const view = query.get("view");
+  const attentionView = view === "pull-queue" || view === "health-queue" ? view : "inbox";
   const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
   const filter = reposQuery.get("q") ?? "";
   const showHidden = reposQuery.get("hidden") === "1";
@@ -893,6 +902,7 @@ function Board({
                   local={rows.find((row) => row.key === routeKey)?.local ?? null}
                   now={now}
                   resumeDraft={activeDraft}
+                  initialTab={route.tab}
                   readOnly={readOnly}
                 />
               ) : route.page === "issue" ? (
@@ -993,11 +1003,14 @@ function Board({
                     value={attentionView}
                     options={[
                       { value: "inbox", label: "Inbox" },
+                      { value: "pull-queue", label: "PR queue" },
                       { value: "health-queue", label: "Health queue" },
                     ]}
                     onChange={(view) => setHashQuery({ view: view === "inbox" ? undefined : view })}
                   />
-                  {attentionView === "health-queue" ? (
+                  {attentionView === "pull-queue" ? (
+                    <PullQueueTab rows={grouped} now={now} />
+                  ) : attentionView === "health-queue" ? (
                     <HealthRepairQueue rows={grouped} readOnly={readOnly} />
                   ) : (
                     <>

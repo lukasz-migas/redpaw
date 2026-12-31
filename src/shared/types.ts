@@ -456,6 +456,16 @@ export interface FoundPull extends Omit<FoundIssue, "state"> {
   checks?: CheckState;
   /** Its place in its GitHub stack, read as `mergeable` is; also missing when it is in none. */
   stack?: StackPlace;
+  /** GitHub policy and review details, read for the PR queue. Missing when the read is unavailable. */
+  queue?: {
+    headSha: string;
+    baseRef: string;
+    mergeState: string;
+    reviewDecision: ReviewDecision;
+    reviewRequests: number;
+    autoMerge: boolean;
+    canMerge: boolean;
+  };
 }
 
 /** Results per page of the issue and pull request browsers. */
@@ -472,6 +482,8 @@ export interface SearchPage<Item> {
   /** Matches of the search, of which GitHub hands out the first 1000 at most. */
   total: number;
   items: Item[];
+  /** When GitHub was read, set for the PR queue so loading another page does not reset its age. */
+  readAt?: number;
   /** Another page can be read; worked out from what GitHub counts, not from `items`. */
   hasMore: boolean;
   /** GitHub ran out of time and the results may miss some matches. */

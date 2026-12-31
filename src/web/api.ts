@@ -969,13 +969,18 @@ export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
 }
 
 /** The pull request browser, as `useIssueSearch`. */
-export function usePullSearch(filters: PullFilters, enabled: boolean) {
-  return useBoardSearch<FoundPull>("pulls", filters, enabled);
+export function usePullSearch(filters: PullFilters, enabled: boolean, queue = false) {
+  return useBoardSearch<FoundPull>("pulls", filters, enabled, queue);
 }
 
-function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<string>, enabled: boolean) {
+function useBoardSearch<Item>(
+  kind: "issues" | "pulls",
+  filters: SearchFilters<string>,
+  enabled: boolean,
+  queue = false,
+) {
   return useInfiniteQuery({
-    queryKey: [`${kind}-search`, filters],
+    queryKey: queue ? [`${kind}-search`, filters, "queue"] : [`${kind}-search`, filters],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({
         state: filters.state,
@@ -988,6 +993,7 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
         noassignee: filters.noAssignee ? "1" : "",
         page: String(pageParam),
       });
+      if (queue) query.set("queue", "1");
       for (const slug of filters.repos) query.append("repo", slug);
       return json<SearchPage<Item>>(`/api/${kind}/search?${query}`);
     },
@@ -998,7 +1004,7 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
     // a search is read again only after one of our own writes (searchCache.ts) or once the cache
     // has let go of it (5 minutes after the tab closed)
     staleTime: Number.POSITIVE_INFINITY,
-    placeholderData: keepPreviousData,
+    placeholderData: queue ? undefined : keepPreviousData,
   });
 }
 

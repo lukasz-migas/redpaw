@@ -70,7 +70,7 @@ import {
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { takeMergeRequest } from "../listPlace.ts";
-import { pullHref, type Route, runHref, runIdOf } from "../route.ts";
+import { type PullDetailTab, pullHref, type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { emitShortcut, shortcutHint, useShortcut } from "../shortcuts.ts";
 import { PULL_ABOUT, setSetting, useSetting } from "../theme.ts";
@@ -1505,6 +1505,7 @@ export function PullPage({
   local,
   now,
   resumeDraft,
+  initialTab,
   readOnly = false,
 }: {
   slug: string;
@@ -1514,6 +1515,7 @@ export function PullPage({
   now: number;
   /** Used to reveal the conversation editor when resuming a draft on an already open PR. */
   resumeDraft?: { field: string } | null;
+  initialTab?: PullDetailTab;
   readOnly?: boolean;
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
@@ -1521,7 +1523,8 @@ export function PullPage({
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
   const [newWorktree, setNewWorktree] = useState(false);
   const tabBar = useRef<HTMLDivElement>(null);
-  const [tab, setTab] = useState<PullTab>("conversation");
+  const [tab, setTab] = useState<PullTab>(initialTab ?? "conversation");
+  useEffect(() => setTab(initialTab ?? "conversation"), [initialTab]);
   useEffect(() => {
     if (resumeDraft && !resumeDraft.field.endsWith(":title")) setTab("conversation");
   }, [resumeDraft]);

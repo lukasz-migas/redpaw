@@ -1178,16 +1178,18 @@ export function searchIssues(filters: IssueFilters, page: number): Promise<Issue
  * each open one merges without conflicts and how its checks stand. Search does not say, so GitHub is
  * asked once more for the page; when that fails the page comes without them.
  */
-export async function searchPulls(filters: PullFilters, page: number): Promise<PullSearchPage> {
+export async function searchPulls(filters: PullFilters, page: number, queue = false): Promise<PullSearchPage> {
   const ids = new Map<string, string>();
   const result = await search(pullSearchQuery(filters), filters, page, (item) => {
     const pull = foundPull(item);
     if (pull?.state === "open" && typeof item.node_id === "string") ids.set(pull.url, item.node_id);
     return pull;
   });
-  const states = await openStates([...ids.values()]).catch(() => new Map<string, OpenState>());
+  const inScope = result.items.flatMap((pull) => ids.get(pull.url) ?? []);
+  const states = await openStates(inScope, queue).catch(() => new Map<string, OpenState>());
   return {
     ...result,
+    ...(queue ? { readAt: Date.now() } : {}),
     items: result.items.map((pull) => {
       const state = states.get(ids.get(pull.url) ?? "");
       return state ? { ...pull, ...state } : pull;
@@ -1196,19 +1198,30 @@ export async function searchPulls(filters: PullFilters, page: number): Promise<P
 }
 
 /** What GitHub search does not say of an open pull request. */
-type OpenState = Pick<FoundPull, "mergeable" | "checks" | "stack">;
+type OpenState = Pick<FoundPull, "mergeable" | "checks" | "stack" | "queue"> &
+  Partial<Pick<FoundPull, "state" | "isDraft">>;
 
 /**
  * Whether pull requests, by GraphQL node id, merge without conflicts, their checks and their place in
  * a stack; one query for them all.
  */
-async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
+async function openStates(ids: string[], queue: boolean): Promise<Map<string, OpenState>> {
   if (ids.length === 0) return new Map();
+  const queueFields = queue
+    ? `state isDraft headRefOid baseRefName mergeStateStatus reviewDecision
+       reviewRequests(first: 1) { totalCount }
+       autoMergeRequest { enabledAt }
+       repository {
+         viewerPermission isArchived mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+         defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
+       }`
+    : "";
   const payload = await graphql(
     `query PullMergeable($ids: [ID!]!) {
       nodes(ids: $ids) {
         ... on PullRequest {
           id mergeable ${STACK_PLACE_FIELDS}
+          ${queueFields}
           commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         }
       }
@@ -1219,8 +1232,34 @@ async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
   return new Map(
     nodes.flatMap((node): [string, OpenState][] => {
       if (typeof node?.id !== "string") return [];
-      const checks = checkState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
-      return [[node.id, { mergeable: mergeableOf(node.mergeable), checks, stack: stackPlace(node) }]];
+      const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+      const open: OpenState = {
+        mergeable: mergeableOf(node.mergeable),
+        checks: checkState(rollup?.state),
+        stack: stackPlace(node),
+      };
+      if (!queue) return [[node.id, open]];
+      if (node.state === "CLOSED" || node.state === "MERGED") {
+        return [[node.id, { state: node.state === "CLOSED" ? "closed" : "merged" }]];
+      }
+      const repo = node.repository;
+      if (node.state === "OPEN" && typeof node.mergeStateStatus === "string" && repo) {
+        open.isDraft = node.isDraft === true;
+        if (!rollup && repo.defaultBranchRef?.target?.statusCheckRollup) open.checks = "EXPECTED";
+        open.queue = {
+          headSha: node.headRefOid,
+          baseRef: node.baseRefName,
+          mergeState: node.mergeStateStatus,
+          reviewDecision: node.reviewDecision ?? null,
+          reviewRequests: node.reviewRequests?.totalCount ?? 0,
+          autoMerge: Boolean(node.autoMergeRequest),
+          canMerge:
+            !repo.isArchived &&
+            ["ADMIN", "MAINTAIN", "WRITE"].includes(repo.viewerPermission) &&
+            Boolean(repo.mergeCommitAllowed || repo.squashMergeAllowed || repo.rebaseMergeAllowed),
+        };
+      }
+      return [[node.id, open]];
     }),
   );
 }
