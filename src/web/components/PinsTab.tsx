@@ -1,10 +1,10 @@
 /** Pinned workflows as a list: the latest run of each with its live jobs, recent runs and actions. */
 
-import { ExternalLink, Plus, X } from "lucide-react";
+import { ExternalLink, Play, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import type { PinState } from "../../shared/types.ts";
+import type { Pin, PinState } from "../../shared/types.ts";
 import { ago } from "../api.ts";
 import { repoHref, runHref, setHashQuery, useHashQuery } from "../route.ts";
 import { Counted, FilterBox } from "./FilterBox.tsx";
@@ -36,7 +36,17 @@ const COLUMNS = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 lg:grid-cols-[minma
 /** A row of the list, on the columns of the list. */
 const ROW = "col-span-full grid grid-cols-subgrid px-3";
 
-function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemove: () => void }) {
+function PinRow({
+  state,
+  now,
+  onRemove,
+  onRun,
+}: {
+  state: PinState;
+  now: number;
+  onRemove: () => void;
+  onRun?: () => void;
+}) {
   const { pin, runs } = state;
   const latest = runs[0];
   const tone = pinTone(state);
@@ -103,6 +113,17 @@ function PinRow({ state, now, onRemove }: { state: PinState; now: number; onRemo
       </div>
 
       <div className="flex items-start justify-end gap-1">
+        {onRun && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Run ${pin.workflowName}`}
+            title="Run workflow"
+            onClick={onRun}
+          >
+            <Play />
+          </Button>
+        )}
         {latest && <RunButtons slug={pin.slug} run={latest} />}
         {latest && (
           <Button asChild variant="ghost" size="icon-xs" aria-label="Open the run on GitHub" title="Open on GitHub">
@@ -130,11 +151,13 @@ export function PinsTab({
   now,
   onAdd,
   onRemove,
+  onRunWorkflow,
 }: {
   pins: PinState[];
   now: number;
   onAdd: () => void;
   onRemove: (id: string) => void;
+  onRunWorkflow?: (pin: Pin) => void;
 }) {
   // in the address, so back and reload keep them
   const query = useHashQuery();
@@ -191,7 +214,13 @@ export function PinsTab({
           </div>
           <ul className={cn(ROW, "divide-y px-0")}>
             {shown.map((state) => (
-              <PinRow key={state.pin.id} state={state} now={now} onRemove={() => onRemove(state.pin.id)} />
+              <PinRow
+                key={state.pin.id}
+                state={state}
+                now={now}
+                onRemove={() => onRemove(state.pin.id)}
+                onRun={onRunWorkflow && (() => onRunWorkflow(state.pin))}
+              />
             ))}
           </ul>
         </div>

@@ -84,6 +84,7 @@ const HEALTH_ICON: Record<HealthStatus, { icon: typeof CircleCheck; className: s
   warn: { icon: TriangleAlert, className: "text-warn" },
   fail: { icon: CircleX, className: "text-bad" },
   "n/a": { icon: CircleDashed, className: "text-muted-foreground" },
+  unavailable: { icon: CircleDashed, className: "text-warn" },
 };
 
 /** The outcome of a repo health check (ADR 0023), as an icon with a label. */

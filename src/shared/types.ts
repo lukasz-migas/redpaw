@@ -456,6 +456,16 @@ export interface FoundPull extends Omit<FoundIssue, "state"> {
   checks?: CheckState;
   /** Its place in its GitHub stack, read as `mergeable` is; also missing when it is in none. */
   stack?: StackPlace;
+  /** GitHub policy and review details, read for the PR queue. Missing when the read is unavailable. */
+  queue?: {
+    headSha: string;
+    baseRef: string;
+    mergeState: string;
+    reviewDecision: ReviewDecision;
+    reviewRequests: number | null;
+    autoMerge: boolean;
+    canMerge: boolean;
+  };
 }
 
 /** Results per page of the issue and pull request browsers. */
@@ -472,6 +482,8 @@ export interface SearchPage<Item> {
   /** Matches of the search, of which GitHub hands out the first 1000 at most. */
   total: number;
   items: Item[];
+  /** When GitHub was read, set for the PR queue so loading another page does not reset its age. */
+  readAt?: number;
   /** Another page can be read; worked out from what GitHub counts, not from `items`. */
   hasMore: boolean;
   /** GitHub ran out of time and the results may miss some matches. */
@@ -947,7 +959,7 @@ export const HEALTH_CHECKS = [
 export type HealthCheckId = (typeof HEALTH_CHECKS)[number];
 
 /** How a repo does on one health check; `n/a` when the check does not apply to it. */
-export type HealthStatus = "pass" | "warn" | "fail" | "n/a";
+export type HealthStatus = "pass" | "warn" | "fail" | "n/a" | "unavailable";
 
 /** The outcome of one health check on one repo. */
 export interface HealthResult {
@@ -956,9 +968,11 @@ export interface HealthResult {
   message: string;
   /** Where to see it on GitHub, when the repo is there. */
   url?: string;
+  /** The file and line at the assessed commit, when an edit has a known location. */
+  location?: { file: string; line?: number };
 }
 
-/** The health checks of one clone, read from its default branch as last fetched. */
+/** The health checks of one repo, read from an identified commit when available. */
 export interface RepoHealth {
   /** Board row key. */
   key: string;
@@ -966,12 +980,32 @@ export interface RepoHealth {
   sha: string | null;
   /** Read from HEAD, since the clone has no `origin/<default>`. */
   fromHead: boolean;
+  /** The audited ref, such as origin/main, HEAD or a GitHub-only repo's default branch. */
+  ref?: string;
+  source?: "clone" | "github";
+  /** Why the report may differ from the current default branch. */
+  stale?: string;
   /** The kinds of project the clone is, recognised from its manifests; empty when none is. */
   ecosystems: EcosystemId[];
   /** One per check that is turned on and applies to the clone, in the order of HEALTH_CHECKS; none when `error` is set. */
   results: HealthResult[];
   /** Why the commit could not be read; it is read again on the next request. */
   error?: string;
+}
+
+/** An active ruleset rule GitHub reports for the default branch. */
+export interface HealthBranchRule {
+  type: string;
+  source: string;
+  rulesetId: number;
+  checks?: string[];
+  approvals?: number;
+}
+
+/** The branch name and its effective ruleset rules. */
+export interface HealthBranchRules {
+  branch: string;
+  rules: HealthBranchRule[];
 }
 
 /** Work in one clone that is easy to forget. */

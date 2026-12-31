@@ -10,7 +10,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { clonePaths, localKey, type RepoRow } from "../../shared/board.ts";
+import { clonePaths, localKey, type RepoRow, worktreeClonePaths } from "../../shared/board.ts";
 import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, RepoGroup, ShortcutAction, Snapshot, WorktreeState } from "../../shared/types.ts";
 import { post, repoRunsKey, useConfig, useHealth } from "../api.ts";
@@ -23,6 +23,7 @@ import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
+import { NewWorktreeDialog } from "./NewWorktreeDialog.tsx";
 import { InsightsLoading } from "./PageLoading.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
 import { ReadStatus } from "./ReadStatus.tsx";
@@ -112,6 +113,9 @@ export async function refreshRepoPage(
     await client.refetchQueries({ queryKey: ["insights", key], type: "active" });
   } else if (tab === "release" || tab === "health") {
     await client.refetchQueries({ queryKey: [tab === "release" ? "releases" : "health"], type: "active" });
+    if (tab === "health") {
+      await client.refetchQueries({ queryKey: ["health-branch-rules"], type: "active" });
+    }
   } else if (tab === "worktrees" || tab === "commits") {
     const paths = new Set(worktrees.map((tree) => tree.path));
     await client.refetchQueries(
@@ -144,6 +148,7 @@ export function RepoPage({
   signedIn,
   onToggleHidden,
   onPin,
+  onRunWorkflow,
   onNewIssue,
   resumePullBranch,
   resumeReleaseVersion,
@@ -169,6 +174,7 @@ export function RepoPage({
   onToggleHidden: () => void;
   /** Open the pin picker for this repo. */
   onPin: () => void;
+  onRunWorkflow?: (slug: string) => void;
   onNewIssue: () => void;
   /** A resumed PR draft must still belong to this branch after the plan refreshes. */
   resumePullBranch?: string;
@@ -191,7 +197,8 @@ export function RepoPage({
   const tabs: RepoTab[] = [
     ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
-    ...(local ? (["release", "health"] as const) : []),
+    ...(local ? (["release"] as const) : []),
+    ...(local || remote ? (["health"] as const) : []),
     ...(local || onGitHub ? (["insights"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
@@ -236,7 +243,7 @@ export function RepoPage({
       if (!connected) return queryClient.invalidateQueries({ queryKey: ["snapshot"], exact: true });
     },
   });
-  const { health: allHealth, error: healthError } = useHealth();
+  const { health: allHealth, error: healthError, updating: healthUpdating } = useHealth();
   const health = allHealth?.get(repoKey);
   const fetchRemotes = useMutation({
     mutationFn: (path: string) => {
@@ -255,6 +262,7 @@ export function RepoPage({
   const canPruneLocal = Boolean(local?.origin && prunePaths.length > 0);
   const canPruneGitHub = Boolean(signedIn && onGitHub && !onGitHub.isArchived);
   const [committing, setCommitting] = useState(false);
+  const [newWorktree, setNewWorktree] = useState(false);
   const back = <Breadcrumbs />;
   const refreshButton = (
     <Button
@@ -338,6 +346,11 @@ export function RepoPage({
             </div>
             <div className="flex flex-wrap gap-2 sm:ml-auto">
               {refreshButton}
+              {!readOnly && local && worktreeClonePaths(local).length > 0 && (
+                <Button variant="outline" size="sm" onClick={() => setNewWorktree(true)}>
+                  <CirclePlus /> New worktree
+                </Button>
+              )}
               {local?.origin && !local.error && (
                 <Button
                   variant="outline"
@@ -423,6 +436,8 @@ export function RepoPage({
         {remote?.stale && <p className="text-sm text-warn">GitHub data is out of date: {remote.stale}</p>}
       </header>
 
+      {newWorktree && !readOnly && local && <NewWorktreeDialog local={local} onClose={() => setNewWorktree(false)} />}
+
       {tabs.length > 0 && (
         // the border sits on the inner row, so the tabs' -mb-px overlap stays inside the scroll area
         <div ref={tabStrip} className="-mx-4 overflow-x-auto px-4">
@@ -482,7 +497,14 @@ export function RepoPage({
 
       {shown === "actions" && remote && (
         <div role="tabpanel">
-          <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} onPinWorkflow={onPin} />
+          <RepoActions
+            remote={remote}
+            now={now}
+            pinnedIds={pinnedIds}
+            onPin={onPinRun}
+            onPinWorkflow={onPin}
+            onRunWorkflow={onRunWorkflow && (() => onRunWorkflow(remote.slug))}
+          />
         </div>
       )}
 
@@ -492,9 +514,16 @@ export function RepoPage({
         </div>
       )}
 
-      {shown === "health" && local && (
+      {shown === "health" && (
         <div role="tabpanel">
-          <RepoHealthPanel health={health} error={healthError} hidden={hidden} remote={remote} />
+          <RepoHealthPanel
+            health={health}
+            error={healthError}
+            updating={healthUpdating}
+            hidden={hidden}
+            row={row}
+            readOnly={readOnly}
+          />
         </div>
       )}
 

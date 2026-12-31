@@ -184,7 +184,7 @@ export function pullRoutes(
   app.get("/api/pulls/search", async (c) => {
     const asked = searchRequest(c, PULL_STATES, trackedSlug);
     if (asked instanceof Response) return asked;
-    return attempt(c, 502, () => searchPulls(asked.filters, asked.page));
+    return attempt(c, 502, () => searchPulls(asked.filters, asked.page, c.req.query("queue") === "1"));
   });
 
   const unknownPull = (c: Context) =>
