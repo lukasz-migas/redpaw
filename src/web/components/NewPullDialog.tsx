@@ -188,6 +188,7 @@ export function NewPullDialog({
         () =>
           post<CreatedPull>("/api/pull/create", {
             path,
+            expectedBranch,
             target: data?.target,
             base: data?.base,
             title: shownTitle.trim(),

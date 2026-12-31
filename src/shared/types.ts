@@ -1588,6 +1588,8 @@ export interface PullPlan {
 
 export interface NewPull {
   path: string;
+  /** The local branch that the composer was opened for, when it was pinned to one. */
+  expectedBranch?: string;
   target: string;
   base: string;
   title: string;

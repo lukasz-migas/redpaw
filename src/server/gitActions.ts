@@ -340,11 +340,13 @@ export async function push(cwd: string): Promise<string> {
 }
 
 /**
- * Push HEAD to `branch` on origin, whatever `push.default` says, for a branch whose upstream has
- * another name. Never forces.
+ * Push HEAD or an explicit local branch to `branch` on origin. An explicit same-name push sets
+ * the upstream. Never forces.
  */
-export async function pushTo(cwd: string, branch: string): Promise<void> {
-  await write(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+export async function pushTo(cwd: string, branch: string, fromBranch?: string): Promise<void> {
+  const from = fromBranch === undefined ? "HEAD" : `refs/heads/${fromBranch}`;
+  const track = fromBranch === branch ? ["--set-upstream"] : [];
+  await write(cwd, ["push", ...track, "origin", `${from}:refs/heads/${branch}`]);
 }
 
 /**

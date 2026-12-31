@@ -114,12 +114,12 @@ export function PullFollowUpDialog({
     mutationFn: (confirmation: string) =>
       post<FollowUpResult>("/api/pull/follow-up/prepare", { ...request, confirmation }),
   });
-  const plan = preview.data;
+  const cloneAvailable = clones.includes(path);
+  const plan = cloneAvailable ? preview.data : undefined;
   const result = prepare.data;
   const pending = preview.isPending || prepare.isPending;
   const sourceMoved = source.data !== undefined && source.data.headSha !== pull.headSha;
-  const canPreview =
-    clones.includes(path) && request.branch && target && (revert || (commits.length > 0 && !sourceMoved));
+  const canPreview = cloneAvailable && request.branch && target && (revert || (commits.length > 0 && !sourceMoved));
   const reset = () => {
     preview.reset();
     prepare.reset();
@@ -167,12 +167,17 @@ export function PullFollowUpDialog({
               <Field label="Clone">
                 <select
                   className={SELECT}
-                  value={path}
+                  value={cloneAvailable ? path : ""}
                   onChange={(event) => {
                     reset();
                     setPath(event.target.value);
                   }}
                 >
+                  {!cloneAvailable && (
+                    <option value="" disabled>
+                      Choose another clone
+                    </option>
+                  )}
                   {clones.map((clone) => (
                     <option key={clone} value={clone}>
                       {clone}

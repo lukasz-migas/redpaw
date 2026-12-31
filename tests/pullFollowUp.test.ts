@@ -2,10 +2,62 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type MergedPullSource, prepareFollowUp, previewFollowUp } from "../src/server/pullFollowUp.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { graphql } from "../src/server/github.ts";
+import {
+  type MergedPullSource,
+  prepareFollowUp,
+  previewFollowUp,
+  readMergedPullSource,
+} from "../src/server/pullFollowUp.ts";
 import { worktreeDir } from "../src/shared/board.ts";
 import type { FollowUpRequest } from "../src/shared/pullFollowUp.ts";
+
+vi.mock("../src/server/github.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/server/github.ts")>()),
+  graphql: vi.fn(),
+}));
+
+describe("reading the merged pull request source", () => {
+  const first = "a".repeat(40);
+  const head = "b".repeat(40);
+  const landing = "c".repeat(40);
+  const page = (ids: string[], next: string | null, headRefOid = head) => ({
+    data: {
+      repository: {
+        pullRequest: {
+          state: "MERGED",
+          baseRefName: "main",
+          headRefOid,
+          mergeCommit: { oid: landing },
+          commits: {
+            totalCount: 2,
+            nodes: ids.map((oid) => ({ commit: { oid, messageHeadline: `Commit ${oid[0]}` } })),
+            pageInfo: { hasNextPage: next !== null, endCursor: next },
+          },
+        },
+      },
+    },
+  });
+  const readPage = vi.mocked(graphql);
+  beforeEach(() => readPage.mockReset());
+
+  it("preserves commit order and follows the next cursor", async () => {
+    readPage.mockResolvedValueOnce(page([first], "next")).mockResolvedValueOnce(page([head], null));
+    const source = await readMergedPullSource("org/app", 17);
+    expect(source).toMatchObject({ headSha: head, landingSha: landing, commits: [{ sha: first }, { sha: head }] });
+    expect(readPage.mock.calls.map(([, variables]) => variables?.after)).toEqual([null, "next"]);
+  });
+
+  it.each([
+    ["a missing commit", page([], null), "complete pull request commit list"],
+    ["a duplicate commit", page([first], null), "complete pull request commit list"],
+    ["a changed pull request head", page([landing], null, landing), "pull request changed"],
+  ])("refuses %s on the second page", async (_name, second, error) => {
+    readPage.mockResolvedValueOnce(page([first], "next")).mockResolvedValueOnce(second);
+    await expect(readMergedPullSource("org/app", 17)).rejects.toThrow(error);
+  });
+});
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
 
@@ -221,6 +273,18 @@ describe("merged pull request follow-ups", () => {
     );
     expect(existsSync(plan.path)).toBe(false);
     expect(git(local, "branch", "--list", input.branch)).toBe("");
+    expectOriginalCheckout();
+  });
+
+  it("refuses preview and confirmation while local replacements can change the displayed patch", async () => {
+    merge();
+    const input = request("backport", [source.headSha]);
+    const plan = await previewFollowUp(local, source, input);
+    git(local, "replace", source.headSha, initial);
+
+    await expect(previewFollowUp(local, source, input)).rejects.toThrow("replacement refs");
+    await expect(prepareFollowUp(local, source, input, plan.confirmation)).rejects.toThrow("replacement refs");
+    expect(existsSync(plan.path)).toBe(false);
     expectOriginalCheckout();
   });
 

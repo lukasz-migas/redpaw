@@ -199,6 +199,11 @@ async function followUp(clone: string, source: MergedPullSource, request: Follow
   await checkBranchName(clone, target);
   await checkBranchName(clone, branch);
   if (branch === target) throw new Refusal("Choose a new branch name for the follow-up.");
+  // The commit diff viewer honors replacement objects, but follow-up Git operations use original objects.
+  if ((await git(clone, ["replace", "--list"])).trim())
+    throw new Refusal(
+      "This clone has Git replacement refs. Choose a clone without replacements to preview and apply the original change.",
+    );
 
   const chosen = new Set(commits);
   const selected = source.commits.filter(({ sha }) => chosen.has(sha));
