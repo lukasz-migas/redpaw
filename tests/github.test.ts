@@ -283,12 +283,71 @@ describe("GitHub writes", () => {
     await ci.rerun("o/r", 42, true);
     await ci.rerun("o/r", 42, false);
     await ci.cancel("o/r", 43);
+    await ci.rerunJob("o/r", 65);
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
       "POST https://api.github.com/repos/o/r/actions/runs/42/rerun-failed-jobs",
       "POST https://api.github.com/repos/o/r/actions/runs/42/rerun",
       "POST https://api.github.com/repos/o/r/actions/runs/43/cancel",
+      "POST https://api.github.com/repos/o/r/actions/jobs/65/rerun",
     ]);
     expect(calls[0]?.authorization).toBe("Bearer test-token");
+  });
+
+  it("reads failed commit checks and status links without fetching workflow details", async () => {
+    const sha = "b".repeat(40);
+    const read = vi.fn(async (url: string) =>
+      url.includes("/check-runs?")
+        ? Response.json({
+            total_count: 3,
+            check_runs: [
+              {
+                name: "Tests",
+                status: "completed",
+                conclusion: "timed_out",
+                details_url: "https://github.com/o/r/actions/runs/2/job/7",
+              },
+              { name: "Lint", status: "completed", conclusion: "success" },
+              { name: "Build", status: "in_progress" },
+            ],
+          })
+        : Response.json({
+            total_count: 2,
+            statuses: [
+              { context: "Coverage", state: "error", target_url: "https://ci.example.org/result" },
+              { context: "Deploy", state: "pending" },
+            ],
+          }),
+    );
+    vi.stubGlobal("fetch", read);
+    expect(await githubActions(new Cache(":memory:")).commitFailures("o/r", sha)).toEqual({
+      checks: [
+        { name: "Tests", url: "https://github.com/o/r/actions/runs/2/job/7" },
+        { name: "Coverage", url: "https://ci.example.org/result" },
+      ],
+    });
+    expect(read.mock.calls.map(([url]) => url).sort()).toEqual([
+      `https://api.github.com/repos/o/r/commits/${sha}/check-runs?filter=latest&per_page=100`,
+      `https://api.github.com/repos/o/r/commits/${sha}/status?per_page=100`,
+    ]);
+  });
+
+  it("keeps failures from a paged check list when a later page is unavailable", async () => {
+    const sha = "c".repeat(40);
+    const pages: number[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url.includes("/status?")) return Response.json({ total_count: 0, statuses: [] });
+      const page = Number(new URL(url).searchParams.get("page") ?? 1);
+      pages.push(page);
+      if (page === 3) return Response.json({}, { status: 500 });
+      const check_runs = Array.from({ length: 100 }, () => ({ status: "completed", conclusion: "success" }));
+      if (page === 2) Object.assign(check_runs[99] ?? {}, { name: "Late matrix job", conclusion: "failure" });
+      return Response.json({ total_count: 230, check_runs });
+    });
+    expect(await githubActions(new Cache(":memory:")).commitFailures("o/r", sha)).toEqual({
+      checks: [{ name: "Late matrix job", url: null }],
+      warning: "Only some checks could be read.",
+    });
+    expect(pages).toEqual([1, 2, 3]);
   });
 
   it("gives a cancellable read its fetch timeout after it acquires a GitHub request slot", async () => {

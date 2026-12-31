@@ -774,6 +774,13 @@ describe("routes", () => {
       slug: "Org/my.app",
       runId: 47524004352,
     });
+    expect(parseRoute(runHref("Org/my.app", 47524004352, 80490549544))).toEqual({
+      page: "run",
+      slug: "Org/my.app",
+      runId: 47524004352,
+      failure: 80490549544,
+    });
+    expect(parseRoute(runHref("Org/my.app", 42, true))).toMatchObject({ runId: 42, failure: true });
     expect(parseRoute("#/job/Org/app/1")).toBeNull();
     expect(runIdOf("https://github.com/Org/app/actions/runs/42/job/7")).toBe(42);
     expect(runIdOf("https://github.com/Org/app/actions/runs/42")).toBe(42);
