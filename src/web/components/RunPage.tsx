@@ -10,9 +10,18 @@ import { Bot, ChevronDown, ChevronUp, ExternalLink, RefreshCw, RotateCw, Search 
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
+import { failedRun, jobRerunProblem } from "../../shared/ci.ts";
 import type {
   AttemptJobRef,
   HandoffTest,
@@ -27,8 +36,9 @@ import type {
   TestChangeKind,
   TestReport,
 } from "../../shared/types.ts";
-import { ago, useAttemptComparison, useConfig, useJob, useRun, useRunReports } from "../api.ts";
+import { ago, post, useAttemptComparison, useConfig, useJob, useRun, useRunReports } from "../api.ts";
 import type { Route } from "../route.ts";
+import { tracked } from "../toast.ts";
 import { Breadcrumbs } from "./Breadcrumbs.tsx";
 import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
@@ -369,10 +379,26 @@ function StepLogView({
 
 const NO_LINES: LogLine[] = [];
 
-function Job({ slug, job, now }: { slug: string; job: JobSummary; now: number }) {
+function Job({
+  slug,
+  job,
+  now,
+  focused,
+  onRerun,
+}: {
+  slug: string;
+  job: JobSummary;
+  now: number;
+  focused?: boolean;
+  onRerun?: () => void;
+}) {
   const tone = runTone(job);
   // failed jobs and jobs in progress are the ones worth watching
-  const [open, setOpen] = useState(tone === "bad" || job.status === "in_progress");
+  const [open, setOpen] = useState(focused ?? (tone === "bad" || job.status === "in_progress"));
+  const details = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (focused) details.current?.scrollIntoView({ block: "nearest" });
+  }, [focused]);
   // a queued or skipped job has written no log
   const readable = job.status === "in_progress" || (job.status === "completed" && job.conclusion !== "skipped");
   const live = job.status !== "completed";
@@ -405,6 +431,7 @@ function Job({ slug, job, now }: { slug: string; job: JobSummary; now: number })
   const searchable = report !== undefined && (report.log.length > 0 || report.steps.length > 0);
   return (
     <details
+      ref={details}
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
       className="overflow-hidden rounded-lg border bg-card"
@@ -419,6 +446,11 @@ function Job({ slug, job, now }: { slug: string; job: JobSummary; now: number })
       </summary>
       {open && (
         <div className="space-y-3 border-t px-3 py-2">
+          {onRerun && (
+            <Button variant="outline" size="xs" onClick={onRerun}>
+              <RotateCw /> Rerun job
+            </Button>
+          )}
           <ol className="space-y-px">
             {job.steps.map((entry) => {
               const selected = readable && entry.number === step;
@@ -593,7 +625,7 @@ function AttemptChanges({ run }: { run: RunDetail }) {
   );
 }
 
-function RunActions({ run, onHand }: { run: RunDetail; onHand: (() => void) | null }) {
+function RunActions({ run, onHand, busy }: { run: RunDetail; onHand: (() => void) | null; busy: boolean }) {
   const client = useQueryClient();
   const act = useMutation({
     mutationFn: ({ action, target }: { action: RunAction; target: RunSummary }) => runAction(run.slug, target, action),
@@ -607,7 +639,7 @@ function RunActions({ run, onHand }: { run: RunDetail; onHand: (() => void) | nu
         slug={run.slug}
         run={run.run}
         size="sm"
-        disabled={act.isPending}
+        disabled={busy || act.isPending}
         onConfirm={(target) => act.mutate({ action: "cancel", target })}
       />
       {run.run.status === "completed" && (
@@ -616,7 +648,7 @@ function RunActions({ run, onHand }: { run: RunDetail; onHand: (() => void) | nu
             <Button
               variant="outline"
               size="sm"
-              disabled={act.isPending}
+              disabled={busy || act.isPending}
               onClick={() => act.mutate({ action: "rerun-failed", target: run.run })}
             >
               <RotateCw /> Rerun failed jobs
@@ -625,7 +657,7 @@ function RunActions({ run, onHand }: { run: RunDetail; onHand: (() => void) | nu
           <Button
             variant="outline"
             size="sm"
-            disabled={act.isPending}
+            disabled={busy || act.isPending}
             onClick={() => act.mutate({ action: "rerun", target: run.run })}
           >
             <RotateCw /> Rerun all jobs
@@ -641,24 +673,52 @@ function RunActions({ run, onHand }: { run: RunDetail; onHand: (() => void) | nu
   );
 }
 
+interface JobRerunTarget {
+  job: JobSummary;
+  run: RunSummary;
+  attempt: number;
+}
+
 /** One workflow run: its jobs, logs, test results, summary, and hand-off to a coding agent. */
 export function RunPage({
   slug,
   runId,
+  failure,
+  readOnly = false,
   now,
   row = null,
 }: {
   slug: string;
   runId: number;
+  /** A failure link opens this job, or the first failed job of the attempt. */
+  failure?: true | number;
+  readOnly?: boolean;
   now: number;
   /** The repo's row on the board, for the worktrees a run can be handed to an agent in. */
   row?: RepoRow | null;
 }) {
-  const query = useRun(slug, runId);
+  const client = useQueryClient();
+  const [target, setTarget] = useState<JobRerunTarget | null>(null);
+  const [rerun, setRerun] = useState<{ attempt: number; until: number } | null>(null);
+  const restart = useMutation({
+    mutationFn: ({ job, run, attempt }: JobRerunTarget) =>
+      tracked(
+        () => post("/api/runs/rerun-job", { slug, runId: run.id, jobId: job.id, attempt }),
+        `Restarting ${job.name}`,
+        `Restart requested for ${job.name}`,
+        { history: true },
+      ),
+    onSuccess: (_, { attempt }) => {
+      setTarget(null);
+      setRerun({ attempt, until: Date.now() + 30_000 });
+      return client.invalidateQueries({ queryKey: ["run", slug.toLowerCase(), runId] });
+    },
+  });
+  const query = useRun(slug, runId, rerun);
   const { data: run, error, isLoading } = query;
   const config = useConfig();
   const [handing, setHanding] = useState<HandoffSource | null>(null);
-  const route: Route = { page: "run", slug, runId };
+  const route: Route = { page: "run", slug, runId, failure };
   if (isLoading) return <DetailLoading route={route} />;
   const back = <Breadcrumbs route={route} />;
   const refresh = (
@@ -687,11 +747,17 @@ export function RunPage({
         {back}
         {refresh}
         <ErrorText error={error} className="text-sm" />
+        {failure && <GitHubLink href={`https://github.com/${slug}/actions/runs/${runId}`} />}
       </div>
     );
   }
 
   const tone = runTone(run.run);
+  const focusedJob = failure
+    ? (run.jobs.find((job) => job.id === failure && failedRun(job)) ?? run.jobs.find(failedRun))?.id
+    : undefined;
+  const waitingForRerun = rerun !== null && run.attempt <= rerun.attempt;
+  const targetChanged = target !== null && (target.attempt !== run.attempt || run.run.status !== "completed");
   const hasFailedJob = run.jobs.some((job) => job.conclusion === "failure");
   const canHand = config?.agentHandoff === true && run.run.status === "completed";
   const handTest = canHand
@@ -726,9 +792,17 @@ export function RunPage({
         </div>
         <RunActions
           run={run}
+          busy={restart.isPending || waitingForRerun}
           onHand={canHand && hasFailedJob ? () => setHanding({ kind: "run", slug: run.slug, id: run.run.id }) : null}
         />
         {refresh}
+        {waitingForRerun && (
+          <p className="text-xs text-muted-foreground" role="status">
+            {now < rerun.until
+              ? `Waiting for GitHub to show attempt ${rerun.attempt + 1}.`
+              : "GitHub accepted the rerun. Refresh to check for the new attempt."}
+          </p>
+        )}
         <ErrorText error={error} />
       </header>
 
@@ -751,10 +825,48 @@ export function RunPage({
         <Section title={`Jobs ${run.jobs.length}`}>
           {run.jobs.length === 0 && <p className="text-sm text-muted-foreground">No jobs yet.</p>}
           {run.jobs.map((job) => (
-            <Job key={job.id} slug={run.slug} job={job} now={now} />
+            <Job
+              key={job.id}
+              slug={run.slug}
+              job={job}
+              now={now}
+              focused={failure ? focusedJob === job.id : undefined}
+              onRerun={
+                !readOnly && !waitingForRerun && !restart.isPending && !jobRerunProblem(run, job, now)
+                  ? () => {
+                      restart.reset();
+                      setTarget({ job, run: run.run, attempt: run.attempt });
+                    }
+                  : undefined
+              }
+            />
           ))}
         </Section>
       </HandTest.Provider>
+
+      <Dialog open={target !== null} onOpenChange={(open) => !open && !restart.isPending && setTarget(null)}>
+        {target && (
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Rerun job?</DialogTitle>
+              <DialogDescription className="break-words">
+                {target.job.name} in run #{target.run.runNumber} ({target.run.title}), attempt {target.attempt}. GitHub
+                will also rerun jobs that depend on this job.
+              </DialogDescription>
+            </DialogHeader>
+            {targetChanged && <ErrorText error="The run changed. Close this dialog and choose a job again." />}
+            <ErrorText error={restart.error} />
+            <DialogFooter>
+              <Button variant="outline" disabled={restart.isPending} onClick={() => setTarget(null)}>
+                Cancel
+              </Button>
+              <Button disabled={targetChanged || restart.isPending} onClick={() => restart.mutate(target)}>
+                {restart.isPending ? "Requesting rerun…" : "Rerun job"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
 
       {handing && (
         <HandoffDialog

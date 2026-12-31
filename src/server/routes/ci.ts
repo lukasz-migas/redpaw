@@ -1,6 +1,7 @@
 /** CI: workflows and runs of the repos on the board, run actions, and the test view (ADR 0009). */
 
 import type { Hono } from "hono";
+import { jobRerunProblem } from "../../shared/ci.ts";
 import type { RunAction } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import { workflowInputProblem } from "../../shared/workflowDispatch.ts";
@@ -100,6 +101,15 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
     return attempt(c, 502, () => commitInfo(slug, shas));
   });
 
+  /** Failed checks of a commit that the CI failures view already knows about. */
+  app.get("/api/commit-ci-failures", async (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug) return unknownRepo(c);
+    const sha = c.req.query("sha") ?? "";
+    if (!/^[0-9a-f]{40}$/.test(sha)) return c.json({ error: "A full commit SHA is required." }, 400);
+    return attempt(c, 502, () => ci.commitFailures(slug, sha));
+  });
+
   /** Recent runs of every workflow of a repo on the board, for its page. */
   app.get("/api/runs", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
@@ -139,6 +149,58 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
       });
     });
   }
+
+  const rerunningJobs = new Set<string>();
+  app.post("/api/runs/rerun-job", async (c) => {
+    const body = await readBody(c);
+    const target = numbered(body.slug, body.runId);
+    const { jobId, attempt: confirmedAttempt } = body;
+    if (
+      !target ||
+      typeof body.runId !== "number" ||
+      typeof jobId !== "number" ||
+      !Number.isSafeInteger(jobId) ||
+      jobId <= 0 ||
+      typeof confirmedAttempt !== "number" ||
+      !Number.isSafeInteger(confirmedAttempt) ||
+      confirmedAttempt <= 0
+    ) {
+      return c.json({ error: "Choose a job, run and attempt from a repository on the board." }, 400);
+    }
+    const { slug, id: runId } = target;
+    const key = `${slug.toLowerCase()}#${runId}`;
+    if (rerunningJobs.has(key)) return c.json({ error: "A job rerun is already being requested for this run." }, 409);
+    rerunningJobs.add(key);
+    try {
+      return await attempt(c, 502, async () => {
+        await record(
+          c,
+          {
+            type: "ci.rerun-job",
+            summary: `Re-ran job ${jobId} from run ${runId}, attempt ${confirmedAttempt}`,
+            repo: slug,
+            target: `job ${jobId}, run ${runId}, attempt ${confirmedAttempt}`,
+            link: { page: "run", slug, number: runId },
+          },
+          async (action) => {
+            const current = await ci.getRun(slug, runId);
+            if (current.run.id !== runId || current.attempt !== confirmedAttempt) {
+              throw new Refusal("The run attempt changed. Refresh the run and choose a job from the latest attempt.");
+            }
+            const job = current.jobs.find((job) => job.id === jobId && (job.runId ?? runId) === runId);
+            if (!job) throw new Refusal("This job is no longer in the latest attempt of the selected run.");
+            const problem = jobRerunProblem(current, job, Date.now());
+            if (problem) throw new Refusal(problem);
+            action.summary = `Re-ran ${job.name} from run #${current.run.runNumber}, attempt ${confirmedAttempt}`;
+            await ci.rerunJob(slug, jobId);
+          },
+        );
+        void board.run("pins").catch(() => undefined);
+      });
+    } finally {
+      rerunningJobs.delete(key);
+    }
+  });
 
   // ---- test view ----
 
