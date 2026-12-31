@@ -1,6 +1,6 @@
 /**
  * One pull request on one page, with tabs for the conversation and review actions, the full diff,
- * and checks. Writing a line comment is the one thing left to GitHub, through each file's link (ADR 0010).
+ * and checks (ADR 0010).
  */
 
 import { type QueryClient, useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -950,10 +950,12 @@ function Actions({
   pull,
   clonePath,
   onShowConversation,
+  onShowFiles,
 }: {
   pull: PullDetail;
   clonePath: string | null;
   onShowConversation: () => void;
+  onShowFiles: () => void;
 }) {
   const client = useQueryClient();
   const pullKey = pullKeyOf(pull);
@@ -1010,7 +1012,8 @@ function Actions({
     void client.invalidateQueries({ queryKey: pullKey });
   };
   const askApprove = () => {
-    if (pull.viewerIsAuthor) showToast("info", "GitHub does not let you approve your own pull request");
+    if (pull.pendingReview) onShowFiles();
+    else if (pull.viewerIsAuthor) showToast("info", "GitHub does not let you approve your own pull request");
     else if (!busy) setAsking("approve");
   };
   useShortcut("pullApprove", askApprove);
@@ -1074,27 +1077,33 @@ function Actions({
           >
             Comment
           </Button>
-          {!pull.viewerIsAuthor && (
-            <>
-              <Button
-                variant="outline"
-                size="control"
-                disabled={busy}
-                title={`Approve${shortcutHint(shortcuts?.pullApprove ?? [])}`}
-                onClick={askApprove}
-              >
-                Approve
-              </Button>
-              <Button
-                variant="outline"
-                size="control"
-                disabled={busy || !text.trim()}
-                title="Needs a comment saying what should change"
-                onClick={() => run("request-changes")}
-              >
-                Request changes
-              </Button>
-            </>
+          {pull.pendingReview ? (
+            <Button variant="outline" size="control" onClick={onShowFiles}>
+              View pending review
+            </Button>
+          ) : (
+            !pull.viewerIsAuthor && (
+              <>
+                <Button
+                  variant="outline"
+                  size="control"
+                  disabled={busy}
+                  title={`Approve${shortcutHint(shortcuts?.pullApprove ?? [])}`}
+                  onClick={askApprove}
+                >
+                  Approve
+                </Button>
+                <Button
+                  variant="outline"
+                  size="control"
+                  disabled={busy || !text.trim()}
+                  title="Needs a comment saying what should change"
+                  onClick={() => run("request-changes")}
+                >
+                  Request changes
+                </Button>
+              </>
+            )
           )}
           {clonePath && (
             <Button
@@ -1672,6 +1681,7 @@ export function PullPage({
                       pull={pull}
                       clonePath={local?.path ?? null}
                       onShowConversation={() => setTab("conversation")}
+                      onShowFiles={() => showTab("files")}
                     />
                   </Section>
                 ) : (

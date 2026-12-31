@@ -4,9 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PullDetail, StackPlan } from "../src/shared/types.ts";
+import type { PullDetail, PullThread, StackPlan } from "../src/shared/types.ts";
 import { CONFIRM_GRACE_MS } from "../src/web/components/ConfirmDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
+import { focusRow } from "../src/web/rowNav.ts";
 import { emitShortcut } from "../src/web/shortcuts.ts";
 
 const pull: PullDetail = {
@@ -39,6 +40,7 @@ const pull: PullDetail = {
   comments: [],
   reviews: [],
   threads: [],
+  pendingReview: null,
   commits: [],
   commitCount: 0,
   forcePushes: [],
@@ -168,6 +170,169 @@ describe("pull request confirmations", () => {
     act(async () => {
       client.setQueryData(["pull", pull.slug, pull.number], { ...pull, ...change });
     });
+
+  it("opens the pending review from the conversation and waits for a decision", async () => {
+    await showPull({
+      pendingReview: { id: "draft", head: pull.headSha, commentCount: 2, revision: "original", body: "Review summary" },
+    });
+    const view = await vi.waitFor(() => button(mount, "View pending review"));
+    await act(async () => view.click());
+    await act(async () => button(mount, "Submit pending review").click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("2 pending comments");
+    expect(dialog.querySelector("textarea")?.value).toBe("Review summary");
+    const submit = button(dialog, "Submit pending review");
+    expect(submit.disabled).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => {
+      const select = dialog.querySelector("select")!;
+      select.value = "APPROVE";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    expect(write).toHaveBeenCalledExactlyOnceWith("/api/pull/inline-review", {
+      action: "submit",
+      slug: pull.slug,
+      number: pull.number,
+      head: pull.headSha,
+      reviewId: "draft",
+      revision: "original",
+      event: "APPROVE",
+      body: "Review summary",
+    });
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(mount.textContent).not.toContain("Pending review on GitHub");
+  });
+
+  it("opens the comment composer from a changed gutter line with a keyboard", async () => {
+    const file = {
+      path: "src/a.txt",
+      status: "added",
+      additions: 1,
+      deletions: 0,
+      patch: "@@ -0,0 +1 @@\n+sample",
+      reviewPatchId: "patch-a",
+      viewed: "UNVIEWED" as const,
+      url: `${pull.url}/files#diff-file`,
+    };
+    await showPull({ files: [file], changedFiles: 1, additions: 1 });
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(client.getQueryData<PullDetail>(["pull", pull.slug, pull.number])?.files[0]?.path).toBe(file.path),
+      );
+    });
+    await act(async () => emitShortcut("pullFiles"));
+    await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="Expand all"]')?.click());
+    const line = await vi.waitFor(() => {
+      const gutter = mount
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>("[data-review-number]");
+      expect(gutter).toBeTruthy();
+      return gutter!;
+    });
+    expect(line.getAttribute("aria-label")).toBe("Comment on added line 1");
+    await act(async () =>
+      line.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", composed: true, bubbles: true, cancelable: true }),
+      ),
+    );
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("src/a.txt, added line 1");
+    expect(dialog?.textContent).toContain("Suggest a replacement");
+    expect(dialog?.querySelector("a")?.href).toBe(file.url);
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => button(dialog!, "Cancel").click());
+    await act(async () => line.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true })));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("src/a.txt, added line 1");
+  });
+
+  it("filters and visits unresolved threads on files outside the diff", async () => {
+    const thread = (id: string, isResolved = false, pending = false): PullThread => ({
+      id,
+      path: "previous.ts",
+      line: null,
+      side: "RIGHT",
+      isResolved,
+      pending,
+      canReply: true,
+      canResolve: true,
+      canReopen: true,
+      omittedReplies: 0,
+      comments: [{ author: "ann", body: id, createdAt: pull.createdAt, url: `${pull.url}#${id}`, pending }],
+    });
+    await showPull({
+      threads: [
+        thread("First open"),
+        thread("Resolved reply", true),
+        thread("Draft reply", false, true),
+        thread("Second open"),
+      ],
+    });
+    const filter = await vi.waitFor(() => button(mount, "2 unresolved"));
+    await act(async () => emitShortcut("pullFiles"));
+    await act(async () => filter.click());
+    expect(mount.textContent).not.toContain("Resolved reply");
+    expect(mount.textContent).not.toContain("Draft reply");
+    await act(async () => emitShortcut("pullNextThread"));
+    expect(document.activeElement?.textContent).toContain("First open");
+    await act(async () => emitShortcut("pullNextThread"));
+    expect(document.activeElement?.textContent).toContain("Second open");
+  });
+
+  it("marks a changed file viewed only after leaving the outside-diff thread", async () => {
+    const outside: PullThread = {
+      id: "previous-thread",
+      path: "previous.ts",
+      line: null,
+      side: "RIGHT",
+      isResolved: false,
+      pending: false,
+      canReply: false,
+      canResolve: false,
+      canReopen: false,
+      omittedReplies: 0,
+      comments: [
+        {
+          author: "ann",
+          body: "Outside the diff",
+          createdAt: pull.createdAt,
+          url: `${pull.url}#previous-thread`,
+          pending: false,
+        },
+      ],
+    };
+    const file = {
+      path: "changed.ts",
+      patch: null,
+      status: "modified",
+      additions: 1,
+      deletions: 0,
+      viewed: "UNVIEWED" as const,
+      url: `${pull.url}/files#changed`,
+    };
+    await showPull({ files: [file], changedFiles: 1, threads: [outside] });
+    await act(async () => emitShortcut("pullFiles"));
+    const row = await vi.waitFor(() => {
+      const summary = mount.querySelector<HTMLElement>('summary[data-item="changed.ts"]');
+      expect(summary).toBeTruthy();
+      return summary!;
+    });
+    vi.spyOn(row, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+    await act(async () => focusRow(row));
+    await act(async () => emitShortcut("pullNextThread"));
+    expect(document.activeElement?.textContent).toContain("Outside the diff");
+    await act(async () => emitShortcut("pullViewed"));
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => focusRow(row));
+    await act(async () => emitShortcut("pullViewed"));
+    expect(write).toHaveBeenCalledExactlyOnceWith("/api/pull/viewed", {
+      slug: pull.slug,
+      number: pull.number,
+      path: file.path,
+      viewed: true,
+    });
+  });
   const pencil = () => mount.querySelector<HTMLButtonElement>('button[aria-label^="Change the base branch"]');
 
   const openBase = async () => {

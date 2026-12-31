@@ -1395,20 +1395,37 @@ describe("PullPage", () => {
       { author: "bob", body: "", state: "COMMENTED", createdAt: "2026-01-02T01:00:00Z", url: "r1" },
       { author: "cy", body: "", state: "APPROVED", createdAt: "2026-01-02T02:00:00Z", url: "r2" },
     ],
+    pendingReview: null,
     threads: [
       {
+        id: "thread-1",
         path: "src/a.ts",
         line: 2,
         side: "RIGHT",
         isResolved: false,
-        comments: [{ author: "bob", body: "Rename this", createdAt: "2026-01-02T00:00:00Z", url: "t1" }],
+        pending: false,
+        canReply: true,
+        canResolve: true,
+        canReopen: false,
+        omittedReplies: 0,
+        comments: [
+          { author: "bob", body: "Rename this", createdAt: "2026-01-02T00:00:00Z", url: "t1", pending: false },
+        ],
       },
       {
+        id: "thread-2",
         path: "src/a.ts",
         line: null,
         side: "RIGHT",
         isResolved: true,
-        comments: [{ author: "bob", body: "Stale remark", createdAt: "2026-01-01T00:00:00Z", url: "t2" }],
+        pending: false,
+        canReply: true,
+        canResolve: false,
+        canReopen: true,
+        omittedReplies: 0,
+        comments: [
+          { author: "bob", body: "Stale remark", createdAt: "2026-01-01T00:00:00Z", url: "t2", pending: false },
+        ],
       },
     ],
     commits: [
@@ -1559,8 +1576,8 @@ describe("PullPage", () => {
         "approved",
         "Side by side",
         "Stale remark",
-        "Comments on earlier versions",
-        "Comment on GitHub",
+        "Comments outside the displayed lines",
+        "View on GitHub",
         "Approve",
         "Request changes",
         "Check out locally",
@@ -1666,6 +1683,11 @@ describe("PullPage", () => {
     expect(draw(pull.files[0] as PullFile, pull.threads.slice(0, 1))).toMatch(
       /<diffs-container[^>]*>.*slot="annotation-additions-2".*Rename this.*<\/diffs-container>/s,
     );
+    const thread = pull.threads[0]!;
+    const latest = { ...thread.comments[0]!, url: "t3", body: "Newest reply" };
+    expect(
+      draw(pull.files[0] as PullFile, [{ ...thread, omittedReplies: 1, comments: [...thread.comments, latest] }]),
+    ).toMatch(/Rename this.*earlier reply.*href="t1"[^>]*>Read the full thread on GitHub.*Newest reply/s);
     // logo.png has no text diff; it is drawn as a picture, loaded in the browser
     expect(draw(pull.files[1] as PullFile, [])).toContain("Reading picture");
   });
@@ -1856,10 +1878,16 @@ describe("PullPage", () => {
 
   it("lists the unresolved threads in the order the page shows them", () => {
     const thread = (path: string, line: number | null, side: "LEFT" | "RIGHT" = "RIGHT", isResolved = false) => ({
+      id: `${path}:${side}:${line}`,
       path,
       line,
       side,
       isResolved,
+      pending: false,
+      canReply: false,
+      canResolve: false,
+      canReopen: false,
+      omittedReplies: 0,
       comments: [],
     });
     const patch = "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n@@ -20,2 +20,2 @@\n-twenty\n+20\n last";

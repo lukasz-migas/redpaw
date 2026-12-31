@@ -67,6 +67,42 @@ export function parsePatch(patch: string): DiffLine[] {
   return lines;
 }
 
+/** Check GitHub sent complete bare hunks before using their changed lines as review positions. */
+export function completeReviewPatch({ patch, additions, deletions }: PullFile): boolean {
+  if (!patch?.startsWith("@@ ") || additions + deletions === 0) return false;
+  const hunkHeader = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: |\r?$)/;
+  const rows = patch.replace(/\n$/, "").split("\n");
+  if (!rows.every((row) => /^[ +-]|^\\ No newline at end of file\r?$/.test(row) || hunkHeader.test(row))) return false;
+  let oldEnd = 0;
+  let newEnd = 0;
+  let oldRemaining = 0;
+  let newRemaining = 0;
+  let added = 0;
+  let removed = 0;
+  for (const row of parsePatch(patch)) {
+    if (row.kind === "hunk") {
+      const hunk = hunkHeader.exec(row.text);
+      if (!hunk || oldRemaining !== 0 || newRemaining !== 0) return false;
+      const oldStart = Number(hunk[1]);
+      const newStart = Number(hunk[3]);
+      oldRemaining = Number(hunk[2] ?? 1);
+      newRemaining = Number(hunk[4] ?? 1);
+      if (oldStart < oldEnd || newStart < newEnd) return false;
+      if ((oldRemaining && !oldStart) || (newRemaining && !newStart)) return false;
+      oldEnd = oldStart + oldRemaining;
+      newEnd = newStart + newRemaining;
+      if (!Number.isSafeInteger(oldEnd) || !Number.isSafeInteger(newEnd)) return false;
+    } else {
+      if (row.oldLine !== null) oldRemaining -= 1;
+      if (row.newLine !== null) newRemaining -= 1;
+      if (oldRemaining < 0 || newRemaining < 0) return false;
+      if (row.kind === "add") added += 1;
+      if (row.kind === "del") removed += 1;
+    }
+  }
+  return oldRemaining === 0 && newRemaining === 0 && added === additions && removed === deletions;
+}
+
 /**
  * Whether a patch is between these two texts: every line it shows is in them, at its number. Line
  * endings and a byte order mark, which do not survive every way of reading a file, are left out.

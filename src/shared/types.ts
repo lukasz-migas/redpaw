@@ -1724,15 +1724,41 @@ export interface PullReview extends PullComment {
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
 }
 
+export type PullReviewEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+
+/** The signed-in viewer's unsent GitHub review. */
+export interface PendingPullReview {
+  id: string;
+  head: string | null;
+  body: string;
+  commentCount: number;
+  /** Identifies the summary and pending comments as last read from GitHub. */
+  revision: string;
+}
+
 /** A review conversation attached to a line of a file. */
 export interface PullThread {
+  id: string;
   path: string;
   /** Line in the current diff, or null when the code it was written on has changed since. */
   line: number | null;
   /** LEFT is the old version of the file, RIGHT the new one. */
   side: "LEFT" | "RIGHT";
   isResolved: boolean;
-  comments: PullComment[];
+  pending: boolean;
+  canReply: boolean;
+  canResolve: boolean;
+  canReopen: boolean;
+  omittedReplies: number;
+  comments: (PullComment & { pending: boolean })[];
+}
+
+/** A changed line from the full PR diff shown to the viewer. */
+export interface PullReviewLine {
+  path: string;
+  patchId: string;
+  side: PullThread["side"];
+  line: number;
 }
 
 export interface PullFile {
@@ -1744,7 +1770,9 @@ export interface PullFile {
   deletions: number;
   /** Unified diff hunks; null for binary files and diffs too large for GitHub to return. */
   patch: string | null;
-  /** Link to this file in the pull request on GitHub, where line comments are written. */
+  /** Identifies the complete patch when it supports inline review. */
+  reviewPatchId?: string;
+  /** Link to this file in the pull request on GitHub. */
   url: string;
   /**
    * Whether the viewer marked the file viewed on GitHub. DISMISSED: it was, but it changed since,
@@ -1886,6 +1914,7 @@ export interface PullDetail {
   updatedAt: string;
   comments: PullComment[];
   reviews: PullReview[];
+  pendingReview: PendingPullReview | null;
   threads: PullThread[];
   /** The newest commits, oldest first; capped, commitCount is the true total. */
   commits: PullCommit[];

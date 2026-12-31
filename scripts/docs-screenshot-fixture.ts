@@ -262,6 +262,7 @@ const pull: PullDetail = {
   ],
   reviews: [],
   threads: [],
+  pendingReview: null,
   commits: [
     {
       sha,
