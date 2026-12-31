@@ -3,10 +3,19 @@
 import type { Hono } from "hono";
 import type { RunAction } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
+import { workflowInputProblem } from "../../shared/workflowDispatch.ts";
 import type { AppEnv } from "../app.ts";
 import { commitInfo, listBranches } from "../github.ts";
+import { Refusal } from "../history.ts";
 import { compareAttempts, jobReport, runReports } from "../testview.ts";
 import { attempt, type RouteContext, readBody, unknownNumbered, unknownRepo } from "./shared.ts";
+
+/** A full branch or tag ref, so a branch and tag of the same name stay distinct. */
+function dispatchRef(value: unknown): string | null {
+  return typeof value === "string" && value.length <= 255 && /^refs\/(heads|tags)\/.+/.test(value) && !/\s/.test(value)
+    ? value
+    : null;
+}
 
 /** Register the routes of CI and the test view. */
 export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, numbered, record }: RouteContext): void {
@@ -19,6 +28,64 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
     return attempt(c, 502, async () => {
       const [workflows, branches] = await Promise.all([ci.listWorkflows(slug), listBranches(cache, slug)]);
       return { workflows, branches };
+    });
+  });
+
+  /** Inputs declared by the workflow file on the selected ref. */
+  app.get("/api/workflows/dispatch", async (c) => {
+    const target = numbered(c.req.query("slug"), c.req.query("workflowId"));
+    const ref = dispatchRef(c.req.query("ref"));
+    if (!target || !ref) {
+      return c.json({ error: "Choose a workflow and a branch or tag from a repository on the board." }, 400);
+    }
+    return attempt(c, 502, () => ci.planDispatch(target.slug, target.id, ref));
+  });
+
+  app.post("/api/workflows/dispatch", async (c) => {
+    const body = await readBody(c);
+    const target = numbered(body.slug, body.workflowId);
+    const ref = dispatchRef(body.ref);
+    if (!target || !ref || typeof body.sha !== "string" || !/^[a-f0-9]{40}$/.test(body.sha)) {
+      return c.json({ error: "Load the workflow inputs for the selected branch or tag before dispatching." }, 400);
+    }
+    const values = body.inputs;
+    if (
+      !values ||
+      typeof values !== "object" ||
+      Array.isArray(values) ||
+      Object.values(values).some((value) => typeof value !== "string") ||
+      JSON.stringify(values).length > 65_535
+    ) {
+      return c.json({ error: "Workflow inputs must be text and fit within GitHub's 65,535-character limit." }, 400);
+    }
+    const inputs = values as Record<string, string>;
+    const { slug, id } = target;
+    return attempt(c, 502, async () => {
+      const plan = await ci.planDispatch(slug, id, ref);
+      if (plan.sha !== body.sha) {
+        throw new Refusal("The workflow file changed. Reload its inputs and review them before running.");
+      }
+      const problem = workflowInputProblem(plan.inputs, inputs);
+      if (problem) throw new Refusal(problem);
+      const kind = ref.startsWith("refs/tags/") ? "tag" : "branch";
+      const name = ref.replace(/^refs\/(heads|tags)\//, "");
+      const result = await record(
+        c,
+        {
+          type: "ci.dispatch",
+          summary: `Started ${plan.name} on ${kind} ${name}`,
+          repo: slug,
+          branch: kind === "branch" ? name : null,
+          target: `${kind} ${name}`,
+        },
+        async (action) => {
+          const started = await ci.dispatch(slug, id, ref, inputs);
+          if (started.runId !== null) action.link = { page: "run", slug, number: started.runId };
+          return started;
+        },
+      );
+      void board.run("pins").catch(() => undefined);
+      return result;
     });
   });
 

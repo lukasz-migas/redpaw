@@ -58,6 +58,7 @@ import {
 import { pruneRemoteBranch, remotePruneCandidates } from "../src/server/remotePrune.ts";
 import { MAX_TEXT_BYTES } from "../src/shared/files.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
+import { workflowInputProblem } from "../src/shared/workflowDispatch.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -288,6 +289,115 @@ describe("GitHub writes", () => {
       "POST https://api.github.com/repos/o/r/actions/runs/43/cancel",
     ]);
     expect(calls[0]?.authorization).toBe("Bearer test-token");
+  });
+
+  it("gives a cancellable read its fetch timeout after it acquires a GitHub request slot", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const release = Promise.withResolvers<void>();
+    const occupied = Promise.withResolvers<void>();
+    let active = 0;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.includes("/holding/")) {
+        if (++active === 6) occupied.resolve();
+        await release.promise;
+      }
+      init?.signal?.throwIfAborted();
+      return Response.json({ ok: true });
+    });
+    // The six in-flight requests must stay active past the queued read's timeout.
+    const slots = Array.from({ length: 6 }, (_, i) => restGet(null, `/holding/${i}`).catch(() => null));
+    await occupied.promise;
+    const queued = restGet(null, "/queued-health-read", timeout(90_000));
+    try {
+      await vi.advanceTimersByTimeAsync(31_000);
+      release.resolve();
+      await expect(queued).resolves.toEqual({ ok: true });
+    } finally {
+      release.resolve();
+      await Promise.all(slots);
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists workflows from all pages for the dispatch picker", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const page = new URL(url).searchParams.get("page");
+      const workflows = (page === "2" ? [3] : [1, 2]).map((id) => ({
+        id,
+        name: `Workflow ${id}`,
+        path: `.github/workflows/${id}.yml`,
+        state: "active",
+      }));
+      return Response.json({ total_count: 3, workflows });
+    });
+    const ci = githubActions(new Cache(":memory:"), 2);
+    expect((await ci.listWorkflows("o/r")).map(({ id }) => id)).toEqual([1, 2, 3]);
+  });
+
+  it("reads the registered workflow file on the selected ref and lists its environments", async () => {
+    const sha = "a".repeat(40);
+    const text = `on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: environment
+        required: true
+`;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const { pathname, search } = new URL(url);
+      requests.push(pathname + search);
+      if (pathname.endsWith("/workflows/42")) {
+        return Response.json({ name: "Deploy", state: "active", path: ".github/workflows/deploy.yml" });
+      }
+      if (pathname.includes("/contents/")) {
+        return Response.json({ sha, type: "file", encoding: "base64", content: Buffer.from(text).toString("base64") });
+      }
+      const names = new URLSearchParams(search).get("page") === "2" ? ["production"] : ["staging", "test"];
+      return Response.json({ total_count: 3, environments: names.map((name) => ({ name })) });
+    });
+    const ci = githubActions(new Cache(":memory:"), 2);
+    const plan = await ci.planDispatch("o/r", 42, "refs/tags/test/v1");
+    expect(plan).toEqual({
+      name: "Deploy",
+      sha,
+      inputs: [
+        {
+          name: "target",
+          type: "environment",
+          required: true,
+          description: "",
+          defaultValue: null,
+          options: ["staging", "test", "production"],
+        },
+      ],
+    });
+    expect(workflowInputProblem(plan.inputs, { target: "production" })).toBeNull();
+    expect(requests).toEqual([
+      "/repos/o/r/actions/workflows/42",
+      "/repos/o/r/contents/.github/workflows/deploy.yml?ref=refs%2Ftags%2Ftest%2Fv1",
+      "/repos/o/r/environments?per_page=2&page=1",
+      "/repos/o/r/environments?per_page=2&page=2",
+    ]);
+  });
+
+  it("dispatches on the full ref and uses only the run ID GitHub returns", async () => {
+    const ci = githubActions(new Cache(":memory:"));
+    answer = { status: 200, body: { workflow_run_id: 103 } };
+    expect(await ci.dispatch("o/r", 42, "refs/heads/feature/test", { verbose: "false" })).toEqual({ runId: 103 });
+    expect(calls[0]).toMatchObject({
+      method: "POST",
+      url: "https://api.github.com/repos/o/r/actions/workflows/42/dispatches",
+      body: { ref: "refs/heads/feature/test", inputs: { verbose: "false" }, return_run_details: true },
+    });
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 204 }));
+    expect(await ci.dispatch("o/r", 42, "refs/tags/v1", {})).toEqual({ runId: null });
   });
 
   it("reports GitHub's own message when a write is refused", async () => {
@@ -2169,5 +2279,61 @@ describe("searchPulls", () => {
     );
     const page = await searchPulls(filters, 1);
     expect(page.items.map((pull) => [pull.number, pull.mergeable])).toEqual([[5, undefined]]);
+  });
+
+  it("reads the queue's current PR state, checks and merge policy only for results in scope", async () => {
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/graphql")) {
+        const request = JSON.parse(String(init?.body));
+        expect(request.variables.ids).toEqual(["PR_6", "PR_5", "PR_3"]);
+        expect(request.query).toContain("mergeStateStatus reviewDecision");
+        return Response.json({
+          data: {
+            nodes: [
+              {
+                id: "PR_6",
+                state: "OPEN",
+                isDraft: false,
+                mergeable: "MERGEABLE",
+                mergeStateStatus: "BLOCKED",
+                headRefOid: "head",
+                baseRefName: "main",
+                reviewDecision: "REVIEW_REQUIRED",
+                reviewRequests: { totalCount: 2 },
+                repository: {
+                  viewerPermission: "WRITE",
+                  squashMergeAllowed: true,
+                  defaultBranchRef: { target: { statusCheckRollup: { state: "SUCCESS" } } },
+                },
+              },
+              { id: "PR_5", state: "MERGED" },
+              { id: "PR_3", state: "OPEN", mergeStateStatus: "CLEAN", repository: {} },
+            ],
+          },
+        });
+      }
+      const q = new URL(url).searchParams.get("q");
+      expect(q).toBe("is:pr repo:o/r state:open user-review-requested:@me");
+      return Response.json({
+        total_count: 4,
+        items: [
+          item(6, { merged_at: null }, { node_id: "PR_6", draft: true }),
+          item(5, { merged_at: null }, { node_id: "PR_5" }),
+          item(4, { merged_at: null }, { node_id: "PR_4", repository_url: "https://api.github.com/repos/o/outside" }),
+          item(3, { merged_at: null }, { node_id: "PR_3" }),
+        ],
+      });
+    });
+    const page = await searchPulls({ ...filters, state: "open", text: "user-review-requested:@me" }, 1, true);
+    expect(page.readAt).toEqual(expect.any(Number));
+    expect(page.items).toHaveLength(3);
+    expect(page.items[0]).toMatchObject({
+      state: "open",
+      isDraft: false,
+      checks: "EXPECTED",
+      queue: { canMerge: true, mergeState: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", reviewRequests: 2 },
+    });
+    expect(page.items[1]).toMatchObject({ state: "merged" });
+    expect(page.items[2]).toMatchObject({ state: "open", queue: { reviewRequests: null } });
   });
 });

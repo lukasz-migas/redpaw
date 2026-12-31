@@ -1,7 +1,7 @@
 /** Recent GitHub Actions runs of one repo, with rerun, cancel and pin for each. */
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Pin as PinIcon } from "lucide-react";
+import { Pin as PinIcon, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { pinId } from "../../shared/board.ts";
 import type { Pin, RemoteRepo, RepoRun } from "../../shared/types.ts";
@@ -78,6 +78,7 @@ export function RepoActions({
   pinnedIds,
   onPin,
   onPinWorkflow,
+  onRunWorkflow,
 }: {
   remote: RemoteRepo;
   now: number;
@@ -86,6 +87,7 @@ export function RepoActions({
   onPin: (pin: Pin) => void;
   /** Open the pin picker for this repo, to pin any of its workflows. */
   onPinWorkflow: () => void;
+  onRunWorkflow?: () => void;
 }) {
   const client = useQueryClient();
   const runs = useRepoRuns(remote.slug);
@@ -95,7 +97,12 @@ export function RepoActions({
       <Section
         title="Actions"
         aside={
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {onRunWorkflow && !remote.isArchived && (
+              <Button variant="outline" size="xs" onClick={onRunWorkflow}>
+                <Play /> Run workflow
+              </Button>
+            )}
             <Button variant="outline" size="xs" onClick={onPinWorkflow}>
               <PinIcon /> Pin workflow
             </Button>

@@ -299,7 +299,8 @@ async function baseOf(cwd: string, parents: string[]): Promise<string> {
   return parents[0] ?? (await git(cwd, ["hash-object", "-t", "tree", "/dev/null"])).trim();
 }
 
-async function changedFiles(cwd: string, base: string, sha: string): Promise<CommitFile[]> {
+/** Files changed between two resolved commits or trees. */
+export async function changedFiles(cwd: string, base: string, sha: string): Promise<CommitFile[]> {
   const [nameStatus, numstat] = await Promise.all([
     git(cwd, ["diff", "--name-status", "-z", "-M", base, sha]),
     git(cwd, ["diff", "--numstat", "-z", "-M", base, sha]),
