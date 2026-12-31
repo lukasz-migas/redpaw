@@ -1415,7 +1415,7 @@ export interface BulkSyncTarget {
   clone: string;
   path: string;
   branch: string | null;
-  /** The previewed branch, upstream and tips for a pull. A fetch has no ref to confirm. */
+  /** Opaque confirmation of the remote configuration and, for a pull, the compared refs. */
   refs: string | null;
 }
 

@@ -100,16 +100,13 @@ function readSyncTargets(action: "fetch" | "pull", input: unknown): Map<string, 
     if (typeof path !== "string" || !path || typeof clone !== "string" || !clone) {
       throw new Refusal("A sync target must name its clone and path");
     }
+    if (typeof refs !== "string" || !refs) throw new Refusal("A sync target must come from a preview");
     const target: BulkSyncTarget | null =
       action === "fetch"
-        ? kind === "clone" && path === clone && branch === null && refs === null
+        ? kind === "clone" && path === clone && branch === null
           ? { kind, clone, path, branch, refs }
           : null
-        : (kind === "worktree" || (kind === "default" && path === clone)) &&
-            typeof branch === "string" &&
-            branch &&
-            typeof refs === "string" &&
-            refs
+        : (kind === "worktree" || (kind === "default" && path === clone)) && typeof branch === "string" && branch
           ? { kind, clone, path, branch, refs }
           : null;
     if (!target) throw new Refusal("Invalid sync target for this action");

@@ -9,6 +9,7 @@
  */
 
 import { execFile, spawn } from "node:child_process";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
@@ -65,9 +66,11 @@ function write(
   args: string[],
   expectedBranch?: string,
   beforeNetwork?: () => Promise<void>,
+  reflogAction?: string,
 ): Promise<string> {
   const timeout = args[0] === "commit" || args[0] === "push" ? HOOKED_TIMEOUT_MS : WRITE_TIMEOUT_MS;
-  return git(cwd, args, { timeout, env: WRITE_ENV, group: true, expectedBranch, beforeNetwork });
+  const env = reflogAction ? { ...WRITE_ENV, GIT_REFLOG_ACTION: reflogAction } : WRITE_ENV;
+  return git(cwd, args, { timeout, env, group: true, expectedBranch, beforeNetwork });
 }
 
 /** Everything after the first `count` space-separated fields. Paths may contain spaces. */
@@ -508,8 +511,13 @@ export async function backgroundFetch(cwd: string): Promise<void> {
 }
 
 /** Fast-forward the current branch, checking its name when supplied. Returns git's one-line summary. */
-export async function pull(cwd: string, expectedBranch?: string, beforeNetwork?: () => Promise<void>): Promise<string> {
-  const output = await write(cwd, ["pull", "--ff-only"], expectedBranch, beforeNetwork);
+export async function pull(
+  cwd: string,
+  expectedBranch?: string,
+  beforeNetwork?: () => Promise<void>,
+  reflogAction?: string,
+): Promise<string> {
+  const output = await write(cwd, ["pull", "--ff-only"], expectedBranch, beforeNetwork, reflogAction);
   return (
     output
       .split("\n")
@@ -527,6 +535,7 @@ export async function pullBranch(
   clone: string,
   branch: string,
   beforeNetwork?: (remote: string, ref: string) => Promise<void>,
+  reflogAction?: string,
 ): Promise<void> {
   const [remote = "", ref = ""] = (
     await git(clone, [
@@ -543,7 +552,21 @@ export async function pullBranch(
     ["fetch", "--no-tags", remote, `${ref}:refs/heads/${branch}`],
     undefined,
     beforeNetwork ? () => beforeNetwork(remote, ref) : undefined,
+    reflogAction,
   );
+}
+
+const syncKey = randomBytes(32);
+
+/** Bind the confirmation to effective remote config without exposing URLs or credentials. */
+async function syncConfirmation(cwd: string) {
+  const config = await git(cwd, ["config", "--null", "--get-regexp", "^(remote\\.|url\\..*\\.insteadof$)"], {
+    okCodes: [1],
+  });
+  return (refs?: unknown[]) =>
+    createHmac("sha256", syncKey)
+      .update(JSON.stringify([cwd, config, refs]))
+      .digest("hex");
 }
 
 /** The compared tips and tracking configuration, read from local refs only. */
@@ -571,14 +594,48 @@ async function syncRefs(cwd: string, branch: string) {
     await git(cwd, ["rev-list", "--left-right", "--count", `${head}...${tip}`], read).catch(() => "")
   ).trim();
   const pair = /^(\d+)\s+(\d+)$/.exec(count);
+  const confirm = await syncConfirmation(cwd);
+  const atTip = (oid: string) => confirm([branch, head, upstreamRef, oid, remote, remoteRef]);
   return {
     upstream: upstream || null,
     ahead: pair ? Number(pair[1]) : null,
     behind: pair ? Number(pair[2]) : null,
-    refs: JSON.stringify([branch, head, upstreamRef, tip, remote, remoteRef]),
+    refs: atTip(tip),
+    atTip,
+    tip,
+    upstreamRef,
     remote,
     remoteRef,
   };
+}
+
+/** Reconstruct the preview only across upstream updates made by this run's own pulls. */
+async function matchesBatchFetch(
+  cwd: string,
+  state: Awaited<ReturnType<typeof syncRefs>>,
+  refs: string | null,
+  action: string,
+): Promise<boolean> {
+  if (!state.atTip || !state.upstreamRef.startsWith("refs/remotes/")) return false;
+  const { upstreamRef, atTip } = state;
+  const lines = (
+    await git(cwd, ["reflog", "show", "--format=%H%x00%gs", upstreamRef], {
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    }).catch(() => "")
+  )
+    .trimEnd()
+    .split("\n");
+  if (!lines[0]?.startsWith(`${state.tip}\0`)) return false;
+  let updates = 0;
+  for (const line of lines) {
+    if (!line.split("\0")[1]?.startsWith(`${action}: `)) break;
+    updates += 1;
+    const prior =
+      lines[updates]?.split("\0")[0] ??
+      (await git(cwd, ["rev-parse", "--verify", `${upstreamRef}@{${updates}}`]).catch(() => "")).trim();
+    if (prior && atTip(prior) === refs) return true;
+  }
+  return false;
 }
 
 /** Preview tracked clones and their pull targets, comparing only local refs. */
@@ -621,6 +678,11 @@ export async function bulkSyncPreview(
       ): Promise<BulkSyncPreview> => {
         const state = branch && !blocked ? await syncRefs(path, branch).catch(() => null) : null;
         let skip = problem;
+        const refs =
+          kind === "clone" && !skip
+            ? ((await syncConfirmation(path).catch(() => null))?.() ?? null)
+            : (state?.refs ?? null);
+        if (kind === "clone" && !skip && !refs) skip = "The remote configuration could not be read";
         if (!skip && kind !== "clone") {
           if (!branch) skip = "Detached HEAD";
           else if (!state) skip = "The branch refs could not be read";
@@ -629,7 +691,7 @@ export async function bulkSyncPreview(
           else if (state.ahead && state.behind) skip = "Branch and upstream have diverged";
         }
         return {
-          target: { kind, path, clone, branch, refs: state?.refs ?? null },
+          target: { kind, path, clone, branch, refs },
           name,
           upstream: state?.upstream ?? null,
           ahead: state?.ahead ?? null,
@@ -670,7 +732,12 @@ export async function bulkSyncPreview(
 }
 
 /** Run a selected target after checking the clone, checkout and compared refs in its network slot. */
-async function syncSelectedTarget(target: BulkSyncTarget, repo: LocalRepo, checkScope: () => void): Promise<string> {
+async function syncSelectedTarget(
+  target: BulkSyncTarget,
+  repo: LocalRepo,
+  checkScope: () => void,
+  reflogAction: string,
+): Promise<string> {
   const read = async () => {
     checkScope();
     const actual = await readTrackedClone(repo.path, target.kind === "default").catch(() => {
@@ -682,6 +749,8 @@ async function syncSelectedTarget(target: BulkSyncTarget, repo: LocalRepo, check
   if (target.kind === "clone") {
     await fetchRepo(repo.path, async () => {
       await read();
+      const confirm = await syncConfirmation(repo.path);
+      if (confirm() !== target.refs) throw new Refusal("The remote configuration changed since preview");
       checkScope();
     });
     return "Fetched";
@@ -712,24 +781,37 @@ async function syncSelectedTarget(target: BulkSyncTarget, repo: LocalRepo, check
       });
       if (parseStatus(status).conflicted) throw new Refusal("The worktree has unresolved conflicts");
     }
-    const refs = await syncRefs(worktree?.path ?? repo.path, branch);
+    const cwd = worktree?.path ?? repo.path;
+    const refs = await syncRefs(cwd, branch);
     if (!refs.refs) throw new Refusal("The selected branch no longer has a usable upstream");
-    if (refs.refs !== target.refs) throw new Refusal("The branch, upstream or compared tips changed since preview");
+    if (refs.refs !== target.refs && !(await matchesBatchFetch(cwd, refs, target.refs, reflogAction))) {
+      throw new Refusal("The branch, upstream, remote configuration or compared tips changed since preview");
+    }
     if (refs.ahead && refs.behind) throw new Refusal("Branch and upstream have diverged");
     checkScope();
     return refs;
   };
   if (target.kind === "worktree")
-    return pull(target.path, branch, async () => {
-      await validate();
-    });
+    return pull(
+      target.path,
+      branch,
+      async () => {
+        await validate();
+      },
+      reflogAction,
+    );
   // Read the configured upstream before preparing the fetch and confirm that the prepared
   // arguments still match when the write gets its network slot.
   const expected = await validate();
-  await pullBranch(repo.path, branch, async (remote, ref) => {
-    await validate();
-    if (remote !== expected.remote || ref !== expected.remoteRef) throw new Refusal("The selected upstream changed");
-  });
+  await pullBranch(
+    repo.path,
+    branch,
+    async (remote, ref) => {
+      await validate();
+      if (remote !== expected.remote || ref !== expected.remoteRef) throw new Refusal("The selected upstream changed");
+    },
+    reflogAction,
+  );
   return "Pulled";
 }
 
@@ -750,6 +832,7 @@ export async function bulk(
 ): Promise<void> {
   await Promise.all(
     [...selection.values()].map(async (targets) => {
+      const reflogAction = `redpaw bulk pull ${randomUUID()}`;
       for (const target of targets) {
         const { path: dir, clone, branch } = target;
         const qualifier = branch ? ` (${branch}${target.kind === "default" ? ", idle default" : ""})` : "";
@@ -764,7 +847,7 @@ export async function bulk(
           const { repo, worktree } = resolve(target);
           result.name = `${repo.slug ?? repo.name}${qualifier}`;
           result.message = await around(target, repo, worktree, () =>
-            syncSelectedTarget(target, repo, () => resolve(target)),
+            syncSelectedTarget(target, repo, () => resolve(target), reflogAction),
           );
           result.ok = true;
         } catch (error) {
