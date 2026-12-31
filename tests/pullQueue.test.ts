@@ -39,11 +39,18 @@ describe("the pull request queue", () => {
       pull(7, { isDraft: true }),
       pull(9, { state: "closed" }),
     ];
-    const reviews = [pull(4, { author: "reviewee" }), pull(5, { author: "reviewee", isDraft: true }), pull(9)];
+    const queue = { ...details, reviewRequests: 1 };
+    const reviews = [
+      pull(4, { author: "reviewee", queue }),
+      pull(5, { author: "reviewee", queue, isDraft: true }),
+      pull(8, { queue: undefined }),
+      pull(9),
+      pull(10),
+    ];
     const groups = groupPullQueue(authored, reviews, new Map());
     expect(
       Object.fromEntries([...groups].map(([group, entries]) => [group, entries.map(({ pull }) => pull.number)])),
-    ).toEqual({ respond: [1], checks: [2], merge: [6, 3], draft: [7], review: [4], waiting: [5] });
+    ).toEqual({ respond: [1], checks: [2], merge: [6, 3], draft: [7], review: [8, 4], waiting: [5] });
   });
 
   it("requires GitHub to report merge readiness and provides the next step when it does not", () => {

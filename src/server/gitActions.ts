@@ -9,6 +9,7 @@
  */
 
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, rmdir, utimes } from "node:fs/promises";
 import os from "node:os";
@@ -490,17 +491,23 @@ async function fetchPullStart(clone: string, { slug, number, sha }: PullStart): 
     throw new Refusal("The selected clone's origin no longer matches this pull request's repository.");
   }
   // GitHub publishes the head in the base repository for fork and same-repository PRs alike.
-  await write(clone, [
-    "fetch",
-    "--no-tags",
-    "--no-prune",
-    "--no-recurse-submodules",
-    "--refmap=",
-    "origin",
-    `refs/pull/${number}/head`,
-  ]);
-  const fetched = (await git(clone, ["rev-parse", "--verify", "FETCH_HEAD"])).trim();
-  if (fetched !== sha) throw new Refusal("The pull request head changed. Reload the pull request and try again.");
+  const ref = `refs/redpaw/worktree/${randomUUID()}`;
+  try {
+    await write(clone, [
+      "fetch",
+      "--no-write-fetch-head",
+      "--no-tags",
+      "--no-prune",
+      "--no-recurse-submodules",
+      "--refmap=",
+      "origin",
+      `refs/pull/${number}/head:${ref}`,
+    ]);
+    const fetched = (await git(clone, ["rev-parse", "--verify", ref])).trim();
+    if (fetched !== sha) throw new Refusal("The pull request head changed. Reload the pull request and try again.");
+  } finally {
+    await write(clone, ["update-ref", "-d", ref]);
+  }
   return sha;
 }
 

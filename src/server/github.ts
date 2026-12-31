@@ -431,7 +431,7 @@ function withCause(error: unknown): unknown {
  */
 async function request(
   url: string,
-  init: RequestInit = {},
+  { timeoutMs = GITHUB_REQUEST_TIMEOUT_MS, ...init }: RequestInit & { timeoutMs?: number } = {},
   onSlot?: () => void,
   write = !["GET", "HEAD"].includes(init.method ?? "GET") && url !== `${API}/graphql`,
 ): Promise<Response> {
@@ -446,6 +446,7 @@ async function request(
       const method = init.method ?? "GET";
       const authorization = `Bearer ${await token()}`;
       init.signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetch(url, {
         ...init,
         headers: {
@@ -455,7 +456,7 @@ async function request(
           "User-Agent": APP_NAME,
           ...init.headers,
         },
-        signal: init.signal ?? AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       }).catch((error: unknown) => {
         throw withCause(error);
       });
@@ -967,7 +968,7 @@ export async function restGet(cache: Cache | null, pathname: string, signal?: Ab
     const cached = cache ? cache.get<{ etag: string; body: Json }>(key) : (memoryEtags.get(pathname) ?? null);
     const response = await request(`${API}${pathname}`, {
       headers: cached ? { "If-None-Match": cached.etag } : {},
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)]) : undefined,
+      signal,
     });
     if (response.status === 304 && cached) {
       // still in use, so not pruned as old
@@ -1009,7 +1010,7 @@ export async function restDownload(
   accept?: string,
 ): Promise<Buffer> {
   const response = await request(`${API}${pathname}`, {
-    signal: AbortSignal.timeout(120_000),
+    timeoutMs: 120_000,
     headers: accept ? { Accept: accept } : {},
   });
   if (!response.ok || !response.body) {
@@ -1251,7 +1252,7 @@ async function openStates(ids: string[], queue: boolean): Promise<Map<string, Op
           baseRef: node.baseRefName,
           mergeState: node.mergeStateStatus,
           reviewDecision: node.reviewDecision ?? null,
-          reviewRequests: node.reviewRequests?.totalCount ?? 0,
+          reviewRequests: node.reviewRequests?.totalCount ?? null,
           autoMerge: Boolean(node.autoMergeRequest),
           canMerge:
             !repo.isArchived &&

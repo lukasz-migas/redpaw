@@ -515,12 +515,16 @@ describe("createWorktree", () => {
 
   it("uses the base repository's PR ref for a fork head and refuses a stale preview", async () => {
     const pull = { slug: "org/app", number: 17, sha: prHead };
+    git(clone, "fetch", "origin", "main");
+    const fetchHead = git(clone, "rev-parse", "FETCH_HEAD");
     await expect(createWorktree(clone, "pr-stale", { ...pull, sha: initial })).rejects.toThrow("head changed");
     expect(git(clone, "branch", "--list", "pr-stale")).toBe("");
     const result = await createWorktree(clone, "pr-17", pull);
     expect(git(result.path, "rev-parse", "HEAD")).toBe(prHead);
     expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/pr-17");
     expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(git(clone, "rev-parse", "FETCH_HEAD")).toBe(fetchHead);
+    expect(git(clone, "for-each-ref", "refs/redpaw")).toBe("");
     expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("local edits\n");
   });
 });

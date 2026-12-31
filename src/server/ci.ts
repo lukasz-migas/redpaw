@@ -150,18 +150,16 @@ async function listJobs(slug: string, runId: number): Promise<JobSummary[]> {
 }
 
 /** GitHub Actions as a CI provider. */
-export function githubActions(cache: Cache): CiProvider {
+export function githubActions(cache: Cache, pageSize = 100): CiProvider {
   return {
     async listWorkflows(slug) {
-      const body = await restGet(cache, `/repos/${slug}/actions/workflows?per_page=100`);
-      return (body.workflows ?? []).map(
-        (workflow: Json): Workflow => ({
-          id: workflow.id,
-          name: workflow.name,
-          path: workflow.path,
-          state: workflow.state,
-        }),
-      );
+      const workflows: Workflow[] = [];
+      for (let page = 1; ; page += 1) {
+        const data = await restGet(cache, `/repos/${slug}/actions/workflows?per_page=${pageSize}&page=${page}`);
+        const listed: Json[] = data.workflows ?? [];
+        workflows.push(...listed.map(({ id, name, path, state }) => ({ id, name, path, state })));
+        if (listed.length < pageSize || workflows.length >= data.total_count) return workflows;
+      }
     },
 
     async planDispatch(slug, workflowId, ref) {
@@ -193,10 +191,10 @@ export function githubActions(cache: Cache): CiProvider {
       if (inputs.some(({ type }) => type === "environment")) {
         const environments: string[] = [];
         for (let page = 1; ; page += 1) {
-          const data = await restGet(null, `/repos/${slug}/environments?per_page=100&page=${page}`);
+          const data = await restGet(null, `/repos/${slug}/environments?per_page=${pageSize}&page=${page}`);
           const listed: Json[] = data.environments ?? [];
           environments.push(...listed.map((environment) => environment.name));
-          if (listed.length < 100 || environments.length >= data.total_count) break;
+          if (listed.length < pageSize || environments.length >= data.total_count) break;
         }
         for (const input of inputs) {
           if (input.type === "environment") input.options = environments;

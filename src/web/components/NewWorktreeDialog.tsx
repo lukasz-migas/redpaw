@@ -39,7 +39,7 @@ export function NewWorktreeDialog({
   const [name, setName] = useState(pull ? `pr-${pull.number}` : "");
   const [existing, setExisting] = useState("");
   const [startRef, setStartRef] = useState("HEAD");
-  const clone = clones.includes(chosenClone) ? chosenClone : (clones[0] ?? "");
+  const clone = clones.includes(chosenClone) ? chosenClone : "";
   const refs = useWorktreeRefs(clone || null);
   const branch = creating ? name.trim() : existing;
   const localRefs = refs.data?.refs.filter((ref) => ref.startsWith("refs/heads/")) ?? [];
@@ -100,10 +100,16 @@ export function NewWorktreeDialog({
                 onChange={(event) => {
                   create.reset();
                   setChosenClone(event.target.value);
+                  setName(pull ? `pr-${pull.number}` : "");
                   setExisting("");
                   setStartRef("HEAD");
                 }}
               >
+                {!clone && (
+                  <option value="" disabled>
+                    Choose another clone
+                  </option>
+                )}
                 {clones.map((path) => (
                   <option key={path} value={path}>
                     {path}

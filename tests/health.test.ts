@@ -307,20 +307,25 @@ describe("health checks", () => {
       python: null,
       node: null,
       actions: new Map([
-        ["actions/checkout", 4],
+        ["actions/checkout", 5],
         ["actions/setup-node", 4],
       ]),
     };
     const uses = [
-      { action: "actions/checkout", major: 3 },
-      { action: "actions/checkout", major: 4 },
+      { action: "actions/checkout", major: 4, location: { file: "build.yml", line: 2 } },
+      { action: "actions/checkout", major: 3, location: { file: "test.yml", line: 7 } },
       { action: "actions/setup-node", major: 4 },
     ];
     expect(CHECKS.actions(input(facts({ uses }), { board }))).toMatchObject({
       status: "warn",
-      message: "actions/checkout@v3 (board uses v4)",
+      message: "actions/checkout@v3 (board uses v5)",
+      location: { file: "test.yml", line: 7 },
     });
-    expect(CHECKS.actions(input(facts({ uses: uses.slice(1) }), { board }))).toMatchObject({
+    const current = [
+      { action: "actions/checkout", major: 5 },
+      { action: "actions/setup-node", major: 4 },
+    ];
+    expect(CHECKS.actions(input(facts({ uses: current }), { board }))).toMatchObject({
       status: "pass",
       message: "2 actions, all on the board's newest major",
     });
@@ -445,7 +450,9 @@ describe("repoHealth in real repos", () => {
       actions: "pass",
       "branch-cleanup": "n/a",
     });
-    expect(byKey.get("org/good")?.results[0]?.url).toBe("https://github.com/org/good/blob/main/LICENSE");
+    expect(byKey.get("org/good")?.results[0]?.url).toBe(
+      `https://github.com/org/good/blob/${run(good.path, "rev-parse", "origin/main")}/LICENSE`,
+    );
 
     // no origin/main: read from HEAD, and links point at the commit read
     expect(byKey.get("org/bare")).toMatchObject({ fromHead: true });
@@ -620,6 +627,69 @@ describe("GitHub-only repo health", () => {
       { key: "org/truncated", error: "GitHub did not return the complete directory.", results: [] },
     ]);
     expect(get.mock.calls.some(([, url]) => url.includes("/org/hidden/") || url.includes("/org/no-tip/"))).toBe(false);
+  });
+
+  it("ignores directories with names reserved for health check files", async () => {
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) {
+        return { tree: ["LICENSE", "README.md", ".github"].map((path) => ({ path, type: "tree", sha: path })) };
+      }
+      return { tree: [{ path: "dependabot.yml", type: "tree", sha: "deps" }] };
+    });
+    const snapshot = { local: [], remote: { "org/dirs": remote("dirs") } };
+    const config = normaliseConfig({ healthChecks: ["license", "readme", "deps-bot"] });
+    expect(await repoHealth(snapshot, config, NOW)).toMatchObject([
+      {
+        results: [
+          { id: "license", status: "fail" },
+          { id: "readme", status: "fail" },
+          { id: "deps-bot", status: "warn" },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps root findings when the workflows directory cannot be read", async () => {
+    vi.useFakeTimers();
+    const releaseTree = Promise.withResolvers<void>();
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) return { tree: [{ path: ".github", type: "tree", sha: "github" }] };
+      if (url.endsWith("/trees/github")) return { tree: [{ path: "workflows", type: "tree", sha: "workflows" }] };
+      await releaseTree.promise;
+      throw new Error("GitHub did not return the complete directory.");
+    });
+    const snapshot = { local: [], remote: { "org/slow-tree": remote("slow-tree") } };
+    const config = normaliseConfig({ healthChecks: ["license", "ci", "actions"] });
+    const report = repoHealth(snapshot, config, NOW);
+    try {
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(await report).toMatchObject([
+        {
+          results: [
+            { id: "license", status: "fail" },
+            { id: "ci", status: "unavailable" },
+            { id: "actions", status: "unavailable" },
+          ],
+        },
+      ]);
+    } finally {
+      releaseTree.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips directory reads when enabled checks only use the root", async () => {
+    get.mockImplementation(async (_cache, url) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) return { tree: [{ path: ".github", type: "tree", sha: "github" }] };
+      throw new Error("GitHub did not return the complete directory.");
+    });
+    const snapshot = { local: [], remote: { "org/root-only": remote("root-only") } };
+    const config = normaliseConfig({ healthChecks: ["license"] });
+    expect(await repoHealth(snapshot, config, NOW)).toMatchObject([{ results: [{ id: "license", status: "fail" }] }]);
+    expect(get.mock.calls.map(([, url]) => url.split("/").at(-1))).toEqual([sha, "root"]);
   });
 
   it("bounds workflow downloads across repos and skips them for checks based on directory entries", async () => {

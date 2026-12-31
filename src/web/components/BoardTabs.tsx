@@ -451,7 +451,7 @@ export function AttentionTab({
 export function PullQueueTab({ rows, now }: { rows: RepoRow[]; now: number }) {
   const viewer = useViewer();
   const merges = useGreenMerges();
-  const repos = rows.flatMap(({ remote, local }) => remote?.slug ?? local?.slug ?? []).sort();
+  const repos = rows.flatMap(({ remote }) => (remote && !remote.isArchived ? [remote.slug] : [])).sort();
   const filters: PullFilters = { repos, state: "open", text: "", label: "", assignee: "", author: "" };
   const authored = usePullSearch({ ...filters, author: "@me" }, viewer !== null, true);
   const reviews = usePullSearch({ ...filters, text: "user-review-requested:@me" }, viewer !== null, true);

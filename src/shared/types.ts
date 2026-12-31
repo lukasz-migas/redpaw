@@ -462,7 +462,7 @@ export interface FoundPull extends Omit<FoundIssue, "state"> {
     baseRef: string;
     mergeState: string;
     reviewDecision: ReviewDecision;
-    reviewRequests: number;
+    reviewRequests: number | null;
     autoMerge: boolean;
     canMerge: boolean;
   };

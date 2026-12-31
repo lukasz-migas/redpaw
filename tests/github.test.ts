@@ -58,6 +58,7 @@ import {
 import { pruneRemoteBranch, remotePruneCandidates } from "../src/server/remotePrune.ts";
 import { MAX_TEXT_BYTES } from "../src/shared/files.ts";
 import { type IssueFilters, LOGIN_FILTER, type PullFilters, SCOPE_QUALIFIER } from "../src/shared/types.ts";
+import { workflowInputProblem } from "../src/shared/workflowDispatch.ts";
 
 // the token normally comes from `gh auth token`
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -290,6 +291,55 @@ describe("GitHub writes", () => {
     expect(calls[0]?.authorization).toBe("Bearer test-token");
   });
 
+  it("gives a cancellable read its fetch timeout after it acquires a GitHub request slot", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    const release = Promise.withResolvers<void>();
+    const occupied = Promise.withResolvers<void>();
+    let active = 0;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url.includes("/holding/")) {
+        if (++active === 6) occupied.resolve();
+        await release.promise;
+      }
+      init?.signal?.throwIfAborted();
+      return Response.json({ ok: true });
+    });
+    // The six in-flight requests must stay active past the queued read's timeout.
+    const slots = Array.from({ length: 6 }, (_, i) => restGet(null, `/holding/${i}`).catch(() => null));
+    await occupied.promise;
+    const queued = restGet(null, "/queued-health-read", timeout(90_000));
+    try {
+      await vi.advanceTimersByTimeAsync(31_000);
+      release.resolve();
+      await expect(queued).resolves.toEqual({ ok: true });
+    } finally {
+      release.resolve();
+      await Promise.all(slots);
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists workflows from all pages for the dispatch picker", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const page = new URL(url).searchParams.get("page");
+      const workflows = (page === "2" ? [3] : [1, 2]).map((id) => ({
+        id,
+        name: `Workflow ${id}`,
+        path: `.github/workflows/${id}.yml`,
+        state: "active",
+      }));
+      return Response.json({ total_count: 3, workflows });
+    });
+    const ci = githubActions(new Cache(":memory:"), 2);
+    expect((await ci.listWorkflows("o/r")).map(({ id }) => id)).toEqual([1, 2, 3]);
+  });
+
   it("reads the registered workflow file on the selected ref and lists its environments", async () => {
     const sha = "a".repeat(40);
     const text = `on:
@@ -309,10 +359,12 @@ describe("GitHub writes", () => {
       if (pathname.includes("/contents/")) {
         return Response.json({ sha, type: "file", encoding: "base64", content: Buffer.from(text).toString("base64") });
       }
-      return Response.json({ total_count: 2, environments: [{ name: "staging" }, { name: "production" }] });
+      const names = new URLSearchParams(search).get("page") === "2" ? ["production"] : ["staging", "test"];
+      return Response.json({ total_count: 3, environments: names.map((name) => ({ name })) });
     });
-    const ci = githubActions(new Cache(":memory:"));
-    expect(await ci.planDispatch("o/r", 42, "refs/tags/test/v1")).toEqual({
+    const ci = githubActions(new Cache(":memory:"), 2);
+    const plan = await ci.planDispatch("o/r", 42, "refs/tags/test/v1");
+    expect(plan).toEqual({
       name: "Deploy",
       sha,
       inputs: [
@@ -322,14 +374,16 @@ describe("GitHub writes", () => {
           required: true,
           description: "",
           defaultValue: null,
-          options: ["staging", "production"],
+          options: ["staging", "test", "production"],
         },
       ],
     });
+    expect(workflowInputProblem(plan.inputs, { target: "production" })).toBeNull();
     expect(requests).toEqual([
       "/repos/o/r/actions/workflows/42",
       "/repos/o/r/contents/.github/workflows/deploy.yml?ref=refs%2Ftags%2Ftest%2Fv1",
-      "/repos/o/r/environments?per_page=100&page=1",
+      "/repos/o/r/environments?per_page=2&page=1",
+      "/repos/o/r/environments?per_page=2&page=2",
     ]);
   });
 
@@ -2231,7 +2285,7 @@ describe("searchPulls", () => {
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       if (url.endsWith("/graphql")) {
         const request = JSON.parse(String(init?.body));
-        expect(request.variables.ids).toEqual(["PR_6", "PR_5"]);
+        expect(request.variables.ids).toEqual(["PR_6", "PR_5", "PR_3"]);
         expect(request.query).toContain("mergeStateStatus reviewDecision");
         return Response.json({
           data: {
@@ -2253,6 +2307,7 @@ describe("searchPulls", () => {
                 },
               },
               { id: "PR_5", state: "MERGED" },
+              { id: "PR_3", state: "OPEN", mergeStateStatus: "CLEAN", repository: {} },
             ],
           },
         });
@@ -2260,17 +2315,18 @@ describe("searchPulls", () => {
       const q = new URL(url).searchParams.get("q");
       expect(q).toBe("is:pr repo:o/r state:open user-review-requested:@me");
       return Response.json({
-        total_count: 3,
+        total_count: 4,
         items: [
           item(6, { merged_at: null }, { node_id: "PR_6", draft: true }),
           item(5, { merged_at: null }, { node_id: "PR_5" }),
           item(4, { merged_at: null }, { node_id: "PR_4", repository_url: "https://api.github.com/repos/o/outside" }),
+          item(3, { merged_at: null }, { node_id: "PR_3" }),
         ],
       });
     });
     const page = await searchPulls({ ...filters, state: "open", text: "user-review-requested:@me" }, 1, true);
     expect(page.readAt).toEqual(expect.any(Number));
-    expect(page.items).toHaveLength(2);
+    expect(page.items).toHaveLength(3);
     expect(page.items[0]).toMatchObject({
       state: "open",
       isDraft: false,
@@ -2278,5 +2334,6 @@ describe("searchPulls", () => {
       queue: { canMerge: true, mergeState: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", reviewRequests: 2 },
     });
     expect(page.items[1]).toMatchObject({ state: "merged" });
+    expect(page.items[2]).toMatchObject({ state: "open", queue: { reviewRequests: null } });
   });
 });

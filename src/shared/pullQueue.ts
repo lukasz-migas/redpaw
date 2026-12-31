@@ -44,7 +44,7 @@ function nextAction(pull: FoundPull, requestedReview: boolean, merge: GreenMerge
     return ["waiting", "Merge when green is on"];
   }
   if (detail.reviewDecision === "REVIEW_REQUIRED") return ["waiting", "GitHub requires a review"];
-  if (detail.reviewRequests > 0 && detail.reviewDecision !== "APPROVED")
+  if ((detail.reviewRequests ?? 0) > 0 && detail.reviewDecision !== "APPROVED")
     return ["waiting", "Waiting for requested reviews"];
   if (pull.checks === "PENDING") return ["waiting", "Checks are running"];
   if (pull.checks === "EXPECTED") return ["waiting", "Waiting for checks to report"];
@@ -74,7 +74,7 @@ export function groupPullQueue(
       const key = `${pull.slug.toLowerCase()}#${pull.number}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (pull.state !== "open") continue;
+      if (pull.state !== "open" || (requestedReview && pull.queue?.reviewRequests === 0)) continue;
       const [group, reason] = nextAction(pull, requestedReview, merges.get(key));
       const list = groups.get(group) ?? [];
       list.push({ pull, reason });

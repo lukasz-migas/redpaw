@@ -20,7 +20,7 @@ import {
 import { post, repoRunsKey, useWorkflowDispatchPlan, useWorkflows } from "../api.ts";
 import { navigate, repoHref, runHref } from "../route.ts";
 import { tracked } from "../toast.ts";
-import { ErrorText, Field, SELECT } from "./form.tsx";
+import { ErrorText, Field, SELECT, TEXTAREA } from "./form.tsx";
 
 /** The repository and optional pinned workflow to preselect. */
 export interface WorkflowDispatchSelection {
@@ -261,9 +261,12 @@ function DispatchInputs({
     return { input, value };
   });
   const inputs = Object.fromEntries(
-    fields.flatMap(({ input, value }) =>
-      value !== "" || (input.type === "string" && Object.hasOwn(changes, input.name)) ? [[input.name, value]] : [],
-    ),
+    fields.flatMap(({ input, value }) => {
+      const edited = Object.hasOwn(changes, input.name);
+      return value !== "" || (edited && (input.type === "string" || input.defaultValue !== null))
+        ? [[input.name, value]]
+        : [];
+    }),
   );
   const problem = workflowInputProblem(plan.inputs, inputs);
   return (
@@ -280,11 +283,14 @@ function DispatchInputs({
           return (
             <Field key={input.name} label={input.required ? `${input.name} (required)` : input.name}>
               {input.description && <span className="block text-xs text-muted-foreground">{input.description}</span>}
-              {input.type === "string" || input.type === "number" ? (
+              {input.type === "string" ? (
+                <textarea className={TEXTAREA} value={value} onChange={(event) => setValue(event.target.value)} />
+              ) : input.type === "number" ? (
                 <Input
                   value={value}
-                  type={input.type === "number" ? "number" : "text"}
+                  type="number"
                   step="any"
+                  placeholder={input.defaultValue === null ? undefined : `Default is ${input.defaultValue}`}
                   onChange={(event) => setValue(event.target.value)}
                 />
               ) : (
@@ -295,6 +301,7 @@ function DispatchInputs({
                   {options.map((option) => (
                     <option key={option} value={option}>
                       {option}
+                      {option === input.defaultValue ? " (default)" : ""}
                     </option>
                   ))}
                 </select>
