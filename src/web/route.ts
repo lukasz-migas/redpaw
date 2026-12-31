@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 export type Route =
   | { page: "pull"; slug: string; number: number; tab?: PullDetailTab }
   | { page: "issue"; slug: string; number: number }
-  | { page: "run"; slug: string; runId: number }
+  | { page: "run"; slug: string; runId: number; failure?: true | number }
   | ({ page: "repo"; key: string } & RepoParams);
 
 /** PR tabs that can be opened directly from the board. */
@@ -306,9 +306,9 @@ export function issueHref(slug: string, number: number): string {
   return `#/issue/${slug}/${number}`;
 }
 
-/** Link to the in-app page of a workflow run. */
-export function runHref(slug: string, runId: number): string {
-  return `#/run/${slug}/${runId}`;
+/** Link to a workflow run, optionally opening a known failed job or the first failure. */
+export function runHref(slug: string, runId: number, failure?: true | number): string {
+  return withQuery(`#/run/${slug}/${runId}`, { failure: failure === true ? "first" : failure?.toString() });
 }
 
 /** The run a GitHub address belongs to (the page of a run or of one of its jobs), or null. */
@@ -339,12 +339,16 @@ export function parseRoute(hash: string): Route | null {
     const tab = hashQuery(hash).get("tab");
     return { page: "pull", slug, number: Number(pull[2]), ...(tab === "files" || tab === "checks" ? { tab } : {}) };
   }
-  const match = /^#\/(issue|run)\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
+  const run = /^#\/run\/([\w.-]+\/[\w.-]+)\/(\d+)(?:\?.*)?$/.exec(hash);
+  if (run) {
+    const focus = hashQuery(hash).get("failure");
+    const job = Number(focus);
+    const failure = focus === "first" ? true : Number.isSafeInteger(job) && job > 0 ? job : undefined;
+    return { page: "run", slug: run[1] as string, runId: Number(run[2]), ...(failure ? { failure } : {}) };
+  }
+  const match = /^#\/issue\/([\w.-]+\/[\w.-]+)\/(\d+)$/.exec(hash);
   if (!match) return null;
-  const slug = match[2] as string;
-  const id = Number(match[3]);
-  if (match[1] === "run") return { page: "run", slug, runId: id };
-  return { page: "issue", slug, number: id };
+  return { page: "issue", slug: match[1] as string, number: Number(match[2]) };
 }
 
 /** The one-time code in a pairing link (`#/pair/<code>`), or null. */

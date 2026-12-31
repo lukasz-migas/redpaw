@@ -74,6 +74,7 @@ import {
   scopeIssues,
 } from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
+import { CiFailures } from "./components/CiFailures.tsx";
 import {
   CommandPalette,
   isRepoCommand,
@@ -362,7 +363,7 @@ function Board({
   // elsewhere, the address the tab had last; "show hidden" also lets the palette list hidden repos
   const query = useHashQuery();
   const view = query.get("view");
-  const attentionView = view === "pull-queue" || view === "health-queue" ? view : "inbox";
+  const attentionView = view === "pull-queue" || view === "health-queue" || view === "ci-failures" ? view : "inbox";
   const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
   const filter = reposQuery.get("q") ?? "";
   const showHidden = reposQuery.get("hidden") === "1";
@@ -915,9 +916,11 @@ function Board({
                 />
               ) : route.page === "run" ? (
                 <RunPage
-                  key={`${routeKey}#${route.runId}`}
+                  key={`${routeKey}#${route.runId}:${route.failure ?? ""}`}
                   slug={route.slug}
                   runId={route.runId}
+                  failure={route.failure}
+                  readOnly={readOnly}
                   now={now}
                   row={rows.find((row) => row.key === routeKey) ?? null}
                 />
@@ -1005,6 +1008,7 @@ function Board({
                       { value: "inbox", label: "Inbox" },
                       { value: "pull-queue", label: "PR queue" },
                       { value: "health-queue", label: "Health queue" },
+                      { value: "ci-failures", label: "CI failures" },
                     ]}
                     onChange={(view) => setHashQuery({ view: view === "inbox" ? undefined : view })}
                   />
@@ -1012,6 +1016,8 @@ function Board({
                     <PullQueueTab rows={grouped} now={now} />
                   ) : attentionView === "health-queue" ? (
                     <HealthRepairQueue rows={grouped} readOnly={readOnly} />
+                  ) : attentionView === "ci-failures" ? (
+                    <CiFailures rows={grouped} pins={pins} viewer={snapshot.viewer} remoteAt={snapshot.remoteAt} />
                   ) : (
                     <>
                       <AttentionTab

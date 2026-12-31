@@ -611,6 +611,8 @@ export interface JobSummary {
   id: number;
   /** The run the job is part of, as GitHub names it. */
   runId?: number;
+  /** The attempt that ran this job, when GitHub includes it. */
+  runAttempt?: number;
   name: string;
   status: string;
   conclusion: string | null;
