@@ -39,15 +39,16 @@ const VIEWED: ReadonlySet<unknown> = new Set(["VIEWED", "UNVIEWED", "DISMISSED"]
 const VERDICTS: ReadonlySet<unknown> = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
 
 const LINK_FIELDS = "number title url state repository { nameWithOwner }";
+const PENDING_COMMENTS_FIELDS = "totalCount nodes { id body } pageInfo { hasNextPage endCursor }";
 const PENDING_REVIEW_FIELD = `
   pendingReviews: reviews(last: 100, states: [PENDING]) {
-    nodes { id viewerDidAuthor commit { oid } body comments(first: 1) { totalCount } }
+    nodes { id viewerDidAuthor commit { oid } body comments(first: 100) { ${PENDING_COMMENTS_FIELDS} } }
   }`;
 const THREAD_PERMISSIONS = "viewerCanReply viewerCanResolve viewerCanUnresolve";
 const THREAD_COMMENT_FIELDS = "id author { login } body createdAt url state";
 const THREAD_FIELDS = `
   id isResolved isOutdated path line diffSide ${THREAD_PERMISSIONS}
-  comments(first: 1) { nodes { ${THREAD_COMMENT_FIELDS} } }
+  comments(first: 1) { totalCount nodes { ${THREAD_COMMENT_FIELDS} } }
   replies: comments(last: 19) { nodes { ${THREAD_COMMENT_FIELDS} } }
 `;
 
@@ -169,16 +170,43 @@ function mapComment(node: Json): PullComment {
   };
 }
 
-function pendingReviewOf(pull: Json): PendingPullReview | null {
-  const review = pull.pendingReviews?.nodes?.find((node: Json) => node?.viewerDidAuthor === true);
-  return review
-    ? {
-        id: review.id,
-        head: review.commit?.oid ?? null,
-        body: review.body ?? "",
-        commentCount: review.comments.totalCount,
-      }
-    : null;
+function pendingReviewNode(pull: Json): Json {
+  return pull.pendingReviews?.nodes?.find((node: Json) => node?.viewerDidAuthor === true);
+}
+
+async function readPendingReview(pull: Json): Promise<PendingPullReview | null> {
+  const review = pendingReviewNode(pull);
+  if (!review) return null;
+  let page = review.comments;
+  const comments: Json[] = [...(page.nodes ?? [])];
+  while (page.pageInfo?.hasNextPage) {
+    const payload = await graphql(
+      `query PendingReviewComments($id: ID!, $after: String!) {
+        node(id: $id) { ... on PullRequestReview {
+          body state pullRequest { headRefOid }
+          comments(first: 100, after: $after) { ${PENDING_COMMENTS_FIELDS} }
+        } }
+      }`,
+      { id: review.id, after: page.pageInfo.endCursor },
+    );
+    const node = payload.data?.node;
+    page = node?.comments;
+    if (!page || payload.errors?.length) throw new Error("Could not read the pending review comments");
+    checkReviewHead(node.pullRequest.headRefOid, pull.headRefOid);
+    if (node.state !== "PENDING" || node.body !== review.body || page.totalCount !== review.comments.totalCount) {
+      throw new PullChanged("The pending review changed while reading its comments");
+    }
+    comments.push(...(page.nodes ?? []));
+  }
+  const body = review.body ?? "";
+  const commentCount = review.comments.totalCount;
+  if (new Set(comments.map(({ id }) => id)).size !== commentCount) {
+    throw new PullChanged("The pending review changed while reading its comments");
+  }
+  const revision = createHash("sha256")
+    .update(JSON.stringify([body, commentCount, comments.map(({ id, body }) => [id, body])]))
+    .digest("hex");
+  return { id: review.id, head: review.commit?.oid ?? null, body, commentCount, revision };
 }
 
 /** A commit of the pull request, linked to its page within the pull request on GitHub. */
@@ -303,6 +331,7 @@ export function mapPull(
   files: Json[],
   viewed: ReadonlyMap<string, unknown> = new Map(),
   viewer: string | null = null,
+  pendingReview: PendingPullReview | null = null,
 ): PullDetail {
   const pull = repository.pullRequest;
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
@@ -358,25 +387,29 @@ export function mapPull(
       ...mapComment(review),
       state: review.state,
     })),
-    pendingReview: pendingReviewOf(pull),
-    threads: (pull.reviewThreads?.nodes ?? []).filter(Boolean).map((thread: Json) => ({
-      id: thread.id,
-      path: thread.path,
-      line: thread.isOutdated ? null : (thread.line ?? null),
-      side: thread.diffSide ?? "RIGHT",
-      isResolved: thread.isResolved,
-      pending: thread.comments?.nodes?.[0]?.state === "PENDING",
-      canReply: thread.viewerCanReply === true,
-      canResolve: thread.viewerCanResolve === true,
-      canReopen: thread.viewerCanUnresolve === true,
-      comments: [
+    pendingReview,
+    threads: (pull.reviewThreads?.nodes ?? []).filter(Boolean).map((thread: Json) => {
+      const comments = [
         ...new Map<string, Json>(
           [...(thread.comments?.nodes ?? []), ...(thread.replies?.nodes ?? [])]
             .filter(Boolean)
             .map((comment: Json) => [comment.id ?? comment.url, comment]),
         ).values(),
-      ].map((comment) => ({ ...mapComment(comment), pending: comment.state === "PENDING" })),
-    })),
+      ];
+      return {
+        id: thread.id,
+        path: thread.path,
+        line: thread.isOutdated ? null : (thread.line ?? null),
+        side: thread.diffSide ?? "RIGHT",
+        isResolved: thread.isResolved,
+        pending: thread.comments?.nodes?.[0]?.state === "PENDING",
+        canReply: thread.viewerCanReply === true,
+        canResolve: thread.viewerCanResolve === true,
+        canReopen: thread.viewerCanUnresolve === true,
+        omittedReplies: Math.max(0, (thread.comments?.totalCount ?? comments.length) - comments.length),
+        comments: comments.map((comment) => ({ ...mapComment(comment), pending: comment.state === "PENDING" })),
+      };
+    }),
     commits: (pull.commitList?.nodes ?? []).map((node: Json) => mapCommit(pull.url, node)),
     commitCount: pull.commitList?.totalCount ?? 0,
     forcePushes: (pull.forcePushes?.nodes ?? []).map(
@@ -454,6 +487,7 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
     files,
     viewed,
     payload.data.viewer?.login ?? null,
+    await readPendingReview(pull),
   );
 }
 
@@ -938,7 +972,7 @@ export async function reviewPullFromConversation(
   body: string,
 ): Promise<void> {
   const pull = await pullReviewState(slug, number);
-  if (pendingReviewOf(pull)) throw new PullChanged("Submit your pending review from Files changed or on GitHub");
+  if (pendingReviewNode(pull)) throw new PullChanged("Submit your pending review from Files changed or on GitHub");
   await reviewPull(slug, number, event, body);
 }
 
@@ -964,8 +998,8 @@ function checkReviewHead(actual: string, shown: string): void {
 function checkPendingReview(pull: Json, head: string, reviewId: string | null): void {
   checkReviewHead(pull.headRefOid, head);
   if (pull.state !== "OPEN") throw new Refusal("Inline reviews require an open pull request");
-  const pending = pendingReviewOf(pull);
-  if (pending && pending.head !== head) {
+  const pending = pendingReviewNode(pull);
+  if (pending && pending.commit?.oid !== head) {
     throw new PullChanged("Your pending review is on an earlier commit. Open it on GitHub.");
   }
   if ((pending?.id ?? null) !== reviewId)
@@ -1040,17 +1074,17 @@ export async function submitPendingPullReview(
   number: number,
   head: string,
   reviewId: string,
-  commentCount: number,
+  revision: string,
   event: PullReviewEvent,
   body: string,
 ): Promise<void> {
   const pull = await pullReviewState(slug, number);
   checkPendingReview(pull, head, reviewId);
-  if (pendingReviewOf(pull)?.commentCount !== commentCount) {
-    throw new PullChanged("The pending comments changed. Check the review before submitting it.");
-  }
   if (pull.viewerDidAuthor && event !== "COMMENT")
     throw new Refusal("You can only comment when reviewing your own pull request");
+  if ((await readPendingReview(pull))?.revision !== revision) {
+    throw new PullChanged("The pending review changed. Check it before submitting it.");
+  }
   await mutate(
     `mutation SubmitPendingReview($input: SubmitPullRequestReviewInput!) {
       submitPullRequestReview(input: $input) { pullRequestReview { id } }

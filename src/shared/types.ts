@@ -1623,6 +1623,8 @@ export interface PendingPullReview {
   head: string | null;
   body: string;
   commentCount: number;
+  /** Identifies the summary and pending comments as last read from GitHub. */
+  revision: string;
 }
 
 /** A review conversation attached to a line of a file. */
@@ -1638,6 +1640,7 @@ export interface PullThread {
   canReply: boolean;
   canResolve: boolean;
   canReopen: boolean;
+  omittedReplies: number;
   comments: (PullComment & { pending: boolean })[];
 }
 

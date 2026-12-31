@@ -553,7 +553,7 @@ export function PullFiles({
   const listed = range ? (scoped ?? []) : files;
   // a commit can touch a file the pull request as a whole does not change, as when a later commit reverts it
   const viewable = useMemo(() => new Set(pull.files.map((file) => file.path)), [pull.files]);
-  const outsideFiles = pull.threads.filter((thread) => !viewable.has(thread.path));
+  const outsideThreadsBox = useRef<HTMLDivElement>(null);
 
   const { mutate } = useMutation({
     mutationFn: ({ path, viewed }: { path: string; viewed: boolean }) =>
@@ -608,6 +608,12 @@ export function PullFiles({
   const shown = listed.filter(
     (file) => matchesFileFilter(file, fileFilter) && (!onlyOpenNow || openPaths.has(file.path)),
   );
+  const outsideFiles = pull.threads.filter(
+    (thread) =>
+      !viewable.has(thread.path) &&
+      matchesFileFilter(thread, fileFilter) &&
+      (!onlyOpenNow || (!thread.isResolved && !thread.pending)),
+  );
   useShortcut("pullViewed", () => {
     // the current row is one of these only while this tab is shown
     const path = currentRowItem();
@@ -658,11 +664,19 @@ export function PullFiles({
   const lastThread = useRef<PullThread | null>(null);
   const jumpToThread = (thread: PullThread) => {
     lastThread.current = thread;
+    if (!viewable.has(thread.path)) {
+      const target = [...(outsideThreadsBox.current?.querySelectorAll<HTMLElement>("[data-thread]") ?? [])].find(
+        (element) => element.dataset.thread === thread.id,
+      );
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "start" });
+      return;
+    }
     openAt(
       thread.path,
       (box) =>
         [...box.querySelectorAll<HTMLElement>("[data-thread]")].find(
-          (each) => each.dataset.thread === thread.comments[0]?.url && each.getClientRects().length > 0,
+          (each) => each.dataset.thread === thread.id && each.getClientRects().length > 0,
         ),
       (drawn) => {
         if (drawn) {
@@ -675,7 +689,10 @@ export function PullFiles({
   useShortcut("pullNextThread", () => {
     showHere();
     if (range) return showToast("info", "Review comments show only with all changes");
-    const threads = openThreadsInOrder(shown, threadsByFile);
+    const threads = [
+      ...openThreadsInOrder(shown, threadsByFile),
+      ...outsideFiles.filter((thread) => !thread.isResolved && !thread.pending),
+    ];
     if (threads.length === 0)
       return showToast(
         "info",
@@ -683,15 +700,19 @@ export function PullFiles({
       );
     const current = currentRowItem();
     const last = lastThread.current;
+    const focusedThread = document.activeElement?.closest<HTMLElement>("[data-thread]")?.dataset.thread;
     const passed =
-      last?.path === current ? threads.findIndex((thread) => thread.comments[0]?.url === last?.comments[0]?.url) : -1;
+      last && (last.path === current || last.id === focusedThread)
+        ? threads.findIndex((thread) => thread.id === last.id)
+        : -1;
     // the first one in the current file or a later one, unless one of its threads was gone to
     const at = Math.max(
       shown.findIndex((file) => file.path === current),
       0,
     );
     const from = new Set(shown.slice(at).map((file) => file.path));
-    const next = passed >= 0 ? threads[passed + 1] : threads.find((thread) => from.has(thread.path));
+    const next =
+      passed >= 0 ? threads[passed + 1] : threads.find((thread) => from.has(thread.path) || !viewable.has(thread.path));
     const target = next ?? threads[0];
     if (target) jumpToThread(target);
   });
@@ -1008,7 +1029,7 @@ export function PullFiles({
             </p>
           )}
           {!range && outsideFiles.length > 0 && (
-            <div className="space-y-2 rounded-lg border p-3">
+            <div ref={outsideThreadsBox} className="space-y-2 rounded-lg border p-3">
               <p className="text-xs text-muted-foreground">Review threads on files outside this diff</p>
               {outsideFiles.map((thread) => (
                 <div key={thread.id} className="space-y-1">

@@ -691,7 +691,7 @@ export function pullRoutes(
     const body = await readBody(c);
     const target = pullTarget(body.slug, body.number);
     if (!target) return unknownPull(c);
-    const { head, reviewId, patchId, path, side, line, replacement, event, commentCount, threadId, action } = body;
+    const { head, reviewId, patchId, path, side, line, replacement, event, revision, threadId, action } = body;
     if (typeof head !== "string" || !FULL_SHA.test(head))
       return c.json({ error: "Expected a full head commit ID" }, 400);
     const content = typeof body.body === "string" ? body.body : "";
@@ -724,14 +724,13 @@ export function pullRoutes(
         if (
           typeof reviewId !== "string" ||
           !reviewId ||
-          typeof commentCount !== "number" ||
-          !Number.isSafeInteger(commentCount) ||
-          commentCount < 0 ||
+          typeof revision !== "string" ||
+          !/^[0-9a-f]{64}$/.test(revision) ||
           (event !== "COMMENT" && event !== "APPROVE" && event !== "REQUEST_CHANGES")
         ) {
           return c.json({ error: "Choose a decision for the pending review" }, 400);
         }
-        await submitPendingPullReview(target.slug, target.number, head, reviewId, commentCount, event, content);
+        await submitPendingPullReview(target.slug, target.number, head, reviewId, revision, event, content);
         void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } else if (action === "reply" || action === "resolve" || action === "reopen") {
         if (typeof threadId !== "string" || !threadId) return c.json({ error: "Expected a review thread ID" }, 400);

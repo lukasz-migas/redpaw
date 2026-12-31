@@ -11,7 +11,7 @@ import {
   PatchDiff,
   type ThemesType,
 } from "@pierre/diffs/react";
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, Fragment, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef } from "react";
 import type { Segment } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { hideWhitespace } from "../../shared/diff.ts";
@@ -78,24 +78,34 @@ export function Thread({ thread, now, actions }: { thread: PullThread; now: numb
     <div
       // focused by the shortcut that goes to the next unresolved thread
       tabIndex={-1}
-      data-thread={thread.comments[0]?.url}
+      data-thread={thread.id}
       className={cn(
         "space-y-2 rounded-lg border bg-card p-2 font-sans text-card-foreground",
         thread.isResolved && "opacity-60",
       )}
     >
       {thread.isResolved && <p className="text-xs text-muted-foreground">Resolved</p>}
-      {thread.comments.map((comment) => (
-        <div key={comment.url} className="space-y-0.5">
-          <p className="text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">{comment.author ?? "unknown"}</span>,{" "}
-            <a href={comment.url} target="_blank" rel="noreferrer" className="hover:underline">
-              {ago(comment.createdAt, now)} ago
-            </a>
-            {comment.pending && <span className="ml-1 text-warn">Pending</span>}
-          </p>
-          <Markdown text={comment.body} />
-        </div>
+      {thread.comments.map((comment, index) => (
+        <Fragment key={comment.url}>
+          {index === 1 && thread.omittedReplies > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {thread.omittedReplies} {thread.omittedReplies === 1 ? "earlier reply" : "earlier replies"} hidden.{" "}
+              <a href={thread.comments[0]?.url} target="_blank" rel="noreferrer" className="underline">
+                Read the full thread on GitHub
+              </a>
+            </p>
+          )}
+          <div className="space-y-0.5">
+            <p className="text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">{comment.author ?? "unknown"}</span>,{" "}
+              <a href={comment.url} target="_blank" rel="noreferrer" className="hover:underline">
+                {ago(comment.createdAt, now)} ago
+              </a>
+              {comment.pending && <span className="ml-1 text-warn">Pending</span>}
+            </p>
+            <Markdown text={comment.body} />
+          </div>
+        </Fragment>
       ))}
       {actions}
     </div>

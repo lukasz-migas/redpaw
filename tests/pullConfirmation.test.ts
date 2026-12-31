@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PullDetail, StackPlan } from "../src/shared/types.ts";
+import type { PullDetail, PullThread, StackPlan } from "../src/shared/types.ts";
 import { CONFIRM_GRACE_MS } from "../src/web/components/ConfirmDialog.tsx";
 import { PullPage } from "../src/web/components/PullPage.tsx";
 import { emitShortcut } from "../src/web/shortcuts.ts";
@@ -171,7 +171,9 @@ describe("pull request confirmations", () => {
     });
 
   it("opens the pending review from the conversation and waits for a decision", async () => {
-    await showPull({ pendingReview: { id: "draft", head: pull.headSha, commentCount: 2, body: "Review summary" } });
+    await showPull({
+      pendingReview: { id: "draft", head: pull.headSha, commentCount: 2, revision: "original", body: "Review summary" },
+    });
     const view = await vi.waitFor(() => button(mount, "View pending review"));
     await act(async () => view.click());
     await act(async () => button(mount, "Submit pending review").click());
@@ -194,7 +196,7 @@ describe("pull request confirmations", () => {
       number: pull.number,
       head: pull.headSha,
       reviewId: "draft",
-      commentCount: 2,
+      revision: "original",
       event: "APPROVE",
       body: "Review summary",
     });
@@ -242,6 +244,39 @@ describe("pull request confirmations", () => {
     await act(async () => button(dialog!, "Cancel").click());
     await act(async () => line.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true })));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("src/a.txt, added line 1");
+  });
+
+  it("filters and visits unresolved threads on files outside the diff", async () => {
+    const thread = (id: string, isResolved = false, pending = false): PullThread => ({
+      id,
+      path: "previous.ts",
+      line: null,
+      side: "RIGHT",
+      isResolved,
+      pending,
+      canReply: true,
+      canResolve: true,
+      canReopen: true,
+      omittedReplies: 0,
+      comments: [{ author: "ann", body: id, createdAt: pull.createdAt, url: `${pull.url}#${id}`, pending }],
+    });
+    await showPull({
+      threads: [
+        thread("First open"),
+        thread("Resolved reply", true),
+        thread("Draft reply", false, true),
+        thread("Second open"),
+      ],
+    });
+    const filter = await vi.waitFor(() => button(mount, "2 unresolved"));
+    await act(async () => emitShortcut("pullFiles"));
+    await act(async () => filter.click());
+    expect(mount.textContent).not.toContain("Resolved reply");
+    expect(mount.textContent).not.toContain("Draft reply");
+    await act(async () => emitShortcut("pullNextThread"));
+    expect(document.activeElement?.textContent).toContain("First open");
+    await act(async () => emitShortcut("pullNextThread"));
+    expect(document.activeElement?.textContent).toContain("Second open");
   });
   const pencil = () => mount.querySelector<HTMLButtonElement>('button[aria-label^="Change the base branch"]');
 

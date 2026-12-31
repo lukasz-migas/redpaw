@@ -85,7 +85,7 @@ export function PullInlineReview({
         target.action === "add"
           ? { ...target.position, reviewId: target.reviewId, replacement: suggest ? replacement : undefined }
           : target.action === "submit"
-            ? { reviewId: target.review.id, commentCount: target.review.commentCount, event }
+            ? { reviewId: target.review.id, revision: target.review.revision, event }
             : { threadId: target.thread.id };
       await post("/api/pull/inline-review", { ...common, ...data });
     },
@@ -101,10 +101,7 @@ export function PullInlineReview({
     target.action === "add"
       ? target.reviewId !== (pending?.id ?? null) || Boolean(pending && pending.head !== head)
       : target.action === "submit" &&
-        (target.review.id !== pending?.id ||
-          pending.head !== head ||
-          target.review.commentCount !== pending.commentCount ||
-          target.review.body !== pending.body);
+        (target.review.id !== pending?.id || pending.head !== head || target.review.revision !== pending.revision);
   const canSuggest = target.action === "add" && target.position.side === "RIGHT";
   const canWrite =
     !stale &&

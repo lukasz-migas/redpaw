@@ -18,6 +18,7 @@ const BASE = "c".repeat(40);
 const PATH = "src/renamed.ts";
 const PULL_URL = "https://github.com/o/r/pull/5";
 const PATCH = "@@ -2,2 +9,2 @@\n context\n-old\n+new";
+const DRAFT_COMMENT = { id: "pending-line", body: "Original comment" };
 const ROOT = {
   id: "comment",
   fullDatabaseId: "3000000001",
@@ -35,13 +36,20 @@ describe("inline reviews against GitHub", () => {
   let pending: {
     id: string;
     commit: { oid: string };
-    comments: { totalCount: number };
+    body?: string;
+    comments: {
+      totalCount: number;
+      nodes: { id: string; body: string }[];
+      pageInfo?: { hasNextPage: boolean; endCursor: string };
+    };
     viewerDidAuthor: boolean;
   } | null;
+  let viewerDidAuthor: boolean;
   let resolved: boolean;
   let mayResolve: boolean;
   let threadNumber: number;
   let failSubmit: boolean;
+  let laterDraftComment: typeof DRAFT_COMMENT;
   let replies: (typeof ROOT)[];
 
   const get = async (): Promise<PullDetail> => {
@@ -53,9 +61,9 @@ describe("inline reviews against GitHub", () => {
     expect(response.status).toBe(200);
     return response.json();
   };
-  const send = (fields: Record<string, unknown>) =>
+  const send = (fields: Record<string, unknown>, route = "inline-review") =>
     app.request(
-      "/api/pull/inline-review",
+      `/api/pull/${route}`,
       {
         method: "POST",
         headers: { host: "localhost", "content-type": "application/json" },
@@ -76,10 +84,12 @@ describe("inline reviews against GitHub", () => {
     moveOnFileRead = false;
     patch = PATCH;
     pending = null;
+    viewerDidAuthor = false;
     resolved = false;
     mayResolve = true;
     threadNumber = 5;
     failSubmit = false;
+    laterDraftComment = { id: "later", body: "Original later comment" };
     replies = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       if (url.endsWith("/files?per_page=100&page=1")) {
@@ -89,6 +99,10 @@ describe("inline reviews against GitHub", () => {
         ]);
       }
       const body = JSON.parse(String(init.body));
+      if (url.endsWith("/reviews")) {
+        writes.push({ name: "review", variables: body });
+        return Response.json({}, { status: 201 });
+      }
       if (url.endsWith("/comments/3000000001/replies")) {
         writes.push({ name: "reply", variables: body });
         replies.push({ ...ROOT, id: "reply", url: `${PULL_URL}#discussion_r3000000002`, body: body.body });
@@ -104,8 +118,8 @@ describe("inline reviews against GitHub", () => {
         viewerCanResolve: mayResolve,
         viewerCanUnresolve: true,
         pullRequest: { number: threadNumber, headRefOid: head, repository: { nameWithOwner: "o/r" } },
-        comments: { nodes: [ROOT] },
-        replies: { nodes: [ROOT, ...replies] },
+        comments: { nodes: [ROOT], totalCount: 1 + replies.length },
+        replies: { nodes: [ROOT, ...replies].slice(-19) },
       };
       const pull = {
         id: "pull",
@@ -115,6 +129,7 @@ describe("inline reviews against GitHub", () => {
         headRefOid: head,
         baseRefOid: BASE,
         baseRefName: "main",
+        viewerDidAuthor,
         pendingReviews: { nodes: pending ? [pending] : [] },
         reviewThreads: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "page-1" } },
       };
@@ -127,15 +142,34 @@ describe("inline reviews against GitHub", () => {
         expect(body.variables.after).toBe("page-1");
         return Response.json({ data: { repository: { pullRequest: { reviewThreads: { nodes: [thread] } } } } });
       }
+      if (name === "PendingReviewComments") {
+        expect(body.variables.after).toBe("draft-page-1");
+        return Response.json({
+          data: {
+            node: {
+              body: pending?.body,
+              state: "PENDING",
+              pullRequest: { headRefOid: head },
+              comments: { totalCount: 2, nodes: [laterDraftComment] },
+            },
+          },
+        });
+      }
       if (name === "ReviewThreadForWrite") return Response.json({ data: { node: thread } });
       if (name === "StartPendingReview") {
         writes.push({ name, variables: body.variables });
-        pending = { id: "draft", commit: { oid: HEAD }, comments: { totalCount: 1 }, viewerDidAuthor: true };
+        pending = {
+          id: "draft",
+          commit: { oid: HEAD },
+          comments: { totalCount: 1, nodes: [DRAFT_COMMENT] },
+          viewerDidAuthor: true,
+        };
         return Response.json({ data: { addPullRequestReview: { pullRequestReview: { id: "draft" } } } });
       }
       if (name === "AddPendingReviewThread" && pending) {
         writes.push({ name, variables: body.variables });
         pending.comments.totalCount += 1;
+        pending.comments.nodes.push({ id: "suggestion", body: body.variables.input.body });
         return Response.json({ data: { addPullRequestReviewThread: { thread: { id: "new-thread" } } } });
       }
       if (name === "SubmitPendingReview") {
@@ -163,21 +197,23 @@ describe("inline reviews against GitHub", () => {
       (await send({ ...position, action: "add", reviewId: null, side: "LEFT", line: 3, body: "Why remove this?" }))
         .status,
     ).toBe(200);
-    expect((await get()).pendingReview).toMatchObject({ id: "draft", head: HEAD, commentCount: 1 });
+    const first = (await get()).pendingReview!;
+    expect(first).toMatchObject({ id: "draft", head: HEAD, commentCount: 1 });
     expect(
       (await send({ ...position, action: "add", reviewId: "draft", side: "RIGHT", line: 10, replacement: "  better" }))
         .status,
     ).toBe(200);
-    expect((await send({ action: "submit", reviewId: "draft", commentCount: 2 })).status).toBe(400);
+    const second = (await get()).pendingReview!;
+    expect((await send({ action: "submit", reviewId: "draft", revision: second.revision })).status).toBe(400);
     expect(
-      (await send({ action: "submit", reviewId: "draft", commentCount: 1, event: "REQUEST_CHANGES" })).status,
+      (await send({ action: "submit", reviewId: "draft", revision: first.revision, event: "REQUEST_CHANGES" })).status,
     ).toBe(409);
     expect(
       (
         await send({
           action: "submit",
           reviewId: "draft",
-          commentCount: 2,
+          revision: second.revision,
           event: "REQUEST_CHANGES",
           body: "Please revise",
         })
@@ -232,13 +268,23 @@ describe("inline reviews against GitHub", () => {
   });
 
   it("keeps a prior GitHub draft intact when its head is stale or submission fails", async () => {
-    pending = { id: "existing", commit: { oid: NEXT }, comments: { totalCount: 1 }, viewerDidAuthor: true };
+    pending = {
+      id: "existing",
+      commit: { oid: NEXT },
+      comments: { totalCount: 1, nodes: [DRAFT_COMMENT] },
+      viewerDidAuthor: true,
+    };
     const patchId = (await get()).files[0]?.reviewPatchId;
     expect(
       (await send({ action: "add", reviewId: "existing", path: PATH, patchId, side: "RIGHT", line: 10, body: "More" }))
         .status,
     ).toBe(409);
-    const submit = { action: "submit", reviewId: "existing", commentCount: 1, event: "COMMENT" };
+    const submit = {
+      action: "submit",
+      reviewId: "existing",
+      revision: (await get()).pendingReview?.revision,
+      event: "COMMENT",
+    };
     expect((await send(submit)).status).toBe(409);
     expect(writes).toEqual([]);
     pending.commit.oid = HEAD;
@@ -247,6 +293,71 @@ describe("inline reviews against GitHub", () => {
     expect(refused.status).toBe(502);
     expect(await refused.json()).toEqual({ error: "GitHub refused this review decision" });
     expect((await get()).pendingReview).toMatchObject({ id: "existing", commentCount: 1 });
+  });
+
+  it.each(["summary", "comment", "comment on a later page"])(
+    "refuses submission when GitHub changed the pending %s",
+    async (change) => {
+      const comment = { ...DRAFT_COMMENT };
+      pending = {
+        id: "existing",
+        commit: { oid: HEAD },
+        body: "Draft summary",
+        comments: { totalCount: 1, nodes: [comment] },
+        viewerDidAuthor: true,
+      };
+      if (change === "comment on a later page") {
+        pending.comments.totalCount = 2;
+        pending.comments.pageInfo = { hasNextPage: true, endCursor: "draft-page-1" };
+      }
+      const shown = (await get()).pendingReview!;
+      if (change === "summary") pending.body = "New summary on GitHub";
+      else if (change === "comment") comment.body = "New comment on GitHub";
+      else laterDraftComment.body = "New comment on GitHub";
+      const response = await send({
+        action: "submit",
+        reviewId: shown.id,
+        revision: shown.revision,
+        event: "COMMENT",
+        body: shown.body,
+      });
+      expect(response.status).toBe(409);
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it("requires authors to submit a comment and keeps conversation actions from bypassing the draft", async () => {
+    pending = {
+      id: "draft",
+      commit: { oid: HEAD },
+      comments: { totalCount: 1, nodes: [{ id: "line", body: "Draft comment" }] },
+      viewerDidAuthor: true,
+    };
+    const shown = (await get()).pendingReview!;
+    for (const route of ["approve", "request-changes"]) {
+      expect((await send({ body: "Review decision" }, route)).status).toBe(409);
+    }
+    viewerDidAuthor = true;
+    const submit = { action: "submit", reviewId: shown.id, revision: shown.revision, body: "Review decision" };
+    for (const event of ["APPROVE", "REQUEST_CHANGES"]) {
+      expect((await send({ ...submit, event })).status).toBe(400);
+    }
+    expect(writes).toEqual([]);
+    expect((await send({ ...submit, event: "COMMENT" })).status).toBe(200);
+    expect(writes.map(({ name }) => name)).toEqual(["SubmitPendingReview"]);
+  });
+
+  it("reports omitted replies while preserving the root and newest replies", async () => {
+    replies = Array.from({ length: 20 }, (_, index) => ({
+      ...ROOT,
+      id: `reply-${index}`,
+      body: `Reply ${index}`,
+      url: `${PULL_URL}#reply-${index}`,
+    }));
+    const thread = (await get()).threads[0];
+    expect(thread?.comments[0]?.body).toBe("Root comment");
+    expect(thread?.comments.at(-1)?.body).toBe("Reply 19");
+    expect(thread).toMatchObject({ omittedReplies: 1 });
   });
 
   it("refreshes paginated replies and resolution and refuses unauthorized or unrelated threads", async () => {
