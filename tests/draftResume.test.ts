@@ -455,7 +455,7 @@ it("keeps expected asset filenames read-only while saving and clears the saved i
   }
   filenames().value = "app.zip";
   await act(async () => button("Save expected filenames").click());
-  expect(filenames().readOnly).toBe(true);
+  await vi.waitFor(() => expect(filenames().readOnly).toBe(true));
   await act(async () =>
     reply.resolve(Response.json({ summaryAi: { provider: "none" }, releaseAssets: { "org/app": ["app.zip"] } })),
   );
