@@ -510,7 +510,12 @@ export function RepoPage({
 
       {shown === "release" && local && (
         <div role="tabpanel">
-          <RepoRelease repoKey={repoKey} now={now} verifiedVersion={resumeReleaseVersion} />
+          <RepoRelease
+            repoKey={repoKey}
+            now={now}
+            verifiedVersion={resumeReleaseVersion}
+            initialTag={params.releaseTag}
+          />
         </div>
       )}
 

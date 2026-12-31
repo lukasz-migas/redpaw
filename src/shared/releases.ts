@@ -2,6 +2,35 @@
 
 import type { ReleaseRepo } from "./types.ts";
 
+/** A GitHub release found on the train, including unpublished drafts. */
+export interface ReleaseLinkState {
+  id: number;
+  tag: string;
+  draft: boolean;
+  url: string;
+}
+
+/** Saved notes, the effective target commit, and uploaded asset filenames. */
+export interface GitHubRelease extends ReleaseLinkState {
+  notes: string;
+  sha: string | null;
+  assets: string[];
+}
+
+/** The release for a selected tag, and the commit of that tag if it already exists. */
+export interface ReleaseDraftStatus {
+  release: GitHubRelease | null;
+  tagSha: string | null;
+}
+
+/** A tag push would override the target of this saved GitHub draft. */
+export function draftTagRefusal(draft: GitHubRelease | null | undefined, sha: string | null): string | null {
+  if (!draft?.draft || (draft.sha && draft.sha === sha)) return null;
+  return draft.sha
+    ? `The GitHub draft targets a different commit (${draft.sha.slice(0, 12)})`
+    : "The GitHub draft target could not be verified";
+}
+
 /** Conventional-commit types, in the order a changelog lists their sections. */
 const SECTIONS: [string, string[]][] = [
   ["Breaking changes", []],

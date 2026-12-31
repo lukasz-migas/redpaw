@@ -24,6 +24,7 @@ import { Pool, readLocalRepos } from "../src/server/git.ts";
 import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
+import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
 import {
@@ -756,6 +757,7 @@ it("refuses PR checkout and release writes when only the main worktree read fail
     ["/api/pull/checkout", { slug, number: 1 }],
     ["/api/releases/fetch", { key: slug }],
     ["/api/releases/tag", { key: slug, tag: "v1.0", sha: "a".repeat(40) }],
+    ["/api/releases/draft", { key: slug, tag: "v1.0", sha: "a".repeat(40), notes: "Draft", previous: null }],
   ] as const) {
     const response = await app.request(
       url,
@@ -1539,6 +1541,18 @@ describe("PUT /api/config", () => {
     expect(saved.at(-1)).toMatchObject({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", hidden: ["o/r"] });
     board.config = {} as Config;
   });
+
+  it("clears one repository's expected asset filenames without changing another's", async () => {
+    board.config = normaliseConfig({ releaseAssets: { "org/app": ["app.dmg"], "org/lib": ["lib.zip"] } });
+    try {
+      const response = await put(JSON.stringify({ releaseAssets: { "Org/App": [] } }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ releaseAssets: { "org/lib": ["lib.zip"] } });
+      expect(saved.at(-1)?.releaseAssets).toEqual({ "org/lib": ["lib.zip"] });
+    } finally {
+      board.config = {} as Config;
+    }
+  });
 });
 
 describe("POST /api/inbox/seen", () => {
@@ -1907,6 +1921,12 @@ describe("release train tag", () => {
     expect(await refused({ key: "o/other", sha, tag: "v0.1.0" }, 400)).toContain("not a clone");
     expect(git(upstream, "tag")).toBe("");
 
+    const saved = { id: 42, tag: "v0.1.0", draft: true, sha: "b".repeat(40), url: "", notes: "", assets: [] };
+    const draftRead = vi.spyOn(releaseDrafts, "releaseDraftStatus").mockResolvedValue({ tagSha: null, release: saved });
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 409)).toContain("draft targets a different commit");
+    expect(git(upstream, "tag")).toBe("");
+    draftRead.mockResolvedValue({ tagSha: null, release: { ...saved, sha } });
+
     // pushed to origin at the commit assessed, alone, with no tag made in the clone
     expect((await tag({ key: "o/core", sha, tag: "v0.1.0" })).status).toBe(200);
     expect(git(upstream, "rev-parse", "refs/tags/v0.1.0")).toBe(sha);
@@ -1929,6 +1949,7 @@ describe("release train tag", () => {
     git(clone, "fetch", "-q", "--tags");
     const after = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
     expect(after.map((release) => [release.state, release.tag])).toEqual([["released", "v0.1.0"]]);
+    draftRead.mockRestore();
   });
 });
 

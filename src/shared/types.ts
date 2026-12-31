@@ -703,6 +703,8 @@ export interface Config {
   attentionFilters: AttentionFilter[];
   /** Named sets of repos that the board can be narrowed to, in the order the picker lists them. */
   groups: RepoGroup[];
+  /** Expected GitHub release asset filenames, by lower-case repository slug. */
+  releaseAssets?: Record<string, string[]>;
   /** Repo health checks that run (ADR 0023). */
   healthChecks: HealthCheckId[];
   /** Months after the last tag at which a repo's release counts as stale. */
@@ -821,6 +823,8 @@ export interface ReleaseRepo {
   fetchedAt: string | null;
   /** The newest tag reachable from the default branch. */
   tag: string | null;
+  /** The commit of the newest reachable tag, when known. */
+  tagSha?: string | null;
   tagDate: string | null;
   /** Commits on the default branch since the tag, newest first (capped). */
   commits: { sha: string; subject: string }[];
