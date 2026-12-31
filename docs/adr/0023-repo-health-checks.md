@@ -15,8 +15,11 @@ Read with git from each clone's `origin/<default>` as last fetched, the same way
 reads its manifests (ADR 0020). Use `git ls-tree` for the root and `.github`, and `git cat-file` for
 `pyproject.toml`, `package.json` and the workflow files. When the clone has no copy of origin's
 default branch, use HEAD. GitHub-only repos use the board's last known default-branch commit SHA
-to read the same trees and blobs from the GitHub API. Failed reads show as unavailable and are
-retried on the next request. A missing file counts as a finding only after reading its directory.
+to read the same trees and blobs from the GitHub API. The audit limits concurrent API requests
+to leave capacity for the rest of the board. It downloads workflow contents when the action
+versions or release workflow check needs them. A failed blob read marks checks that need its
+contents as unavailable. Directory checks still use the files already listed. Failed reads are
+retried on the next report. A missing file counts as a finding only after reading its directory.
 
 | Check | Fails or warns when | Outcome |
 | --- | --- | --- |
@@ -76,8 +79,9 @@ bound is flagged in settings and the board's is used.
 
 - `GET /api/repo-health` computes everything on each request (`/api/health` is the tray app's
   probe, ADR 0015); the page asks again when the board's local or GitHub state changes, and once
-  saved health settings reach the server. What a commit holds is read once per sha and kept in
-  memory. The newest tag in a clone is read each time, since a fetch can tag a commit.
+  saved health settings reach the server. Successful file reads are cached by commit SHA and
+  whether the workflow contents were requested. The newest tag in a clone is read each time,
+  since a fetch can tag a commit.
 - Each check is a pure function of what was read, the board and the settings, so it is tested on
   fixtures without git.
 - Clone results follow the last fetch. Assessments show when the fetched commit differs from

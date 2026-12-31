@@ -25,10 +25,10 @@ import { HealthIcon } from "./status.tsx";
 /** What was recognised of the repo: its kinds of project, or what was looked for and not found. */
 export function recognised({ ecosystems }: Pick<RepoHealth, "ecosystems">): string {
   if (ecosystems.length > 0) {
-    return `Recognised as ${ecosystems.map((id) => ECOSYSTEMS[id].label).join(" and ")}. Checks for other languages are skipped.`;
+    return `Recognised as ${ecosystems.map((id) => ECOSYSTEMS[id].label).join(" and ")}.`;
   }
   const files = ECOSYSTEM_IDS.map((id) => ECOSYSTEMS[id].manifest).join(", ");
-  return `No project type recognised (looked for ${files}), so the checks for a language are skipped.`;
+  return `No project type recognised (looked for ${files}).`;
 }
 
 const STATUS_LABEL = {

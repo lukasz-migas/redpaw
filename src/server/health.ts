@@ -53,6 +53,8 @@ export interface HealthFacts {
   /** From package.json; null when there is none or it is not JSON. */
   node: { name: string | null; private: boolean; engines: string | null; renovate: boolean } | null;
   floorLines?: Partial<Record<EcosystemId, number>>;
+  /** Reads that failed after listing the files in the commit. */
+  unavailable?: Partial<Record<EcosystemId | "workflows", string>>;
 }
 
 /** The newest tag of a clone's default branch and the date of its commit. */
@@ -198,6 +200,13 @@ export function publishes(facts: HealthFacts): boolean {
   return Boolean(pythonProject(facts)?.name || (facts.node?.name && !facts.node.private));
 }
 
+/** An outcome for release checks when package publishing is absent or unknown. */
+function releaseScope(facts: HealthFacts): Outcome | null {
+  if (publishes(facts)) return null;
+  const message = facts.unavailable?.python ?? facts.unavailable?.node;
+  return message ? { status: "unavailable", message } : { status: "n/a", message: "Publishes no package" };
+}
+
 /** The first name at the root that matches, any case. */
 function rootFile(facts: HealthFacts, pattern: RegExp): string | undefined {
   return facts.root.find((name) => pattern.test(name));
@@ -240,6 +249,7 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
     if (renovate) return { status: "pass", message: "Renovate", url: link(renovate) };
     if (facts.node?.renovate)
       return { status: "pass", message: "Renovate, in package.json", url: link("package.json") };
+    if (facts.unavailable?.node) return { status: "unavailable", message: facts.unavailable.node };
     return { status: "warn", message: "No Dependabot or Renovate config" };
   },
 
@@ -248,16 +258,19 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
   node: floorCheck("node"),
 
   "release-workflow": ({ facts, page }) => {
-    if (!publishes(facts)) return { status: "n/a", message: "Publishes no package" };
+    const scope = releaseScope(facts);
+    if (scope) return scope;
     if (facts.releaseMode === "ci-release")
       return { status: "pass", message: "CI releases on a pushed tag", url: page("actions") };
     if (facts.releaseMode === "ci-publish")
       return { status: "pass", message: "CI publishes on a pushed tag", url: page("actions") };
+    if (facts.unavailable?.workflows) return { status: "unavailable", message: facts.unavailable.workflows };
     return { status: "warn", message: "No workflow releases or publishes on a pushed tag" };
   },
 
   "release-age": ({ facts, tag, staleMonths, now, page }) => {
-    if (!publishes(facts)) return { status: "n/a", message: "Publishes no package" };
+    const scope = releaseScope(facts);
+    if (scope) return scope;
     if (!tag?.tag) return { status: "warn", message: "Never tagged" };
     const date = tag.date ? Date.parse(tag.date) : Number.NaN;
     if (Number.isNaN(date))
@@ -272,6 +285,7 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
   },
 
   actions: ({ facts, board, link, page }) => {
+    if (facts.unavailable?.workflows) return { status: "unavailable", message: facts.unavailable.workflows };
     const used = new Map<string, number>();
     for (const use of facts.uses) used.set(use.action, Math.min(used.get(use.action) ?? use.major, use.major));
     if (used.size === 0) return { status: "n/a", message: "No actions at a version tag" };
@@ -314,6 +328,8 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
 function floorCheck(id: EcosystemId): (input: CheckInput) => Outcome {
   const { label, manifest, floorField, parseFloor } = ECOSYSTEMS[id];
   return ({ facts, board, link }) => {
+    const error = facts.unavailable?.[id];
+    if (error) return { status: "unavailable", message: error, url: link(manifest) };
     if (!ECOSYSTEM_DETECTORS[id](facts)) return { status: "n/a", message: `No ${label} project` };
     const line = facts.floorLines?.[id];
     return {
@@ -357,6 +373,7 @@ const MAX_FACTS = 1000;
 
 /** Largest manifest or workflow file read. */
 const MAX_FILE_BYTES = 256 * 1024;
+/** Limit individual REST requests so an audit cannot fill the shared GitHub request queue. */
 const githubHealthPool = new Pool(4);
 const MAX_REMOTE_WORKFLOWS = 100;
 
@@ -391,14 +408,23 @@ async function blobAt(cwd: string, ref: string, file: string): Promise<string> {
   return git(cwd, ["cat-file", "blob", `${ref}:${file}`]);
 }
 
-/** Read the facts of the commit at `ref` of the clone at `cwd`. Throws when git fails, so nothing half-read is kept. */
-export async function readFacts(cwd: string, ref: string): Promise<HealthFacts> {
+/** Read a clone's commit facts. Directory failures abort the read and content failures are recorded per input. */
+export async function readFacts(cwd: string, ref: string, readWorkflows = true): Promise<HealthFacts> {
   const [root, github, inWorkflows] = await Promise.all([
     entriesAt(cwd, ref, ""),
     entriesAt(cwd, ref, ".github"),
     entriesAt(cwd, ref, ".github/workflows"),
   ]);
-  return readFiles(root, github, inWorkflows, (file) => blobAt(cwd, ref, file));
+  return readFiles(root, github, inWorkflows, (file) => blobAt(cwd, ref, file), readWorkflows);
+}
+
+/** Keep reads of other files usable when a blob cannot be read. */
+async function readContent<T>(read: () => Promise<T>): Promise<{ value: T | null; error?: string }> {
+  try {
+    return { value: await read() };
+  } catch (error) {
+    return { value: null, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 async function readFiles(
@@ -406,24 +432,43 @@ async function readFiles(
   github: TreeEntry[],
   inWorkflows: TreeEntry[],
   read: (file: string, entry: TreeEntry) => Promise<string>,
+  readWorkflows: boolean,
+  workflowReadLimit = Infinity,
 ): Promise<HealthFacts> {
-  const manifest = (file: string) => {
-    const entry = root.find((entry) => entry.type === "blob" && entry.name === file);
-    return entry ? read(file, entry) : null;
-  };
+  const manifest = (file: string) =>
+    readContent(async () => {
+      const entry = root.find((entry) => entry.type === "blob" && entry.name === file);
+      return entry ? read(file, entry) : null;
+    });
   const files = inWorkflows.filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name));
+  const tooManyWorkflows = readWorkflows && files.length > workflowReadLimit;
   const floorLines: NonNullable<HealthFacts["floorLines"]> = {};
-  const [pyproject, packageJson, workflows] = await Promise.all([
+  const [pyproject, packageJson, workflowReads] = await Promise.all([
     manifest("pyproject.toml"),
     manifest("package.json"),
-    Promise.all(
-      files.map(async (entry) => ({ name: entry.name, text: await read(`.github/workflows/${entry.name}`, entry) })),
-    ),
+    readWorkflows && !tooManyWorkflows
+      ? Promise.all(
+          files.map((entry) =>
+            readContent(async () => ({
+              name: entry.name,
+              text: await read(`.github/workflows/${entry.name}`, entry),
+            })),
+          ),
+        )
+      : [],
   ]);
+  const workflows = workflowReads.flatMap(({ value }) => (value ? [value] : []));
+  const unavailable = {
+    python: pyproject.error,
+    node: packageJson.error,
+    workflows: tooManyWorkflows
+      ? "Too many workflow files to audit through GitHub."
+      : workflowReads.find(({ error }) => error)?.error,
+  };
   let node: HealthFacts["node"] = null;
-  if (packageJson !== null) {
+  if (packageJson.value !== null) {
     try {
-      const json = JSON.parse(packageJson) as Record<string, unknown>;
+      const json = JSON.parse(packageJson.value) as Record<string, unknown>;
       const engines = json.engines as Record<string, unknown> | undefined;
       node = {
         name: typeof json.name === "string" ? json.name : null,
@@ -431,12 +476,12 @@ async function readFiles(
         engines: typeof engines?.node === "string" ? engines.node : null,
         renovate: "renovate" in json,
       };
-      floorLines.node = npmPropertyLines(packageJson).get("engines:node");
+      floorLines.node = npmPropertyLines(packageJson.value).get("engines:node");
     } catch {
       // not JSON, so not a manifest the checks can read
     }
   }
-  const project = pyproject === null ? null : parsePyproject(pyproject);
+  const project = pyproject.value === null ? null : parsePyproject(pyproject.value);
   if (project?.requiresPythonLine) floorLines.python = project.requiresPythonLine;
   return {
     root: root.map((entry) => entry.name),
@@ -447,14 +492,16 @@ async function readFiles(
     python: project ? { name: project.name, requiresPython: project.requiresPython } : null,
     node,
     floorLines,
+    ...(Object.values(unavailable).some(Boolean) ? { unavailable } : {}),
   };
 }
 
 /** Read the immutable tree of a GitHub commit, walking only the folders used by the checks. */
-async function readGitHubFacts(slug: string, sha: string): Promise<HealthFacts> {
+async function readGitHubFacts(slug: string, sha: string, readWorkflows: boolean): Promise<HealthFacts> {
   const base = `/repos/${slug}/git`;
+  const get = (path: string) => githubHealthPool.run(() => restGet(null, `${base}/${path}`));
   const tree = async (oid: string): Promise<TreeEntry[]> => {
-    const data = await restGet(null, `${base}/trees/${encodeURIComponent(oid)}`);
+    const data = await get(`trees/${encodeURIComponent(oid)}`);
     if (data?.truncated || !Array.isArray(data?.tree)) throw new Error("GitHub did not return the complete directory.");
     return data.tree.map((entry: Json): TreeEntry => {
       if (typeof entry?.path !== "string" || typeof entry?.type !== "string" || typeof entry?.sha !== "string") {
@@ -463,26 +510,24 @@ async function readGitHubFacts(slug: string, sha: string): Promise<HealthFacts> 
       return { name: entry.path, type: entry.type, sha: entry.sha, size: entry.size };
     });
   };
-  const commit = await restGet(null, `${base}/commits/${encodeURIComponent(sha)}`);
+  const commit = await get(`commits/${encodeURIComponent(sha)}`);
   if (typeof commit?.tree?.sha !== "string") throw new Error("GitHub did not return the default-branch tree.");
   const root = await tree(commit.tree.sha);
   const githubOid = root.find(({ name, type }) => name === ".github" && type === "tree")?.sha;
   const github = githubOid ? await tree(githubOid) : [];
   const workflowsOid = github.find(({ name, type }) => name === "workflows" && type === "tree")?.sha;
   const workflows = workflowsOid ? await tree(workflowsOid) : [];
-  if (workflows.filter(({ name, type }) => type === "blob" && /\.ya?ml$/.test(name)).length > MAX_REMOTE_WORKFLOWS) {
-    throw new Error("Too many workflow files to audit through GitHub.");
-  }
-  return readFiles(root, github, workflows, async (file, entry) => {
+  const read = async (file: string, entry: TreeEntry): Promise<string> => {
     if (!entry.sha || (entry.size ?? 0) > MAX_FILE_BYTES)
       throw new Error(`${file} could not be read for health checks.`);
-    const data = await restGet(null, `${base}/blobs/${encodeURIComponent(entry.sha)}`);
+    const data = await get(`blobs/${encodeURIComponent(entry.sha)}`);
     if (data?.encoding !== "base64" || typeof data.content !== "string")
       throw new Error(`GitHub did not provide the contents of ${file}.`);
     const content = Buffer.from(data.content, "base64");
     if (content.length > MAX_FILE_BYTES) throw new Error(`${file} is too large for the health checks.`);
     return content.toString("utf8");
-  });
+  };
+  return readFiles(root, github, workflows, read, readWorkflows, MAX_REMOTE_WORKFLOWS);
 }
 
 /** The facts of a commit, reused when the audited commit stays the same. */
@@ -490,6 +535,7 @@ async function factsAt(key: string, read: () => Promise<HealthFacts>): Promise<H
   const known = factsBySha.get(key);
   if (known) return known;
   const facts = await read();
+  if (facts.unavailable) return facts;
   if (factsBySha.size >= MAX_FACTS) factsBySha.clear();
   factsBySha.set(key, facts);
   return facts;
@@ -517,8 +563,9 @@ interface Read {
   error?: string;
 }
 
-async function readRow(row: RepoRow): Promise<Read> {
+async function readRow(row: RepoRow, readWorkflows: boolean): Promise<Read> {
   const blank = { row, sha: null, fromHead: false, facts: null, tag: null, linkRef: null };
+  const contents = readWorkflows ? "workflows" : "manifests";
   if (!row.local) {
     const remote = row.remote;
     const sha = remote?.defaultBranchSha ?? null;
@@ -527,8 +574,8 @@ async function readRow(row: RepoRow): Promise<Read> {
     if (!remote || !sha || !ref)
       return { ...read, error: remote?.error ?? "GitHub has no readable default-branch commit." };
     try {
-      const facts = await githubHealthPool.run(() =>
-        factsAt(`${row.key}:${sha}`, () => readGitHubFacts(remote.slug, sha)),
+      const facts = await factsAt(`${row.key}:${sha}:${contents}`, () =>
+        readGitHubFacts(remote.slug, sha, readWorkflows),
       );
       return { ...read, facts, linkRef: sha };
     } catch (error) {
@@ -545,7 +592,7 @@ async function readRow(row: RepoRow): Promise<Read> {
   if (!sha || row.local.error) return { ...read, error: row.local.error ?? "The clone has no readable commit." };
   let facts: HealthFacts;
   try {
-    facts = await factsAt(sha, () => readFacts(cwd, sha));
+    facts = await factsAt(`${sha}:${contents}`, () => readFacts(cwd, sha, readWorkflows));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { ...read, error: message };
@@ -571,7 +618,8 @@ export async function repoHealth(
   if (enabled.length === 0) {
     return rows.map(({ key }) => ({ key, sha: null, fromHead: false, ecosystems: [], results: [] }));
   }
-  const reads = await Promise.all(rows.map(readRow));
+  const readWorkflows = enabled.includes("actions") || enabled.includes("release-workflow");
+  const reads = await Promise.all(rows.map((row) => readRow(row, readWorkflows)));
   const board = boardContext(
     reads.flatMap((read) => (read.facts ? [read.facts] : [])),
     config,
@@ -608,8 +656,9 @@ export async function repoHealth(
       page: (name) => (base ? `${base}/${name}` : undefined),
     };
     const ecosystems = ecosystemsOf(facts);
+    const checkableEcosystems = ECOSYSTEM_IDS.filter((id) => ecosystems.includes(id) || facts.unavailable?.[id]);
     const results = enabled
-      .filter((id) => checkApplies(id, ecosystems))
+      .filter((id) => checkApplies(id, checkableEcosystems))
       .map((id): HealthResult => {
         if (source === "github" && id === "release-age" && publishes(facts)) {
           return {
