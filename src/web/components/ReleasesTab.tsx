@@ -5,7 +5,7 @@
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { ExternalLink, GitPullRequest, RefreshCw, Rocket, Sparkles, Tag } from "lucide-react";
+import { GitPullRequest, RefreshCw, Rocket, Sparkles, Tag } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { RepoRow } from "../../shared/board.ts";
 import { groupRows } from "../../shared/groups.ts";
-import { changelog, newReleaseUrl, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
+import { changelog, tagRefusal, tagRunsUrl } from "../../shared/releases.ts";
 import {
   AI_PROVIDERS,
   type ReleaseMode,
@@ -31,7 +31,17 @@ import {
   type RepoGroup,
 } from "../../shared/types.ts";
 import { useAiFlash } from "../aiFlash.ts";
-import { ago, post, useConfig, useFetchReleases, useReleaseRun, useReleases } from "../api.ts";
+import {
+  ago,
+  post,
+  useConfig,
+  useFetchReleases,
+  useReleaseDraftStatus,
+  useReleaseLinks,
+  useReleaseRun,
+  useReleases,
+  useSaveReleaseDraft,
+} from "../api.ts";
 import { isText, useDraft } from "../drafts.ts";
 import { repoHref, setHashQuery, useHashQuery } from "../route.ts";
 import { Counted, FilterBox } from "./FilterBox.tsx";
@@ -39,6 +49,7 @@ import { ErrorText, RestoredDraft } from "./form.tsx";
 import { MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { ReleaseLoading } from "./PageLoading.tsx";
+import { ExpectedReleaseAssets, GitHubReleaseLink, ReleaseTarget, SavedRelease } from "./ReleaseDraft.tsx";
 import { PlanDialog, RunPanel } from "./ReleaseRun.tsx";
 import { STATE, STATES, StateBadge, StateIcon } from "./releaseState.tsx";
 import { ChecksLink } from "./status.tsx";
@@ -56,8 +67,8 @@ const MODE: Record<ReleaseMode, { label: string; after: string }> = {
     after: "The workflow then publishes the package. Draft the GitHub release afterwards if you want one.",
   },
   manual: {
-    label: "No workflow releases on a tag; make the release on GitHub",
-    after: "No workflow releases on this tag, so make the release on GitHub afterwards.",
+    label: "GitHub release is made by hand",
+    after: "You can prepare a GitHub draft and publish it separately.",
   },
 };
 
@@ -95,15 +106,45 @@ export function ReleaseCard({
   // a repo of a running release run has its tag pushed by the run, not from here
   const inRun = run?.state === "running" && run.repos.some((repo) => repo.key === release.key);
   const [open, setOpen] = useState(defaultOpen);
-  const [tag, setTag] = useState(release.nextTag);
+  const [pushed, setPushed] = useState<string | null>(null);
+  const [pickedTag, setPickedTag] = useState<string | null>(null);
+  const tag = pickedTag ?? pushed ?? (release.commitCount === 0 ? (release.tag ?? release.nextTag) : release.nextTag);
+  const name = tag.trim();
+  const [checkedTag, setCheckedTag] = useState(name);
+  useEffect(() => {
+    if (!open || name === checkedTag) return;
+    const timer = window.setTimeout(() => setCheckedTag(name), 350);
+    return () => window.clearTimeout(timer);
+  }, [open, name, checkedTag]);
+  const links = useReleaseLinks(release.key, Boolean(release.slug));
+  const listed = (links.data ?? []).filter((item) => item.draft || item.tag === name || item.tag === release.tag);
+  const status = useReleaseDraftStatus(release.key, open && release.slug && checkedTag === name ? name : null);
+  const saved = status.data?.release;
+  const latestRelease = saved?.tag === release.tag ? saved : listed.find((item) => item.tag === release.tag);
+  const save = useSaveReleaseDraft(release.key);
+  const canPrepare = release.mode !== "ci-release" && !release.error;
+  const ownsDraft = canPrepare && !inRun;
+  const assessedSha = name === release.tag ? (release.tagSha ?? release.sha) : release.sha;
+  const targetMismatch = Boolean(status.data?.tagSha && status.data.tagSha !== assessedSha);
   const more = release.commitCount - release.commits.length;
   // the changelog until edited or rewritten by AI; kept for the commit being released
-  const draftKey = `release:${release.key}:${release.sha ?? ""}:notes`;
+  const draftKey = `release:${release.key}:${assessedSha ?? ""}:notes`;
   const [edited, setNotes, restored] = useDraft(draftKey, isText);
-  const notes = edited ?? changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : "");
-  // after the draft opens on GitHub, fetch the clone each time the user comes back, until its new tag shows
+  const prepared =
+    assessedSha === release.sha
+      ? changelog(release.commits) + (more > 0 ? `\n\n...and ${more} older commits` : "")
+      : "";
+  const notes = edited ?? prepared;
+  const expected = config?.releaseAssets?.[release.slug?.toLowerCase() ?? ""] ?? [];
   const fetchTags = useFetchReleases();
   const fetchClone = fetchTags.mutate;
+  const [awaitingTag, setAwaitingTag] = useState<string | null>(null);
+  useEffect(() => {
+    if (!awaitingTag || awaitingTag === release.tag) return;
+    const onFocus = () => fetchClone(release.key);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [awaitingTag, release.tag, release.key, fetchClone]);
   const { flashing, flash, clear } = useAiFlash();
   const rewrite = useMutation({
     onMutate: () => clear("notes"),
@@ -115,31 +156,26 @@ export function ReleaseCard({
   });
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";
   const [confirming, setConfirming] = useState(false);
-  const [pushed, setPushed] = useState<string | null>(null);
   const pushTag = useMutation({
     mutationFn: (name: string) => post("/api/releases/tag", { key: release.key, sha: release.sha, tag: name }),
     onSuccess: (_, name) => {
       setConfirming(false);
       setPushed(name);
+      if (release.mode !== "ci-release" && edited === null) setNotes(notes);
       // bring the new tag down, so the card moves on to released
       fetchClone(release.key);
+      void links.refetch();
     },
   });
   const refusal = tagRefusal(release, tag.trim());
   const ciReleases = release.mode !== "manual";
   const required = release.needs.filter((link) => !link.optional);
   const optional = release.needs.filter((link) => link.optional);
-  const [awaitingFrom, setAwaitingFrom] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    if (awaitingFrom === undefined) return;
-    if (release.tag !== awaitingFrom) {
-      setAwaitingFrom(undefined);
-      return;
-    }
-    const onFocus = () => fetchClone(release.key);
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [awaitingFrom, release.tag, release.key, fetchClone]);
+  const selectTag = (value: string) => {
+    setPickedTag(value);
+    save.reset();
+    rewrite.reset();
+  };
 
   return (
     <li className="space-y-1.5 px-3 py-2.5">
@@ -151,7 +187,11 @@ export function ReleaseCard({
         >
           {release.name}
         </a>
-        <StateBadge release={release} />
+        {release.state === "released" && latestRelease?.draft ? (
+          <Badge variant="outline">tagged</Badge>
+        ) : (
+          <StateBadge release={release} />
+        )}
         {release.cycle.length > 0 && (
           <Badge variant="outline" title="These repos depend on each other, so their order is a guess">
             dependency cycle
@@ -220,23 +260,21 @@ export function ReleaseCard({
               Follow its workflow runs
             </a>
           )}
-          {release.mode !== "ci-release" && release.slug && release.defaultBranch && (
-            <a
-              className="underline"
-              href={newReleaseUrl(release.slug, pushed, release.defaultBranch, notes)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Draft its release on GitHub
-            </a>
-          )}
         </div>
       )}
-      {release.commitCount > 0 && (
+      {!open && listed.length > 0 && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+          {listed.map((item) => (
+            <GitHubReleaseLink key={item.id} release={item} includeTag onOpen={() => setAwaitingTag(item.tag)} />
+          ))}
+        </div>
+      )}
+      {(release.commitCount > 0 || release.slug) && (
         <div className="space-y-2">
           <Button variant="ghost" size="xs" onClick={() => setOpen(!open)}>
-            {open ? "Hide release draft" : "Release draft"}
+            {open ? "Hide release details" : "Release details"}
           </Button>
+          {!open && <ErrorText error={links.error} />}
           {open && (
             <div className="space-y-2">
               <div className="text-xs text-muted-foreground">
@@ -248,9 +286,10 @@ export function ReleaseCard({
                   aria-label="Tag"
                   className="w-32 font-mono pointer-coarse:h-11"
                   value={tag}
-                  onChange={(event) => setTag(event.target.value)}
+                  disabled={save.isPending || rewrite.isPending || pushTag.isPending}
+                  onChange={(event) => selectTag(event.target.value)}
                 />
-                {aiOn && (
+                {aiOn && canPrepare && !saved && assessedSha === release.sha && release.commitCount > 0 && (
                   <Button
                     variant="outline"
                     size="control"
@@ -264,7 +303,7 @@ export function ReleaseCard({
                 <Button
                   variant={ciReleases ? "default" : "outline"}
                   size="control"
-                  disabled={inRun || refusal !== null || pushTag.isPending}
+                  disabled={inRun || refusal !== null || pushTag.isPending || save.isPending || name === release.tag}
                   title={
                     inRun
                       ? "Part of the release run"
@@ -277,39 +316,117 @@ export function ReleaseCard({
                 >
                   <Tag /> Push tag
                 </Button>
-                {release.slug && release.defaultBranch && tag.trim() && !inRun && (
-                  <Button variant={ciReleases ? "outline" : "default"} size="control" asChild>
-                    <a
-                      href={newReleaseUrl(release.slug, tag.trim(), release.defaultBranch, notes)}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={() => setAwaitingFrom(release.tag)}
-                    >
-                      <ExternalLink /> Draft release on GitHub
-                    </a>
-                  </Button>
-                )}
               </div>
+              {[...new Set([...(release.tag ? [release.tag] : []), ...listed.map((item) => item.tag)])]
+                .filter((candidate) => candidate !== name)
+                .map((candidate) => (
+                  <Button
+                    key={candidate}
+                    variant="outline"
+                    size="xs"
+                    className="mr-1 font-mono"
+                    disabled={save.isPending || rewrite.isPending || pushTag.isPending}
+                    onClick={() => selectTag(candidate)}
+                  >
+                    {candidate}
+                  </Button>
+                ))}
               {inRun && (
                 <p className="text-xs text-muted-foreground">
                   Part of the release run, which pushes its tag; follow it on the release train.
                 </p>
               )}
-              <ErrorText error={rewrite.error ?? fetchTags.error} history={Boolean(rewrite.error)} />
-              <RestoredDraft restored={restored} onDiscard={() => setNotes(null)} />
-              <MarkdownRepo value={release.slug}>
-                <MarkdownEditor
-                  data-draft-key={draftKey}
-                  label="Release notes"
-                  className="min-h-40 font-mono text-xs"
-                  activityClassName={
-                    rewrite.isPending ? "ai-writing" : flashing.has("notes") ? "ai-written" : undefined
+              <ErrorText
+                error={rewrite.error ?? fetchTags.error ?? save.error}
+                history={Boolean(rewrite.error ?? save.error)}
+              />
+              {release.slug && name && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  {status.isFetching && <span role="status">Checking GitHub release…</span>}
+                  {!status.isFetching && status.isSuccess && !saved && <span>No GitHub release for {name}</span>}
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    disabled={status.isFetching || checkedTag !== name || save.isPending}
+                    onClick={() => {
+                      void status.refetch();
+                      void links.refetch();
+                      fetchClone(release.key);
+                    }}
+                  >
+                    <RefreshCw /> Refresh release
+                  </Button>
+                </div>
+              )}
+              <ErrorText error={status.error ?? links.error} />
+              {saved && release.slug ? (
+                <SavedRelease
+                  key={saved.id}
+                  release={saved}
+                  slug={release.slug}
+                  expected={expected}
+                  prepared={saved.sha === assessedSha && notes ? notes : null}
+                  editable={ownsDraft && saved.draft && Boolean(saved.sha)}
+                  saving={save.isPending}
+                  onOpen={() => setAwaitingTag(saved.tag)}
+                  onSave={(notes, previous, sha, done) =>
+                    save.mutate(
+                      { tag: saved.tag, sha, notes, previous: { id: saved.id, notes: previous } },
+                      { onSuccess: done },
+                    )
                   }
-                  value={notes}
-                  onChange={setNotes}
-                  images={false}
                 />
-              </MarkdownRepo>
+              ) : (
+                <>
+                  {release.slug && name && <ReleaseTarget slug={release.slug} sha={assessedSha} />}
+                  {targetMismatch && (
+                    <p className="text-xs text-bad">This tag points to a different commit on GitHub.</p>
+                  )}
+                  {canPrepare && (release.commitCount > 0 || release.slug) && (
+                    <>
+                      <RestoredDraft restored={restored} onDiscard={() => setNotes(null)} />
+                      <MarkdownRepo value={release.slug}>
+                        <MarkdownEditor
+                          data-draft-key={draftKey}
+                          label="Release notes"
+                          className="min-h-40 font-mono text-xs"
+                          activityClassName={
+                            rewrite.isPending ? "ai-writing" : flashing.has("notes") ? "ai-written" : undefined
+                          }
+                          value={notes}
+                          onChange={setNotes}
+                          readOnly={save.isPending}
+                          images={false}
+                        />
+                      </MarkdownRepo>
+                      {release.slug && !inRun && (
+                        <Button
+                          size="control"
+                          disabled={
+                            !assessedSha ||
+                            !status.isSuccess ||
+                            status.isFetching ||
+                            targetMismatch ||
+                            save.isPending ||
+                            pushTag.isPending ||
+                            rewrite.isPending
+                          }
+                          onClick={() =>
+                            assessedSha &&
+                            save.mutate(
+                              { tag: name, sha: assessedSha, notes, previous: null },
+                              { onSuccess: () => setNotes(null) },
+                            )
+                          }
+                        >
+                          {save.isPending ? "Creating draft" : "Create GitHub draft"}
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
+              {release.slug && config && <ExpectedReleaseAssets slug={release.slug} names={expected} />}
             </div>
           )}
         </div>

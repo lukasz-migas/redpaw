@@ -150,6 +150,10 @@ export function boardRoutes(app: Hono<AppEnv>, { board, cache, remote, history }
   app.put("/api/config", async (c) => {
     const body: unknown = await c.req.json().catch(() => null);
     if (!isRecord(body)) return c.json({ error: "The body must be a JSON object" }, 400);
+    if (isRecord(body.releaseAssets)) {
+      const entries = Object.entries(body.releaseAssets).map(([slug, names]) => [slug.toLowerCase(), names]);
+      body.releaseAssets = { ...board.config.releaseAssets, ...Object.fromEntries(entries) };
+    }
     const config = normaliseConfig({ ...board.config, ...body });
     board.setConfig(config);
     for (const watcher of configWatchers) watcher(config);

@@ -735,8 +735,8 @@ export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] 
   const only = ((await releaseTags(cwd, ref, tagFilters)) ?? []).flatMap((name) => ["--match", name]);
   const tag = (await git(cwd, ["describe", "--tags", "--abbrev=0", ...only, ref]).catch(() => "")).trim() || null;
   const range = tag ? `refs/tags/${tag}..${ref}` : ref;
-  const [tagDate, log, count] = await Promise.all([
-    tag ? git(cwd, ["log", "-1", "--format=%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
+  const [tagCommit, log, count] = await Promise.all([
+    tag ? git(cwd, ["log", "-1", "--format=%H%x1f%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
     git(cwd, ["log", "--no-merges", `--max-count=${MAX_RELEASE_COMMITS}`, "--format=%H%x1f%s", range]),
     git(cwd, ["rev-list", "--count", "--no-merges", range]),
   ]);
@@ -747,7 +747,8 @@ export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] 
       const [sha = "", subject = ""] = line.split("\x1f");
       return { sha, subject };
     });
-  return { tag, tagDate, commits, commitCount: parseCount(count) };
+  const [tagSha = null, tagDate = null] = tagCommit?.split("\x1f") ?? [];
+  return { tag, tagSha, tagDate, commits, commitCount: parseCount(count) };
 }
 
 interface Read {
@@ -879,6 +880,7 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
       sha: read.sha,
       fetchedAt: read.fetchedAt,
       tag,
+      tagSha: read.since?.tagSha ?? null,
       tagDate: read.since?.tagDate ?? null,
       commits,
       commitCount,

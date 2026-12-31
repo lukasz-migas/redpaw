@@ -166,6 +166,23 @@ export function normaliseConfig(input: unknown): Config {
       : [...FORGOTTEN_KINDS],
     attentionFilters: attentionFilters(raw.attentionFilters),
     groups: groups(raw.groups),
+    ...(isRecord(raw.releaseAssets)
+      ? {
+          releaseAssets: Object.fromEntries(
+            Object.entries(raw.releaseAssets).flatMap(([slug, value]) => {
+              if (!isSlug(slug)) return [];
+              const names = [
+                ...new Set(
+                  strings(value)
+                    .map((name) => name.trim())
+                    .filter(Boolean),
+                ),
+              ];
+              return names.length ? [[slug.toLowerCase(), names]] : [];
+            }),
+          ),
+        }
+      : {}),
     healthChecks: Array.isArray(raw.healthChecks)
       ? HEALTH_CHECKS.filter((check) => (raw.healthChecks as unknown[]).includes(check))
       : [...HEALTH_CHECKS],

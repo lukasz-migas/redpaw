@@ -567,6 +567,7 @@ it("refuses PR checkout and release writes when only the main worktree read fail
     ["/api/pull/checkout", { slug, number: 1 }],
     ["/api/releases/fetch", { key: slug }],
     ["/api/releases/tag", { key: slug, tag: "v1.0", sha: "a".repeat(40) }],
+    ["/api/releases/draft", { key: slug, tag: "v1.0", sha: "a".repeat(40), notes: "Draft", previous: null }],
   ] as const) {
     const response = await app.request(
       url,
@@ -1347,6 +1348,18 @@ describe("PUT /api/config", () => {
     });
     expect(saved.at(-1)).toMatchObject({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", hidden: ["o/r"] });
     board.config = {} as Config;
+  });
+
+  it("clears one repository's expected asset filenames without changing another's", async () => {
+    board.config = normaliseConfig({ releaseAssets: { "org/app": ["app.dmg"], "org/lib": ["lib.zip"] } });
+    try {
+      const response = await put(JSON.stringify({ releaseAssets: { "Org/App": [] } }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ releaseAssets: { "org/lib": ["lib.zip"] } });
+      expect(saved.at(-1)?.releaseAssets).toEqual({ "org/lib": ["lib.zip"] });
+    } finally {
+      board.config = {} as Config;
+    }
   });
 });
 

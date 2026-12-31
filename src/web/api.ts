@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
 import type { CommitHistory, GitHubHistory } from "../shared/insights.ts";
+import type { ReleaseDraftStatus, ReleaseLinkState } from "../shared/releases.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -1506,6 +1507,54 @@ export function useSnapshot(): { snapshot: Snapshot | undefined; connected: bool
 
 export function useConfig(): Config | undefined {
   return useQuery({ queryKey: ["config"], queryFn: () => json<Config>("/api/config") }).data;
+}
+
+/** Recent GitHub release links shown on a Release train card. */
+export function useReleaseLinks(key: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["release-links", key],
+    queryFn: () => json<ReleaseLinkState[]>(`/api/releases/draft?${new URLSearchParams({ key })}`),
+    enabled,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Current GitHub release state for the tag selected on a card. */
+export function useReleaseDraftStatus(key: string, tag: string | null) {
+  return useQuery({
+    queryKey: ["release-draft", key, tag],
+    queryFn: () => json<ReleaseDraftStatus>(`/api/releases/draft?${new URLSearchParams({ key, tag: tag ?? "" })}`),
+    enabled: Boolean(tag),
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Save notes to a GitHub draft and reread it even when the request fails. */
+export function useSaveReleaseDraft(key: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { tag: string; sha: string; notes: string; previous: { id: number; notes: string } | null }) =>
+      post("/api/releases/draft", { key, ...input }),
+    onSettled: (_, _error, { tag }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["release-draft", key, tag] }),
+        client.invalidateQueries({ queryKey: ["release-links", key] }),
+      ]),
+  });
+}
+
+/** Save only this repository's expected asset filenames in the board settings. */
+export function useSaveReleaseAssets(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (names: string[]) =>
+      json<Config>("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ releaseAssets: { [slug.toLowerCase()]: names } }),
+      }),
+    onSuccess: (config) => client.setQueryData(["config"], config),
+  });
 }
 
 /** The settings of `next` that differ from `known`; all of them when nothing is known. */
