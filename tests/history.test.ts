@@ -13,7 +13,7 @@ import { git } from "../src/server/git.ts";
 import { ActionHistory, commandText, noteCommand, openHistory, Refusal } from "../src/server/history.ts";
 import { DEVICE_COOKIE, Remote } from "../src/server/remote.ts";
 import { ACTION_PAGE_SIZE, type ActionDetail, type ActionPage, type OperationsPage } from "../src/shared/actions.ts";
-import type { PreCommitResult } from "../src/shared/types.ts";
+import type { BulkSyncPreview, PreCommitResult } from "../src/shared/types.ts";
 
 const DAY = 86_400_000;
 
@@ -440,7 +440,16 @@ describe("routes record actions", () => {
         },
         body: JSON.stringify(body),
       });
-    return { board, history, remote, send, read, phone };
+    const bulkPull = async () => {
+      const response = await send("/api/git/bulk/preview", { action: "pull" });
+      expect(response.status).toBe(200);
+      const rows = (await response.json()) as BulkSyncPreview[];
+      return send("/api/git/bulk", {
+        action: "pull",
+        targets: rows.filter((row) => !row.skip).map((row) => row.target),
+      });
+    };
+    return { board, history, remote, send, read, phone, bulkPull };
   };
 
   it("a push records one ok entry with the git commands it ran", async () => {
@@ -761,7 +770,13 @@ describe("routes record actions", () => {
   it("keeps other Git writes out of the worktree until a failing hook exits", async () => {
     const clone = makeClone("app");
     const other = makeClone("other");
-    const { board, send } = appWith([clone, other], { githubClone: clone, config: { pullDefaultAfterMerge: true } });
+    const githubUrl = "https://github.com/o/r.git";
+    sh(clone, "remote", "set-url", "origin", githubUrl);
+    sh(clone, "config", `url.${path.join(root, "app.git")}.insteadOf`, githubUrl);
+    const { board, send, bulkPull } = appWith([clone, other], {
+      githubClone: clone,
+      config: { pullDefaultAfterMerge: true },
+    });
     const marker = path.join(clone, ".git", "hook-started");
     const release = path.join(clone, ".git", "hook-release");
     sh(clone, "config", "core.hooksPath", ".git/hooks");
@@ -815,16 +830,23 @@ describe("routes record actions", () => {
         blocked.push([url, answer.status, (await answer.json()).error]);
       }
       expect(blocked).toEqual(requests.map(([url]) => [url, 400, expect.stringContaining("in progress")]));
-      const pullAll = await send("/api/git/bulk", { action: "pull" });
+      const response = await bulkPull();
       expect(
-        (await pullAll.text())
+        (await response.text())
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line)),
       ).toEqual(
         expect.arrayContaining([
-          { result: { path: clone, name: "app", ok: false, message: expect.stringContaining("in progress") } },
-          { result: { path: other, name: "other", ok: true, message: expect.any(String) } },
+          {
+            result: expect.objectContaining({
+              path: clone,
+              ok: false,
+              skipped: true,
+              message: expect.stringContaining("in progress"),
+            }),
+          },
+          { result: expect.objectContaining({ path: other, ok: true }) },
         ]),
       );
       expect((await send("/api/git/switch", { ...switchRequest, path: other })).status).toBe(200);
@@ -939,20 +961,20 @@ describe("routes record actions", () => {
     expect(history.list({}).entries).toEqual([]);
   });
 
-  it("pull all records one entry per worktree, sharing a batch", async () => {
+  it("records one entry per selected worktree, sharing a batch", async () => {
     const clones = [makeClone("one"), makeClone("two")];
-    const { send, read } = appWith(clones);
-    const response = await send("/api/git/bulk", { action: "pull" });
+    const { bulkPull, read } = appWith(clones);
+    const response = await bulkPull();
     await response.text();
     const page = await read<ActionPage>("/api/actions?category=git");
     expect(page.entries).toHaveLength(2);
     expect(new Set(page.entries.map((item) => item.repo))).toEqual(new Set(["one", "two"]));
     const batch = page.entries[0]?.batchId;
     expect(batch).toBeTruthy();
-    expect(page.entries.every((item) => item.batchId === batch && item.batchLabel === "Pull all")).toBe(true);
+    expect(page.entries.every((item) => item.batchId === batch && item.batchLabel === "Pull selected")).toBe(true);
     // the operations panel gets the run with its number of steps, ended
     const operations = await read<OperationsPage>("/api/operations");
-    expect(operations.batches).toMatchObject([{ id: batch, label: "Pull all", total: 2, interrupted: false }]);
+    expect(operations.batches).toMatchObject([{ id: batch, label: "Pull selected", total: 2, interrupted: false }]);
     expect(operations.batches[0]?.endedAt).toEqual(expect.any(Number));
     expect(operations.entries).toHaveLength(2);
   });
