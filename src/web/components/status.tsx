@@ -23,6 +23,7 @@ import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { localTotals } from "../../shared/board.ts";
+import { failedRun } from "../../shared/ci.ts";
 import type {
   CheckState,
   FoundPull,
@@ -56,9 +57,7 @@ export function checkTone(state: CheckState): Tone {
 export function runTone(run: Pick<RunSummary, "status" | "conclusion">): Tone {
   if (run.status !== "completed") return "busy";
   if (run.conclusion === "success") return "ok";
-  if (run.conclusion === "failure" || run.conclusion === "timed_out" || run.conclusion === "startup_failure") {
-    return "bad";
-  }
+  if (failedRun(run)) return "bad";
   return "off"; // cancelled, skipped, neutral
 }
 
