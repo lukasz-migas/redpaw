@@ -64,6 +64,7 @@ async function token(): Promise<string> {
 
 /** GitHub requests sent at once; more wait their turn. GitHub asks clients not to send many in parallel. */
 const MAX_REQUESTS = 6;
+const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
 
 let requestsRunning = 0;
 const requestsWaiting: (() => void)[] = [];
@@ -437,21 +438,24 @@ async function request(
   const resource = url.startsWith(`${API}/`) ? resourceOf(url) : null;
   const send = () =>
     limited(async () => {
+      init.signal?.throwIfAborted();
       onSlot?.();
       const api = resource !== null;
       const paused = api ? pausedFor(url) : null;
       if (paused) throw paused;
       const method = init.method ?? "GET";
+      const authorization = `Bearer ${await token()}`;
+      init.signal?.throwIfAborted();
       const response = await fetch(url, {
         ...init,
         headers: {
-          Authorization: `Bearer ${await token()}`,
+          Authorization: authorization,
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": APP_NAME,
           ...init.headers,
         },
-        signal: init.signal ?? AbortSignal.timeout(30_000),
+        signal: init.signal ?? AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
       }).catch((error: unknown) => {
         throw withCause(error);
       });
@@ -955,14 +959,15 @@ function rememberEtag(pathname: string, entry: { etag: string; body: Json; size:
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
  * Pass null instead of a cache for responses that are not worth keeping on disk; those are kept
  * in memory for a while instead. A GET of the same path already in flight is shared, and its
- * answer must not be changed by the caller.
+ * answer must not be changed by the caller. Reads with a signal have independent cancellation.
  */
-export async function restGet(cache: Cache | null, pathname: string): Promise<Json> {
-  return shared(`GET ${pathname}`, async () => {
+export async function restGet(cache: Cache | null, pathname: string, signal?: AbortSignal): Promise<Json> {
+  const load = async () => {
     const key = `etag:${pathname}`;
     const cached = cache ? cache.get<{ etag: string; body: Json }>(key) : (memoryEtags.get(pathname) ?? null);
     const response = await request(`${API}${pathname}`, {
       headers: cached ? { "If-None-Match": cached.etag } : {},
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)]) : undefined,
     });
     if (response.status === 304 && cached) {
       // still in use, so not pruned as old
@@ -979,7 +984,8 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
     if (etag && cache) cache.set(key, { etag, body });
     else if (etag) rememberEtag(pathname, { etag, body, size: text.length });
     return body;
-  });
+  };
+  return signal ? load() : shared(`GET ${pathname}`, load);
 }
 
 /** A GitHub answer that was not a success, with its status. */

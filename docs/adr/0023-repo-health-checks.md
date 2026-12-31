@@ -18,8 +18,9 @@ default branch, use HEAD. GitHub-only repos use the board's last known default-b
 to read the same trees and blobs from the GitHub API. The audit limits concurrent API requests
 to leave capacity for the rest of the board. It downloads workflow contents when the action
 versions or release workflow check needs them. A failed blob read marks checks that need its
-contents as unavailable. Directory checks still use the files already listed. Failed reads are
-retried on the next report. A missing file counts as a finding only after reading its directory.
+contents as unavailable. After 90 seconds the audit stops requesting GitHub data and reports
+the checks it can complete. Failed reads are retried on the next report. A missing file counts
+as a finding only after reading its directory.
 
 | Check | Fails or warns when | Outcome |
 | --- | --- | --- |

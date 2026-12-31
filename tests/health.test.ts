@@ -667,6 +667,74 @@ describe("GitHub-only repo health", () => {
     expect((await report).map(({ results }) => results[0]?.status)).toEqual(["pass", "pass"]);
   });
 
+  it("returns completed checks by the GitHub deadline and stops queued workflow downloads", async () => {
+    vi.useFakeTimers();
+    const releaseBlobs = Promise.withResolvers<void>();
+    const activeSignals: AbortSignal[] = [];
+    const license = { path: "LICENSE", type: "blob", sha: "license" };
+    const workflowFiles = Array.from({ length: 24 }, (_, index) => ({
+      path: `ci-${index}.yml`,
+      type: "blob",
+      sha: `ci-${index}`,
+    }));
+    get.mockImplementation(async (_cache, url, signal) => {
+      if (url.endsWith(`/commits/${sha}`)) return { tree: { sha: "root" } };
+      if (url.endsWith("/trees/root")) {
+        return {
+          tree: url.includes("/slow/") ? [license, { path: ".github", type: "tree", sha: "github" }] : [license],
+        };
+      }
+      if (url.endsWith("/trees/github")) return { tree: [{ path: "workflows", type: "tree", sha: "workflows" }] };
+      if (url.endsWith("/trees/workflows")) return { tree: workflowFiles };
+      if (url.includes("/blobs/") && signal) {
+        activeSignals.push(signal);
+        // Simulate a read that has not settled even after cancellation is requested.
+        await releaseBlobs.promise;
+        signal.throwIfAborted();
+      }
+      throw new Error(`Unexpected GitHub request ${url}`);
+    });
+    const snapshot = { local: [], remote: { "org/fast": remote("fast"), "org/slow": remote("slow") } };
+    const config = normaliseConfig({ healthChecks: ["license", "ci", "actions"] });
+    let result: RepoHealth[] | undefined;
+    const report = repoHealth(snapshot, config, NOW).then((health) => {
+      result = health;
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(activeSignals).toHaveLength(4);
+      expect(result).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toMatchObject([
+        {
+          key: "org/fast",
+          results: [
+            { id: "license", status: "pass" },
+            { id: "ci", status: "fail" },
+            { id: "actions", status: "n/a" },
+          ],
+        },
+        {
+          key: "org/slow",
+          results: [
+            { id: "license", status: "pass" },
+            { id: "ci", status: "pass" },
+            { id: "actions", status: "unavailable", message: "GitHub reads timed out during the health audit." },
+          ],
+        },
+      ]);
+      expect(activeSignals.every((signal) => signal.aborted)).toBe(true);
+      releaseBlobs.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(activeSignals).toHaveLength(4);
+    } finally {
+      releaseBlobs.resolve();
+      vi.useRealTimers();
+      await report;
+    }
+  });
+
   it("retries an unreadable manifest and preserves outcomes based on known files", async () => {
     let denied = true;
     get.mockImplementation(async (_cache, url) => {

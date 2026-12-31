@@ -376,6 +376,10 @@ const MAX_FILE_BYTES = 256 * 1024;
 /** Limit individual REST requests so an audit cannot fill the shared GitHub request queue. */
 const githubHealthPool = new Pool(4);
 const MAX_REMOTE_WORKFLOWS = 100;
+/** Return partial GitHub results before the browser's two-minute report timeout. */
+const GITHUB_HEALTH_TIMEOUT_MS = 90_000;
+
+type HealthGet = (pathname: string) => Promise<Json>;
 
 interface TreeEntry {
   name: string;
@@ -497,11 +501,15 @@ async function readFiles(
 }
 
 /** Read the immutable tree of a GitHub commit, walking only the folders used by the checks. */
-async function readGitHubFacts(slug: string, sha: string, readWorkflows: boolean): Promise<HealthFacts> {
+async function readGitHubFacts(
+  slug: string,
+  sha: string,
+  readWorkflows: boolean,
+  get: HealthGet,
+): Promise<HealthFacts> {
   const base = `/repos/${slug}/git`;
-  const get = (path: string) => githubHealthPool.run(() => restGet(null, `${base}/${path}`));
   const tree = async (oid: string): Promise<TreeEntry[]> => {
-    const data = await get(`trees/${encodeURIComponent(oid)}`);
+    const data = await get(`${base}/trees/${encodeURIComponent(oid)}`);
     if (data?.truncated || !Array.isArray(data?.tree)) throw new Error("GitHub did not return the complete directory.");
     return data.tree.map((entry: Json): TreeEntry => {
       if (typeof entry?.path !== "string" || typeof entry?.type !== "string" || typeof entry?.sha !== "string") {
@@ -510,7 +518,7 @@ async function readGitHubFacts(slug: string, sha: string, readWorkflows: boolean
       return { name: entry.path, type: entry.type, sha: entry.sha, size: entry.size };
     });
   };
-  const commit = await get(`commits/${encodeURIComponent(sha)}`);
+  const commit = await get(`${base}/commits/${encodeURIComponent(sha)}`);
   if (typeof commit?.tree?.sha !== "string") throw new Error("GitHub did not return the default-branch tree.");
   const root = await tree(commit.tree.sha);
   const githubOid = root.find(({ name, type }) => name === ".github" && type === "tree")?.sha;
@@ -520,7 +528,7 @@ async function readGitHubFacts(slug: string, sha: string, readWorkflows: boolean
   const read = async (file: string, entry: TreeEntry): Promise<string> => {
     if (!entry.sha || (entry.size ?? 0) > MAX_FILE_BYTES)
       throw new Error(`${file} could not be read for health checks.`);
-    const data = await get(`blobs/${encodeURIComponent(entry.sha)}`);
+    const data = await get(`${base}/blobs/${encodeURIComponent(entry.sha)}`);
     if (data?.encoding !== "base64" || typeof data.content !== "string")
       throw new Error(`GitHub did not provide the contents of ${file}.`);
     const content = Buffer.from(data.content, "base64");
@@ -563,7 +571,7 @@ interface Read {
   error?: string;
 }
 
-async function readRow(row: RepoRow, readWorkflows: boolean): Promise<Read> {
+async function readRow(row: RepoRow, readWorkflows: boolean, get: HealthGet): Promise<Read> {
   const blank = { row, sha: null, fromHead: false, facts: null, tag: null, linkRef: null };
   const contents = readWorkflows ? "workflows" : "manifests";
   if (!row.local) {
@@ -575,7 +583,7 @@ async function readRow(row: RepoRow, readWorkflows: boolean): Promise<Read> {
       return { ...read, error: remote?.error ?? "GitHub has no readable default-branch commit." };
     try {
       const facts = await factsAt(`${row.key}:${sha}:${contents}`, () =>
-        readGitHubFacts(remote.slug, sha, readWorkflows),
+        readGitHubFacts(remote.slug, sha, readWorkflows, get),
       );
       return { ...read, facts, linkRef: sha };
     } catch (error) {
@@ -619,7 +627,27 @@ export async function repoHealth(
     return rows.map(({ key }) => ({ key, sha: null, fromHead: false, ecosystems: [], results: [] }));
   }
   const readWorkflows = enabled.includes("actions") || enabled.includes("release-workflow");
-  const reads = await Promise.all(rows.map((row) => readRow(row, readWorkflows)));
+  const deadline = new AbortController();
+  const expired = Promise.withResolvers<void>();
+  const timer = setTimeout(() => {
+    deadline.abort(new Error("GitHub reads timed out during the health audit."));
+    expired.resolve();
+  }, GITHUB_HEALTH_TIMEOUT_MS);
+  const get: HealthGet = async (pathname) => {
+    const data = await Promise.race([
+      expired.promise,
+      githubHealthPool.run(() => {
+        deadline.signal.throwIfAborted();
+        return restGet(null, pathname, deadline.signal);
+      }),
+    ]);
+    // A report can stop waiting even when the GitHub request is still queued for a slot.
+    deadline.signal.throwIfAborted();
+    return data;
+  };
+  const reads = await Promise.all(rows.map((row) => readRow(row, readWorkflows, get))).finally(() =>
+    clearTimeout(timer),
+  );
   const board = boardContext(
     reads.flatMap((read) => (read.facts ? [read.facts] : [])),
     config,
