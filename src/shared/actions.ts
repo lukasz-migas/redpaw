@@ -68,6 +68,7 @@ export const ACTION_TYPES = [
   "ci.dispatch",
   "ci.rerun",
   "ci.rerun-failed",
+  "ci.rerun-job",
   "ci.cancel",
   "remote.lan",
   "remote.tailscale",

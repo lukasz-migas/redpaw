@@ -15,6 +15,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
+import type { CommitFailures } from "../shared/ci.ts";
 import type { CommitHistory, GitHubHistory } from "../shared/insights.ts";
 import type { FollowUpCommit } from "../shared/pullFollowUp.ts";
 import type { ReleaseDraftStatus, ReleaseLinkState } from "../shared/releases.ts";
@@ -1169,13 +1170,22 @@ export function issueKey(slug: string, number: number): (string | number)[] {
 }
 
 /** One workflow run with its jobs, polled while it is in flight. */
-export function useRun(slug: string, runId: number) {
+export function useRun(slug: string, runId: number, rerun?: { attempt: number; until: number } | null) {
   return useQuery({
     queryKey: ["run", slug.toLowerCase(), runId],
     queryFn: () => json<RunDetail>(`/api/run?slug=${encodeURIComponent(slug)}&runId=${runId}`),
     staleTime: 10_000,
-    refetchInterval: (query) => (query.state.data?.run.status === "completed" ? false : 10_000),
+    refetchInterval: (query) => {
+      const run = query.state.data;
+      if (rerun && run && run.attempt <= rerun.attempt && Date.now() < rerun.until) return 2_000;
+      return run?.run.status === "completed" ? false : 10_000;
+    },
   });
+}
+
+/** Check links for one failing commit in the CI failures view. */
+export function readCommitFailures(slug: string, sha: string): Promise<CommitFailures> {
+  return json(`/api/commit-ci-failures?${new URLSearchParams({ slug, sha })}`);
 }
 
 /** Key of a repo's recent runs in the query cache. */

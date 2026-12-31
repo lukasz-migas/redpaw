@@ -459,6 +459,7 @@ const noCi: CiProvider = {
   listRuns: async () => [],
   listRepoRuns: async () => [],
   tagRuns: async () => [],
+  commitFailures: async () => ({ checks: [] }),
   getRun: async () => failedRun,
   getJob: async () => failedJob,
   attemptJobs: async (_slug, _runId, attempt) => [{ ...failedJob, ranIn: attempt }],
@@ -467,8 +468,120 @@ const noCi: CiProvider = {
   annotations: async () => [],
   reportFiles: async () => [],
   rerun: async () => undefined,
+  rerunJob: async () => undefined,
   cancel: async () => undefined,
 };
+
+describe("job rerun route", () => {
+  function setup() {
+    let current: RunDetail = { ...failedRun, run: { ...failedRun.run, createdAt: new Date().toISOString() } };
+    const run = vi.fn(async () => undefined);
+    const board = { snapshot: { remote: { "org/app": { slug: "Org/App" } } }, config: {}, run } as unknown as Board;
+    const ci = {
+      ...noCi,
+      getRun: vi.fn(async () => current),
+      rerunJob: vi.fn(async (_slug: string, _jobId: number) => undefined),
+      commitFailures: vi.fn(async () => ({ checks: [{ name: "Coverage", url: "https://ci.example.org/result" }] })),
+    };
+    const history = new ActionHistory(":memory:");
+    const app = createApp(board, new Cache(":memory:"), ci, noRemote(), () => null, history);
+    const headers = { host: "localhost", "content-type": "application/json" };
+    const post = (overrides: Record<string, unknown> = {}) =>
+      app.request(
+        "/api/runs/rerun-job",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ slug: "org/app", runId: 3, jobId: 7, attempt: 2, ...overrides }),
+        },
+        LOCAL,
+      );
+    const get = (url: string) => app.request(url, { headers }, LOCAL);
+    return { post, get, ci, run, setCurrent: (next: RunDetail) => (current = next), current };
+  }
+
+  it("revalidates the attempt, reruns the chosen job, records the action and refreshes pins", async () => {
+    const { post, get, ci, run } = setup();
+    expect((await post()).status).toBe(200);
+    expect(ci.getRun).toHaveBeenCalledExactlyOnceWith("Org/App", 3);
+    expect(ci.rerunJob).toHaveBeenCalledExactlyOnceWith("Org/App", 7);
+    expect(run).toHaveBeenCalledExactlyOnceWith("pins");
+    expect(await (await get("/api/actions?type=ci.rerun-job")).json()).toMatchObject({
+      entries: [
+        {
+          type: "ci.rerun-job",
+          target: "job 7, run 3, attempt 2",
+          summary: "Re-ran tests from run #12, attempt 2",
+          status: "ok",
+          link: { page: "run", slug: "Org/App", number: 3 },
+        },
+      ],
+    });
+  });
+
+  it("refuses invalid, stale, foreign, in-flight, skipped and expired job targets", async () => {
+    const { post, current, setCurrent, ci } = setup();
+    for (const input of [{ slug: "elsewhere/repo" }, { runId: "3" }, { jobId: -1 }, { attempt: 0 }]) {
+      expect((await post(input)).status).toBe(400);
+    }
+    expect(ci.getRun).not.toHaveBeenCalled();
+    expect(await (await post({ attempt: 1 })).text()).toContain("run attempt changed");
+    setCurrent({ ...current, jobs: [{ ...failedJob, runId: 10 }] });
+    expect(await (await post()).text()).toContain("no longer in the latest attempt");
+    setCurrent({ ...current, run: { ...current.run, status: "in_progress" } });
+    expect(await (await post()).text()).toContain("Wait for this run to finish");
+    setCurrent({ ...current, jobs: [{ ...failedJob, conclusion: "skipped" }] });
+    expect(await (await post()).text()).toContain("cannot be rerun");
+    setCurrent({ ...current, jobs: [{ ...failedJob, runAttempt: 1 }] });
+    expect(await (await post()).text()).toContain("belongs to an earlier attempt");
+    setCurrent({ ...current, run: { ...current.run, createdAt: "2020-01-01T00:00:00Z" } });
+    expect(await (await post()).text()).toContain("within 30 days");
+    expect(ci.rerunJob).not.toHaveBeenCalled();
+  });
+
+  it("holds overlapping rerun requests for the same run to one GitHub write", async () => {
+    const { post, ci } = setup();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<undefined>();
+    ci.rerunJob.mockImplementationOnce(() => {
+      started.resolve();
+      return finish.promise;
+    });
+    const first = post();
+    await started.promise;
+    try {
+      expect((await post({ jobId: 8 })).status).toBe(409);
+    } finally {
+      finish.resolve(undefined);
+    }
+    expect((await first).status).toBe(200);
+    expect(ci.rerunJob).toHaveBeenCalledExactlyOnceWith("Org/App", 7);
+  });
+
+  it("reports GitHub's refusal and leaves the failed request in Action history", async () => {
+    const { post, get, ci, run } = setup();
+    ci.rerunJob.mockRejectedValueOnce(new Error("Resource not accessible by personal access token"));
+    const response = await post();
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "Resource not accessible by personal access token" });
+    expect(run).not.toHaveBeenCalled();
+    expect(await (await get("/api/actions?type=ci.rerun-job")).json()).toMatchObject({
+      entries: [{ status: "failed" }],
+    });
+  });
+
+  it("reads commit failure links only for a tracked repository and full SHA", async () => {
+    const { get, ci } = setup();
+    const sha = "a".repeat(40);
+    expect((await get(`/api/commit-ci-failures?slug=other/repo&sha=${sha}`)).status).toBe(400);
+    expect((await get("/api/commit-ci-failures?slug=org/app&sha=abc")).status).toBe(400);
+    expect(ci.commitFailures).not.toHaveBeenCalled();
+    expect(await (await get(`/api/commit-ci-failures?slug=org/app&sha=${sha}`)).json()).toEqual({
+      checks: [{ name: "Coverage", url: "https://ci.example.org/result" }],
+    });
+    expect(ci.commitFailures).toHaveBeenCalledExactlyOnceWith("Org/App", sha);
+  });
+});
 
 describe("workflow dispatch routes", () => {
   it("reads the tracked ref, rechecks the workflow file and records and links the accepted run", async () => {
