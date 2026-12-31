@@ -19,7 +19,7 @@ import { createApp } from "../src/server/app.ts";
 import { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
-import { Pool, readLocalRepos } from "../src/server/git.ts";
+import * as gitCommands from "../src/server/git.ts";
 import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
@@ -1122,7 +1122,7 @@ describe("forgotten work route", () => {
   });
 
   async function fixture(clones = [dir], hidden: string[] = []) {
-    const local = await readLocalRepos([], clones);
+    const local = await gitCommands.readLocalRepos([], clones);
     const refreshLocal = vi.fn(async () => undefined);
     const board = {
       snapshot: { local, remote: {} },
@@ -1254,6 +1254,25 @@ describe("forgotten work route", () => {
     expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("checkout changed") });
     expect(git(target, "status", "--porcelain")).toBe("");
     expect(history.list({ type: "git.stash-apply" }).entries).toEqual([]);
+  });
+
+  it("refuses a target that switches checkout during the stored-file scan", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const run = gitCommands.git;
+    const scan = vi.spyOn(gitCommands, "git").mockImplementation(async (cwd, args, options) => {
+      const output = await run(cwd, args, options);
+      if (args[0] === "diff-tree") git(target, "switch", "-q", "--detach");
+      return output;
+    });
+    try {
+      const response = await apply(selected);
+      expect(await response.json()).toMatchObject({ error: expect.stringContaining("checkout changed") });
+      expect(response.status).toBe(400);
+      expect(git(target, "status", "--porcelain")).toBe("");
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   it("refuses a separate clone even if a stale board entry lists it as a linked worktree", async () => {
@@ -2234,9 +2253,9 @@ describe("local actions", () => {
     expect(current()).toMatchObject({ branch: "topic", behind: 0 });
     git(publisher, "commit", "--allow-empty", "-qm", "Incoming");
     git(publisher, "push", "-q", "origin", "HEAD:main", "HEAD:topic");
-    const runs = vi.spyOn(Pool.prototype, "run");
+    const runs = vi.spyOn(gitCommands.Pool.prototype, "run");
     const network = await backgroundFetch(clone)
-      .then(() => runs.mock.contexts[0] as Pool)
+      .then(() => runs.mock.contexts[0] as gitCommands.Pool)
       .finally(() => runs.mockRestore());
     await board.run("local");
     expect(current()).toMatchObject({ branch: "topic", behind: 1 });

@@ -205,15 +205,10 @@ export class StashApplyError extends Error {
   }
 }
 
-/** Apply a stash in a claimed worktree, after checking the preview, without dropping the entry. */
-export async function recoverStash(
-  clone: string,
-  oid: string,
-  target: Pick<StashTarget, "path" | "head" | "branch">,
-): Promise<StashApplyResult> {
-  const directory = target.path;
-  const layout = await cloneLayout(clone);
-  const status = await targetStatus(layout, directory);
+type StashCheckout = Pick<StashTarget, "path" | "head" | "branch">;
+
+async function checkTarget(clone: string, target: StashCheckout): Promise<void> {
+  const status = await targetStatus(await cloneLayout(clone), target.path);
   if (status.unavailable) throw new Refusal(status.unavailable);
   if (status.head !== target.head || status.branch !== target.branch) {
     throw new Refusal("The target checkout changed. Reopen the stash and review the worktree.");
@@ -221,15 +216,21 @@ export async function recoverStash(
   if (status.changed + status.untracked + status.conflicted > 0) {
     throw new Refusal("The target worktree has changes. Choose a clean worktree.");
   }
+}
 
+/** Apply a stash in a claimed worktree, after checking the preview, without dropping the entry. */
+export async function recoverStash(clone: string, oid: string, target: StashCheckout): Promise<StashApplyResult> {
+  const directory = target.path;
+  await checkTarget(clone, target);
   const stash = await resolveStash(clone, oid);
   const untracked = (await stashTrees(clone, stash.oid)).find((tree) => tree.untracked);
   const stored = untracked ? await stashFiles(clone, untracked.refs, true) : [];
   const missing = (
     await Promise.all(stored.map(async ({ path: file }) => ((await storedPathStatus(directory, file)) ? [] : [file])))
   ).flat();
-  // Check membership again after looking at the target paths, then use the immutable ID for the write.
-  if (stored.length > 0) await resolveStash(clone, stash.oid);
+  // The scan can take time, and Git commands outside Redpaw do not take its worktree lock.
+  await resolveStash(clone, stash.oid);
+  await checkTarget(clone, target);
   const result: StashApplyResult = { path: directory, files: [] };
   try {
     await git(directory, ["stash", "apply", stash.oid], { env: STASH_ENV, group: true, timeout: 120_000 });
