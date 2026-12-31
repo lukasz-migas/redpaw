@@ -8,6 +8,7 @@ import path from "node:path";
 import type { ForgottenKind, ForgottenRepo, LocalRepo } from "../shared/types.ts";
 import { git } from "./git.ts";
 import { listChanges } from "./gitActions.ts";
+import { listStashes } from "./stash.ts";
 
 /** Branches and changed files looked at, at most, per clone. */
 const MAX_BRANCHES = 200;
@@ -33,17 +34,6 @@ async function unpushedBranches(repo: LocalRepo, checkedOut: Set<string>): Promi
       }),
   );
   return branches.filter((branch) => branch.ahead > 0);
-}
-
-async function stashes(repo: LocalRepo): Promise<ForgottenRepo["stashes"]> {
-  const out = await git(repo.path, ["stash", "list", "--format=%gd%x00%cI%x00%gs"]).catch(() => "");
-  return out
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      const [name = "", date = "", message = ""] = line.split("\0");
-      return { name, date, message };
-    });
 }
 
 /** The newest modification time among a worktree's changed files, or null when none is on disk. */
@@ -100,7 +90,7 @@ export async function forgottenWork(
   const checkedOut = new Set(repo.worktrees.flatMap((worktree) => (worktree.branch ? [worktree.branch] : [])));
   const [unpushed, stashed, stale, merged] = await Promise.all([
     kinds.has("unpushed") ? unpushedBranches(repo, checkedOut) : [],
-    kinds.has("stashes") ? stashes(repo) : [],
+    kinds.has("stashes") ? listStashes(repo.path).catch(() => []) : [],
     kinds.has("stale") ? staleWorktrees(repo, days, now) : [],
     kinds.has("merged") ? mergedBranches(repo, checkedOut) : [],
   ]);

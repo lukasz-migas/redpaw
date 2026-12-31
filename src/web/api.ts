@@ -72,6 +72,8 @@ import type {
   SetupTools,
   Snapshot,
   StackPlan,
+  StashDiff,
+  StashPreview,
   Summary,
   SummaryKind,
   TestReport,
@@ -436,6 +438,26 @@ export function useForgotten(enabled: boolean) {
     enabled,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,
+  });
+}
+
+/** Read one stash by its clone and full object ID, with live worktree status. */
+export function useStashPreview(clone: string, oid: string) {
+  const query = new URLSearchParams({ clone, oid });
+  return useQuery({
+    queryKey: ["stash", clone, oid],
+    queryFn: ({ signal }) => json<StashPreview>(`/api/git/stash?${query}`, { signal }),
+    refetchOnMount: "always",
+  });
+}
+
+/** Read a patch for the selected stash file, including files stored in its untracked tree. */
+export function useStashDiff(clone: string, oid: string, file: string | null, untracked: boolean) {
+  const query = new URLSearchParams({ clone, oid, file: file ?? "", untracked: untracked ? "1" : "0" });
+  return useQuery({
+    queryKey: ["stash-diff", clone, oid, file, untracked],
+    queryFn: ({ signal }) => json<StashDiff>(`/api/git/stash-diff?${query}`, { signal }),
+    enabled: file !== null,
   });
 }
 
