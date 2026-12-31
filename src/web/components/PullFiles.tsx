@@ -1,6 +1,6 @@
 /**
  * The files a pull request changed: a list to jump through, a filter, and each file's diff with its
- * review threads and GitHub's "Viewed" mark. Writing a line comment is left to GitHub (ADR 0010).
+ * review threads and GitHub's "Viewed" mark.
  */
 
 import { useMutation } from "@tanstack/react-query";
@@ -15,7 +15,6 @@ import {
   GitCompareArrows,
   ImageIcon,
   MessageSquare,
-  MessageSquarePlus,
   PanelLeft,
   Space,
   WrapText,
@@ -38,6 +37,7 @@ import { errorMessage, showToast } from "../toast.ts";
 import { DIFF_STYLE_OPTIONS, Diff, type DiffStyle, Thread, useDiffStyle } from "./Diff.tsx";
 import { FilterBox } from "./FilterBox.tsx";
 import { ErrorText } from "./form.tsx";
+import { type InlineReviewTarget, PullInlineReview, PullThreadActions } from "./PullInlineReview.tsx";
 import { RichDiff } from "./RichDiff.tsx";
 import { Section } from "./Section.tsx";
 import { ShortcutKey } from "./ShortcutKey.tsx";
@@ -99,7 +99,7 @@ export function openThreadsInOrder(
   threadsByFile: Map<string, PullThread[]>,
 ): PullThread[] {
   return files.flatMap((file) => {
-    const open = (threadsByFile.get(file.path) ?? NO_THREADS).filter((thread) => !thread.isResolved);
+    const open = (threadsByFile.get(file.path) ?? NO_THREADS).filter((thread) => !thread.isResolved && !thread.pending);
     if (open.length < 2) return open;
     const lines = parsePatch(file.patch ?? "");
     // -1 for one whose line is not in the diff, which is listed above it
@@ -250,6 +250,9 @@ export const FileDiff = memo(function FileDiff({
   canMarkViewed,
   onToggle,
   onViewed,
+  onReview,
+  reviewId,
+  canComment,
 }: {
   slug: string;
   number: number;
@@ -270,6 +273,9 @@ export const FileDiff = memo(function FileDiff({
   canMarkViewed: boolean;
   onToggle: (path: string, open: boolean) => void;
   onViewed: (path: string, viewed: boolean) => void;
+  onReview?: (target: InlineReviewTarget) => void;
+  reviewId?: string | null;
+  canComment?: boolean;
 }) {
   const patch = useMemo(() => filePatch(file), [file]);
   // threads whose line is not in the diff (any more) are listed above it instead of inside it
@@ -280,7 +286,39 @@ export const FileDiff = memo(function FileDiff({
   }, [file.patch, threads]);
   const loadFiles = useFilesLoader(slug, number, head, base, baseRef, file);
   const generated = generatedKind(file.path);
-  const unresolved = threads.filter((thread) => !thread.isResolved).length;
+  const unresolved = threads.filter((thread) => !thread.isResolved && !thread.pending).length;
+  const canReviewLine = Boolean(canComment && file.reviewPatchId && !imageType(file.path));
+  const reviewLine = useCallback(
+    (side: PullThread["side"], line: number, changed: boolean) => {
+      if (!onReview || !file.reviewPatchId) return;
+      const target = { head, url: file.url };
+      const row =
+        changed &&
+        parsePatch(file.patch ?? "").find((row) =>
+          side === "RIGHT" ? row.kind === "add" && row.newLine === line : row.kind === "del" && row.oldLine === line,
+        );
+      onReview(
+        row
+          ? {
+              ...target,
+              action: "add",
+              position: { path: file.path, patchId: file.reviewPatchId, side, line },
+              reviewId: reviewId ?? null,
+              text: row.text.replace(/\r$/, ""),
+            }
+          : { ...target, action: "unsupported" },
+      );
+    },
+    [file, head, onReview, reviewId],
+  );
+  const renderThread = (thread: PullThread) => (
+    <Thread
+      key={thread.id}
+      thread={thread}
+      now={now}
+      actions={onReview && <PullThreadActions thread={thread} head={head} fallback={file.url} onReview={onReview} />}
+    />
+  );
   return (
     <details
       id={fileAnchor(file.path)}
@@ -327,9 +365,9 @@ export const FileDiff = memo(function FileDiff({
           target="_blank"
           rel="noreferrer"
           className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          title="Line comments are written on GitHub"
+          title="Open this diff on GitHub"
         >
-          <MessageSquarePlus className="size-3.5" /> Comment on GitHub
+          View on GitHub
         </a>
         {canMarkViewed && (
           <label
@@ -349,10 +387,8 @@ export const FileDiff = memo(function FileDiff({
       <div className="border-t">
         {loose.length > 0 && (
           <div className="space-y-2 border-b px-3 py-2">
-            <p className="text-xs text-muted-foreground">Comments on earlier versions of this file</p>
-            {loose.map((thread) => (
-              <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
-            ))}
+            <p className="text-xs text-muted-foreground">Comments outside the displayed lines</p>
+            {loose.map(renderThread)}
           </div>
         )}
         {/* a closed file is not drawn at all, so a huge diff or a picture costs nothing until it is opened */}
@@ -367,7 +403,22 @@ export const FileDiff = memo(function FileDiff({
             after={file.status === "removed" ? null : pullBlobUrl(slug, number, head, file.path, null, "after", base)}
             text={() =>
               patch ? (
-                <Diff patch={patch} threads={inline} diffStyle={diffStyle} now={now} loadFiles={loadFiles} />
+                <>
+                  {canComment && !canReviewLine && (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">
+                      Open this file on GitHub to leave an inline comment.
+                    </p>
+                  )}
+                  <Diff
+                    patch={patch}
+                    threads={inline}
+                    diffStyle={diffStyle}
+                    now={now}
+                    loadFiles={loadFiles}
+                    onReviewLine={canReviewLine ? reviewLine : undefined}
+                    renderThread={renderThread}
+                  />
+                </>
               ) : (
                 <p className="px-3 py-2 text-xs text-muted-foreground">
                   {file.additions + file.deletions === 0
@@ -449,6 +500,10 @@ export function PullFiles({
   const [fileFilter, setFileFilter] = useState("");
   // only files with unresolved review threads; review threads are shown only with all changes
   const [onlyOpen, setOnlyOpen] = useState(false);
+  const [reviewTarget, setReviewTarget] = useState<InlineReviewTarget | null>(null);
+  const pendingReview = pull.pendingReview;
+  const canUseDraft = pull.state === "OPEN" && (!pendingReview || pendingReview.head === pull.headSha);
+  const filesUrl = `${pull.url}/files`;
   // files opened by hand, or all at once, by path; every other starts closed
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const onToggle = useCallback(
@@ -458,10 +513,10 @@ export function PullFiles({
   // kept between renders so a diff is only redrawn when its own threads change
   const threadsByFile = useMemo(() => Map.groupBy(pull.threads, (thread) => thread.path), [pull.threads]);
   const openPaths = useMemo(
-    () => new Set(pull.threads.filter((thread) => !thread.isResolved).map((thread) => thread.path)),
+    () => new Set(pull.threads.filter((thread) => !thread.isResolved && !thread.pending).map((thread) => thread.path)),
     [pull.threads],
   );
-  const openThreads = pull.threads.filter((thread) => !thread.isResolved).length;
+  const openThreads = pull.threads.filter((thread) => !thread.isResolved && !thread.pending).length;
 
   // marks sent to GitHub, shown over the pull request as read until a read of it agrees; kept out
   // of the query cache so a read started by another write is neither cancelled nor overwritten
@@ -498,6 +553,7 @@ export function PullFiles({
   const listed = range ? (scoped ?? []) : files;
   // a commit can touch a file the pull request as a whole does not change, as when a later commit reverts it
   const viewable = useMemo(() => new Set(pull.files.map((file) => file.path)), [pull.files]);
+  const outsideFiles = pull.threads.filter((thread) => !viewable.has(thread.path));
 
   const { mutate } = useMutation({
     mutationFn: ({ path, viewed }: { path: string; viewed: boolean }) =>
@@ -842,6 +898,39 @@ export function PullFiles({
           </span>
         </div>
       </div>
+      {pendingReview && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
+        >
+          <span className="flex-1">
+            Pending review on GitHub ({pendingReview.commentCount}{" "}
+            {pendingReview.commentCount === 1 ? "comment" : "comments"})
+            {pendingReview.head !== pull.headSha && ". The draft is on a different commit."}
+          </span>
+          {canUseDraft ? (
+            <Button
+              size="xs"
+              onClick={() =>
+                setReviewTarget({ action: "submit", review: pendingReview, head: pull.headSha, url: filesUrl })
+              }
+            >
+              Submit pending review
+            </Button>
+          ) : (
+            <a href={filesUrl} target="_blank" rel="noreferrer" className="underline">
+              Open on GitHub
+            </a>
+          )}
+        </div>
+      )}
+      {!range && canUseDraft && pull.files.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {hideSpace
+            ? "Show whitespace changes to leave inline comments."
+            : "Select a changed line number to add a pending comment."}
+        </p>
+      )}
       {range && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm">
           <GitCommitHorizontal className="size-4 shrink-0 text-muted-foreground" />
@@ -855,7 +944,7 @@ export function PullFiles({
                 Changes since your last review at <span className="font-mono">{pull.reviewedSha?.slice(0, 7)}</span>
               </>
             )}
-            <span className="text-muted-foreground">. Review comments show with all changes.</span>
+            <span className="text-muted-foreground">. Open all changes for inline review.</span>
           </span>
           <Button variant="outline" size="xs" onClick={() => onScope({ kind: "all" })}>
             Show all changes
@@ -888,6 +977,9 @@ export function PullFiles({
               canMarkViewed={!range || viewable.has(file.path)}
               onToggle={onToggle}
               onViewed={onViewed}
+              onReview={range ? undefined : setReviewTarget}
+              reviewId={pendingReview?.id ?? null}
+              canComment={!range && canUseDraft && !hideSpace}
             />
           ))}
           {shown.length === 0 && listed.length > 0 && (
@@ -915,8 +1007,31 @@ export function PullFiles({
               </a>
             </p>
           )}
+          {!range && outsideFiles.length > 0 && (
+            <div className="space-y-2 rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Review threads on files outside this diff</p>
+              {outsideFiles.map((thread) => (
+                <div key={thread.id} className="space-y-1">
+                  <p className="font-mono text-xs">{thread.path}</p>
+                  <Thread
+                    thread={thread}
+                    now={now}
+                    actions={
+                      <PullThreadActions
+                        thread={thread}
+                        head={pull.headSha}
+                        fallback={filesUrl}
+                        onReview={setReviewTarget}
+                      />
+                    }
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+      {reviewTarget && <PullInlineReview pull={pull} target={reviewTarget} onClose={() => setReviewTarget(null)} />}
     </Section>
   );
 }

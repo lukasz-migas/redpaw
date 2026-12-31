@@ -11,7 +11,7 @@ import {
   PatchDiff,
   type ThemesType,
 } from "@pierre/diffs/react";
-import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef } from "react";
 import type { Segment } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import { hideWhitespace } from "../../shared/diff.ts";
@@ -72,8 +72,8 @@ const CHANGE_STYLES: Record<typeof DIFF_CHANGES.fallback, CSSProperties> = {
   } as CSSProperties,
 };
 
-/** One review conversation, read-only. */
-export function Thread({ thread, now }: { thread: PullThread; now: number }) {
+/** One review conversation with optional controls supplied by the pull request page. */
+export function Thread({ thread, now, actions }: { thread: PullThread; now: number; actions?: ReactNode }) {
   return (
     <div
       // focused by the shortcut that goes to the next unresolved thread
@@ -92,10 +92,12 @@ export function Thread({ thread, now }: { thread: PullThread; now: number }) {
             <a href={comment.url} target="_blank" rel="noreferrer" className="hover:underline">
               {ago(comment.createdAt, now)} ago
             </a>
+            {comment.pending && <span className="ml-1 text-warn">Pending</span>}
           </p>
           <Markdown text={comment.body} />
         </div>
       ))}
+      {actions}
     </div>
   );
 }
@@ -207,12 +209,17 @@ function useExpandKeys() {
   );
 }
 
+const REVIEW_NUMBERS = '[data-column-number]:is([data-line-type="change-addition"],[data-line-type="change-deletion"])';
+
+/** A text diff with optional controls for commenting or opening a line in the editor. */
 export function Diff({
   patch,
   threads,
   diffStyle,
   now,
   onOpenLine,
+  onReviewLine,
+  renderThread,
   line,
   loadFiles,
 }: {
@@ -224,6 +231,9 @@ export function Diff({
   now: number;
   /** Called with a line number of the new side when its number is clicked, to open it in an editor. */
   onOpenLine?: (line: number) => void;
+  /** Open a review composer from a diff line number. */
+  onReviewLine?: (side: PullThread["side"], line: number, changed: boolean) => void;
+  renderThread?: (thread: PullThread) => ReactNode;
   /** A line of the new side to mark and scroll to. */
   line?: number;
   /** Reads the whole file on both sides, so unchanged lines can be expanded; without it they cannot. Keep it stable. */
@@ -253,16 +263,51 @@ export function Diff({
       themeType: dark ? "dark" : "light",
       lineDiffType: words,
       overflow,
-      // the page draws its own file header, with the link to comment on GitHub
+      // the page draws its own file header
       disableFileHeader: true,
-      ...(loadFiles && { loadDiffFiles: loadFiles, onPostRender }),
-      ...(onOpenLine && {
-        onLineNumberClick: ({ annotationSide, lineNumber }) => {
-          if (annotationSide === "additions") onOpenLine(lineNumber);
+      ...(loadFiles && { loadDiffFiles: loadFiles }),
+      onPostRender: (host, viewer, phase) => {
+        if (phase !== "unmount") {
+          if (loadFiles) onPostRender(host, viewer);
+          const selector = onReviewLine ? REVIEW_NUMBERS : "[data-review-number]";
+          for (const number of host.shadowRoot?.querySelectorAll<HTMLElement>(selector) ?? []) {
+            number.toggleAttribute("data-review-number", Boolean(onReviewLine));
+            if (onReviewLine) {
+              number.tabIndex = 0;
+              number.setAttribute("role", "button");
+              const added = number.dataset.lineType === "change-addition";
+              const line = Number(number.dataset.columnNumber);
+              number.setAttribute("aria-label", `Comment on ${added ? "added" : "removed"} line ${line}`);
+              number.onkeydown = (event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                if (!event.repeat) onReviewLine(added ? "RIGHT" : "LEFT", line, true);
+              };
+            } else {
+              number.removeAttribute("tabindex");
+              number.removeAttribute("role");
+              number.removeAttribute("aria-label");
+              number.onkeydown = null;
+            }
+          }
+        }
+      },
+      ...(onReviewLine && {
+        unsafeCSS: `[data-review-number] { cursor: pointer; } [data-review-number]:is(:hover,:focus-visible) { text-decoration: underline; outline: 1px solid currentColor; outline-offset: -1px; }`,
+      }),
+      ...((onOpenLine || onReviewLine) && {
+        onLineNumberClick: ({ annotationSide, lineNumber, lineType }) => {
+          if (onReviewLine) {
+            onReviewLine(
+              annotationSide === "additions" ? "RIGHT" : "LEFT",
+              lineNumber,
+              lineType === "change-addition" || lineType === "change-deletion",
+            );
+          } else if (annotationSide === "additions") onOpenLine?.(lineNumber);
         },
       }),
     }),
-    [diffStyle, dark, syntax, words, overflow, onOpenLine, loadFiles, onPostRender],
+    [diffStyle, dark, syntax, words, overflow, onOpenLine, onReviewLine, loadFiles, onPostRender],
   );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the keys are for the buttons the viewer draws inside
@@ -275,9 +320,9 @@ export function Diff({
         lineAnnotations={annotations}
         renderAnnotation={(annotation) => (
           <div className="space-y-2 whitespace-normal px-3 py-2">
-            {annotation.metadata.map((thread) => (
-              <Thread key={thread.comments[0]?.url} thread={thread} now={now} />
-            ))}
+            {annotation.metadata.map((thread) =>
+              renderThread ? renderThread(thread) : <Thread key={thread.id} thread={thread} now={now} />,
+            )}
           </div>
         )}
       />

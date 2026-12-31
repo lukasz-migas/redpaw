@@ -28,7 +28,9 @@ import { headline, newBatch, Refusal } from "../history.ts";
 import { CommentNotPosted, changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
 import {
+  addPullReviewLine,
   changePullBase,
+  changePullReviewThread,
   changeReviewers,
   commentOnPull,
   deleteMergedBranch,
@@ -43,10 +45,11 @@ import {
   pullChanges,
   pullText,
   reRequestReviews,
-  reviewPull,
+  reviewPullFromConversation,
   setFileViewed,
   setPullDraft,
   setPullState,
+  submitPendingPullReview,
   updatePullBranch,
 } from "../pulls.ts";
 import { Queued, type RetrySpec } from "../retryQueue.ts";
@@ -334,14 +337,14 @@ export function pullRoutes(
     },
     approve: (slug, number, body) => ({
       summary: `Approved #${number}`,
-      run: () => reviewPull(slug, number, "APPROVE", typeof body.body === "string" ? body.body : ""),
+      run: () => reviewPullFromConversation(slug, number, "APPROVE", typeof body.body === "string" ? body.body : ""),
     }),
     "request-changes": (slug, number, body) => {
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new Error("Say what should change");
       return {
         summary: `Requested changes on #${number}`,
-        run: () => reviewPull(slug, number, "REQUEST_CHANGES", text),
+        run: () => reviewPullFromConversation(slug, number, "REQUEST_CHANGES", text),
       };
     },
     merge: (slug, number, body) => {
@@ -681,6 +684,68 @@ export function pullRoutes(
     }
     const { path, viewed } = body;
     return attempt(c, 502, () => setFileViewed(target.slug, target.number, path, viewed));
+  });
+
+  /** Inline review writes use the displayed head and never enter the retry queue. */
+  app.post("/api/pull/inline-review", async (c) => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const { head, reviewId, patchId, path, side, line, replacement, event, commentCount, threadId, action } = body;
+    if (typeof head !== "string" || !FULL_SHA.test(head))
+      return c.json({ error: "Expected a full head commit ID" }, 400);
+    const content = typeof body.body === "string" ? body.body : "";
+    try {
+      if (action === "add") {
+        if (
+          (reviewId !== null && (typeof reviewId !== "string" || !reviewId)) ||
+          typeof patchId !== "string" ||
+          !/^[0-9a-f]{64}$/.test(patchId) ||
+          typeof path !== "string" ||
+          !path ||
+          (side !== "LEFT" && side !== "RIGHT") ||
+          typeof line !== "number" ||
+          !Number.isInteger(line) ||
+          line < 1 ||
+          line > 2_147_483_647 ||
+          (replacement !== undefined && typeof replacement !== "string")
+        )
+          return c.json({ error: "Expected a position in the displayed pull request diff" }, 400);
+        await addPullReviewLine(
+          target.slug,
+          target.number,
+          head,
+          reviewId,
+          { patchId, path, side, line },
+          content,
+          replacement,
+        );
+      } else if (action === "submit") {
+        if (
+          typeof reviewId !== "string" ||
+          !reviewId ||
+          typeof commentCount !== "number" ||
+          !Number.isSafeInteger(commentCount) ||
+          commentCount < 0 ||
+          (event !== "COMMENT" && event !== "APPROVE" && event !== "REQUEST_CHANGES")
+        ) {
+          return c.json({ error: "Choose a decision for the pending review" }, 400);
+        }
+        await submitPendingPullReview(target.slug, target.number, head, reviewId, commentCount, event, content);
+        void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
+      } else if (action === "reply" || action === "resolve" || action === "reopen") {
+        if (typeof threadId !== "string" || !threadId) return c.json({ error: "Expected a review thread ID" }, 400);
+        await changePullReviewThread(target.slug, target.number, head, threadId, action, content);
+      } else {
+        return c.json({ error: "Unknown inline review action" }, 400);
+      }
+    } catch (error) {
+      return c.json(
+        { error: message(error) },
+        error instanceof PullChanged ? 409 : error instanceof Refusal ? 400 : 502,
+      );
+    }
+    return c.json({ ok: true });
   });
 
   // ---- dependency updates (ADR 0022) ----

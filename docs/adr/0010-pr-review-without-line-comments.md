@@ -3,15 +3,19 @@ status: accepted
 date: 2026-12-05
 ---
 
-# Pull request review on one page, without writing line comments
+# Pull request review on one page
 
 GitHub reviews well, but reading a pull request means clicking through several pages. redpaw shows
-everything on one page (AI summary, checks, full diff, existing review comments read-only) with
-PR-level actions: comment, approve, request changes, merge, check out locally. Writing a line comment
-is the one thing that sends the user to GitHub, through a per-file link that opens at that file.
+everything on one page (AI summary, checks, full diff, review threads) with PR-level actions:
+comment, approve, request changes, merge, check out locally.
 
-We stopped there because threaded inline review is the most expensive piece of UI in the whole idea
-and github.com already does it well.
+The original decision left inline writing to GitHub. Issue #261 adds pending comments on changed
+lines in the full pull request diff and single-line replacements on added lines. Redpaw checks
+the current head and original patch before writing. GitHub stores the pending review at the
+displayed commit, and the viewer chooses Comment, Approve, or Request changes when submitting it.
+Redpaw can continue an existing GitHub draft at that head. The file link opens GitHub for
+unsupported positions, and drafts on an earlier head are managed on GitHub. Viewers can also
+reply to, resolve, or reopen published threads as GitHub permits.
 
 ## Consequences
 

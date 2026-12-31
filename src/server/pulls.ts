@@ -1,10 +1,12 @@
 /** One pull request in full, and the pull-request-level actions (ADR 0010). */
 
 import { createHash } from "node:crypto";
+import { completeReviewPatch, parsePatch } from "../shared/diff.ts";
 import { blobType, MAX_BLOB_BYTES, MAX_TEXT_BYTES } from "../shared/files.ts";
 import type {
   IssueLink,
   MergeMethod,
+  PendingPullReview,
   PullChanges,
   PullCheck,
   PullComment,
@@ -12,7 +14,9 @@ import type {
   PullDetail,
   PullFile,
   PullForcePush,
+  PullReviewEvent,
   PullReviewer,
+  PullReviewLine,
   PullStack,
 } from "../shared/types.ts";
 import { MissingFile } from "./commits.ts";
@@ -35,6 +39,17 @@ const VIEWED: ReadonlySet<unknown> = new Set(["VIEWED", "UNVIEWED", "DISMISSED"]
 const VERDICTS: ReadonlySet<unknown> = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
 
 const LINK_FIELDS = "number title url state repository { nameWithOwner }";
+const PENDING_REVIEW_FIELD = `
+  pendingReviews: reviews(last: 100, states: [PENDING]) {
+    nodes { id viewerDidAuthor commit { oid } body comments(first: 1) { totalCount } }
+  }`;
+const THREAD_PERMISSIONS = "viewerCanReply viewerCanResolve viewerCanUnresolve";
+const THREAD_COMMENT_FIELDS = "id author { login } body createdAt url state";
+const THREAD_FIELDS = `
+  id isResolved isOutdated path line diffSide ${THREAD_PERMISSIONS}
+  comments(first: 1) { nodes { ${THREAD_COMMENT_FIELDS} } }
+  replies: comments(last: 19) { nodes { ${THREAD_COMMENT_FIELDS} } }
+`;
 
 /** The mergeable states GitHub documents; anything else is read as UNKNOWN, never as MERGEABLE. */
 const MERGEABLE: ReadonlySet<unknown> = new Set(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
@@ -87,11 +102,10 @@ query PullPage($owner: String!, $name: String!, $number: Int!) {
       files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
       comments(first: 50) { nodes { author { login } body createdAt url } }
       reviews(first: 50) { nodes { author { login } state body submittedAt url } }
+      ${PENDING_REVIEW_FIELD}
       reviewThreads(first: 100) {
-        nodes {
-          isResolved isOutdated path line diffSide
-          comments(first: 20) { nodes { author { login } body createdAt url } }
-        }
+        nodes { ${THREAD_FIELDS} }
+        pageInfo { hasNextPage endCursor }
       }
       commitList: commits(last: ${MAX_COMMITS}) {
         totalCount
@@ -134,6 +148,18 @@ query PullFiles($owner: String!, $name: String!, $number: Int!, $after: String!)
   }
 }`;
 
+const PULL_THREADS_QUERY = `
+query PullThreads($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        nodes { ${THREAD_FIELDS} }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}`;
+
 function mapComment(node: Json): PullComment {
   return {
     author: node.author?.login ?? null,
@@ -141,6 +167,18 @@ function mapComment(node: Json): PullComment {
     createdAt: node.createdAt ?? node.submittedAt ?? "",
     url: node.url,
   };
+}
+
+function pendingReviewOf(pull: Json): PendingPullReview | null {
+  const review = pull.pendingReviews?.nodes?.find((node: Json) => node?.viewerDidAuthor === true);
+  return review
+    ? {
+        id: review.id,
+        head: review.commit?.oid ?? null,
+        body: review.body ?? "",
+        commentCount: review.comments.totalCount,
+      }
+    : null;
 }
 
 /** A commit of the pull request, linked to its page within the pull request on GitHub. */
@@ -226,9 +264,9 @@ function mapLink(node: Json): IssueLink {
  * A file of a REST diff (a pull request's, a commit's or a comparison's). `page` is the GitHub page
  * that shows that diff, which anchors each file by the SHA-256 of its path.
  */
-function mapFile(file: Json, page: string, viewed: unknown): PullFile {
+function mapFile(file: Json, page: string, viewed: unknown, fullPull = false): PullFile {
   const anchor = createHash("sha256").update(file.filename).digest("hex");
-  return {
+  const mapped: PullFile = {
     path: file.filename,
     ...(file.previous_filename ? { from: file.previous_filename } : {}),
     status: file.status,
@@ -238,6 +276,10 @@ function mapFile(file: Json, page: string, viewed: unknown): PullFile {
     url: `${page}#diff-${anchor}`,
     viewed: VIEWED.has(viewed) ? (viewed as PullFile["viewed"]) : "UNVIEWED",
   };
+  if (fullPull && mapped.patch && completeReviewPatch(mapped)) {
+    mapped.reviewPatchId = createHash("sha256").update(mapped.patch).digest("hex");
+  }
+  return mapped;
 }
 
 /**
@@ -316,12 +358,24 @@ export function mapPull(
       ...mapComment(review),
       state: review.state,
     })),
-    threads: (pull.reviewThreads?.nodes ?? []).map((thread: Json) => ({
+    pendingReview: pendingReviewOf(pull),
+    threads: (pull.reviewThreads?.nodes ?? []).filter(Boolean).map((thread: Json) => ({
+      id: thread.id,
       path: thread.path,
       line: thread.isOutdated ? null : (thread.line ?? null),
       side: thread.diffSide ?? "RIGHT",
       isResolved: thread.isResolved,
-      comments: (thread.comments?.nodes ?? []).map(mapComment),
+      pending: thread.comments?.nodes?.[0]?.state === "PENDING",
+      canReply: thread.viewerCanReply === true,
+      canResolve: thread.viewerCanResolve === true,
+      canReopen: thread.viewerCanUnresolve === true,
+      comments: [
+        ...new Map<string, Json>(
+          [...(thread.comments?.nodes ?? []), ...(thread.replies?.nodes ?? [])]
+            .filter(Boolean)
+            .map((comment: Json) => [comment.id ?? comment.url, comment]),
+        ).values(),
+      ].map((comment) => ({ ...mapComment(comment), pending: comment.state === "PENDING" })),
     })),
     commits: (pull.commitList?.nodes ?? []).map((node: Json) => mapCommit(pull.url, node)),
     commitCount: pull.commitList?.totalCount ?? 0,
@@ -334,7 +388,7 @@ export function mapPull(
         after: node.afterCommit?.oid ?? null,
       }),
     ),
-    files: files.map((file) => mapFile(file, `${pull.url}/files`, viewed.get(file.filename))),
+    files: files.map((file) => mapFile(file, `${pull.url}/files`, viewed.get(file.filename), true)),
     reviewedSha: reviewedShaOf(pull, viewer),
     mergeMethods: allowed,
     autoMergeAllowed: repository.autoMergeAllowed === true,
@@ -351,20 +405,27 @@ export function mapPull(
   };
 }
 
+/** Read the same file pages as the full diff, stopping early when checking one path. */
+async function listPullFiles(slug: string, number: number, path?: string): Promise<Json[]> {
+  const files: Json[] = [];
+  for (let page = 1; page <= MAX_FILE_PAGES; page += 1) {
+    const batch = (await restGet(null, `/repos/${slug}/pulls/${number}/files?per_page=100&page=${page}`)) as Json[];
+    if (path) {
+      const match = batch.find((file) => file.filename === path);
+      if (match) return [match];
+    } else files.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return files;
+}
+
 /** Fetch everything the pull request page shows. */
 export async function fetchPull(slug: string, number: number): Promise<PullDetail> {
   const [owner, name] = slug.split("/");
-  const listFiles = async (): Promise<Json[]> => {
-    const files: Json[] = [];
-    for (let page = 1; page <= MAX_FILE_PAGES; page += 1) {
-      // not cached: the list changes with every push, and a row per pull request would pile up
-      const batch = (await restGet(null, `/repos/${slug}/pulls/${number}/files?per_page=100&page=${page}`)) as Json[];
-      files.push(...batch);
-      if (batch.length < 100) break;
-    }
-    return files;
-  };
-  const [payload, files] = await Promise.all([graphql(PULL_QUERY, { owner, name, number }), listFiles()]);
+  const [payload, files] = await Promise.all([
+    graphql(PULL_QUERY, { owner, name, number }),
+    listPullFiles(slug, number),
+  ]);
   const repository = payload.data.repository;
   if (!repository?.pullRequest) {
     throw new Error(payload.errors?.[0]?.message ?? "Pull request not found");
@@ -378,7 +439,22 @@ export async function fetchPull(slug: string, number: number): Promise<PullDetai
     const more = await graphql(PULL_FILES_QUERY, { owner, name, number, after: page.pageInfo.endCursor });
     page = more.data?.repository?.pullRequest?.files;
   }
-  return mapPull(slug, repository, files, viewed, payload.data.viewer?.login ?? null);
+  const pull = repository.pullRequest;
+  const threads: Json[] = [...(pull.reviewThreads?.nodes ?? [])];
+  page = pull.reviewThreads;
+  while (page?.pageInfo?.hasNextPage) {
+    const more = await graphql(PULL_THREADS_QUERY, { owner, name, number, after: page.pageInfo.endCursor });
+    page = more.data?.repository?.pullRequest?.reviewThreads;
+    if (!page) throw new Error(more.errors?.[0]?.message ?? "Could not read the pull request's review threads");
+    threads.push(...(page.nodes ?? []));
+  }
+  return mapPull(
+    slug,
+    { ...repository, pullRequest: { ...pull, reviewThreads: { nodes: threads } } },
+    files,
+    viewed,
+    payload.data.viewer?.login ?? null,
+  );
 }
 
 /**
@@ -852,6 +928,191 @@ export async function reviewPull(
   body: string,
 ): Promise<void> {
   await restSend("POST", `/repos/${slug}/pulls/${number}/reviews`, { event, body });
+}
+
+/** Submit a conversation-level decision only when the viewer has no pending inline review. */
+export async function reviewPullFromConversation(
+  slug: string,
+  number: number,
+  event: "APPROVE" | "REQUEST_CHANGES",
+  body: string,
+): Promise<void> {
+  const pull = await pullReviewState(slug, number);
+  if (pendingReviewOf(pull)) throw new PullChanged("Submit your pending review from Files changed or on GitHub");
+  await reviewPull(slug, number, event, body);
+}
+
+async function pullReviewState(slug: string, number: number): Promise<Json> {
+  const [owner, name] = slug.split("/");
+  const payload = await graphql(
+    `query PullReviewState($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) { id state headRefOid baseRefOid baseRefName viewerDidAuthor ${PENDING_REVIEW_FIELD} }
+      }
+    }`,
+    { owner, name, number },
+  );
+  const pull = payload.data?.repository?.pullRequest;
+  if (payload.errors?.length || !pull) throw new Error(payload.errors?.[0]?.message ?? "Pull request not found");
+  return pull;
+}
+
+function checkReviewHead(actual: string, shown: string): void {
+  if (actual !== shown) throw new PullChanged("The pull request head changed. Review the latest changes first.");
+}
+
+function checkPendingReview(pull: Json, head: string, reviewId: string | null): void {
+  checkReviewHead(pull.headRefOid, head);
+  if (pull.state !== "OPEN") throw new Refusal("Inline reviews require an open pull request");
+  const pending = pendingReviewOf(pull);
+  if (pending && pending.head !== head) {
+    throw new PullChanged("Your pending review is on an earlier commit. Open it on GitHub.");
+  }
+  if ((pending?.id ?? null) !== reviewId)
+    throw new PullChanged("Your pending review changed. Check it before retrying.");
+}
+
+/** Add a changed-line comment or a one-line replacement to the viewer's pending GitHub review. */
+export async function addPullReviewLine(
+  slug: string,
+  number: number,
+  head: string,
+  reviewId: string | null,
+  position: PullReviewLine,
+  body: string,
+  replacement: string | undefined,
+): Promise<void> {
+  const before = await pullReviewState(slug, number);
+  checkPendingReview(before, head, reviewId);
+  const { path, patchId, side, line } = position;
+  const [raw] = await listPullFiles(slug, number, path);
+  const file = raw && mapFile(raw, "", undefined, true);
+  if (!file?.patch || !file.reviewPatchId)
+    throw new Refusal("This diff does not support inline review here. Open it on GitHub.");
+  if (file.reviewPatchId !== patchId) throw new PullChanged("The diff changed. Review the latest changes first.");
+  const changed = parsePatch(file.patch).some((row) =>
+    side === "RIGHT" ? row.kind === "add" && row.newLine === line : row.kind === "del" && row.oldLine === line,
+  );
+  if (!changed) throw new Refusal("This diff line does not support inline review here. Open it on GitHub.");
+  let comment = body.trim();
+  if (replacement !== undefined) {
+    if (side !== "RIGHT" || /[\r\n]/.test(replacement)) {
+      throw new Refusal("A suggestion must replace one added line");
+    }
+    // Make the fence longer than any run of backticks in the replacement.
+    const fence = "`".repeat(Math.max(2, ...(replacement.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+    comment = `${comment ? `${comment}\n\n` : ""}${fence}suggestion\n${replacement}\n${fence}`;
+  }
+  if (!comment) throw new Refusal("The comment is empty");
+
+  // The PR files endpoint is live. Check that neither side moved while reading it.
+  const pull = await pullReviewState(slug, number);
+  checkPendingReview(pull, head, reviewId);
+  if (pull.baseRefOid !== before.baseRefOid || pull.baseRefName !== before.baseRefName) {
+    throw new PullChanged("The pull request base changed. Review the latest changes first.");
+  }
+  const thread = { path, line, side, body: comment };
+  if (reviewId) {
+    await mutate(
+      `mutation AddPendingReviewThread($input: AddPullRequestReviewThreadInput!) {
+        addPullRequestReviewThread(input: $input) { thread { id } }
+      }`,
+      { input: { pullRequestReviewId: reviewId, ...thread } },
+      "addPullRequestReviewThread",
+      "GitHub did not add the review comment",
+    );
+  } else {
+    // Create the draft with its first comment in the same mutation.
+    await mutate(
+      `mutation StartPendingReview($input: AddPullRequestReviewInput!) {
+        addPullRequestReview(input: $input) { pullRequestReview { id } }
+      }`,
+      { input: { pullRequestId: pull.id, commitOID: head, threads: [thread] } },
+      "addPullRequestReview",
+      "GitHub did not start the pending review",
+    );
+  }
+}
+
+/** Submit the exact pending review the viewer confirmed, with their explicit decision. */
+export async function submitPendingPullReview(
+  slug: string,
+  number: number,
+  head: string,
+  reviewId: string,
+  commentCount: number,
+  event: PullReviewEvent,
+  body: string,
+): Promise<void> {
+  const pull = await pullReviewState(slug, number);
+  checkPendingReview(pull, head, reviewId);
+  if (pendingReviewOf(pull)?.commentCount !== commentCount) {
+    throw new PullChanged("The pending comments changed. Check the review before submitting it.");
+  }
+  if (pull.viewerDidAuthor && event !== "COMMENT")
+    throw new Refusal("You can only comment when reviewing your own pull request");
+  await mutate(
+    `mutation SubmitPendingReview($input: SubmitPullRequestReviewInput!) {
+      submitPullRequestReview(input: $input) { pullRequestReview { id } }
+    }`,
+    { input: { pullRequestReviewId: reviewId, event, body: body.trim() } },
+    "submitPullRequestReview",
+    "GitHub did not submit the pending review",
+  );
+}
+
+/** Reply to a published review thread, or change its resolution with GitHub's permissions. */
+export async function changePullReviewThread(
+  slug: string,
+  number: number,
+  head: string,
+  id: string,
+  action: "reply" | "resolve" | "reopen",
+  body: string,
+): Promise<void> {
+  const payload = await graphql(
+    `query ReviewThreadForWrite($id: ID!) {
+      node(id: $id) {
+        ... on PullRequestReviewThread {
+          ${THREAD_PERMISSIONS} isResolved
+          pullRequest { number headRefOid repository { nameWithOwner } }
+          comments(first: 1) { nodes { fullDatabaseId state } }
+        }
+      }
+    }`,
+    { id },
+  );
+  const thread = payload.data?.node;
+  if (payload.errors?.length) throw new Error(payload.errors[0].message);
+  if (
+    thread?.pullRequest?.number !== number ||
+    thread.pullRequest.repository.nameWithOwner.toLowerCase() !== slug.toLowerCase()
+  ) {
+    throw new Refusal("This review thread does not belong to the pull request");
+  }
+  checkReviewHead(thread.pullRequest.headRefOid, head);
+  const first = thread.comments?.nodes?.[0];
+  if (first?.state !== "SUBMITTED") throw new Refusal("This review thread has not been published");
+  if (action === "reply") {
+    const commentId = String(first.fullDatabaseId ?? "");
+    if (!thread.viewerCanReply || !/^[1-9]\d*$/.test(commentId))
+      throw new Refusal("GitHub does not allow you to reply to this thread");
+    if (!body.trim()) throw new Refusal("The reply is empty");
+    await restSend("POST", `/repos/${slug}/pulls/${number}/comments/${commentId}/replies`, { body: body.trim() });
+    return;
+  }
+  const resolve = action === "resolve";
+  if (thread.isResolved === resolve) return;
+  if (resolve ? !thread.viewerCanResolve : !thread.viewerCanUnresolve) {
+    throw new Refusal(`GitHub does not allow you to ${action} this thread`);
+  }
+  const field = resolve ? "resolveReviewThread" : "unresolveReviewThread";
+  await mutate(
+    `mutation($id: ID!) { ${field}(input: { threadId: $id }) { thread { id } } }`,
+    { id },
+    field,
+    `GitHub did not ${action} the review thread`,
+  );
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

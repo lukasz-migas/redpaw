@@ -39,6 +39,7 @@ const pull: PullDetail = {
   comments: [],
   reviews: [],
   threads: [],
+  pendingReview: null,
   commits: [],
   commitCount: 0,
   forcePushes: [],
@@ -168,6 +169,80 @@ describe("pull request confirmations", () => {
     act(async () => {
       client.setQueryData(["pull", pull.slug, pull.number], { ...pull, ...change });
     });
+
+  it("opens the pending review from the conversation and waits for a decision", async () => {
+    await showPull({ pendingReview: { id: "draft", head: pull.headSha, commentCount: 2, body: "Review summary" } });
+    const view = await vi.waitFor(() => button(mount, "View pending review"));
+    await act(async () => view.click());
+    await act(async () => button(mount, "Submit pending review").click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("2 pending comments");
+    expect(dialog.querySelector("textarea")?.value).toBe("Review summary");
+    const submit = button(dialog, "Submit pending review");
+    expect(submit.disabled).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => {
+      const select = dialog.querySelector("select")!;
+      select.value = "APPROVE";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    expect(write).toHaveBeenCalledExactlyOnceWith("/api/pull/inline-review", {
+      action: "submit",
+      slug: pull.slug,
+      number: pull.number,
+      head: pull.headSha,
+      reviewId: "draft",
+      commentCount: 2,
+      event: "APPROVE",
+      body: "Review summary",
+    });
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(mount.textContent).not.toContain("Pending review on GitHub");
+  });
+
+  it("opens the comment composer from a changed gutter line with a keyboard", async () => {
+    const file = {
+      path: "src/a.txt",
+      status: "added",
+      additions: 1,
+      deletions: 0,
+      patch: "@@ -0,0 +1 @@\n+sample",
+      reviewPatchId: "patch-a",
+      viewed: "UNVIEWED" as const,
+      url: `${pull.url}/files#diff-file`,
+    };
+    await showPull({ files: [file], changedFiles: 1, additions: 1 });
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(client.getQueryData<PullDetail>(["pull", pull.slug, pull.number])?.files[0]?.path).toBe(file.path),
+      );
+    });
+    await act(async () => emitShortcut("pullFiles"));
+    await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="Expand all"]')?.click());
+    const line = await vi.waitFor(() => {
+      const gutter = mount
+        .querySelector("diffs-container")
+        ?.shadowRoot?.querySelector<HTMLElement>("[data-review-number]");
+      expect(gutter).toBeTruthy();
+      return gutter!;
+    });
+    expect(line.getAttribute("aria-label")).toBe("Comment on added line 1");
+    await act(async () =>
+      line.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", composed: true, bubbles: true, cancelable: true }),
+      ),
+    );
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain("src/a.txt, added line 1");
+    expect(dialog?.textContent).toContain("Suggest a replacement");
+    expect(dialog?.querySelector("a")?.href).toBe(file.url);
+    expect(write).not.toHaveBeenCalled();
+    await act(async () => button(dialog!, "Cancel").click());
+    await act(async () => line.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true })));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("src/a.txt, added line 1");
+  });
   const pencil = () => mount.querySelector<HTMLButtonElement>('button[aria-label^="Change the base branch"]');
 
   const openBase = async () => {
