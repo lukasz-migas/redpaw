@@ -1,6 +1,6 @@
 import { isFailing, type RepoRow } from "./board.ts";
 import { type CommitFailures, failedRun } from "./ci.ts";
-import type { FoundPull, PinState, RunSummary } from "./types.ts";
+import type { FoundPull, PinState } from "./types.ts";
 
 interface Reason {
   label: string;
@@ -99,7 +99,7 @@ export function ciFailures(
   pins: PinState[],
 ): CiFailure[] {
   const results = new Map<string, CiFailure>();
-  const currentPins = new Map<string, RunSummary>();
+  const passingPins = new Set<string>();
   const runKey = (slug: string, id: number) => `${slug.toLowerCase()}#${id}`;
   const add = (entry: CiFailure) => {
     const previous = results.get(entry.key);
@@ -120,7 +120,7 @@ export function ciFailures(
     const run = runs[0];
     if (!run) continue;
     const key = runKey(pin.slug, run.id);
-    if (!error) currentPins.set(key, run);
+    if (!error && run.status === "completed" && run.conclusion === "success") passingPins.add(key);
     const job = run.jobs?.find(failedRun);
     if (!job && !failedRun(run)) continue;
     add({
@@ -152,10 +152,9 @@ export function ciFailures(
     for (const check of checks) {
       const url = check.url && /^https?:\/\//i.test(check.url) ? check.url : fallback;
       const target = actionsTarget(slug, url);
-      const key = target ? runKey(slug, target.runId) : `${sourceKey}:${check.url ?? check.name}`;
-      const current = currentPins.get(key);
-      // A pin can show that the same run was restarted or passed before its commit rollup refreshed.
-      if (current && !failedRun(current) && !current.jobs?.some(failedRun)) continue;
+      const key = target ? runKey(slug, target.runId) : `${sourceKey}:${JSON.stringify([check.name, check.url])}`;
+      // Only a confirmed successful run supersedes the check. Live job data may lag or be missing.
+      if (passingPins.has(key)) continue;
       add({ key, slug, title: check.name, url, reasons, warning, ...target });
     }
   }

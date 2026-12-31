@@ -397,7 +397,10 @@ function Job({
   const [open, setOpen] = useState(focused ?? (tone === "bad" || job.status === "in_progress"));
   const details = useRef<HTMLDetailsElement>(null);
   useLayoutEffect(() => {
-    if (focused) details.current?.scrollIntoView({ block: "nearest" });
+    if (focused) {
+      setOpen(true);
+      details.current?.scrollIntoView({ block: "nearest" });
+    }
   }, [focused]);
   // a queued or skipped job has written no log
   const readable = job.status === "in_progress" || (job.status === "completed" && job.conclusion !== "skipped");
@@ -759,7 +762,7 @@ export function RunPage({
   const waitingForRerun = rerun !== null && run.attempt <= rerun.attempt;
   const targetChanged = target !== null && (target.attempt !== run.attempt || run.run.status !== "completed");
   const hasFailedJob = run.jobs.some((job) => job.conclusion === "failure");
-  const canHand = config?.agentHandoff === true && run.run.status === "completed";
+  const canHand = !readOnly && config?.agentHandoff === true && run.run.status === "completed";
   const handTest = canHand
     ? (test: HandoffTest, job: number | null) => setHanding({ kind: "test", slug: run.slug, id: run.run.id, job, test })
     : null;
@@ -790,11 +793,13 @@ export function RunPage({
             {run.attempt > 1 && `, attempt ${run.attempt}`}, updated {ago(run.run.updatedAt, now)} ago
           </span>
         </div>
-        <RunActions
-          run={run}
-          busy={restart.isPending || waitingForRerun}
-          onHand={canHand && hasFailedJob ? () => setHanding({ kind: "run", slug: run.slug, id: run.run.id }) : null}
-        />
+        {!readOnly && (
+          <RunActions
+            run={run}
+            busy={restart.isPending || waitingForRerun}
+            onHand={canHand && hasFailedJob ? () => setHanding({ kind: "run", slug: run.slug, id: run.run.id }) : null}
+          />
+        )}
         {refresh}
         {waitingForRerun && (
           <p className="text-xs text-muted-foreground" role="status">

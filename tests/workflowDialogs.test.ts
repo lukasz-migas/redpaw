@@ -8,6 +8,7 @@ import { buildRows } from "../src/shared/board.ts";
 import type { LocalRepo, RemoteRepo, RunDetail, WorktreeState } from "../src/shared/types.ts";
 import type { WorkflowDispatchPlan } from "../src/shared/workflowDispatch.ts";
 import { PullQueueTab } from "../src/web/components/BoardTabs.tsx";
+import { CiFailures } from "../src/web/components/CiFailures.tsx";
 import { NewWorktreeDialog } from "../src/web/components/NewWorktreeDialog.tsx";
 import { RunPage } from "../src/web/components/RunPage.tsx";
 import { WorkflowDispatchDialog } from "../src/web/components/WorkflowDispatchDialog.tsx";
@@ -45,10 +46,9 @@ function select(field: HTMLSelectElement, value: string): void {
   field.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-it("opens the selected failed job and refreshes the attempt after an explicit job rerun", async () => {
-  const now = new Date().toISOString();
+function failedRun(now: string): RunDetail {
   const runUrl = `https://github.com/${slug}/actions/runs/3`;
-  const run: RunDetail = {
+  return {
     slug,
     workflowName: "CI",
     branch: "main",
@@ -84,6 +84,12 @@ it("opens the selected failed job and refreshes the attempt after an explicit jo
       ],
     })),
   };
+}
+
+it("opens the selected failed job and follows failures after an explicit job rerun", async () => {
+  const now = new Date().toISOString();
+  const run = failedRun(now);
+  const newJob = { ...run.jobs[0]!, id: 13, name: "Tests (13)" };
   client.setQueryData(["run", slug, 3], run);
   client.setQueryData(["config"], { summaryAi: { provider: "none" } });
   const submit = vi.fn();
@@ -94,13 +100,19 @@ it("opens the selected failed job and refreshes the attempt after an explicit jo
       return Response.json({ ok: true });
     }
     if (url.startsWith("/api/run?")) {
-      return Response.json({ ...run, attempt: 2, run: { ...run.run, status: "queued", conclusion: null }, jobs: [] });
+      return Response.json({
+        ...run,
+        attempt: 2,
+        run: { ...run.run, status: "queued", conclusion: null },
+        jobs: [{ ...newJob, status: "queued", conclusion: null }],
+      });
     }
     if (url.startsWith("/api/job?")) {
       logs(url);
       return Response.json({ annotations: [], tests: [], steps: [], log: [] });
     }
     if (url.startsWith("/api/run/reports?")) return Response.json([]);
+    if (url.startsWith("/api/run/compare?")) return Response.json({ tests: [] });
     return Response.json({});
   });
   await show(createElement(RunPage, { slug, runId: 3, now: Date.parse(now), failure: 12 }));
@@ -119,6 +131,77 @@ it("opens the selected failed job and refreshes the attempt after an explicit jo
     await vi.waitFor(() => expect(client.getQueryData<RunDetail>(["run", slug, 3])?.attempt).toBe(2));
   });
   expect(mount.textContent).toContain("attempt 2");
+  expect(mount.querySelector("details[open]")).toBeNull();
+  await act(async () => {
+    client.setQueryData(["run", slug, 3], { ...run, attempt: 2, jobs: [newJob] });
+  });
+  await show(createElement(RunPage, { slug, runId: 3, now: Date.parse(now), failure: 12 }));
+  const detail = mount.querySelector<HTMLDetailsElement>("details[open]");
+  expect(detail?.textContent ?? "").toContain("Tests (13)");
+  expect(logs).toHaveBeenLastCalledWith(expect.stringContaining("jobId=13"));
+  await act(async () => {
+    if (!detail) return;
+    detail.open = false;
+    detail.dispatchEvent(new Event("toggle"));
+  });
+  await show(createElement(RunPage, { slug, runId: 3, now: Date.parse(now) + 1000, failure: 12 }));
+  expect(mount.querySelector("details[open]")).toBeNull();
+});
+
+it("keeps run refresh available without showing rerun or cancel on read-only connections", async () => {
+  const now = new Date().toISOString();
+  const run = failedRun(now);
+  client.setQueryData(["run", slug, 3], run);
+  client.setQueryData(["config"], { summaryAi: { provider: "none" } });
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(url.startsWith("/api/job?") ? { annotations: [], tests: [], steps: [], log: [] } : []),
+  );
+  const page = createElement(RunPage, { slug, runId: 3, now: Date.parse(now), readOnly: true });
+  await show(page);
+  expect(button("Refresh run")).toBeDefined();
+  expect(button("Rerun job")).toBeUndefined();
+  expect(button("Rerun all jobs")).toBeUndefined();
+  expect(button("Rerun failed jobs")).toBeUndefined();
+  await act(async () => {
+    client.setQueryData(["run", slug, 3], { ...run, run: { ...run.run, status: "queued" }, jobs: [] });
+  });
+  await show(createElement(RunPage, page.props));
+  expect(button("Cancel run")).toBeUndefined();
+});
+
+function ciInbox(remoteAt: number, readAt: number, hasMore: boolean) {
+  const cappedRows = buildRows({ local: [], remote: { [slug]: { ...remote, pulls: [], pullCount: 21 } } });
+  const filters = { repos: [slug], state: "open", author: "@me", assignee: "", label: "", text: "" };
+  client.setQueryData(["pulls-search", filters, "queue"], {
+    pages: [{ items: [], total: hasMore ? 51 : 0, hasMore, incomplete: false, readAt }],
+    pageParams: [1],
+  });
+  return createElement(CiFailures, {
+    rows: cappedRows,
+    pins: [],
+    viewer: "alice",
+    remoteAt: new Date(remoteAt).toISOString(),
+  });
+}
+
+it("marks an empty CI inbox as partial while more authored PRs remain", async () => {
+  const now = Date.now();
+  await show(ciInbox(now, now, true));
+  expect(button("Check more of your PRs")).toBeDefined();
+  expect(mount.textContent).toContain("No failures found in the results checked so far.");
+});
+
+it("refreshes cached authored PR results that predate the board when opening CI failures", async () => {
+  const now = Date.now();
+  const fetch = vi.fn(async () =>
+    Response.json({ items: [], total: 0, hasMore: false, incomplete: false, readAt: now }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await show(ciInbox(now, now - 60_000, false));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/api/pulls/search?"), undefined);
+  await show(null);
+  await show(ciInbox(now, now, false));
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 async function loadInputs(plan: WorkflowDispatchPlan, submit = vi.fn()) {

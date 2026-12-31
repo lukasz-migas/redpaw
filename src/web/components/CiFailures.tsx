@@ -55,13 +55,18 @@ export function CiFailures({
   });
   const client = useQueryClient();
   const readAt = useRef(remoteAt);
-  const searchOlder = viewer !== null && extraRepos.length > 0;
   useEffect(() => {
     if (readAt.current === remoteAt) return;
     readAt.current = remoteAt;
     void client.invalidateQueries({ queryKey: ["ci-failure-checks"] }, { cancelRefetch: false });
-    if (searchOlder) void refreshPulls({ cancelRefetch: false });
-  }, [client, remoteAt, refreshPulls, searchOlder]);
+  }, [client, remoteAt]);
+
+  const searchScope = viewer ? extraRepos.join(" ") : "";
+  const oldestSearchRead = Math.min(...(olderPulls?.pages.map((page) => page.readAt ?? 0) ?? []));
+  const boardReadAt = Date.parse(remoteAt ?? "");
+  useEffect(() => {
+    if (searchScope && oldestSearchRead < boardReadAt) void refreshPulls({ cancelRefetch: false });
+  }, [boardReadAt, oldestSearchRead, refreshPulls, searchScope]);
 
   const slugs = new Set(rows.map(({ key }) => key));
   const scopedPins = pins.filter(({ pin }) => slugs.has(pin.slug.toLowerCase()));
@@ -82,7 +87,11 @@ export function CiFailures({
       {partialSearch && <p className="text-xs text-warn">GitHub returned partial results for your pull requests.</p>}
       {loading && <ListLoading label="Reading failed checks" />}
       {failures.length === 0 && !loading && (
-        <p className="rounded-lg border bg-card px-4 py-6 text-sm text-muted-foreground">No CI failures found.</p>
+        <p className="rounded-lg border bg-card px-4 py-6 text-sm text-muted-foreground">
+          {older.hasNextPage || older.error || partialSearch || partial
+            ? "No failures found in the results checked so far."
+            : "No CI failures found."}
+        </p>
       )}
       {failures.length > 0 && (
         <ul className="divide-y overflow-hidden rounded-lg border bg-card">

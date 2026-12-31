@@ -115,6 +115,26 @@ describe("CI failure inbox", () => {
     ).toEqual([]);
   });
 
+  it("preserves a failed commit check while the pin is still catching up", () => {
+    const rows = buildRows({ local: [], remote: { "org/app": { ...remote, pulls: [] } } });
+    const sources = commitFailureSources(rows, null);
+    const url = `${run.url}/job/123`;
+    const reads = new Map([[`org/app@${mainSha}`, { data: { checks: [{ name: "Tests", url }] } }]]);
+    const live = { ...run, status: "in_progress", conclusion: null, jobs: [] };
+    expect(ciFailures(sources, reads, [{ ...pin, runs: [live] }])).toEqual([
+      expect.objectContaining({ runId: 42, jobId: 123, url }),
+    ]);
+  });
+
+  it("keeps distinct external checks that share one dashboard link", () => {
+    const rows = buildRows({ local: [], remote: { "org/app": { ...remote, pulls: [] } } });
+    const sources = commitFailureSources(rows, null);
+    const url = "https://ci.example.org/result";
+    const checks = ["Coverage", "Lint"].map((name) => ({ name, url }));
+    const reads = new Map([[`org/app@${mainSha}`, { data: { checks } }]]);
+    expect(ciFailures(sources, reads, []).map(({ title }) => title)).toEqual(["Coverage", "Lint"]);
+  });
+
   it("uses a job link already polled for a pinned run that's still in progress", () => {
     const job = {
       id: 123,
