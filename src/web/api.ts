@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
 import type { CommitHistory, GitHubHistory } from "../shared/insights.ts";
+import type { FollowUpCommit } from "../shared/pullFollowUp.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -40,6 +41,7 @@ import type {
   FoundPull,
   GitHubUsage,
   GreenMerge,
+  HealthBranchRules,
   InboxItem,
   IssueFilters,
   IssueLookup,
@@ -82,6 +84,7 @@ import type {
 } from "../shared/types.ts";
 import { describeRetry, MERGE_BATCH_LIMIT } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
+import type { WorkflowDispatchPlan } from "../shared/workflowDispatch.ts";
 import {
   invalidateSearches,
   mergedPull,
@@ -215,6 +218,15 @@ export function useRefs(path: string | null, stamp = "") {
     queryFn: () => json<RepoRefs>(`/api/git/refs?path=${encodeURIComponent(path ?? "")}`),
     enabled: path !== null,
     staleTime: 60_000,
+  });
+}
+
+/** Starting refs for a new worktree in the chosen clone. */
+export function useWorktreeRefs(path: string | null) {
+  return useQuery({
+    queryKey: ["worktree-refs", path],
+    queryFn: () => json<{ refs: string[] }>(`/api/git/worktree-refs?path=${encodeURIComponent(path ?? "")}`),
+    enabled: path !== null,
   });
 }
 
@@ -418,6 +430,17 @@ export function usePullBases(slug: string | null) {
     queryKey: ["pull-bases", slug?.toLowerCase()],
     queryFn: () => json<{ branches: string[] }>(`/api/pull/bases?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
+  });
+}
+
+/** All original commits available to backport from a merged pull request. */
+export function useBackportCommits(slug: string, number: number, enabled: boolean) {
+  const params = new URLSearchParams({ slug, number: String(number) });
+  return useQuery({
+    queryKey: ["backport-commits", slug.toLowerCase(), number],
+    queryFn: () => json<{ headSha: string; commits: FollowUpCommit[] }>(`/api/pull/follow-up/commits?${params}`),
+    enabled,
+    retry: false,
   });
 }
 
@@ -687,11 +710,21 @@ export function useBumpAction() {
  * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
  * the board changes, and after the health settings are saved.
  */
-export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
+export function useHealth() {
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers
   const { report, lastError } = useBoardReport("health", "/api/repo-health", healthByKey);
-  return { health: report.data, error: report.error ?? lastError };
+  return { health: report.data, error: report.error ?? lastError, updating: report.isPlaceholderData };
+}
+
+/** Load one GitHub repo's effective ruleset rules when its Health tab is shown. */
+export function useHealthBranchRules(slug: string, branch: string | null) {
+  return useQuery({
+    queryKey: ["health-branch-rules", slug, branch],
+    queryFn: () => json<HealthBranchRules>(`/api/repo/health-rules?slug=${encodeURIComponent(slug)}`),
+    staleTime: 60_000,
+    retry: false,
+  });
 }
 
 /** Settings the health checks read; hiding a repo changes the board baselines too. */
@@ -970,13 +1003,18 @@ export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
 }
 
 /** The pull request browser, as `useIssueSearch`. */
-export function usePullSearch(filters: PullFilters, enabled: boolean) {
-  return useBoardSearch<FoundPull>("pulls", filters, enabled);
+export function usePullSearch(filters: PullFilters, enabled: boolean, queue = false) {
+  return useBoardSearch<FoundPull>("pulls", filters, enabled, queue);
 }
 
-function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<string>, enabled: boolean) {
+function useBoardSearch<Item>(
+  kind: "issues" | "pulls",
+  filters: SearchFilters<string>,
+  enabled: boolean,
+  queue = false,
+) {
   return useInfiniteQuery({
-    queryKey: [`${kind}-search`, filters],
+    queryKey: queue ? [`${kind}-search`, filters, "queue"] : [`${kind}-search`, filters],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({
         state: filters.state,
@@ -989,6 +1027,7 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
         noassignee: filters.noAssignee ? "1" : "",
         page: String(pageParam),
       });
+      if (queue) query.set("queue", "1");
       for (const slug of filters.repos) query.append("repo", slug);
       return json<SearchPage<Item>>(`/api/${kind}/search?${query}`);
     },
@@ -999,7 +1038,7 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
     // a search is read again only after one of our own writes (searchCache.ts) or once the cache
     // has let go of it (5 minutes after the tab closed)
     staleTime: Number.POSITIVE_INFINITY,
-    placeholderData: keepPreviousData,
+    placeholderData: queue ? undefined : keepPreviousData,
   });
 }
 
@@ -1628,6 +1667,19 @@ export function useWorkflows(slug: string | null) {
       json<{ workflows: Workflow[]; branches: string[] }>(`/api/workflows?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
     staleTime: 60_000,
+  });
+}
+
+/** Load the input form for a specific branch or tag chosen in the workflow dialog. */
+export function useWorkflowDispatchPlan(slug: string | null, workflowId: number | null, ref: string | null) {
+  return useQuery({
+    queryKey: ["workflow-dispatch", slug, workflowId, ref],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams({ slug: slug ?? "", workflowId: String(workflowId), ref: ref ?? "" });
+      return json<WorkflowDispatchPlan>(`/api/workflows/dispatch?${query}`, { signal });
+    },
+    enabled: Boolean(slug && workflowId && ref),
+    retry: false,
   });
 }
 

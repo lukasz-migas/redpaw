@@ -64,6 +64,7 @@ async function token(): Promise<string> {
 
 /** GitHub requests sent at once; more wait their turn. GitHub asks clients not to send many in parallel. */
 const MAX_REQUESTS = 6;
+const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
 
 let requestsRunning = 0;
 const requestsWaiting: (() => void)[] = [];
@@ -430,28 +431,32 @@ function withCause(error: unknown): unknown {
  */
 async function request(
   url: string,
-  init: RequestInit = {},
+  { timeoutMs = GITHUB_REQUEST_TIMEOUT_MS, ...init }: RequestInit & { timeoutMs?: number } = {},
   onSlot?: () => void,
   write = !["GET", "HEAD"].includes(init.method ?? "GET") && url !== `${API}/graphql`,
 ): Promise<Response> {
   const resource = url.startsWith(`${API}/`) ? resourceOf(url) : null;
   const send = () =>
     limited(async () => {
+      init.signal?.throwIfAborted();
       onSlot?.();
       const api = resource !== null;
       const paused = api ? pausedFor(url) : null;
       if (paused) throw paused;
       const method = init.method ?? "GET";
+      const authorization = `Bearer ${await token()}`;
+      init.signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetch(url, {
         ...init,
         headers: {
-          Authorization: `Bearer ${await token()}`,
+          Authorization: authorization,
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": APP_NAME,
           ...init.headers,
         },
-        signal: init.signal ?? AbortSignal.timeout(30_000),
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
       }).catch((error: unknown) => {
         throw withCause(error);
       });
@@ -955,14 +960,15 @@ function rememberEtag(pathname: string, entry: { etag: string; body: Json; size:
  * REST GET with ETag revalidation; a 304 answer does not count against the rate limit.
  * Pass null instead of a cache for responses that are not worth keeping on disk; those are kept
  * in memory for a while instead. A GET of the same path already in flight is shared, and its
- * answer must not be changed by the caller.
+ * answer must not be changed by the caller. Reads with a signal have independent cancellation.
  */
-export async function restGet(cache: Cache | null, pathname: string): Promise<Json> {
-  return shared(`GET ${pathname}`, async () => {
+export async function restGet(cache: Cache | null, pathname: string, signal?: AbortSignal): Promise<Json> {
+  const load = async () => {
     const key = `etag:${pathname}`;
     const cached = cache ? cache.get<{ etag: string; body: Json }>(key) : (memoryEtags.get(pathname) ?? null);
     const response = await request(`${API}${pathname}`, {
       headers: cached ? { "If-None-Match": cached.etag } : {},
+      signal,
     });
     if (response.status === 304 && cached) {
       // still in use, so not pruned as old
@@ -979,7 +985,8 @@ export async function restGet(cache: Cache | null, pathname: string): Promise<Js
     if (etag && cache) cache.set(key, { etag, body });
     else if (etag) rememberEtag(pathname, { etag, body, size: text.length });
     return body;
-  });
+  };
+  return signal ? load() : shared(`GET ${pathname}`, load);
 }
 
 /** A GitHub answer that was not a success, with its status. */
@@ -1003,7 +1010,7 @@ export async function restDownload(
   accept?: string,
 ): Promise<Buffer> {
   const response = await request(`${API}${pathname}`, {
-    signal: AbortSignal.timeout(120_000),
+    timeoutMs: 120_000,
     headers: accept ? { Accept: accept } : {},
   });
   if (!response.ok || !response.body) {
@@ -1172,16 +1179,18 @@ export function searchIssues(filters: IssueFilters, page: number): Promise<Issue
  * each open one merges without conflicts and how its checks stand. Search does not say, so GitHub is
  * asked once more for the page; when that fails the page comes without them.
  */
-export async function searchPulls(filters: PullFilters, page: number): Promise<PullSearchPage> {
+export async function searchPulls(filters: PullFilters, page: number, queue = false): Promise<PullSearchPage> {
   const ids = new Map<string, string>();
   const result = await search(pullSearchQuery(filters), filters, page, (item) => {
     const pull = foundPull(item);
     if (pull?.state === "open" && typeof item.node_id === "string") ids.set(pull.url, item.node_id);
     return pull;
   });
-  const states = await openStates([...ids.values()]).catch(() => new Map<string, OpenState>());
+  const inScope = result.items.flatMap((pull) => ids.get(pull.url) ?? []);
+  const states = await openStates(inScope, queue).catch(() => new Map<string, OpenState>());
   return {
     ...result,
+    ...(queue ? { readAt: Date.now() } : {}),
     items: result.items.map((pull) => {
       const state = states.get(ids.get(pull.url) ?? "");
       return state ? { ...pull, ...state } : pull;
@@ -1190,19 +1199,30 @@ export async function searchPulls(filters: PullFilters, page: number): Promise<P
 }
 
 /** What GitHub search does not say of an open pull request. */
-type OpenState = Pick<FoundPull, "mergeable" | "checks" | "stack">;
+type OpenState = Pick<FoundPull, "mergeable" | "checks" | "stack" | "queue"> &
+  Partial<Pick<FoundPull, "state" | "isDraft">>;
 
 /**
  * Whether pull requests, by GraphQL node id, merge without conflicts, their checks and their place in
  * a stack; one query for them all.
  */
-async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
+async function openStates(ids: string[], queue: boolean): Promise<Map<string, OpenState>> {
   if (ids.length === 0) return new Map();
+  const queueFields = queue
+    ? `state isDraft headRefOid baseRefName mergeStateStatus reviewDecision
+       reviewRequests(first: 1) { totalCount }
+       autoMergeRequest { enabledAt }
+       repository {
+         viewerPermission isArchived mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+         defaultBranchRef { target { ... on Commit { statusCheckRollup { state } } } }
+       }`
+    : "";
   const payload = await graphql(
     `query PullMergeable($ids: [ID!]!) {
       nodes(ids: $ids) {
         ... on PullRequest {
           id mergeable ${STACK_PLACE_FIELDS}
+          ${queueFields}
           commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
         }
       }
@@ -1213,8 +1233,34 @@ async function openStates(ids: string[]): Promise<Map<string, OpenState>> {
   return new Map(
     nodes.flatMap((node): [string, OpenState][] => {
       if (typeof node?.id !== "string") return [];
-      const checks = checkState(node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
-      return [[node.id, { mergeable: mergeableOf(node.mergeable), checks, stack: stackPlace(node) }]];
+      const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+      const open: OpenState = {
+        mergeable: mergeableOf(node.mergeable),
+        checks: checkState(rollup?.state),
+        stack: stackPlace(node),
+      };
+      if (!queue) return [[node.id, open]];
+      if (node.state === "CLOSED" || node.state === "MERGED") {
+        return [[node.id, { state: node.state === "CLOSED" ? "closed" : "merged" }]];
+      }
+      const repo = node.repository;
+      if (node.state === "OPEN" && typeof node.mergeStateStatus === "string" && repo) {
+        open.isDraft = node.isDraft === true;
+        if (!rollup && repo.defaultBranchRef?.target?.statusCheckRollup) open.checks = "EXPECTED";
+        open.queue = {
+          headSha: node.headRefOid,
+          baseRef: node.baseRefName,
+          mergeState: node.mergeStateStatus,
+          reviewDecision: node.reviewDecision ?? null,
+          reviewRequests: node.reviewRequests?.totalCount ?? null,
+          autoMerge: Boolean(node.autoMergeRequest),
+          canMerge:
+            !repo.isArchived &&
+            ["ADMIN", "MAINTAIN", "WRITE"].includes(repo.viewerPermission) &&
+            Boolean(repo.mergeCommitAllowed || repo.squashMergeAllowed || repo.rebaseMergeAllowed),
+        };
+      }
+      return [[node.id, open]];
     }),
   );
 }

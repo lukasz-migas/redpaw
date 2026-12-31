@@ -2,17 +2,28 @@
 
 import type { Hono } from "hono";
 import type { AppEnv } from "../app.ts";
-import { repoHealth } from "../health.ts";
+import { healthBranchRules, repoHealth } from "../health.ts";
 import { turnOnBranchDeletion } from "../pulls.ts";
 import { attempt, message, type RouteContext, readBody } from "./shared.ts";
 
 /** Register the routes of the repo health checks. */
 export function healthRoutes(app: Hono<AppEnv>, { board, trackedSlug, record }: RouteContext): void {
   /**
-   * The health checks of every visible clone, read from its default branch as last fetched. Not
-   * `/api/health`, which the tray app probes (ADR 0015).
+   * The health checks of every visible repo. `/api/health` is the tray app's probe.
    */
   app.get("/api/repo-health", (c) => attempt(c, 500, () => repoHealth(board.snapshot, board.config)));
+
+  /** Effective ruleset rules are read only when opening one repo's Health tab. */
+  app.get("/api/repo/health-rules", (c) => {
+    const slug = trackedSlug(c.req.query("slug"));
+    if (!slug || board.config.hidden.includes(slug.toLowerCase())) {
+      return c.json({ error: "Choose a visible GitHub repository on the board." }, 400);
+    }
+    const repo = board.snapshot.remote[slug.toLowerCase()];
+    const branch = repo?.defaultBranch;
+    if (!branch || repo.error) return c.json({ error: "GitHub's default branch is unavailable." }, 409);
+    return attempt(c, 502, () => healthBranchRules(slug, branch));
+  });
 
   /** Turn on GitHub's deleting of merged branches in a repo on the board, for its health check. */
   app.post("/api/repo/delete-merged-branches", async (c) => {

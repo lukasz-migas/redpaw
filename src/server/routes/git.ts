@@ -3,7 +3,7 @@
 import type { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
-import { localKey } from "../../shared/board.ts";
+import { localKey, mainReadError, worktreeDir } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
 import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
@@ -33,11 +33,12 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
-import { git, hasCommit, parseStatus } from "../git.ts";
+import { git, hasCommit, type LocalScope, parseStatus } from "../git.ts";
 import {
   bulk,
   bulkSize,
   commit,
+  createWorktree,
   diffForChange,
   fetchRepo,
   fileDiff,
@@ -54,6 +55,7 @@ import {
   runPreCommit,
   switchBranch,
   worktreeBlob,
+  worktreeRefs,
 } from "../gitActions.ts";
 import { listBranches, mergedPullHeads } from "../github.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
@@ -87,14 +89,36 @@ import {
   sideOf,
   strings,
   unknownWorktree,
+  unreadableWorktree,
   worktreeFields,
 } from "./shared.ts";
 
 /** Register the routes of local git. Every one names a worktree on the board. */
 export function gitRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, claimWorktree, withWorktree, trackedSlug, record, history }: RouteContext,
+  {
+    board,
+    cache,
+    ai,
+    findWorktree,
+    claimWorktree,
+    withWorktree,
+    trackedSlug,
+    pullTarget,
+    record,
+    history,
+  }: RouteContext,
 ): void {
+  const findClone = (dir: unknown) => {
+    const clone = board.snapshot.local.find((repo) => repo.path === dir);
+    if (!clone) return null;
+    const error = mainReadError(clone);
+    if (error) throw unreadableWorktree(error);
+    return clone;
+  };
+  // Commit objects are readable directly from a bare clone as well as a checked-out worktree.
+  const commitPath = (dir: unknown) => findWorktree(dir)?.worktree.path ?? findClone(dir)?.path;
+
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -154,6 +178,13 @@ export function gitRoutes(
     return attempt(c, 500, () => listRefs(found.worktree.path));
   });
 
+  /** Fully qualified refs the chosen clone can open in a new worktree. */
+  app.get("/api/git/worktree-refs", async (c) => {
+    const clone = findClone(c.req.query("path"));
+    if (!clone) return unknownWorktree(c);
+    return attempt(c, 500, async () => ({ refs: await worktreeRefs(clone.path) }));
+  });
+
   /** Commit count of a worktree's HEAD and how far it is ahead of and behind the default branch. */
   app.get("/api/git/branch-stats", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -166,15 +197,13 @@ export function gitRoutes(
    * (compared with `base` when given, for a range of commits); without, as in HEAD or on disk now.
    */
   app.get("/api/git/blob", async (c) => {
-    const found = findWorktree(c.req.query("path"));
-    if (!found) return unknownWorktree(c);
-    const { sha, file = "", base } = c.req.query();
+    const { path, sha, file = "", base } = c.req.query();
+    const cwd = sha ? commitPath(path) : findWorktree(path)?.worktree.path;
+    if (!cwd) return unknownWorktree(c);
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
     return blob(c, file, Boolean(sha), () =>
-      sha
-        ? commitBlob(found.worktree.path, sha, file, side, base || undefined)
-        : worktreeBlob(found.worktree.path, file, side),
+      sha ? commitBlob(cwd, sha, file, side, base || undefined) : worktreeBlob(cwd, file, side),
     );
   });
 
@@ -199,16 +228,16 @@ export function gitRoutes(
 
   /** The diff of one file a commit changed, or a range of commits changed when `base` is given. */
   app.get("/api/git/commit-diff", async (c) => {
-    const found = findWorktree(c.req.query("path"));
-    if (!found) return unknownWorktree(c);
-    const { sha = "", file = "", base } = c.req.query();
+    const { path, sha = "", file = "", base } = c.req.query();
+    const cwd = commitPath(path);
+    if (!cwd) return unknownWorktree(c);
     return attempt(c, 500, async () => ({
-      patch: await commitFileDiff(found.worktree.path, sha, file, base || undefined),
+      patch: await commitFileDiff(cwd, sha, file, base || undefined),
     }));
   });
 
   /** Refresh even after a failure, since hooks can leave changes or a commit can precede a failed push. */
-  const writeWorktree = <T>(path: string, scope: "clone" | "worktree", work: () => Promise<T>): Promise<T> =>
+  const writeWorktree = <T>(path: string, scope: LocalScope, work: () => Promise<T>): Promise<T> =>
     withWorktree(path, async () => {
       try {
         return await work();
@@ -217,6 +246,43 @@ export function gitRoutes(
         await board.refreshLocal([path], scope).catch(() => undefined);
       }
     });
+
+  /** Create a parallel checkout in the clone's usual worktree location. */
+  app.post("/api/git/worktree", async (c) => {
+    const body = await readBody(c);
+    const clone = findClone(body.path);
+    if (!clone) return unknownWorktree(c);
+    const { branch, startRef, headSha } = body;
+    if (typeof branch !== "string" || !branch) return c.json({ error: "Choose a branch name." }, 400);
+    const target = pullTarget(body.slug, body.number);
+    let start: Parameters<typeof createWorktree>[2];
+    if (target) {
+      if (
+        clone.slug?.toLowerCase() !== target.slug.toLowerCase() ||
+        typeof headSha !== "string" ||
+        !/^[a-f0-9]{40}$/.test(headSha)
+      ) {
+        return c.json({ error: "Choose a clone of this pull request's repository and reload the pull request." }, 400);
+      }
+      start = { ...target, sha: headSha };
+    } else {
+      if (body.slug !== undefined || body.number !== undefined || (startRef !== null && typeof startRef !== "string")) {
+        return c.json({ error: "Choose a local branch, starting ref, or pull request." }, 400);
+      }
+      start = startRef;
+    }
+    const fields = {
+      type: "git.worktree" as const,
+      summary: target ? `Created worktree for #${target.number} on ${branch}` : `Created worktree on ${branch}`,
+      repo: repoName(clone),
+      path: worktreeDir(clone.path, branch),
+      branch,
+      link: target ? { page: "pull" as const, ...target } : undefined,
+    };
+    return attempt(c, 500, () =>
+      writeWorktree(clone.path, "layout", () => record(c, fields, () => createWorktree(clone.path, branch, start))),
+    );
+  });
 
   /** Use the clone's exact path since a GitHub repo may have several independent clones on the board. */
   const stashClone = (clone: unknown) => board.snapshot.local.find((repo) => repo.path === clone && !repo.error);

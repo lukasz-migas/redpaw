@@ -103,6 +103,7 @@ export function parsePyproject(
   name: string | null;
   version: string | null;
   requiresPython: string | null;
+  requiresPythonLine: number | null;
   dependencies: string[];
   optional: string[];
 } {
@@ -110,6 +111,7 @@ export function parsePyproject(
     name: null as string | null,
     version: null as string | null,
     requiresPython: null as string | null,
+    requiresPythonLine: null as number | null,
     dependencies: [] as string[],
     optional: [] as string[],
   };
@@ -133,8 +135,10 @@ export function parsePyproject(
     if (table === "project") {
       if (key === "name") result.name = tomlStrings(value)[0] ?? null;
       else if (key === "version") result.version = tomlStrings(value)[0] ?? null;
-      else if (key === "requires-python") result.requiresPython = tomlStrings(value)[0] ?? null;
-      else if (key === "dependencies")
+      else if (key === "requires-python") {
+        result.requiresPython = tomlStrings(value)[0] ?? null;
+        result.requiresPythonLine = firstLine;
+      } else if (key === "dependencies")
         result.dependencies.push(
           ...tomlStrings(value, (requirement, offset) =>
             onDependency?.(requirement, false, firstLine + value.slice(0, offset).split("\n").length - 1),
@@ -187,8 +191,8 @@ export interface ManifestFile {
   declarations: ManifestDeclaration[];
 }
 
-/** Property locations inside the top-level npm dependency objects. The JSON is already parsed. */
-function npmDependencyLines(text: string): Map<string, number> {
+/** Property locations one level inside a package.json field. The JSON is already parsed. */
+export function npmPropertyLines(text: string): Map<string, number> {
   const lines = new Map<string, number>();
   let field = "";
   let depth = 0;
@@ -242,7 +246,7 @@ export function manifestFile(text: string, ecosystem: Ecosystem): ManifestFile |
     return null;
   }
   if (!isRecord(json)) return null;
-  const lines = npmDependencyLines(text);
+  const lines = npmPropertyLines(text);
   const peerMeta = isRecord(json.peerDependenciesMeta) ? json.peerDependenciesMeta : {};
   const optionalDeps = isRecord(json.optionalDependencies) ? json.optionalDependencies : {};
   for (const field of NPM_DEPENDENCY_FIELDS) {
