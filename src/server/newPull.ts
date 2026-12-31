@@ -10,6 +10,7 @@ import { type Cache, isSlug } from "./config.ts";
 import { git, parseSlug, parseStatus } from "./git.ts";
 import { push, pushTo } from "./gitActions.ts";
 import { type Json, listBranches, restGet, restSend } from "./github.ts";
+import { Refusal } from "./history.ts";
 import { linkedIssueOf } from "./issues.ts";
 import { stackNewPull, stackUnder } from "./stacks.ts";
 import { COMMIT_DIFF_BUDGET, type CommitFile, commitMaterial } from "./summaries.ts";
@@ -245,13 +246,24 @@ export async function createPull(
   const title = request.title.trim();
   if (!title) throw new Error("The pull request needs a title");
   const plan = await prepare(cache, cwd, slug, { target: request.target, base: request.base });
+  const { expectedBranch } = request;
+  if (expectedBranch !== undefined) {
+    const head = await git(cwd, ["symbolic-ref", "--quiet", "HEAD"], { okCodes: [1] });
+    if (plan.head !== expectedBranch || head.trim() !== `refs/heads/${expectedBranch}`)
+      throw new Refusal(
+        `The worktree is no longer on ${expectedBranch}. Reopen the composer from the intended branch.`,
+      );
+  }
   if (plan.existing && reuseOpen && plan.existingBase === plan.base) {
     return { slug: plan.target, number: plan.existing.number, url: plan.existing.url, warnings: [], existing: true };
   }
   if (plan.existing) throw new Error(`${plan.head} already has a pull request: #${plan.existing.number}`);
   // the pull request comes from the branch on origin, which may have another name than the local one
   if (plan.target === slug && plan.remoteBranch === plan.base) throw new Error("The branch is the base branch");
-  if (plan.needsPush) await (plan.remoteBranch === plan.head ? push(cwd) : pushTo(cwd, plan.remoteBranch));
+  if (plan.needsPush) {
+    if (expectedBranch !== undefined) await pushTo(cwd, plan.remoteBranch, expectedBranch);
+    else await (plan.remoteBranch === plan.head ? push(cwd) : pushTo(cwd, plan.remoteBranch));
+  }
   const created = await restSend("POST", `/repos/${plan.target}/pulls`, {
     title,
     body: request.body,

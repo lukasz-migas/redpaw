@@ -5,10 +5,11 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildRows } from "../src/shared/board.ts";
-import type { LocalRepo, RemoteRepo, WorktreeState } from "../src/shared/types.ts";
+import type { LocalRepo, PullDetail, RemoteRepo, WorktreeState } from "../src/shared/types.ts";
 import type { WorkflowDispatchPlan } from "../src/shared/workflowDispatch.ts";
 import { PullQueueTab } from "../src/web/components/BoardTabs.tsx";
 import { NewWorktreeDialog } from "../src/web/components/NewWorktreeDialog.tsx";
+import { PullFollowUpDialog } from "../src/web/components/PullFollowUpDialog.tsx";
 import { WorkflowDispatchDialog } from "../src/web/components/WorkflowDispatchDialog.tsx";
 
 const slug = "org/app";
@@ -127,6 +128,29 @@ it("requires a new clone selection when the chosen worktree destination disappea
   expect(button("Create worktree")?.disabled).toBe(true);
   await act(async () => select(document.querySelector("select")!, second));
   expect(button("Create worktree")?.disabled).toBe(false);
+});
+
+it("requires a new clone and preview when a follow-up destination disappears", async () => {
+  const first = "/repo/app";
+  const second = "/other/app";
+  const secondMain = { path: second, clone: second, isMain: true, branch: "main" } as WorktreeState;
+  const local = { path: first, slug, worktrees: [secondMain] } as LocalRepo;
+  const pull = { slug, number: 7, baseRef: "main", headSha: "head" } as PullDetail;
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ ref: "refs/heads/main", targetSha: "target", path: first, changes: [], confirmation: "preview" }),
+  );
+  const dialog = (local: LocalRepo) =>
+    createElement(PullFollowUpDialog, { kind: "revert", local, pull, onClose: () => {} });
+  const ready = () => button("Prepare in new worktree")?.disabled === false;
+  await show(dialog(local));
+  await act(async () => button("Preview change")?.click());
+  await vi.waitFor(() => expect(ready()).toBe(true));
+  await show(dialog({ ...local, error: "Clone removed" }));
+  expect(ready()).toBe(false);
+  expect(document.querySelector("select")?.value).toBe("");
+  await act(async () => select(document.querySelector("select")!, second));
+  expect(button("Preview change")?.disabled).toBe(false);
+  expect(ready()).toBe(false);
 });
 
 it("searches the PR queue only in tracked repositories that can still be changed", async () => {

@@ -31,6 +31,8 @@ export const ACTION_TYPES = [
   "git.tag",
   "git.release-run",
   "pull.create",
+  "pull.revert",
+  "pull.backport",
   "pull.comment",
   "pull.approve",
   "pull.request-changes",

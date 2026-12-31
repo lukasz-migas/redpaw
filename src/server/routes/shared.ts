@@ -150,8 +150,11 @@ export function strings(value: unknown): string[] {
 export function newPullOf(body: Record<string, unknown>, path: string, slug: string): NewPull | null {
   const base = typeof body.base === "string" && body.base ? body.base : null;
   if (!base || typeof body.title !== "string" || !body.title.trim()) return null;
+  const { expectedBranch } = body;
+  if (expectedBranch !== undefined && (typeof expectedBranch !== "string" || !expectedBranch)) return null;
   return {
     path,
+    expectedBranch,
     target: typeof body.target === "string" && body.target ? body.target : slug,
     base,
     title: body.title,
