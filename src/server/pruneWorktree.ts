@@ -17,8 +17,6 @@ const OPERATION_FILES = [
   "sequencer",
   "index.lock",
 ];
-/** T3 Code snapshots each agent turn here, in submodules too, even when nothing changed. */
-const AGENT_CHECKPOINTS = "refs/t3/*/checkpoints/*";
 
 async function statIfPresent(directory: string): Promise<Stats | null> {
   try {
@@ -77,9 +75,8 @@ async function checkCheckout(root: string, directory: string, parentModules?: st
       throw problem("its Git repository uses a separate or shared worktree layout");
     }
     if (await read(["rev-parse", "--verify", "-q", "refs/stash"], [1])) throw problem("it has a stash");
-    // --exclude applies only to the --all after it, so work on HEAD or in a reflog still counts
-    const local = ["HEAD", `--exclude=${AGENT_CHECKPOINTS}`, "--all", "--reflog"];
-    if (await read(["rev-list", "-1", ...local, "--not", "--remotes"])) {
+    // Not --all: tools keep refs of their own, such as a coding agent's snapshot of every turn
+    if (await read(["rev-list", "-1", "HEAD", "--branches", "--tags", "--reflog", "--not", "--remotes"])) {
       throw problem("it has Git history outside its remote-tracking branches");
     }
   }

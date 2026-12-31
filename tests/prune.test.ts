@@ -280,24 +280,26 @@ describe("pruneBranch", () => {
     expect(run(dir, "rev-parse", "done")).toBe(sha);
   });
 
-  it("ignores T3 Code checkpoints in a submodule, but not local work beside them", async () => {
+  it("ignores refs a tool keeps in a submodule, but not a local branch or tag beside them", async () => {
     const { root, dir, wt } = makeClone();
     const submodule = addSubmodule(wt("done"), path.join(root, "upstream.git"), "vendor");
     const checkpoint = (ordinal: number) => {
-      const commit = run(submodule, ...commitAs, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "t3 checkpoint");
-      run(submodule, "update-ref", `refs/t3/orchestration-v2/checkpoints/abc/ordinal/${ordinal}`, commit);
+      const commit = run(submodule, ...commitAs, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "checkpoint");
+      run(submodule, "update-ref", `refs/some-tool/checkpoints/${ordinal}`, commit);
     };
     checkpoint(0);
     const local = run(submodule, ...commitAs, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "local work");
-    run(submodule, "update-ref", "refs/heads/keep-local", local);
     const sha = run(dir, "rev-parse", "done");
 
-    await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow(
-      'Submodule "vendor": it has Git history outside',
-    );
-    expect(existsSync(submodule)).toBe(true);
+    for (const ref of ["refs/heads/keep-local", "refs/tags/keep-local"]) {
+      run(submodule, "update-ref", ref, local);
+      await expect(pruneBranch(dir, "done", sha, wt("done"))).rejects.toThrow(
+        'Submodule "vendor": it has Git history outside',
+      );
+      expect(existsSync(submodule)).toBe(true);
+      run(submodule, "update-ref", "-d", ref);
+    }
 
-    run(submodule, "branch", "-D", "keep-local");
     checkpoint(1);
     expect(await pruneBranch(dir, "done", sha, wt("done"))).toBe("Removed the worktree and the branch");
     expect(existsSync(wt("done"))).toBe(false);
