@@ -703,6 +703,8 @@ export interface Config {
   attentionFilters: AttentionFilter[];
   /** Named sets of repos that the board can be narrowed to, in the order the picker lists them. */
   groups: RepoGroup[];
+  /** Expected GitHub release asset filenames, by lower-case repository slug. */
+  releaseAssets?: Record<string, string[]>;
   /** Repo health checks that run (ADR 0023). */
   healthChecks: HealthCheckId[];
   /** Months after the last tag at which a repo's release counts as stale. */
@@ -821,6 +823,8 @@ export interface ReleaseRepo {
   fetchedAt: string | null;
   /** The newest tag reachable from the default branch. */
   tag: string | null;
+  /** The commit of the newest reachable tag, when known. */
+  tagSha?: string | null;
   tagDate: string | null;
   /** Commits on the default branch since the tag, newest first (capped). */
   commits: { sha: string; subject: string }[];
@@ -1486,12 +1490,38 @@ export interface CommitRemote {
   pulls: CommitPull[];
 }
 
-/** Outcome of one repo or worktree in a "fetch all" or "pull all". */
+/** A clone, worktree, or idle default branch selected in a bulk sync preview. */
+export interface BulkSyncTarget {
+  kind: "clone" | "worktree" | "default";
+  clone: string;
+  path: string;
+  branch: string | null;
+  /** Opaque confirmation of the remote configuration and, for a pull, the compared refs. */
+  refs: string | null;
+}
+
+/** Local state shown before confirming a bulk sync. */
+export interface BulkSyncPreview {
+  target: BulkSyncTarget;
+  name: string;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  fetchedAt: string | null;
+  stale: boolean;
+  skip: string | null;
+}
+
+/** Outcome of one clone, worktree, or branch in a bulk action. */
 export interface BulkResult {
   path: string;
   name: string;
   ok: boolean;
   message: string;
+  /** Clone that owns a selected sync target. */
+  clone?: string;
+  /** A selected sync target refused before the Git write. */
+  skipped?: boolean;
   /** Not done but queued to retry after a GitHub rate limit (ADR 0028): when, ISO 8601. */
   queuedAt?: string;
 }

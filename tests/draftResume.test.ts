@@ -9,7 +9,7 @@ import type { LocalRepo, PullPlan, ReleaseRepo, RemoteRepo, Snapshot, WorktreeSt
 import { DraftsDialog } from "../src/web/components/DraftsDialog.tsx";
 import { IssueDialog } from "../src/web/components/IssueDialog.tsx";
 import { NewPullDialog } from "../src/web/components/NewPullDialog.tsx";
-import { RepoRelease } from "../src/web/components/ReleasesTab.tsx";
+import { ReleaseCard, RepoRelease } from "../src/web/components/ReleasesTab.tsx";
 import { resolveDraft, useDraftEditorFocus } from "../src/web/draftResume.ts";
 import { discardDraft, draftText, listDrafts } from "../src/web/drafts.ts";
 
@@ -102,6 +102,16 @@ describe("resolving a target", () => {
     expect(
       await resolveDraft({ kind: "release", repoKey: "org/app", sha: "abc1233" }, rows, snapshot, client),
     ).toContain("different commit");
+  });
+
+  it.each([
+    ["abc1234", 0],
+    ["def5678", 1],
+  ] as const)("resumes prepared notes for the latest tag at branch head %s", async (sha, commitCount) => {
+    vi.stubGlobal("fetch", async () => Response.json([{ ...release, tagSha: release.sha, sha, commitCount }]));
+    expect(
+      await resolveDraft({ kind: "release", repoKey: "org/app", sha: "abc1234" }, rows, snapshot, client),
+    ).toMatchObject({ kind: "release", href: "#/repo/org/app?tab=release&releaseTag=v1.0.0" });
   });
 
   it("reopens an issue comment and PR edit, but cannot open a closed PR's composer", async () => {
@@ -301,7 +311,12 @@ const release: ReleaseRepo = {
 };
 
 it("opens release notes using the verified report and keeps the editor after a failed refresh", async () => {
-  const fetch = vi.fn(async () => Response.json([release]));
+  const fetch = vi.fn(async (url: string) => {
+    if (url.startsWith("/api/releases/draft?")) {
+      return Response.json(url.includes("&tag=") ? { release: null, tagSha: null } : []);
+    }
+    return Response.json([release]);
+  });
   vi.stubGlobal("fetch", fetch);
   client.setQueryData(["snapshot"], snapshot);
   localStorage.setItem("redpaw:draft:release:org/app:abc1234:notes", JSON.stringify("Saved release notes"));
@@ -321,13 +336,135 @@ it("opens release notes using the verified report and keeps the editor after a f
       ),
     ),
   );
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/releases")).toHaveLength(1);
   expect(document.querySelector("textarea")?.value).toBe("Saved release notes");
   fetch.mockImplementation(async () => Response.json({ error: "Clone temporarily unavailable" }, { status: 504 }));
   await act(async () => client.refetchQueries({ queryKey: ["releases"] }));
   await vi.waitFor(() => expect(document.body.textContent).toContain("Clone temporarily unavailable"));
-  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/releases")).toHaveLength(2);
   expect(document.querySelector("textarea")?.value).toBe("Saved release notes");
+});
+
+it("resumes GitHub notes after reopening the train and shows missing assets for a CI-owned draft", async () => {
+  const saved = {
+    id: 42,
+    tag: "v1.1.0",
+    draft: true,
+    sha: "abc1234",
+    url: "https://github.com/org/app/releases/tag/v1.1.0",
+    notes: "Notes on GitHub",
+    assets: ["app.zip"],
+  };
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      saved.notes = JSON.parse(String(init.body)).notes;
+      return Response.json({ ok: true });
+    }
+    return Response.json(url.includes("&tag=") ? { release: saved, tagSha: saved.sha } : [saved]);
+  });
+  vi.stubGlobal("fetch", fetch);
+  client.setQueryData(["config"], {
+    summaryAi: { provider: "none" },
+    releaseAssets: { "org/app": ["app.zip", "App.dmg"] },
+  });
+  localStorage.setItem("redpaw:draft:release:org/app:abc1234:notes", JSON.stringify("Prepared elsewhere"));
+  const renderCard = (repo: ReleaseRepo, defaultOpen: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(QueryClientProvider, { client }, createElement(ReleaseCard, { release: repo, now, defaultOpen })),
+      ),
+    );
+  const afterTag = { ...release, commitCount: 0, tag: saved.tag, tagSha: saved.sha };
+  await renderCard(afterTag, true);
+  await vi.waitFor(() => {
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Release notes"]')?.value).toBe(
+      saved.notes,
+    );
+  });
+  expect(document.body.textContent).toContain("Attached assets: app.zip");
+  expect(document.body.textContent).toContain("Missing assets: App.dmg");
+  expect(document.querySelector(`a[href="${saved.url}"]`)?.textContent).toContain("Open draft on GitHub");
+  expect(document.querySelector('a[title="abc1234"]')).toBeTruthy();
+  expect(button("Save draft notes").disabled).toBe(true);
+  await act(async () => button("Use prepared notes").click());
+  await act(async () => button("Hide release details").click());
+  await act(async () => button("Release details").click());
+  await vi.waitFor(() => {
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Release notes"]')?.value).toBe(
+      "Prepared elsewhere",
+    );
+  });
+  await act(async () => button("Save draft notes").click());
+  await vi.waitFor(() => expect(button("Save draft notes").disabled).toBe(true));
+  const request = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+  expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+    key: "org/app",
+    tag: saved.tag,
+    sha: saved.sha,
+    notes: "Prepared elsewhere",
+    previous: { id: 42, notes: "Notes on GitHub" },
+  });
+  expect(listDrafts()).toEqual([]);
+
+  await act(async () => root.render(null));
+  await renderCard({ ...afterTag, mode: "ci-release" }, false);
+  expect(document.querySelector(`a[href="${saved.url}"]`)?.textContent).toContain("Draft");
+  await act(async () => button("Release details").click());
+  await vi.waitFor(() => expect(document.body.textContent).toContain(saved.notes));
+  expect(document.querySelector('textarea[aria-label="Release notes"]')).toBeNull();
+  expect(document.body.textContent).not.toContain("Save draft notes");
+  expect(document.body.textContent).not.toContain("Create GitHub draft");
+});
+
+it("does not fetch the clone after opening a draft from the recent release links", async () => {
+  const older = { id: 43, tag: "v0.9.0", draft: true, url: "https://github.com/org/app/releases/tag/v0.9.0" };
+  const fetch = vi.fn(async (url: string) =>
+    url === "/api/releases/fetch" ? new Response('{"total":0}\n') : Response.json([older]),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await act(async () =>
+    root.render(createElement(QueryClientProvider, { client }, createElement(ReleaseCard, { release, now }))),
+  );
+  const link = await vi.waitFor(() => {
+    const result = document.querySelector<HTMLAnchorElement>(`a[href="${older.url}"]`);
+    expect(result).not.toBeNull();
+    return result;
+  });
+  link?.addEventListener("click", (event) => event.preventDefault());
+  await act(async () => link?.click());
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/releases/fetch")).toHaveLength(0);
+});
+
+it("keeps expected asset filenames read-only while saving and clears the saved indicator on edits", async () => {
+  const reply = Promise.withResolvers<Response>();
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url === "/api/config") return reply.promise;
+    return Response.json(url.includes("&tag=") ? { release: null, tagSha: null } : []);
+  });
+  await act(async () =>
+    root.render(
+      createElement(QueryClientProvider, { client }, createElement(ReleaseCard, { release, now, defaultOpen: true })),
+    ),
+  );
+  function filenames() {
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[name="names"]');
+    if (!field) throw new Error("Expected filenames editor missing");
+    return field;
+  }
+  filenames().value = "app.zip";
+  await act(async () => button("Save expected filenames").click());
+  expect(filenames().readOnly).toBe(true);
+  await act(async () =>
+    reply.resolve(Response.json({ summaryAi: { provider: "none" }, releaseAssets: { "org/app": ["app.zip"] } })),
+  );
+  await vi.waitFor(() => expect(document.querySelector('form [role="status"]')?.textContent).toBe("Saved"));
+  await act(async () => {
+    filenames().value = "app.zip\napp.dmg";
+    filenames().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await vi.waitFor(() => expect(document.querySelector('form [role="status"]')).toBeNull());
 });
 
 function button(label: string): HTMLButtonElement {

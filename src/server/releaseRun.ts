@@ -678,9 +678,9 @@ export class ReleaseRunner {
     }
     let problem: Awaited<ReturnType<typeof newTagProblem>>;
     try {
-      problem = await (this.options.tagProblem ?? newTagProblem)(repo.path, repo.tag);
+      problem = await (this.options.tagProblem ?? newTagProblem)(repo.path, repo.tag, release);
     } catch (error) {
-      repo.note = `Could not ask origin about ${repo.tag}: ${message(error)}`;
+      repo.note = `Could not verify ${repo.tag}: ${message(error)}`;
       return false;
     }
     if (problem) {

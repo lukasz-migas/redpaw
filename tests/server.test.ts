@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -23,10 +24,13 @@ import * as gitCommands from "../src/server/git.ts";
 import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
+import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
 import { claimWorktree } from "../src/server/worktreeWrites.ts";
 import {
+  type BulkEvent,
+  type BulkSyncPreview,
   type Config,
   DEFAULT_SHORTCUTS,
   HEALTH_CHECKS,
@@ -755,6 +759,7 @@ it("refuses PR checkout and release writes when only the main worktree read fail
     ["/api/pull/checkout", { slug, number: 1 }],
     ["/api/releases/fetch", { key: slug }],
     ["/api/releases/tag", { key: slug, tag: "v1.0", sha: "a".repeat(40) }],
+    ["/api/releases/draft", { key: slug, tag: "v1.0", sha: "a".repeat(40), notes: "Draft", previous: null }],
   ] as const) {
     const response = await app.request(
       url,
@@ -1785,6 +1790,18 @@ describe("PUT /api/config", () => {
     expect(saved.at(-1)).toMatchObject({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", hidden: ["o/r"] });
     board.config = {} as Config;
   });
+
+  it("clears one repository's expected asset filenames without changing another's", async () => {
+    board.config = normaliseConfig({ releaseAssets: { "org/app": ["app.dmg"], "org/lib": ["lib.zip"] } });
+    try {
+      const response = await put(JSON.stringify({ releaseAssets: { "Org/App": [] } }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ releaseAssets: { "org/lib": ["lib.zip"] } });
+      expect(saved.at(-1)?.releaseAssets).toEqual({ "org/lib": ["lib.zip"] });
+    } finally {
+      board.config = {} as Config;
+    }
+  });
 });
 
 describe("POST /api/inbox/seen", () => {
@@ -2153,6 +2170,12 @@ describe("release train tag", () => {
     expect(await refused({ key: "o/other", sha, tag: "v0.1.0" }, 400)).toContain("not a clone");
     expect(git(upstream, "tag")).toBe("");
 
+    const saved = { id: 42, tag: "v0.1.0", draft: true, sha: "b".repeat(40), url: "", notes: "", assets: [] };
+    const draftRead = vi.spyOn(releaseDrafts, "releaseDraftStatus").mockResolvedValue({ tagSha: null, release: saved });
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 409)).toContain("draft targets a different commit");
+    expect(git(upstream, "tag")).toBe("");
+    draftRead.mockResolvedValue({ tagSha: null, release: { ...saved, sha } });
+
     // pushed to origin at the commit assessed, alone, with no tag made in the clone
     expect((await tag({ key: "o/core", sha, tag: "v0.1.0" })).status).toBe(200);
     expect(git(upstream, "rev-parse", "refs/tags/v0.1.0")).toBe(sha);
@@ -2175,6 +2198,7 @@ describe("release train tag", () => {
     git(clone, "fetch", "-q", "--tags");
     const after = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
     expect(after.map((release) => [release.state, release.tag])).toEqual([["released", "v0.1.0"]]);
+    draftRead.mockRestore();
   });
 });
 
@@ -2185,26 +2209,34 @@ describe("bulk actions", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it("covers only the repos of the group asked for, and refuses a group that does not exist", async () => {
-    const repo = (name: string) => ({
-      path: path.join(root, name),
-      name,
-      origin: "upstream",
-      slug: null,
-      worktrees: [],
-    });
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+      { cwd, encoding: "utf8", stdio: "pipe" },
+    ).trim();
+
+  function seedRepo() {
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    git(seed, "commit", "-qm", "first", "--allow-empty");
+    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+    git(seed, "remote", "add", "origin", path.join(root, "upstream.git"));
+    return seed;
+  }
+
+  async function bulkApp(paths: string[]) {
+    const config = normaliseConfig({});
+    const refresh = vi.fn(async () => undefined);
     const board = {
-      snapshot: { local: [repo("app"), repo("lib"), repo("tool")], remote: {} },
-      config: {
-        hidden: [path.join(root, "tool")],
-        groups: [{ name: "Stack", repos: [path.join(root, "lib"), path.join(root, "tool")] }],
-      },
-      refreshLocal: async () => undefined,
+      snapshot: { local: await gitCommands.readLocalRepos([], paths), remote: {} },
+      config,
+      refreshLocal: refresh,
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
-    const bulk = (body: object) =>
+    const post = (route: string, body: object) =>
       app.request(
-        "/api/git/bulk",
+        route,
         {
           method: "POST",
           headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
@@ -2212,68 +2244,218 @@ describe("bulk actions", () => {
         },
         LOCAL,
       );
-    const response = await bulk({ action: "fetch", group: "Stack" });
-    const events = (await response.text())
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    // lib only: tool is in the group but hidden, app is not in it
-    expect(events[0]).toEqual({ total: 1 });
-    expect(events.slice(1).map((event: { result: { name: string } }) => event.result.name)).toEqual(["lib"]);
-    const gone = await bulk({ action: "fetch", group: "Gone" });
+    const preview = async (body: object) => {
+      const response = await post("/api/git/bulk/preview", body);
+      expect(response.status).toBe(200);
+      return (await response.json()) as BulkSyncPreview[];
+    };
+    const run = async (body: object): Promise<BulkEvent[]> => {
+      const response = await post("/api/git/bulk", body);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+      return (await response.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    };
+    return { config, refresh, post, preview, run };
+  }
+
+  it("keeps clones of one GitHub repo distinct and fetches only the selected path", async () => {
+    const seed = seedRepo();
+    const clones = ["one", "two", "outside", "hidden"].map((name) => {
+      git(root, "clone", "-q", "upstream.git", name);
+      return path.join(root, name);
+    });
+    const [first, second, outside, hidden] = clones as [string, string, string, string];
+    const ghUrl = "https://github.com/org/app.git";
+    for (const clone of [first, second]) {
+      git(clone, "remote", "set-url", "origin", ghUrl);
+      git(clone, "config", `url.${path.join(root, "upstream.git")}.insteadOf`, ghUrl);
+    }
+    git(second, "fetch", "-q", "--all");
+    const staleAt = new Date("2020-01-01T00:00:00Z");
+    utimesSync(path.join(second, ".git", "FETCH_HEAD"), staleAt, staleAt);
+    const { config, refresh, post, preview, run } = await bulkApp(clones);
+    config.groups = [{ name: "Stack", repos: ["org/app", hidden] }];
+    config.hidden = [hidden];
+    git(seed, "commit", "-qm", "second", "--allow-empty");
+    git(seed, "push", "-q", "origin", "main");
+
+    const action = { action: "fetch", group: "Stack" };
+    const rows = await preview(action);
+    expect(rows.map(({ target, name }) => [target.clone, name])).toEqual([
+      [first, "org/app"],
+      [second, "org/app"],
+    ]);
+    expect(rows[1]).toMatchObject({ stale: true, fetchedAt: staleAt.toISOString(), skip: null });
+    expect(git(second, "rev-parse", "origin/main")).not.toBe(git(seed, "rev-parse", "HEAD"));
+    expect((await post("/api/git/bulk", action)).status).toBe(400);
+    expect((await post("/api/git/bulk", { ...action, targets: [] })).status).toBe(400);
+    expect((await post("/api/git/bulk", { ...action, targets: [rows[1]?.target, rows[1]?.target] })).status).toBe(400);
+    const gone = await post("/api/git/bulk", { ...action, group: "Gone", targets: [rows[1]?.target] });
     expect(gone.status).toBe(400);
     expect(await gone.json()).toEqual({ error: "There is no repository group named Gone" });
+
+    expect(await run({ ...action, targets: [rows[1]?.target] })).toEqual([
+      { total: 1 },
+      { result: { path: second, clone: second, name: "org/app", ok: true, message: "Fetched" } },
+    ]);
+    expect(git(second, "rev-parse", "origin/main")).toBe(git(seed, "rev-parse", "HEAD"));
+    for (const clone of [first, outside, hidden]) {
+      expect(git(clone, "rev-parse", "origin/main")).not.toBe(git(seed, "rev-parse", "HEAD"));
+    }
+    expect(refresh).toHaveBeenCalledExactlyOnceWith([second], "clone");
+
+    config.groups[0] = { name: "Stack", repos: [outside] };
+    expect(await run({ ...action, targets: [rows[0]?.target] })).toEqual([
+      { total: 1 },
+      {
+        result: expect.objectContaining({
+          path: first,
+          skipped: true,
+          message: expect.stringContaining("no longer in this scope"),
+        }),
+      },
+    ]);
+    expect(git(first, "rev-parse", "origin/main")).not.toBe(git(seed, "rev-parse", "HEAD"));
   });
 
-  it("streams how many outcomes to expect, then each one, as JSON lines", async () => {
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
-        { cwd, encoding: "utf8" },
-      ).trim();
-    const seed = path.join(root, "seed");
-    git(root, "init", "-q", "-b", "main", seed);
-    writeFileSync(path.join(seed, "a.txt"), "one\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "first");
-    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+  it.each([false, true])(
+    "pulls just the selected targets with the idle default selected = %s",
+    async (includeDefault) => {
+      const seed = seedRepo();
+      git(seed, "push", "-q", "origin", "main:topic");
+      git(root, "clone", "-q", "upstream.git", "app");
+      const clone = path.join(root, "app");
+      const topic = path.join(root, "topic tree");
+      git(clone, "switch", "-qc", "local-only");
+      git(clone, "worktree", "add", "-q", "--track", "-b", "topic", topic, "origin/topic");
+      const previous = git(clone, "rev-parse", "main");
+      git(seed, "commit", "-qm", "second", "--allow-empty");
+      git(seed, "push", "-q", "origin", "main", "main:topic");
+      const next = git(seed, "rev-parse", "HEAD");
+      const { preview, run } = await bulkApp([clone]);
+      const action = { action: "pull" };
+      const rows = await preview(action);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            target: expect.objectContaining({ kind: "worktree", path: clone }),
+            skip: "No usable upstream branch",
+          }),
+          expect.objectContaining({
+            target: expect.objectContaining({ kind: "worktree", path: topic }),
+            upstream: "origin/topic",
+            ahead: 0,
+            behind: 0,
+            skip: null,
+          }),
+          expect.objectContaining({
+            target: expect.objectContaining({ kind: "default", path: clone }),
+            upstream: "origin/main",
+            ahead: 0,
+            behind: 0,
+            skip: null,
+          }),
+        ]),
+      );
+      expect(git(clone, "rev-parse", "origin/main")).toBe(previous);
+      const topicTarget = rows.find((row) => row.target.path === topic)?.target;
+      const idleTarget = rows.find((row) => row.target.kind === "default")?.target;
+      const targets = includeDefault ? [topicTarget, idleTarget] : [topicTarget];
+      expect(await run({ ...action, targets })).toEqual([
+        { total: targets.length },
+        { result: expect.objectContaining({ path: topic, clone, ok: true }) },
+        ...(includeDefault ? [{ result: expect.objectContaining({ path: clone, ok: true }) }] : []),
+      ]);
+      expect(git(topic, "rev-parse", "HEAD")).toBe(next);
+      expect(git(clone, "rev-parse", "main")).toBe(includeDefault ? next : previous);
+      expect(git(clone, "rev-parse", "HEAD")).toBe(previous);
+      if (includeDefault) return;
+
+      const defaultRow = (await preview(action)).find((row) => row.target.kind === "default");
+      expect(defaultRow?.behind).toBe(1);
+      expect(await run({ ...action, targets: [defaultRow?.target] })).toEqual([
+        { total: 1 },
+        { result: expect.objectContaining({ path: clone, name: "app (main, idle default)", ok: true }) },
+      ]);
+      expect(git(clone, "rev-parse", "main")).toBe(next);
+      expect(git(clone, "rev-parse", "HEAD")).toBe(previous);
+    },
+  );
+
+  it.each([
+    ["fetch", "origin"],
+    ["pull", "origin"],
+    ["pull", "upstream"],
+  ])("skips a selected %s after the %s URL is replaced", async (action, remote) => {
+    const seed = seedRepo();
     git(root, "clone", "-q", "upstream.git", "app");
     const clone = path.join(root, "app");
-    const missing = path.join(root, "gone");
-
-    const refreshed: string[] = [];
-    const repo = (dir: string, name: string) => ({ path: dir, name, origin: "upstream", slug: null, worktrees: [] });
-    const board = {
-      snapshot: { local: [repo(clone, "app"), repo(missing, "gone")], remote: {} },
-      config: { hidden: [] },
-      run: async (slice: string) => void refreshed.push(slice),
-      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
-      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
-    } as unknown as Board;
-    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
-    const response = await app.request(
-      "/api/git/bulk",
+    if (remote === "upstream") {
+      git(clone, "remote", "add", "upstream", path.join(root, "upstream.git"));
+      git(clone, "fetch", "-q", "upstream");
+      git(clone, "branch", "--set-upstream-to=upstream/main", "main");
+    }
+    const old = git(clone, "rev-parse", "HEAD");
+    git(seed, "commit", "-qm", "change from another remote", "--allow-empty");
+    git(root, "clone", "-q", "--bare", seed, "replacement.git");
+    const { preview, run } = await bulkApp([clone]);
+    const [row] = await preview({ action });
+    expect(row?.skip).toBeNull();
+    git(clone, "remote", "set-url", remote, path.join(root, "replacement.git"));
+    expect(await run({ action, targets: [row?.target] })).toEqual([
+      { total: 1 },
       {
-        method: "POST",
-        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
-        body: JSON.stringify({ action: "fetch" }),
+        result: expect.objectContaining({
+          path: clone,
+          ok: false,
+          skipped: true,
+          message: expect.stringMatching(/remote/i),
+        }),
       },
-      LOCAL,
-    );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
-    const events = (await response.text())
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    expect(events[0]).toEqual({ total: 2 });
-    const outcomes = Object.fromEntries(
-      events.slice(1).map((event: { result: { name: string; ok: boolean } }) => [event.result.name, event.result.ok]),
-    );
-    expect(outcomes).toEqual({ app: true, gone: false });
-    expect(refreshed).toEqual([`clone ${clone},${missing}`]);
+    ]);
+    expect(git(clone, "rev-parse", `${remote}/main`)).toBe(old);
+    expect(git(clone, "rev-parse", "HEAD")).toBe(old);
   });
+
+  it.each(["checkout", "upstream config", "upstream tip", "removed worktree"])(
+    "skips a selected pull after a change to the %s",
+    async (change) => {
+      const seed = seedRepo();
+      git(seed, "push", "-q", "origin", "main:topic");
+      git(root, "clone", "-q", "upstream.git", "app");
+      const clone = path.join(root, "app");
+      const topic = path.join(root, "topic");
+      git(clone, "worktree", "add", "-q", "--track", "-b", "topic", topic, "origin/topic");
+      const action = { action: "pull" };
+      const { preview, run } = await bulkApp([clone]);
+      const targets = (await preview(action)).map((row) => row.target);
+      const head = git(clone, "rev-parse", "HEAD");
+      if (change === "checkout") git(topic, "switch", "-qc", "switched");
+      if (change === "upstream config") git(topic, "branch", "--set-upstream-to=origin/main", "topic");
+      if (change === "removed worktree") git(clone, "worktree", "remove", topic);
+      if (change === "upstream tip") {
+        git(seed, "commit", "-qm", "second", "--allow-empty");
+        git(seed, "push", "-q", "origin", "main:topic");
+        git(clone, "fetch", "-q", "origin");
+      }
+      expect(await run({ ...action, targets })).toEqual([
+        { total: 2 },
+        { result: expect.objectContaining({ path: clone, ok: true }) },
+        {
+          result: expect.objectContaining({
+            path: topic,
+            ok: false,
+            skipped: true,
+            message: expect.stringMatching(/changed since preview|no longer on|missing/),
+          }),
+        },
+      ]);
+      expect(git(clone, "rev-parse", "topic")).toBe(head);
+    },
+  );
 
   it("commits in several worktrees, one failure stopping only its own, and refreshes them together at the end", async () => {
     const git = (cwd: string, ...args: string[]) =>

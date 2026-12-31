@@ -1205,7 +1205,7 @@ function Board({
           />
         </Suspense>
       )}
-      <BulkDialog action={bulk} count={bulkCount} group={group?.name ?? null} onClose={() => setBulk(null)} />
+      <BulkDialog action={bulk} group={group?.name ?? null} onClose={() => setBulk(null)} />
       {/* no paths would mean every clone, so a group without clones never opens it */}
       {pruning && prunePaths?.length !== 0 && <PruneDialog paths={prunePaths} onClose={() => setPruning(false)} />}
       {commitMany && (
