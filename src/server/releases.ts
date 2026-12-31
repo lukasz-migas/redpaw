@@ -8,7 +8,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { buildRows, mainReadError, type RepoRow } from "../shared/board.ts";
-import { matchesTagFilter, nextTag } from "../shared/releases.ts";
+import { draftTagRefusal, matchesTagFilter, nextTag } from "../shared/releases.ts";
 import type {
   CheckState,
   ReleaseLink,
@@ -19,8 +19,9 @@ import type {
   RemoteRepo,
   Snapshot,
 } from "../shared/types.ts";
-import { isRecord } from "./config.ts";
+import { isRecord, isSlug } from "./config.ts";
 import { git } from "./git.ts";
+import { releaseDraftStatus } from "./releaseDrafts.ts";
 
 /** Commits since a tag listed per repo, at most. */
 export const MAX_RELEASE_COMMITS = 100;
@@ -533,10 +534,14 @@ export function releaseMode(workflows: { name: string; text: string }[]): {
 
 /**
  * Why `tag` cannot be pushed from the clone at `cwd` (ADR 0020), or null when it can: a name git
- * does not take for a tag (400), or a tag that exists in the clone or on origin (409). Throws when
- * origin cannot be asked.
+ * does not take for a tag (400), a tag in the clone or on origin, or a GitHub draft at a different
+ * target (409). Throws if a remote check fails.
  */
-export async function newTagProblem(cwd: string, tag: string): Promise<{ status: 400 | 409; error: string } | null> {
+export async function newTagProblem(
+  cwd: string,
+  tag: string,
+  release: Pick<ReleaseRepo, "slug" | "sha">,
+): Promise<{ status: 400 | 409; error: string } | null> {
   const ref = `refs/tags/${tag}`;
   const valid = await git(cwd, ["check-ref-format", ref]).then(
     () => true,
@@ -549,7 +554,11 @@ export async function newTagProblem(cwd: string, tag: string): Promise<{ status:
   const remote = await git(cwd, ["ls-remote", "--tags", "origin", ref], {
     timeout: 60_000,
   });
-  return remote.trim() ? { status: 409, error: `${tag} already exists on origin` } : null;
+  if (remote.trim()) return { status: 409, error: `${tag} already exists on origin` };
+  if (!isSlug(release.slug)) return null;
+  const draft = await releaseDraftStatus(release.slug, tag);
+  const error = draftTagRefusal(draft.release, release.sha);
+  return error ? { status: 409, error } : null;
 }
 
 /**
@@ -739,8 +748,8 @@ export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] 
   const only = ((await releaseTags(cwd, ref, tagFilters)) ?? []).flatMap((name) => ["--match", name]);
   const tag = (await git(cwd, ["describe", "--tags", "--abbrev=0", ...only, ref]).catch(() => "")).trim() || null;
   const range = tag ? `refs/tags/${tag}..${ref}` : ref;
-  const [tagDate, log, count] = await Promise.all([
-    tag ? git(cwd, ["log", "-1", "--format=%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
+  const [tagCommit, log, count] = await Promise.all([
+    tag ? git(cwd, ["log", "-1", "--format=%H%x1f%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
     git(cwd, ["log", "--no-merges", `--max-count=${MAX_RELEASE_COMMITS}`, "--format=%H%x1f%s", range]),
     git(cwd, ["rev-list", "--count", "--no-merges", range]),
   ]);
@@ -751,7 +760,8 @@ export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] 
       const [sha = "", subject = ""] = line.split("\x1f");
       return { sha, subject };
     });
-  return { tag, tagDate, commits, commitCount: parseCount(count) };
+  const [tagSha = null, tagDate = null] = tagCommit?.split("\x1f") ?? [];
+  return { tag, tagSha, tagDate, commits, commitCount: parseCount(count) };
 }
 
 interface Read {
@@ -883,6 +893,7 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
       sha: read.sha,
       fetchedAt: read.fetchedAt,
       tag,
+      tagSha: read.since?.tagSha ?? null,
       tagDate: read.since?.tagDate ?? null,
       commits,
       commitCount,

@@ -12,10 +12,13 @@ import { newBatch, Refusal } from "../history.ts";
 import { RunError } from "../releaseRun.ts";
 import { newTagProblem, releaseTrain } from "../releases.ts";
 import { CHANGELOG_INSTRUCTIONS, withUserInstructions } from "../summaries.ts";
+import { releaseDraftRoutes } from "./releaseDrafts.ts";
 import { attempt, message, type RouteContext, readBody, worktreeFields } from "./shared.ts";
 
 /** Register the routes of the release train. */
-export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, history }: RouteContext): void {
+export function releaseRoutes(app: Hono<AppEnv>, context: RouteContext): void {
+  const { board, ai, record, runner, history } = context;
+  releaseDraftRoutes(app, context);
   /** The release train: every clone that publishes a package, upstream first. */
   app.get("/api/releases", (c) => attempt(c, 500, () => releaseTrain(board.snapshot, board.config.hidden)));
 
@@ -151,9 +154,9 @@ export function releaseRoutes(app: Hono<AppEnv>, { board, ai, record, runner, hi
     if (refusal) return c.json({ error: refusal }, 409);
     let problem: Awaited<ReturnType<typeof newTagProblem>>;
     try {
-      problem = await newTagProblem(local.path, tag);
+      problem = await newTagProblem(local.path, tag, release);
     } catch (error) {
-      return c.json({ error: `Could not ask origin about ${tag}: ${message(error)}` }, 502);
+      return c.json({ error: `Could not verify ${tag}: ${message(error)}` }, 502);
     }
     if (problem) return c.json({ error: problem.error }, problem.status);
     const sha = body.sha;

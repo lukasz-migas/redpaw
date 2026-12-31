@@ -113,9 +113,11 @@ export async function resolveDraft(
     const { releases, version } = await readReleases(client, snapshot);
     const release = releases.find(({ key }) => key === target.repoKey);
     if (!release) return "This repository is no longer in the release train.";
-    if ((release.sha ?? "") !== target.sha) return "The release now points to a different commit.";
-    if (release.commitCount === 0) return "There are no changes to release at this commit.";
-    return { kind: "release", href: repoHref(target.repoKey, { tab: "release" }), reportVersion: version };
+    const taggedSha = release.tagSha ?? (release.commitCount === 0 ? release.sha : null);
+    const releaseTag = taggedSha === target.sha ? (release.tag ?? undefined) : undefined;
+    if (!releaseTag && (release.sha ?? "") !== target.sha) return "The release now points to a different commit.";
+    if (!releaseTag && release.commitCount === 0) return "There are no changes to release at this commit.";
+    return { kind: "release", href: repoHref(target.repoKey, { tab: "release", releaseTag }), reportVersion: version };
   }
   if (!("slug" in target)) return "The original form could not be identified.";
   const { slug, number, kind } = target;

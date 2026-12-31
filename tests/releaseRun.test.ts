@@ -2,13 +2,14 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.ts";
 import type { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache } from "../src/server/config.ts";
 import { ActionHistory } from "../src/server/history.ts";
 import { publishedVersions } from "../src/server/registry.ts";
+import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { REGISTRY_GRACE_MS, ReleaseRunner, type RunnerOptions } from "../src/server/releaseRun.ts";
 import { findRequirement } from "../src/server/releases.ts";
 import { Remote } from "../src/server/remote.ts";
@@ -468,8 +469,12 @@ describe("a run in real repos", () => {
   let root: string;
   beforeEach(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-run-")));
+    vi.spyOn(releaseDrafts, "releaseDraftStatus").mockResolvedValue({ tagSha: null, release: null });
   });
-  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
+  });
 
   const git = (cwd: string, ...args: string[]) =>
     execFileSync(
