@@ -56,11 +56,8 @@ export function ForgottenWork({ now, group = null }: { now: number; group?: Repo
   const forgotten = useForgotten(kinds.length > 0);
   const [selected, setSelected] = useState<{ clone: string; stash: StashEntry } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  if (kinds.length === 0) return null;
-  if (forgotten.error) return <ErrorText error={forgotten.error} />;
   const repos = (forgotten.data ?? []).filter((repo) => !group || inGroup(group, keyOf(repo)));
-  if (repos.length === 0) return null;
-  return (
+  const list = repos.length > 0 && (
     <section className="min-w-0 space-y-2">
       <h2 className="flex min-h-9 items-center text-base font-semibold tracking-tight">Forgotten work</h2>
       <ul className="divide-y overflow-hidden rounded-lg border bg-card">
@@ -107,6 +104,11 @@ export function ForgottenWork({ now, group = null }: { now: number; group?: Repo
           </li>
         ))}
       </ul>
+    </section>
+  );
+  return (
+    <>
+      {kinds.length > 0 && (forgotten.error ? <ErrorText error={forgotten.error} /> : list)}
       {selected && (
         <Suspense
           fallback={
@@ -123,6 +125,6 @@ export function ForgottenWork({ now, group = null }: { now: number; group?: Repo
           />
         </Suspense>
       )}
-    </section>
+    </>
   );
 }

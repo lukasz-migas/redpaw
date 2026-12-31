@@ -1,6 +1,8 @@
 /** Preview and recover a stash by its full object ID in one local clone. */
 
-import { readdir, realpath } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import path from "node:path";
 import type {
   LocalRepo,
   StashApplyResult,
@@ -105,6 +107,17 @@ async function stashFiles(clone: string, refs: string[], untracked: boolean): Pr
   }));
 }
 
+/** Check a stored untracked path without following a symlink at the file itself. */
+async function storedPathStatus(directory: string, file: string): Promise<Stats | null> {
+  try {
+    return await lstat(path.join(directory, file));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
 async function targetStatus(layout: Awaited<ReturnType<typeof cloneLayout>>, directory: string): Promise<StashTarget> {
   if (!layout.paths.has(directory)) throw new Refusal("Choose a registered worktree in the same clone as the stash");
   const [top, admin, common, end, extra] = (
@@ -165,11 +178,14 @@ export async function stashFileDiff(clone: string, oid: string, file: string, un
   const tree = (await stashTrees(clone, stash.oid)).find((tree) => tree.untracked === untracked);
   const change = tree && (await stashFiles(clone, tree.refs, untracked)).find((change) => change.path === file);
   if (!tree || !change) throw new Refusal("This file is not in the selected stash");
-  const paths = change.from ? [change.from, file] : [file];
+  // Escaping the first character also forces glob matching, so a directory of this name cannot match its children.
+  const paths = (change.from ? [change.from, file] : [file]).map(
+    (name) => `:(glob)${name.replace(/^.|[[\]\\*?]/gsu, "\\$&")}`,
+  );
   let bytes = 0;
   const chunks: Buffer[] = [];
   await git(clone, [...DIFF, "-p", "--src-prefix=a/", "--dst-prefix=b/", ...tree.refs, "--", ...paths], {
-    env: STASH_ENV,
+    env: { ...STASH_ENV, GIT_LITERAL_PATHSPECS: "0" },
     onStdout: (chunk) => {
       bytes += chunk.length;
       if (bytes <= MAX_PATCH_BYTES) chunks.push(chunk);
@@ -206,8 +222,14 @@ export async function recoverStash(
     throw new Refusal("The target worktree has changes. Choose a clean worktree.");
   }
 
-  // Resolve in the reflog at the last check, then give Git the immutable ID so an index shift cannot change the apply.
   const stash = await resolveStash(clone, oid);
+  const untracked = (await stashTrees(clone, stash.oid)).find((tree) => tree.untracked);
+  const stored = untracked ? await stashFiles(clone, untracked.refs, true) : [];
+  const missing = (
+    await Promise.all(stored.map(async ({ path: file }) => ((await storedPathStatus(directory, file)) ? [] : [file])))
+  ).flat();
+  // Check membership again after looking at the target paths, then use the immutable ID for the write.
+  if (stored.length > 0) await resolveStash(clone, stash.oid);
   const result: StashApplyResult = { path: directory, files: [] };
   try {
     await git(directory, ["stash", "apply", stash.oid], { env: STASH_ENV, group: true, timeout: 120_000 });
@@ -216,6 +238,19 @@ export async function recoverStash(
   }
   try {
     result.files = parseChanges(await git(directory, [...STATUS, "-z"], { env: STASH_ENV }));
+    // Git status skips ignored files, which are also stored in the untracked tree by stash --all.
+    const listed = new Set(result.files.map((file) => file.path));
+    const restored = await Promise.all(
+      missing
+        .filter((file) => !listed.has(file))
+        .map(async (file) => {
+          const stat = await storedPathStatus(directory, file);
+          return stat?.isFile() || stat?.isSymbolicLink()
+            ? [{ path: file, kind: "untracked" as const, staged: false }]
+            : [];
+        }),
+    );
+    result.files.push(...restored.flat());
   } catch (error) {
     result.statusError = error instanceof Error ? error.message : String(error);
   }

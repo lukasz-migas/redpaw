@@ -1300,6 +1300,49 @@ describe("forgotten work route", () => {
     const diff = await get("/api/git/stash-diff", { clone: dir, oid, file: large, untracked: "1" });
     expect(await diff.json()).toEqual({ patch: "", tooLarge: true });
   });
+
+  it.each([false, true])(
+    "reports restored ignored files when an existing ignored file blocks apply: %s",
+    async (blocked) => {
+      writeFileSync(path.join(dir, ".git", "info", "exclude"), "*.ignored\n");
+      writeFileSync(path.join(dir, "restored.ignored"), "saved in stash\n");
+      writeFileSync(path.join(target, "unrelated.ignored"), "unrelated\n");
+      if (blocked) {
+        writeFileSync(path.join(dir, "existing.ignored"), "saved in stash\n");
+        writeFileSync(path.join(target, "existing.ignored"), "already in target\n");
+      }
+      git(dir, "stash", "push", "-qa", "-m", "ignored files");
+      oid = git(dir, "rev-parse", "refs/stash");
+      const { preview, apply } = await fixture();
+      const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+      const result = await (await apply(selected)).json();
+      expect(Boolean(result.error)).toBe(blocked);
+      expect(readFileSync(path.join(target, "restored.ignored"), "utf8")).toBe("saved in stash\n");
+      expect(result.files).toEqual([{ path: "restored.ignored", kind: "untracked", staged: false }]);
+      if (blocked) expect(readFileSync(path.join(target, "existing.ignored"), "utf8")).toBe("already in target\n");
+    },
+  );
+
+  it.each([
+    ["deletion", "a.txt", "-one"],
+    ["rename", "a.txt/renamed.txt", "rename from a.txt\nrename to a.txt/renamed.txt"],
+  ])(
+    "limits a %s diff to the selected path when a stash replaces a file with a directory",
+    async (kind, file, text) => {
+      rmSync(path.join(dir, "a.txt"));
+      mkdirSync(path.join(dir, "a.txt"));
+      if (kind === "rename") writeFileSync(path.join(dir, file), "one\n");
+      writeFileSync(path.join(dir, "a.txt", "large.txt"), "child file\n".repeat(30_000));
+      git(dir, "add", "-A");
+      git(dir, "stash", "push", "-q", "-m", "replace file with directory");
+      oid = git(dir, "rev-parse", "refs/stash");
+      const { get } = await fixture();
+      const diff = await (await get("/api/git/stash-diff", { clone: dir, oid, file })).json();
+      expect(diff.tooLarge).toBe(false);
+      expect(diff.patch).toContain(text);
+      expect(diff.patch).not.toContain("large.txt");
+    },
+  );
 });
 
 describe("review and explain routes", () => {
