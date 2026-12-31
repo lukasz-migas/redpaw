@@ -123,24 +123,24 @@ const COLUMNS =
 /** The worst health outcome of a repo and how many checks warn or fail; a dash when none applies. */
 function HealthCell({ health, compact, className }: { health?: RepoHealth; compact?: boolean; className?: string }) {
   const { worst, issues } = healthSummary(health);
-  if (!worst) {
+  const unavailable = health?.results.filter((result) => result.status === "unavailable") ?? [];
+  const incomplete = Boolean(health?.error || health?.stale || unavailable.length);
+  const status = incomplete && (worst === null || worst === "pass") ? "unavailable" : worst;
+  if (!status) {
     if (compact) return null;
-    return (
-      <span
-        title={health?.error ? `Health could not be read: ${health.error}` : undefined}
-        className={cn("justify-center text-xs text-muted-foreground", className)}
-      >
-        -
-      </span>
-    );
+    return <span className={cn("justify-center text-xs text-muted-foreground", className)}>-</span>;
   }
   const label =
-    issues.length === 0
-      ? "Health: every check passes"
-      : issues.map((result) => `${HEALTH_LABEL[result.id]}: ${result.message}`).join("\n");
+    [
+      ...[...issues, ...unavailable].map((result) => `${HEALTH_LABEL[result.id]}: ${result.message}`),
+      health?.error,
+      health?.stale,
+    ]
+      .filter(Boolean)
+      .join("\n") || "Health: every applicable check passes";
   return (
     <span title={label} className={cn("inline-flex items-center justify-center gap-1 text-xs tabular-nums", className)}>
-      <HealthIcon status={worst} label={issues.length === 0 ? label : `Health: ${issues.length} to look at`} />
+      <HealthIcon status={status} label={label} />
       {!compact && issues.length > 0 && issues.length}
     </span>
   );

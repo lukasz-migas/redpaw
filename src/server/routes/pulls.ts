@@ -7,8 +7,9 @@
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { stream } from "hono/streaming";
-import { atPullHead, mainReadError } from "../../shared/board.ts";
+import { atPullHead, mainReadError, worktreeClonePaths, worktreeDir } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
+import type { FollowUpRequest } from "../../shared/pullFollowUp.ts";
 import {
   type BulkEvent,
   type DepTarget,
@@ -27,6 +28,7 @@ import type { SetResult } from "../greenMerge.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
 import { CommentNotPosted, changeAssignees, changeLabels, EditConflict, editIssue } from "../issues.ts";
 import { createPull, planPull, pullDraftMaterial } from "../newPull.ts";
+import { isSha, prepareFollowUp, previewFollowUp, readMergedPullSource } from "../pullFollowUp.ts";
 import {
   addPullReviewLine,
   changePullBase,
@@ -187,7 +189,7 @@ export function pullRoutes(
   app.get("/api/pulls/search", async (c) => {
     const asked = searchRequest(c, PULL_STATES, trackedSlug);
     if (asked instanceof Response) return asked;
-    return attempt(c, 502, () => searchPulls(asked.filters, asked.page));
+    return attempt(c, 502, () => searchPulls(asked.filters, asked.page, c.req.query("queue") === "1"));
   });
 
   const unknownPull = (c: Context) =>
@@ -234,6 +236,84 @@ export function pullRoutes(
     if (!target) return unknownPull(c);
     return attempt(c, 502, () => fetchPull(target.slug, target.number));
   });
+
+  /** All original commits of a merged PR, including ones outside the conversation's list. */
+  app.get("/api/pull/follow-up/commits", async (c) => {
+    const target = pullTarget(c.req.query("slug"), c.req.query("number"));
+    if (!target) return unknownPull(c);
+    return attempt(c, 502, async () => {
+      const { headSha, commits } = await readMergedPullSource(target.slug, target.number);
+      return { headSha, commits };
+    });
+  });
+
+  /** Preview a local follow-up, or confirm one against freshly read GitHub and Git refs. */
+  const followUp = async (c: Context<AppEnv>, confirm: boolean): Promise<Response> => {
+    const body = await readBody(c);
+    const target = pullTarget(body.slug, body.number);
+    if (!target) return unknownPull(c);
+    const clone = board.snapshot.local.find((repo) => repo.path === body.path);
+    if (
+      !clone ||
+      clone.slug?.toLowerCase() !== target.slug.toLowerCase() ||
+      !worktreeClonePaths(clone).includes(clone.path)
+    )
+      return c.json({ error: "Choose a readable clone of the pull request's repository." }, 400);
+    const { kind, headSha, target: base, branch, commits, confirmation } = body;
+    if (
+      (kind !== "revert" && kind !== "backport") ||
+      !isSha(headSha) ||
+      typeof base !== "string" ||
+      !base ||
+      typeof branch !== "string" ||
+      !branch ||
+      !Array.isArray(commits) ||
+      !commits.every(isSha) ||
+      (kind === "revert" && commits.length > 0) ||
+      (confirm && (typeof confirmation !== "string" || !/^[0-9a-f]{64}$/.test(confirmation)))
+    )
+      return c.json({ error: "Choose a target, follow-up branch and, for a backport, pull request commits." }, 400);
+
+    const request: FollowUpRequest = { kind, headSha, target: base, branch, commits };
+    const path = clone.path;
+    return attempt(c, 502, () =>
+      withWorktree(path, async () => {
+        try {
+          const source = await readMergedPullSource(target.slug, target.number);
+          if (!confirm || typeof confirmation !== "string") return await previewFollowUp(path, source, request);
+          const verb = kind === "revert" ? "revert" : "backport";
+          const destination = worktreeDir(path, branch);
+          return await record(
+            c,
+            {
+              type: kind === "revert" ? "pull.revert" : "pull.backport",
+              summary: `Preparing a ${verb} of #${target.number} for ${base}`,
+              repo: target.slug,
+              branch,
+              path: destination,
+              target: `#${target.number}`,
+              link: { page: "pull", ...target },
+            },
+            async (known) => {
+              const result = await withWorktree(destination, () =>
+                prepareFollowUp(path, source, request, confirmation),
+              );
+              known.summary =
+                result.status === "ready"
+                  ? `Prepared a ${verb} of #${target.number} for ${base}`
+                  : `Stopped preparing a ${verb} of #${target.number} in ${branch}`;
+              if (result.error) known.error = result.error;
+              return result;
+            },
+          );
+        } finally {
+          if (confirm) await board.refreshLocal([path], "layout").catch(() => undefined);
+        }
+      }),
+    );
+  };
+  app.post("/api/pull/follow-up/preview", (c) => followUp(c, false));
+  app.post("/api/pull/follow-up/prepare", (c) => followUp(c, true));
 
   /**
    * The files a pull request conflicts on, worked out in its clone on this machine. `base`, `branch`

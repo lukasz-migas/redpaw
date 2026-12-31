@@ -15,7 +15,10 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ActionCategory, ActionDetail, ActionPage, ActionType, OperationsPage } from "../shared/actions.ts";
+import type { CommitFailures } from "../shared/ci.ts";
 import type { CommitHistory, GitHubHistory } from "../shared/insights.ts";
+import type { FollowUpCommit } from "../shared/pullFollowUp.ts";
+import type { ReleaseDraftStatus, ReleaseLinkState } from "../shared/releases.ts";
 import { applyPatch, type SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Activity,
@@ -40,6 +43,7 @@ import type {
   FoundPull,
   GitHubUsage,
   GreenMerge,
+  HealthBranchRules,
   InboxItem,
   IssueFilters,
   IssueLookup,
@@ -72,6 +76,8 @@ import type {
   SetupTools,
   Snapshot,
   StackPlan,
+  StashDiff,
+  StashPreview,
   Summary,
   SummaryKind,
   TestReport,
@@ -80,6 +86,7 @@ import type {
 } from "../shared/types.ts";
 import { describeRetry, MERGE_BATCH_LIMIT } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
+import type { WorkflowDispatchPlan } from "../shared/workflowDispatch.ts";
 import {
   invalidateSearches,
   mergedPull,
@@ -213,6 +220,15 @@ export function useRefs(path: string | null, stamp = "") {
     queryFn: () => json<RepoRefs>(`/api/git/refs?path=${encodeURIComponent(path ?? "")}`),
     enabled: path !== null,
     staleTime: 60_000,
+  });
+}
+
+/** Starting refs for a new worktree in the chosen clone. */
+export function useWorktreeRefs(path: string | null) {
+  return useQuery({
+    queryKey: ["worktree-refs", path],
+    queryFn: () => json<{ refs: string[] }>(`/api/git/worktree-refs?path=${encodeURIComponent(path ?? "")}`),
+    enabled: path !== null,
   });
 }
 
@@ -419,6 +435,17 @@ export function usePullBases(slug: string | null) {
   });
 }
 
+/** All original commits available to backport from a merged pull request. */
+export function useBackportCommits(slug: string, number: number, enabled: boolean) {
+  const params = new URLSearchParams({ slug, number: String(number) });
+  return useQuery({
+    queryKey: ["backport-commits", slug.toLowerCase(), number],
+    queryFn: () => json<{ headSha: string; commits: FollowUpCommit[] }>(`/api/pull/follow-up/commits?${params}`),
+    enabled,
+    retry: false,
+  });
+}
+
 /** What stacking a pull request on the one whose branch it goes into would do (ADR 0036), read while `enabled`. */
 export function useStackPlan(slug: string, number: number, enabled: boolean) {
   return useQuery({
@@ -436,6 +463,26 @@ export function useForgotten(enabled: boolean) {
     enabled,
     staleTime: 60_000,
     refetchInterval: 5 * 60_000,
+  });
+}
+
+/** Read one stash by its clone and full object ID, with live worktree status. */
+export function useStashPreview(clone: string, oid: string) {
+  const query = new URLSearchParams({ clone, oid });
+  return useQuery({
+    queryKey: ["stash", clone, oid],
+    queryFn: ({ signal }) => json<StashPreview>(`/api/git/stash?${query}`, { signal }),
+    refetchOnMount: "always",
+  });
+}
+
+/** Read a patch for the selected stash file, including files stored in its untracked tree. */
+export function useStashDiff(clone: string, oid: string, file: string | null, untracked: boolean) {
+  const query = new URLSearchParams({ clone, oid, file: file ?? "", untracked: untracked ? "1" : "0" });
+  return useQuery({
+    queryKey: ["stash-diff", clone, oid, file, untracked],
+    queryFn: ({ signal }) => json<StashDiff>(`/api/git/stash-diff?${query}`, { signal }),
+    enabled: file !== null,
   });
 }
 
@@ -665,11 +712,21 @@ export function useBumpAction() {
  * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
  * the board changes, and after the health settings are saved.
  */
-export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
+export function useHealth() {
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers
   const { report, lastError } = useBoardReport("health", "/api/repo-health", healthByKey);
-  return { health: report.data, error: report.error ?? lastError };
+  return { health: report.data, error: report.error ?? lastError, updating: report.isPlaceholderData };
+}
+
+/** Load one GitHub repo's effective ruleset rules when its Health tab is shown. */
+export function useHealthBranchRules(slug: string, branch: string | null) {
+  return useQuery({
+    queryKey: ["health-branch-rules", slug, branch],
+    queryFn: () => json<HealthBranchRules>(`/api/repo/health-rules?slug=${encodeURIComponent(slug)}`),
+    staleTime: 60_000,
+    retry: false,
+  });
 }
 
 /** Settings the health checks read; hiding a repo changes the board baselines too. */
@@ -948,13 +1005,18 @@ export function useIssueSearch(filters: IssueFilters, enabled: boolean) {
 }
 
 /** The pull request browser, as `useIssueSearch`. */
-export function usePullSearch(filters: PullFilters, enabled: boolean) {
-  return useBoardSearch<FoundPull>("pulls", filters, enabled);
+export function usePullSearch(filters: PullFilters, enabled: boolean, queue = false) {
+  return useBoardSearch<FoundPull>("pulls", filters, enabled, queue);
 }
 
-function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<string>, enabled: boolean) {
+function useBoardSearch<Item>(
+  kind: "issues" | "pulls",
+  filters: SearchFilters<string>,
+  enabled: boolean,
+  queue = false,
+) {
   return useInfiniteQuery({
-    queryKey: [`${kind}-search`, filters],
+    queryKey: queue ? [`${kind}-search`, filters, "queue"] : [`${kind}-search`, filters],
     queryFn: ({ pageParam }) => {
       const query = new URLSearchParams({
         state: filters.state,
@@ -967,6 +1029,7 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
         noassignee: filters.noAssignee ? "1" : "",
         page: String(pageParam),
       });
+      if (queue) query.set("queue", "1");
       for (const slug of filters.repos) query.append("repo", slug);
       return json<SearchPage<Item>>(`/api/${kind}/search?${query}`);
     },
@@ -977,7 +1040,7 @@ function useBoardSearch<Item>(kind: "issues" | "pulls", filters: SearchFilters<s
     // a search is read again only after one of our own writes (searchCache.ts) or once the cache
     // has let go of it (5 minutes after the tab closed)
     staleTime: Number.POSITIVE_INFINITY,
-    placeholderData: keepPreviousData,
+    placeholderData: queue ? undefined : keepPreviousData,
   });
 }
 
@@ -1129,13 +1192,22 @@ export function issueKey(slug: string, number: number): (string | number)[] {
 }
 
 /** One workflow run with its jobs, polled while it is in flight. */
-export function useRun(slug: string, runId: number) {
+export function useRun(slug: string, runId: number, rerun?: { attempt: number; until: number } | null) {
   return useQuery({
     queryKey: ["run", slug.toLowerCase(), runId],
     queryFn: () => json<RunDetail>(`/api/run?slug=${encodeURIComponent(slug)}&runId=${runId}`),
     staleTime: 10_000,
-    refetchInterval: (query) => (query.state.data?.run.status === "completed" ? false : 10_000),
+    refetchInterval: (query) => {
+      const run = query.state.data;
+      if (rerun && run && run.attempt <= rerun.attempt && Date.now() < rerun.until) return 2_000;
+      return run?.run.status === "completed" ? false : 10_000;
+    },
   });
+}
+
+/** Check links for one failing commit in the CI failures view. */
+export function readCommitFailures(slug: string, sha: string): Promise<CommitFailures> {
+  return json(`/api/commit-ci-failures?${new URLSearchParams({ slug, sha })}`);
 }
 
 /** Key of a repo's recent runs in the query cache. */
@@ -1508,6 +1580,54 @@ export function useConfig(): Config | undefined {
   return useQuery({ queryKey: ["config"], queryFn: () => json<Config>("/api/config") }).data;
 }
 
+/** Recent GitHub release links shown on a Release train card. */
+export function useReleaseLinks(key: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["release-links", key],
+    queryFn: () => json<ReleaseLinkState[]>(`/api/releases/draft?${new URLSearchParams({ key })}`),
+    enabled,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Current GitHub release state for the tag selected on a card. */
+export function useReleaseDraftStatus(key: string, tag: string | null) {
+  return useQuery({
+    queryKey: ["release-draft", key, tag],
+    queryFn: () => json<ReleaseDraftStatus>(`/api/releases/draft?${new URLSearchParams({ key, tag: tag ?? "" })}`),
+    enabled: Boolean(tag),
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** Save notes to a GitHub draft and reread it even when the request fails. */
+export function useSaveReleaseDraft(key: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { tag: string; sha: string; notes: string; previous: { id: number; notes: string } | null }) =>
+      post("/api/releases/draft", { key, ...input }),
+    onSettled: (_, _error, { tag }) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ["release-draft", key, tag] }),
+        client.invalidateQueries({ queryKey: ["release-links", key] }),
+      ]),
+  });
+}
+
+/** Save only this repository's expected asset filenames in the board settings. */
+export function useSaveReleaseAssets(slug: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (names: string[]) =>
+      json<Config>("/api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ releaseAssets: { [slug.toLowerCase()]: names } }),
+      }),
+    onSuccess: (config) => client.setQueryData(["config"], config),
+  });
+}
+
 /** The settings of `next` that differ from `known`; all of them when nothing is known. */
 export function configChanges(known: Config | undefined, next: Config): Partial<Config> {
   const changed = (Object.keys(next) as (keyof Config)[]).filter(
@@ -1606,6 +1726,19 @@ export function useWorkflows(slug: string | null) {
       json<{ workflows: Workflow[]; branches: string[] }>(`/api/workflows?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
     staleTime: 60_000,
+  });
+}
+
+/** Load the input form for a specific branch or tag chosen in the workflow dialog. */
+export function useWorkflowDispatchPlan(slug: string | null, workflowId: number | null, ref: string | null) {
+  return useQuery({
+    queryKey: ["workflow-dispatch", slug, workflowId, ref],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams({ slug: slug ?? "", workflowId: String(workflowId), ref: ref ?? "" });
+      return json<WorkflowDispatchPlan>(`/api/workflows/dispatch?${query}`, { signal });
+    },
+    enabled: Boolean(slug && workflowId && ref),
+    retry: false,
   });
 }
 

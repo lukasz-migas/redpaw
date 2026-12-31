@@ -3,9 +3,13 @@
  * only this interface; GitHub Actions is the one implementation so far.
  */
 
+import { type CommitFailures, failedRun } from "../shared/ci.ts";
 import type { Annotation, JobSummary, RepoRun, RunDetail, RunSummary, Workflow } from "../shared/types.ts";
+import type { WorkflowDispatchPlan, WorkflowDispatchResult } from "../shared/workflowDispatch.ts";
 import type { Cache } from "./config.ts";
-import { type Json, restDownload, restGet, restSend } from "./github.ts";
+import { GitHubError, type Json, restDownload, restGet, restSend } from "./github.ts";
+import { Refusal } from "./history.ts";
+import { parseDispatchInputs } from "./workflowDispatch.ts";
 import { unzip } from "./zip.ts";
 
 /** A file with test results that a run stored, for example JUnit XML. */
@@ -26,12 +30,23 @@ export interface AttemptJob extends JobSummary {
 export interface CiProvider {
   /** Workflows (pipelines) defined in a repo. */
   listWorkflows(slug: string): Promise<Workflow[]>;
+  /** Read the registered workflow and the inputs it declares on a branch or tag. */
+  planDispatch(slug: string, workflowId: number, ref: string): Promise<WorkflowDispatchPlan>;
+  /** Start a workflow on the selected ref and ask GitHub for the resulting run ID. */
+  dispatch(
+    slug: string,
+    workflowId: number,
+    ref: string,
+    inputs: Record<string, string>,
+  ): Promise<WorkflowDispatchResult>;
   /** Recent runs of one workflow on one branch, newest first, with jobs for runs still in flight. */
   listRuns(slug: string, workflowId: number, branch: string): Promise<RunSummary[]>;
   /** Recent runs of every workflow of a repo, newest first, without jobs. */
   listRepoRuns(slug: string): Promise<RepoRun[]>;
   /** The runs a pushed tag started, newest first, without jobs. */
   tagRuns(slug: string, tag: string): Promise<RunSummary[]>;
+  /** Failed check runs and commit statuses on the given commit, without logs or job reads. */
+  commitFailures(slug: string, sha: string): Promise<CommitFailures>;
   /** One run with the jobs of its latest attempt. */
   getRun(slug: string, runId: number): Promise<RunDetail>;
   getJob(slug: string, jobId: number): Promise<JobSummary>;
@@ -45,6 +60,8 @@ export interface CiProvider {
   reportFiles(slug: string, runId: number): Promise<ReportFile[]>;
   /** Start a finished run again: all of its jobs, or only the failed ones. */
   rerun(slug: string, runId: number, failedOnly: boolean): Promise<void>;
+  /** Start a job and its dependent jobs again. */
+  rerunJob(slug: string, jobId: number): Promise<void>;
   /** Stop a run that is queued or in progress. */
   cancel(slug: string, runId: number): Promise<void>;
 }
@@ -59,6 +76,8 @@ const MAX_ARTIFACTS = 5;
 const MAX_REPORTS = 20;
 /** Pages of 100 jobs read for one run or attempt at most: a thousand jobs. */
 const MAX_JOB_PAGES = 10;
+/** Pages of 100 checks and statuses read for a failing commit at most. */
+const MAX_CHECK_PAGES = 3;
 /** Runs listed on a repo page. */
 const REPO_RUNS = 20;
 
@@ -109,6 +128,7 @@ function mapJob(job: Json): JobSummary {
   return {
     id: job.id,
     runId: job.run_id,
+    ...(Number.isSafeInteger(job.run_attempt) ? { runAttempt: job.run_attempt } : {}),
     name: job.name,
     status: job.status,
     conclusion: job.conclusion ?? null,
@@ -138,18 +158,67 @@ async function listJobs(slug: string, runId: number): Promise<JobSummary[]> {
 }
 
 /** GitHub Actions as a CI provider. */
-export function githubActions(cache: Cache): CiProvider {
+export function githubActions(cache: Cache, pageSize = 100): CiProvider {
   return {
     async listWorkflows(slug) {
-      const body = await restGet(cache, `/repos/${slug}/actions/workflows?per_page=100`);
-      return (body.workflows ?? []).map(
-        (workflow: Json): Workflow => ({
-          id: workflow.id,
-          name: workflow.name,
-          path: workflow.path,
-          state: workflow.state,
-        }),
+      const workflows: Workflow[] = [];
+      for (let page = 1; ; page += 1) {
+        const data = await restGet(cache, `/repos/${slug}/actions/workflows?per_page=${pageSize}&page=${page}`);
+        const listed: Json[] = data.workflows ?? [];
+        workflows.push(...listed.map(({ id, name, path, state }) => ({ id, name, path, state })));
+        if (listed.length < pageSize || workflows.length >= data.total_count) return workflows;
+      }
+    },
+
+    async planDispatch(slug, workflowId, ref) {
+      const workflow = await restGet(null, `/repos/${slug}/actions/workflows/${workflowId}`);
+      if (workflow.state !== "active") throw new Refusal("This workflow is disabled on GitHub.");
+      if (typeof workflow.path !== "string" || !/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(workflow.path)) {
+        throw new Refusal("GitHub did not provide a workflow file.");
+      }
+      const path = workflow.path.split("/").map(encodeURIComponent).join("/");
+      const file = await restGet(null, `/repos/${slug}/contents/${path}?ref=${encodeURIComponent(ref)}`).catch(
+        (error) => {
+          if (error instanceof GitHubError && error.status === 404) {
+            throw new Refusal("This workflow file was not found on the selected branch or tag.");
+          }
+          throw error;
+        },
       );
+      if (
+        file.type !== "file" ||
+        file.encoding !== "base64" ||
+        typeof file.content !== "string" ||
+        typeof file.sha !== "string" ||
+        file.content.length > 512_000
+      ) {
+        throw new Refusal("GitHub did not return a readable workflow file.");
+      }
+      const inputs = parseDispatchInputs(Buffer.from(file.content, "base64").toString("utf8"));
+      if (inputs === null) throw new Refusal("This workflow does not declare workflow_dispatch on the selected ref.");
+      if (inputs.some(({ type }) => type === "environment")) {
+        const environments: string[] = [];
+        for (let page = 1; ; page += 1) {
+          const data = await restGet(null, `/repos/${slug}/environments?per_page=${pageSize}&page=${page}`);
+          const listed: Json[] = data.environments ?? [];
+          environments.push(...listed.map((environment) => environment.name));
+          if (listed.length < pageSize || environments.length >= data.total_count) break;
+        }
+        for (const input of inputs) {
+          if (input.type === "environment") input.options = environments;
+        }
+      }
+      return { name: String(workflow.name ?? workflow.path), sha: file.sha, inputs };
+    },
+
+    async dispatch(slug, workflowId, ref, inputs) {
+      const result = await restSend("POST", `/repos/${slug}/actions/workflows/${workflowId}/dispatches`, {
+        ref,
+        inputs,
+        return_run_details: true,
+      });
+      const runId = result?.workflow_run_id;
+      return { runId: Number.isSafeInteger(runId) && runId > 0 ? runId : null };
     },
 
     async listRuns(slug, workflowId, branch) {
@@ -182,6 +251,49 @@ export function githubActions(cache: Cache): CiProvider {
       const query = new URLSearchParams({ event: "push", branch: tag, per_page: "20" });
       const body = await restGet(cache, `/repos/${slug}/actions/runs?${query}`);
       return (body.workflow_runs ?? []).map(mapRun);
+    },
+
+    async commitFailures(slug, sha) {
+      const base = `/repos/${slug}/commits/${sha}`;
+      const list = async (path: string, field: string) => {
+        const items: Json[] = [];
+        for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
+          const body = await restGet(null, `${base}/${path}${page > 1 ? `&page=${page}` : ""}`).catch(
+            (error: unknown) => {
+              if (page === 1) throw error;
+              return null;
+            },
+          );
+          if (!body) return { items, partial: true };
+          const listed: Json[] = body[field] ?? [];
+          items.push(...listed);
+          if (items.length >= body.total_count || listed.length === 0) {
+            return { items, partial: items.length < body.total_count };
+          }
+        }
+        return { items, partial: true };
+      };
+      const [checkRuns, statuses] = await Promise.allSettled([
+        list("check-runs?filter=latest&per_page=100", "check_runs"),
+        list("status?per_page=100", "statuses"),
+      ]);
+      const runs = checkRuns.status === "fulfilled" ? checkRuns.value.items : [];
+      const contexts = statuses.status === "fulfilled" ? statuses.value.items : [];
+      const checks = [
+        ...runs
+          .filter(failedRun)
+          .map((check) => ({ name: check.name, url: check.details_url || check.html_url || null })),
+        ...contexts
+          .filter(({ state }) => state === "failure" || state === "error")
+          .map((status) => ({ name: status.context, url: status.target_url || null })),
+      ];
+      if (checkRuns.status === "rejected" && statuses.status === "rejected") throw checkRuns.reason;
+      const partial =
+        checkRuns.status === "rejected" ||
+        statuses.status === "rejected" ||
+        checkRuns.value.partial ||
+        statuses.value.partial;
+      return { checks, ...(partial ? { warning: "Only some checks could be read." } : {}) };
     },
 
     async getRun(slug, runId) {
@@ -250,6 +362,10 @@ export function githubActions(cache: Cache): CiProvider {
     async rerun(slug, runId, failedOnly) {
       const action = failedOnly ? "rerun-failed-jobs" : "rerun";
       await restSend("POST", `/repos/${slug}/actions/runs/${runId}/${action}`);
+    },
+
+    async rerunJob(slug, jobId) {
+      await restSend("POST", `/repos/${slug}/actions/jobs/${jobId}/rerun`);
     },
 
     async cancel(slug, runId) {

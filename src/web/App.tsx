@@ -64,8 +64,17 @@ import {
 import { BoardSlugs } from "./boardSlugs.ts";
 import { AlertsDialog, AlertToasts } from "./components/AlertsDialog.tsx";
 import { BoardNavigation, TAB_SHORTCUT } from "./components/BoardNavigation.tsx";
-import { AttentionTab, IssuesTab, LocalTab, PullsTab, ReviewsTab, scopeIssues } from "./components/BoardTabs.tsx";
+import {
+  AttentionTab,
+  IssuesTab,
+  LocalTab,
+  PullQueueTab,
+  PullsTab,
+  ReviewsTab,
+  scopeIssues,
+} from "./components/BoardTabs.tsx";
 import { BulkDialog } from "./components/BulkDialog.tsx";
+import { CiFailures } from "./components/CiFailures.tsx";
 import {
   CommandPalette,
   isRepoCommand,
@@ -84,11 +93,13 @@ import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
+import { HealthRepairQueue } from "./components/RepoHealth.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import type { Category as SettingsCategory } from "./components/SettingsDialog.tsx";
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
+import type { WorkflowDispatchSelection } from "./components/WorkflowDispatchDialog.tsx";
 import { type DraftDestination, useDraftEditorFocus } from "./draftResume.ts";
 import { goToPullBeside, requestMerge } from "./listPlace.ts";
 import {
@@ -187,6 +198,10 @@ const OperationsDialog = operations.Dialog;
 const SettingsDialog = settings.Dialog;
 const IssueDialog = newIssue.Dialog;
 const RemoteDialog = remote.Dialog;
+const WorkflowDispatchDialog = lazyDialog(
+  () => import("./components/WorkflowDispatchDialog.tsx").then((m) => m.WorkflowDispatchDialog),
+  "the workflow form",
+).Dialog;
 /** How long after the board shows that the dialogs' chunks start loading in the background. */
 const PRELOAD_DIALOGS_MS = 2_000;
 /** No sections by group while one is picked; one array, so the memo of the table holds. */
@@ -292,6 +307,7 @@ function Board({
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | undefined>();
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
+  const [workflowDispatch, setWorkflowDispatch] = useState<WorkflowDispatchSelection | null>(null);
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
   const [pruning, setPruning] = useState(false);
@@ -346,6 +362,8 @@ function Board({
   // the Repositories tab keeps its filter and "show hidden" in its address, so back and reload keep them
   // elsewhere, the address the tab had last; "show hidden" also lets the palette list hidden repos
   const query = useHashQuery();
+  const view = query.get("view");
+  const attentionView = view === "pull-queue" || view === "health-queue" || view === "ci-failures" ? view : "inbox";
   const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
   const filter = reposQuery.get("q") ?? "";
   const showHidden = reposQuery.get("hidden") === "1";
@@ -584,8 +602,8 @@ function Board({
   const activeTab = route ? (route.page === "repo" ? route.tab : undefined) : tab;
   const listTab = activeTab === "pulls" || activeTab === "issues" ? activeTab : undefined;
   const paletteContext = useMemo<PaletteContext>(
-    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, listTab }),
-    [routeRowForPalette, route?.page, routePull, listTab],
+    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, listTab, readOnly }),
+    [routeRowForPalette, route?.page, routePull, listTab, readOnly],
   );
 
   if (!snapshot || !config) {
@@ -885,6 +903,8 @@ function Board({
                   local={rows.find((row) => row.key === routeKey)?.local ?? null}
                   now={now}
                   resumeDraft={activeDraft}
+                  initialTab={route.tab}
+                  readOnly={readOnly}
                 />
               ) : route.page === "issue" ? (
                 <IssuePage
@@ -896,9 +916,11 @@ function Board({
                 />
               ) : route.page === "run" ? (
                 <RunPage
-                  key={`${routeKey}#${route.runId}`}
+                  key={`${routeKey}#${route.runId}:${route.failure ?? ""}`}
                   slug={route.slug}
                   runId={route.runId}
+                  failure={route.failure}
+                  readOnly={readOnly}
                   now={now}
                   row={rows.find((row) => row.key === routeKey) ?? null}
                 />
@@ -922,6 +944,7 @@ function Board({
                     saveConfig({ ...config, hidden: next });
                   }}
                   onPin={() => setPinDialog({ open: true, key: routeKey })}
+                  onRunWorkflow={readOnly ? undefined : (slug) => setWorkflowDispatch({ slug })}
                   onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
                   resumePullBranch={activeDraft?.branch}
                   resumeReleaseVersion={activeDraft?.releaseReportVersion}
@@ -978,16 +1001,37 @@ function Board({
               )}
               {tab === "attention" && (
                 <div className="space-y-6">
-                  <AttentionTab
-                    queue={queue}
-                    rows={grouped}
-                    seen={snapshot.inboxSeen}
-                    marks={snapshot.queueMarks ?? {}}
-                    inboxError={snapshot.inboxError}
-                    leftOut={snapshot.inboxLeftOut}
-                    now={now}
+                  <Segmented
+                    label="Needs attention view"
+                    value={attentionView}
+                    options={[
+                      { value: "inbox", label: "Inbox" },
+                      { value: "pull-queue", label: "PR queue" },
+                      { value: "health-queue", label: "Health queue" },
+                      { value: "ci-failures", label: "CI failures" },
+                    ]}
+                    onChange={(view) => setHashQuery({ view: view === "inbox" ? undefined : view })}
                   />
-                  <ForgottenWork now={now} group={group} />
+                  {attentionView === "pull-queue" ? (
+                    <PullQueueTab rows={grouped} now={now} />
+                  ) : attentionView === "health-queue" ? (
+                    <HealthRepairQueue rows={grouped} readOnly={readOnly} />
+                  ) : attentionView === "ci-failures" ? (
+                    <CiFailures rows={grouped} pins={pins} viewer={snapshot.viewer} remoteAt={snapshot.remoteAt} />
+                  ) : (
+                    <>
+                      <AttentionTab
+                        queue={queue}
+                        rows={grouped}
+                        seen={snapshot.inboxSeen}
+                        marks={snapshot.queueMarks ?? {}}
+                        inboxError={snapshot.inboxError}
+                        leftOut={snapshot.inboxLeftOut}
+                        now={now}
+                      />
+                      <ForgottenWork now={now} group={group} />
+                    </>
+                  )}
                 </div>
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany({})} />}
@@ -1045,6 +1089,7 @@ function Board({
                   now={now}
                   onAdd={() => setPinDialog({ open: true, key: null })}
                   onRemove={(id) => saveConfig({ ...config, pins: config.pins.filter((pin) => pin.id !== id) })}
+                  onRunWorkflow={readOnly ? undefined : (pin) => setWorkflowDispatch(pin)}
                 />
               )}
             </>
@@ -1104,7 +1149,10 @@ function Board({
           if (id === "tour") setTourOpen(true);
           else if (id === "groups") editGroups();
           else if (id === "drafts") setDraftsOpen(true);
-          else setWhatsNew([]);
+          else if (id === "run-workflow") {
+            const repo = routeRowForPalette?.remote;
+            setWorkflowDispatch(repo && !repo.isArchived ? { slug: repo.slug } : {});
+          } else setWhatsNew([]);
         }}
         onShortcut={runShortcut}
         onBulk={setBulk}
@@ -1134,6 +1182,16 @@ function Board({
         onClose={() => setPinDialog((state) => ({ ...state, open: false }))}
         onPin={(pin) => addPin({ ...pin, id: pinId(pin.slug, pin.workflowId, pin.branch) })}
       />
+      {workflowDispatch && !readOnly && (
+        <Suspense fallback={<DialogLoading />}>
+          <WorkflowDispatchDialog
+            open
+            initial={workflowDispatch}
+            rows={onGitHub.filter((row) => !row.remote?.isArchived)}
+            onClose={() => setWorkflowDispatch(null)}
+          />
+        </Suspense>
+      )}
       {issueLoaded && (
         <Suspense fallback={<DialogLoading />}>
           <IssueDialog
@@ -1147,7 +1205,7 @@ function Board({
           />
         </Suspense>
       )}
-      <BulkDialog action={bulk} count={bulkCount} group={group?.name ?? null} onClose={() => setBulk(null)} />
+      <BulkDialog action={bulk} group={group?.name ?? null} onClose={() => setBulk(null)} />
       {/* no paths would mean every clone, so a group without clones never opens it */}
       {pruning && prunePaths?.length !== 0 && <PruneDialog paths={prunePaths} onClose={() => setPruning(false)} />}
       {commitMany && (

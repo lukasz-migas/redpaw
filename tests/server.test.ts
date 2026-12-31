@@ -9,6 +9,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -19,13 +20,17 @@ import { createApp } from "../src/server/app.ts";
 import { Board } from "../src/server/board.ts";
 import type { CiProvider } from "../src/server/ci.ts";
 import { Cache, isSlug, loadConfig, normaliseConfig, saveConfig, terminalChoices } from "../src/server/config.ts";
-import { Pool } from "../src/server/git.ts";
+import * as gitCommands from "../src/server/git.ts";
 import { backgroundFetch } from "../src/server/gitActions.ts";
 import { mapRepository, mergeableOf } from "../src/server/github.ts";
 import { ActionHistory } from "../src/server/history.ts";
+import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
+import { claimWorktree } from "../src/server/worktreeWrites.ts";
 import {
+  type BulkEvent,
+  type BulkSyncPreview,
   type Config,
   DEFAULT_SHORTCUTS,
   HEALTH_CHECKS,
@@ -33,6 +38,7 @@ import {
   type ReleaseRepo,
   type RunDetail,
   type Snapshot,
+  type StashPreview,
   type Summary,
   TERMINALS,
 } from "../src/shared/types.ts";
@@ -449,9 +455,16 @@ const noRemote = (): Remote => new Remote(4318, null);
 
 const noCi: CiProvider = {
   listWorkflows: async () => [],
+  planDispatch: async () => {
+    throw new Error("Unexpected workflow dispatch plan");
+  },
+  dispatch: async () => {
+    throw new Error("Unexpected workflow dispatch");
+  },
   listRuns: async () => [],
   listRepoRuns: async () => [],
   tagRuns: async () => [],
+  commitFailures: async () => ({ checks: [] }),
   getRun: async () => failedRun,
   getJob: async () => failedJob,
   attemptJobs: async (_slug, _runId, attempt) => [{ ...failedJob, ranIn: attempt }],
@@ -460,8 +473,187 @@ const noCi: CiProvider = {
   annotations: async () => [],
   reportFiles: async () => [],
   rerun: async () => undefined,
+  rerunJob: async () => undefined,
   cancel: async () => undefined,
 };
+
+describe("job rerun route", () => {
+  function setup() {
+    let current: RunDetail = { ...failedRun, run: { ...failedRun.run, createdAt: new Date().toISOString() } };
+    const run = vi.fn(async () => undefined);
+    const board = { snapshot: { remote: { "org/app": { slug: "Org/App" } } }, config: {}, run } as unknown as Board;
+    const ci = {
+      ...noCi,
+      getRun: vi.fn(async () => current),
+      rerunJob: vi.fn(async (_slug: string, _jobId: number) => undefined),
+      commitFailures: vi.fn(async () => ({ checks: [{ name: "Coverage", url: "https://ci.example.org/result" }] })),
+    };
+    const history = new ActionHistory(":memory:");
+    const app = createApp(board, new Cache(":memory:"), ci, noRemote(), () => null, history);
+    const headers = { host: "localhost", "content-type": "application/json" };
+    const post = (overrides: Record<string, unknown> = {}) =>
+      app.request(
+        "/api/runs/rerun-job",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ slug: "org/app", runId: 3, jobId: 7, attempt: 2, ...overrides }),
+        },
+        LOCAL,
+      );
+    const get = (url: string) => app.request(url, { headers }, LOCAL);
+    return { post, get, ci, run, setCurrent: (next: RunDetail) => (current = next), current };
+  }
+
+  it("revalidates the attempt, reruns the chosen job, records the action and refreshes pins", async () => {
+    const { post, get, ci, run } = setup();
+    expect((await post()).status).toBe(200);
+    expect(ci.getRun).toHaveBeenCalledExactlyOnceWith("Org/App", 3);
+    expect(ci.rerunJob).toHaveBeenCalledExactlyOnceWith("Org/App", 7);
+    expect(run).toHaveBeenCalledExactlyOnceWith("pins");
+    expect(await (await get("/api/actions?type=ci.rerun-job")).json()).toMatchObject({
+      entries: [
+        {
+          type: "ci.rerun-job",
+          target: "job 7, run 3, attempt 2",
+          summary: "Re-ran tests from run #12, attempt 2",
+          status: "ok",
+          link: { page: "run", slug: "Org/App", number: 3 },
+        },
+      ],
+    });
+  });
+
+  it("refuses invalid, stale, foreign, in-flight, skipped and expired job targets", async () => {
+    const { post, current, setCurrent, ci } = setup();
+    for (const input of [{ slug: "elsewhere/repo" }, { runId: "3" }, { jobId: -1 }, { attempt: 0 }]) {
+      expect((await post(input)).status).toBe(400);
+    }
+    expect(ci.getRun).not.toHaveBeenCalled();
+    expect(await (await post({ attempt: 1 })).text()).toContain("run attempt changed");
+    setCurrent({ ...current, jobs: [{ ...failedJob, runId: 10 }] });
+    expect(await (await post()).text()).toContain("no longer in the latest attempt");
+    setCurrent({ ...current, run: { ...current.run, status: "in_progress" } });
+    expect(await (await post()).text()).toContain("Wait for this run to finish");
+    setCurrent({ ...current, jobs: [{ ...failedJob, conclusion: "skipped" }] });
+    expect(await (await post()).text()).toContain("cannot be rerun");
+    setCurrent({ ...current, jobs: [{ ...failedJob, runAttempt: 1 }] });
+    expect(await (await post()).text()).toContain("belongs to an earlier attempt");
+    setCurrent({ ...current, run: { ...current.run, createdAt: "2020-01-01T00:00:00Z" } });
+    expect(await (await post()).text()).toContain("within 30 days");
+    expect(ci.rerunJob).not.toHaveBeenCalled();
+  });
+
+  it("holds overlapping rerun requests for the same run to one GitHub write", async () => {
+    const { post, ci } = setup();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<undefined>();
+    ci.rerunJob.mockImplementationOnce(() => {
+      started.resolve();
+      return finish.promise;
+    });
+    const first = post();
+    await started.promise;
+    try {
+      expect((await post({ jobId: 8 })).status).toBe(409);
+    } finally {
+      finish.resolve(undefined);
+    }
+    expect((await first).status).toBe(200);
+    expect(ci.rerunJob).toHaveBeenCalledExactlyOnceWith("Org/App", 7);
+  });
+
+  it("reports GitHub's refusal and leaves the failed request in Action history", async () => {
+    const { post, get, ci, run } = setup();
+    ci.rerunJob.mockRejectedValueOnce(new Error("Resource not accessible by personal access token"));
+    const response = await post();
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "Resource not accessible by personal access token" });
+    expect(run).not.toHaveBeenCalled();
+    expect(await (await get("/api/actions?type=ci.rerun-job")).json()).toMatchObject({
+      entries: [{ status: "failed" }],
+    });
+  });
+
+  it("reads commit failure links only for a tracked repository and full SHA", async () => {
+    const { get, ci } = setup();
+    const sha = "a".repeat(40);
+    expect((await get(`/api/commit-ci-failures?slug=other/repo&sha=${sha}`)).status).toBe(400);
+    expect((await get("/api/commit-ci-failures?slug=org/app&sha=abc")).status).toBe(400);
+    expect(ci.commitFailures).not.toHaveBeenCalled();
+    expect(await (await get(`/api/commit-ci-failures?slug=org/app&sha=${sha}`)).json()).toEqual({
+      checks: [{ name: "Coverage", url: "https://ci.example.org/result" }],
+    });
+    expect(ci.commitFailures).toHaveBeenCalledExactlyOnceWith("Org/App", sha);
+  });
+});
+
+describe("workflow dispatch routes", () => {
+  it("reads the tracked ref, rechecks the workflow file and records and links the accepted run", async () => {
+    const sha = "a".repeat(40);
+    const plan = {
+      name: "Build",
+      sha,
+      inputs: [
+        {
+          name: "flavor",
+          type: "choice" as const,
+          description: "",
+          required: true,
+          defaultValue: null,
+          options: ["full"],
+        },
+      ],
+    };
+    const ci = {
+      ...noCi,
+      planDispatch: vi.fn(async () => plan),
+      dispatch: vi.fn(async () => ({ runId: 123 })),
+    };
+    const run = vi.fn(async () => {});
+    const board = { snapshot: { local: [], remote: { "org/app": { slug: "Org/App" } } }, run } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), ci, noRemote());
+    const endpoint = "/api/workflows/dispatch";
+    const request = { slug: "org/app", workflowId: 5, ref: "refs/tags/v1", sha, inputs: { flavor: "full" } };
+    const post = (changes: object) =>
+      app.request(
+        endpoint,
+        {
+          method: "POST",
+          headers: { host: "localhost", "content-type": "application/json" },
+          body: JSON.stringify({ ...request, ...changes }),
+        },
+        LOCAL,
+      );
+    const query = new URLSearchParams({ slug: request.slug, workflowId: "5", ref: request.ref });
+    const preview = await app.request(`${endpoint}?${query}`, { headers: { host: "localhost" } }, LOCAL);
+    expect(await preview.json()).toEqual(plan);
+    expect(ci.planDispatch).toHaveBeenLastCalledWith("Org/App", 5, "refs/tags/v1");
+
+    expect((await post({ slug: "org/other" })).status).toBe(400);
+    expect((await post({ ref: "refs/pull/7/head" })).status).toBe(400);
+    expect((await post({ sha: "b".repeat(40) })).status).toBe(400);
+    for (const inputs of [{ flavor: true }, { flavor: "other" }, { surprise: "full" }, {}]) {
+      expect((await post({ inputs })).status).toBe(400);
+    }
+    expect(ci.dispatch).not.toHaveBeenCalled();
+
+    expect(await (await post({})).json()).toEqual({ runId: 123 });
+    expect(ci.dispatch).toHaveBeenCalledExactlyOnceWith("Org/App", 5, "refs/tags/v1", { flavor: "full" });
+    expect(run).toHaveBeenCalledWith("pins");
+    const history = await app.request("/api/actions?type=ci.dispatch", { headers: { host: "localhost" } }, LOCAL);
+    expect(await history.json()).toMatchObject({
+      entries: [
+        {
+          type: "ci.dispatch",
+          summary: "Started Build on tag v1",
+          status: "ok",
+          link: { page: "run", slug: "Org/App", number: 123 },
+        },
+      ],
+    });
+  });
+});
 
 describe("repo health route", () => {
   it("answers on its own path and leaves /api/health to the tray app", async () => {
@@ -567,6 +759,7 @@ it("refuses PR checkout and release writes when only the main worktree read fail
     ["/api/pull/checkout", { slug, number: 1 }],
     ["/api/releases/fetch", { key: slug }],
     ["/api/releases/tag", { key: slug, tag: "v1.0", sha: "a".repeat(40) }],
+    ["/api/releases/draft", { key: slug, tag: "v1.0", sha: "a".repeat(40), notes: "Draft", previous: null }],
   ] as const) {
     const response = await app.request(
       url,
@@ -647,6 +840,7 @@ describe("write routes", () => {
       "/api/git/pull-default",
       "/api/git/switch",
       "/api/git/fetch",
+      "/api/git/worktree",
       "/api/open",
     ]) {
       const response = await post(url, { path: "/etc", files: ["passwd"], message: "x", target: "editor" });
@@ -661,6 +855,7 @@ describe("write routes", () => {
       "/api/git/commit?path=/etc&sha=abcdef1",
       "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
       "/api/git/refs?path=/etc",
+      "/api/git/worktree-refs?path=/etc",
       `/api/git/has-commit?path=/etc&sha=${"a".repeat(40)}`,
       "/api/git/has-commit?path=/r/app&sha=HEAD",
       "/api/git/blob?path=/etc&file=a.png&side=after",
@@ -1085,34 +1280,281 @@ describe("commit message route", () => {
 });
 
 describe("forgotten work route", () => {
-  let dir = "";
+  let root: string;
+  let dir: string;
+  let target: string;
+  let oid: string;
+  let history: ActionHistory;
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+
   beforeEach(() => {
-    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-forgotten-route-")));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
-    git("init", "-q", "-b", "main");
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-forgotten-route-")));
+    dir = path.join(root, "app");
+    target = path.join(root, "linked worktree");
+    git(root, "init", "-q", "-b", "main", dir);
+    git(dir, "config", "user.name", "Test");
+    git(dir, "config", "user.email", "test@example.com");
+    git(dir, "config", "commit.gpgsign", "false");
+    git(dir, "config", "core.hooksPath", ".git/hooks");
     writeFileSync(path.join(dir, "a.txt"), "one\n");
-    git("add", ".");
-    git("-c", "user.name=t", "-c", "user.email=t@x", "-c", "commit.gpgsign=false", "commit", "-qm", "First");
+    git(dir, "add", ".");
+    git(dir, "commit", "-qm", "First");
+    git(dir, "worktree", "add", "-qb", "recovery", target);
+    writeFileSync(path.join(dir, "a.txt"), "staged\n");
+    git(dir, "add", "a.txt");
     writeFileSync(path.join(dir, "a.txt"), "half done\n");
-    git("-c", "user.name=t", "-c", "user.email=t@x", "stash", "-q");
+    writeFileSync(path.join(dir, "new [file].txt"), "stored untracked\n");
+    git(dir, "stash", "push", "-qu", "-m", "half done");
+    oid = git(dir, "rev-parse", "refs/stash");
+    history = new ActionHistory(":memory:");
   });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    history.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function fixture(clones = [dir], hidden: string[] = []) {
+    const local = await gitCommands.readLocalRepos([], clones);
+    const refreshLocal = vi.fn(async () => undefined);
+    const board = {
+      snapshot: { local, remote: {} },
+      config: normaliseConfig({ forgottenKinds: ["stashes"], hidden }),
+      refreshLocal,
+    } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote(), undefined, history);
+    const headers = { host: "127.0.0.1:4317" };
+    const get = (url: string, query?: Record<string, string>) =>
+      app.request(query ? `${url}?${new URLSearchParams(query)}` : url, { headers }, LOCAL);
+    const preview = async (): Promise<StashPreview> => {
+      const response = await get("/api/git/stash", { clone: dir, oid });
+      expect(response.status, await response.clone().text()).toBe(200);
+      return response.json();
+    };
+    const apply = (worktree: Pick<StashPreview["targets"][number], "path" | "head" | "branch">) =>
+      app.request(
+        "/api/git/stash-apply",
+        {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ clone: dir, oid, path: worktree.path, head: worktree.head, branch: worktree.branch }),
+        },
+        LOCAL,
+      );
+    return { refreshLocal, get, preview, apply };
+  }
+
+  function pushNewer() {
+    writeFileSync(path.join(dir, "a.txt"), "newer stash\n");
+    git(dir, "stash", "push", "-q", "-m", "newer");
+  }
 
   it("leaves out the repos hidden from the board", async () => {
-    const forgotten = async (hidden: string[]) => {
-      const board = {
-        snapshot: {
-          local: [{ path: dir, name: "app", slug: null, origin: null, worktrees: [], lastCommit: null }],
-          remote: {},
-        },
-        config: normaliseConfig({ forgottenKinds: ["stashes"], hidden }),
-      } as unknown as Board;
-      const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
-      return (await app.request("/api/forgotten", { headers: { host: "127.0.0.1:4317" } }, LOCAL)).json();
-    };
-    expect(await forgotten([])).toHaveLength(1);
-    expect(await forgotten([dir])).toEqual([]);
+    const shown = await fixture();
+    const hidden = await fixture([dir], [dir]);
+    expect(await (await shown.get("/api/forgotten")).json()).toMatchObject([
+      { path: dir, stashes: [{ name: "stash@{0}", oid }] },
+    ]);
+    expect(await (await hidden.get("/api/forgotten")).json()).toEqual([]);
   });
+
+  it("previews tracked and stored untracked files and applies the same stash after its index moves", async () => {
+    const { get, preview, apply, refreshLocal } = await fixture();
+    writeFileSync(path.join(dir, "a.txt"), "live edit\n");
+    const shown = await preview();
+    expect(shown.files).toEqual([
+      { path: "a.txt", kind: "modified" },
+      { path: "new [file].txt", kind: "untracked" },
+    ]);
+    expect(shown.targets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: dir, branch: "main", changed: 1 }),
+        expect.objectContaining({ path: target, branch: "recovery", changed: 0, untracked: 0, conflicted: 0 }),
+      ]),
+    );
+    const tracked = await get("/api/git/stash-diff", { clone: dir, oid, file: "a.txt" });
+    const untracked = await get("/api/git/stash-diff", { clone: dir, oid, file: "new [file].txt", untracked: "1" });
+    expect(await tracked.json()).toEqual({ patch: expect.stringContaining("+half done"), tooLarge: false });
+    expect(await untracked.json()).toEqual({ patch: expect.stringContaining("+stored untracked"), tooLarge: false });
+    expect((await get("/api/git/stash-diff", { clone: dir, oid, file: "../a.txt" })).status).toBe(400);
+
+    pushNewer();
+    expect((await preview()).stash).toMatchObject({ oid, name: "stash@{1}" });
+    const response = await apply(shown.targets.find((entry) => entry.path === target)!);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      path: target,
+      files: [
+        { path: "a.txt", kind: "modified", staged: false },
+        { path: "new [file].txt", kind: "untracked", staged: false },
+      ],
+    });
+    expect(readFileSync(path.join(target, "a.txt"), "utf8")).toBe("half done\n");
+    expect(readFileSync(path.join(target, "new [file].txt"), "utf8")).toBe("stored untracked\n");
+    expect(git(dir, "rev-parse", "stash@{1}")).toBe(oid);
+    expect(refreshLocal).toHaveBeenCalledWith([target], "worktree");
+    expect(history.list({ type: "git.stash-apply" }).entries).toMatchObject([
+      { status: "ok", path: target, target: oid },
+    ]);
+  });
+
+  it("refuses a dropped stash even when Git still has its object and another stash takes its slot", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    pushNewer();
+    git(dir, "stash", "drop", "-q", "stash@{1}");
+    expect(git(dir, "cat-file", "-t", oid)).toBe("commit");
+    const response = await apply(selected);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("no longer in this clone") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+  });
+
+  it("reports conflicted and recovered files in the target and records the failure", async () => {
+    writeFileSync(path.join(target, "a.txt"), "target change\n");
+    git(target, "commit", "-qam", "Diverge");
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const response = await apply(selected);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      path: target,
+      error: expect.any(String),
+      files: [
+        { path: "a.txt", kind: "conflicted" },
+        { path: "new [file].txt", kind: "untracked" },
+      ],
+    });
+    expect(git(target, "diff", "--name-only", "--diff-filter=U")).toBe("a.txt");
+    expect(git(dir, "rev-parse", "stash@{0}")).toBe(oid);
+    expect(history.list({ type: "git.stash-apply" }).entries).toMatchObject([{ status: "failed", path: target }]);
+  });
+
+  it("claims the target and rechecks both cleanliness and checkout before writing", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const release = claimWorktree(target)!;
+    try {
+      expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("in progress") });
+    } finally {
+      release();
+    }
+    writeFileSync(path.join(target, "local.txt"), "local edit\n");
+    expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("clean worktree") });
+    expect(readFileSync(path.join(target, "local.txt"), "utf8")).toBe("local edit\n");
+    rmSync(path.join(target, "local.txt"));
+    git(target, "switch", "-q", "--detach");
+    expect(await (await apply(selected)).json()).toMatchObject({ error: expect.stringContaining("checkout changed") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+    expect(history.list({ type: "git.stash-apply" }).entries).toEqual([]);
+  });
+
+  it("refuses a target that switches checkout during the stored-file scan", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const run = gitCommands.git;
+    const scan = vi.spyOn(gitCommands, "git").mockImplementation(async (cwd, args, options) => {
+      const output = await run(cwd, args, options);
+      if (args[0] === "diff-tree") git(target, "switch", "-q", "--detach");
+      return output;
+    });
+    try {
+      const response = await apply(selected);
+      expect(await response.json()).toMatchObject({ error: expect.stringContaining("checkout changed") });
+      expect(response.status).toBe(400);
+      expect(git(target, "status", "--porcelain")).toBe("");
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it("refuses a separate clone even if a stale board entry lists it as a linked worktree", async () => {
+    const other = path.join(root, "other clone");
+    git(root, "clone", "-q", dir, other);
+    const origin = "https://github.com/org/app.git";
+    git(dir, "remote", "add", "origin", origin);
+    git(other, "remote", "set-url", "origin", origin);
+    const { preview, apply } = await fixture([dir, other]);
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    expect((await apply({ ...selected, path: other })).status).toBe(400);
+    git(dir, "worktree", "remove", target);
+    git(root, "clone", "-q", dir, target);
+    const response = await apply(selected);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("same clone") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+    expect(git(dir, "rev-parse", "stash@{0}")).toBe(oid);
+  });
+
+  it("refuses the old location of a moved worktree even if its Git pointer still resolves", async () => {
+    const { preview, apply } = await fixture();
+    const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+    const moved = path.join(root, "moved");
+    git(dir, "worktree", "move", target, moved);
+    mkdirSync(target);
+    writeFileSync(path.join(target, ".git"), readFileSync(path.join(moved, ".git")));
+    writeFileSync(path.join(target, "a.txt"), "one\n");
+    expect(git(target, "status", "--porcelain")).toBe("");
+    const response = await apply(selected);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("registered worktree") });
+    expect(git(target, "status", "--porcelain")).toBe("");
+    expect(git(moved, "status", "--porcelain")).toBe("");
+  });
+
+  it("bounds oversized patches while keeping their file in the preview", async () => {
+    const large = "large.txt";
+    writeFileSync(path.join(dir, large), "stored untracked\n".repeat(25_000));
+    git(dir, "stash", "push", "-qu", "-m", "large file");
+    oid = git(dir, "rev-parse", "refs/stash");
+    const { get, preview } = await fixture();
+    expect((await preview()).files).toEqual([{ path: large, kind: "untracked" }]);
+    const diff = await get("/api/git/stash-diff", { clone: dir, oid, file: large, untracked: "1" });
+    expect(await diff.json()).toEqual({ patch: "", tooLarge: true });
+  });
+
+  it.each([false, true])(
+    "reports restored ignored files when an existing ignored file blocks apply: %s",
+    async (blocked) => {
+      writeFileSync(path.join(dir, ".git", "info", "exclude"), "*.ignored\n");
+      writeFileSync(path.join(dir, "restored.ignored"), "saved in stash\n");
+      writeFileSync(path.join(target, "unrelated.ignored"), "unrelated\n");
+      if (blocked) {
+        writeFileSync(path.join(dir, "existing.ignored"), "saved in stash\n");
+        writeFileSync(path.join(target, "existing.ignored"), "already in target\n");
+      }
+      git(dir, "stash", "push", "-qa", "-m", "ignored files");
+      oid = git(dir, "rev-parse", "refs/stash");
+      const { preview, apply } = await fixture();
+      const selected = (await preview()).targets.find((entry) => entry.path === target)!;
+      const result = await (await apply(selected)).json();
+      expect(Boolean(result.error)).toBe(blocked);
+      expect(readFileSync(path.join(target, "restored.ignored"), "utf8")).toBe("saved in stash\n");
+      expect(result.files).toEqual([{ path: "restored.ignored", kind: "untracked", staged: false }]);
+      if (blocked) expect(readFileSync(path.join(target, "existing.ignored"), "utf8")).toBe("already in target\n");
+    },
+  );
+
+  it.each([
+    ["deletion", "a.txt", "-one"],
+    ["rename", "a.txt/renamed.txt", "rename from a.txt\nrename to a.txt/renamed.txt"],
+  ])(
+    "limits a %s diff to the selected path when a stash replaces a file with a directory",
+    async (kind, file, text) => {
+      rmSync(path.join(dir, "a.txt"));
+      mkdirSync(path.join(dir, "a.txt"));
+      if (kind === "rename") writeFileSync(path.join(dir, file), "one\n");
+      writeFileSync(path.join(dir, "a.txt", "large.txt"), "child file\n".repeat(30_000));
+      git(dir, "add", "-A");
+      git(dir, "stash", "push", "-q", "-m", "replace file with directory");
+      oid = git(dir, "rev-parse", "refs/stash");
+      const { get } = await fixture();
+      const diff = await (await get("/api/git/stash-diff", { clone: dir, oid, file })).json();
+      expect(diff.tooLarge).toBe(false);
+      expect(diff.patch).toContain(text);
+      expect(diff.patch).not.toContain("large.txt");
+    },
+  );
 });
 
 describe("review and explain routes", () => {
@@ -1347,6 +1789,18 @@ describe("PUT /api/config", () => {
     });
     expect(saved.at(-1)).toMatchObject({ remoteOnly: ["o/r"], pullInstructions: "Keep it short.", hidden: ["o/r"] });
     board.config = {} as Config;
+  });
+
+  it("clears one repository's expected asset filenames without changing another's", async () => {
+    board.config = normaliseConfig({ releaseAssets: { "org/app": ["app.dmg"], "org/lib": ["lib.zip"] } });
+    try {
+      const response = await put(JSON.stringify({ releaseAssets: { "Org/App": [] } }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ releaseAssets: { "org/lib": ["lib.zip"] } });
+      expect(saved.at(-1)?.releaseAssets).toEqual({ "org/lib": ["lib.zip"] });
+    } finally {
+      board.config = {} as Config;
+    }
   });
 });
 
@@ -1716,6 +2170,12 @@ describe("release train tag", () => {
     expect(await refused({ key: "o/other", sha, tag: "v0.1.0" }, 400)).toContain("not a clone");
     expect(git(upstream, "tag")).toBe("");
 
+    const saved = { id: 42, tag: "v0.1.0", draft: true, sha: "b".repeat(40), url: "", notes: "", assets: [] };
+    const draftRead = vi.spyOn(releaseDrafts, "releaseDraftStatus").mockResolvedValue({ tagSha: null, release: saved });
+    expect(await refused({ key: "o/core", sha, tag: "v0.1.0" }, 409)).toContain("draft targets a different commit");
+    expect(git(upstream, "tag")).toBe("");
+    draftRead.mockResolvedValue({ tagSha: null, release: { ...saved, sha } });
+
     // pushed to origin at the commit assessed, alone, with no tag made in the clone
     expect((await tag({ key: "o/core", sha, tag: "v0.1.0" })).status).toBe(200);
     expect(git(upstream, "rev-parse", "refs/tags/v0.1.0")).toBe(sha);
@@ -1738,6 +2198,7 @@ describe("release train tag", () => {
     git(clone, "fetch", "-q", "--tags");
     const after = (await (await app.request("/api/releases", { headers }, LOCAL)).json()) as ReleaseRepo[];
     expect(after.map((release) => [release.state, release.tag])).toEqual([["released", "v0.1.0"]]);
+    draftRead.mockRestore();
   });
 });
 
@@ -1748,26 +2209,34 @@ describe("bulk actions", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it("covers only the repos of the group asked for, and refuses a group that does not exist", async () => {
-    const repo = (name: string) => ({
-      path: path.join(root, name),
-      name,
-      origin: "upstream",
-      slug: null,
-      worktrees: [],
-    });
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+      { cwd, encoding: "utf8", stdio: "pipe" },
+    ).trim();
+
+  function seedRepo() {
+    const seed = path.join(root, "seed");
+    git(root, "init", "-q", "-b", "main", seed);
+    git(seed, "commit", "-qm", "first", "--allow-empty");
+    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+    git(seed, "remote", "add", "origin", path.join(root, "upstream.git"));
+    return seed;
+  }
+
+  async function bulkApp(paths: string[]) {
+    const config = normaliseConfig({});
+    const refresh = vi.fn(async () => undefined);
     const board = {
-      snapshot: { local: [repo("app"), repo("lib"), repo("tool")], remote: {} },
-      config: {
-        hidden: [path.join(root, "tool")],
-        groups: [{ name: "Stack", repos: [path.join(root, "lib"), path.join(root, "tool")] }],
-      },
-      refreshLocal: async () => undefined,
+      snapshot: { local: await gitCommands.readLocalRepos([], paths), remote: {} },
+      config,
+      refreshLocal: refresh,
     } as unknown as Board;
     const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
-    const bulk = (body: object) =>
+    const post = (route: string, body: object) =>
       app.request(
-        "/api/git/bulk",
+        route,
         {
           method: "POST",
           headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
@@ -1775,68 +2244,218 @@ describe("bulk actions", () => {
         },
         LOCAL,
       );
-    const response = await bulk({ action: "fetch", group: "Stack" });
-    const events = (await response.text())
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    // lib only: tool is in the group but hidden, app is not in it
-    expect(events[0]).toEqual({ total: 1 });
-    expect(events.slice(1).map((event: { result: { name: string } }) => event.result.name)).toEqual(["lib"]);
-    const gone = await bulk({ action: "fetch", group: "Gone" });
+    const preview = async (body: object) => {
+      const response = await post("/api/git/bulk/preview", body);
+      expect(response.status).toBe(200);
+      return (await response.json()) as BulkSyncPreview[];
+    };
+    const run = async (body: object): Promise<BulkEvent[]> => {
+      const response = await post("/api/git/bulk", body);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+      return (await response.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    };
+    return { config, refresh, post, preview, run };
+  }
+
+  it("keeps clones of one GitHub repo distinct and fetches only the selected path", async () => {
+    const seed = seedRepo();
+    const clones = ["one", "two", "outside", "hidden"].map((name) => {
+      git(root, "clone", "-q", "upstream.git", name);
+      return path.join(root, name);
+    });
+    const [first, second, outside, hidden] = clones as [string, string, string, string];
+    const ghUrl = "https://github.com/org/app.git";
+    for (const clone of [first, second]) {
+      git(clone, "remote", "set-url", "origin", ghUrl);
+      git(clone, "config", `url.${path.join(root, "upstream.git")}.insteadOf`, ghUrl);
+    }
+    git(second, "fetch", "-q", "--all");
+    const staleAt = new Date("2020-01-01T00:00:00Z");
+    utimesSync(path.join(second, ".git", "FETCH_HEAD"), staleAt, staleAt);
+    const { config, refresh, post, preview, run } = await bulkApp(clones);
+    config.groups = [{ name: "Stack", repos: ["org/app", hidden] }];
+    config.hidden = [hidden];
+    git(seed, "commit", "-qm", "second", "--allow-empty");
+    git(seed, "push", "-q", "origin", "main");
+
+    const action = { action: "fetch", group: "Stack" };
+    const rows = await preview(action);
+    expect(rows.map(({ target, name }) => [target.clone, name])).toEqual([
+      [first, "org/app"],
+      [second, "org/app"],
+    ]);
+    expect(rows[1]).toMatchObject({ stale: true, fetchedAt: staleAt.toISOString(), skip: null });
+    expect(git(second, "rev-parse", "origin/main")).not.toBe(git(seed, "rev-parse", "HEAD"));
+    expect((await post("/api/git/bulk", action)).status).toBe(400);
+    expect((await post("/api/git/bulk", { ...action, targets: [] })).status).toBe(400);
+    expect((await post("/api/git/bulk", { ...action, targets: [rows[1]?.target, rows[1]?.target] })).status).toBe(400);
+    const gone = await post("/api/git/bulk", { ...action, group: "Gone", targets: [rows[1]?.target] });
     expect(gone.status).toBe(400);
     expect(await gone.json()).toEqual({ error: "There is no repository group named Gone" });
+
+    expect(await run({ ...action, targets: [rows[1]?.target] })).toEqual([
+      { total: 1 },
+      { result: { path: second, clone: second, name: "org/app", ok: true, message: "Fetched" } },
+    ]);
+    expect(git(second, "rev-parse", "origin/main")).toBe(git(seed, "rev-parse", "HEAD"));
+    for (const clone of [first, outside, hidden]) {
+      expect(git(clone, "rev-parse", "origin/main")).not.toBe(git(seed, "rev-parse", "HEAD"));
+    }
+    expect(refresh).toHaveBeenCalledExactlyOnceWith([second], "clone");
+
+    config.groups[0] = { name: "Stack", repos: [outside] };
+    expect(await run({ ...action, targets: [rows[0]?.target] })).toEqual([
+      { total: 1 },
+      {
+        result: expect.objectContaining({
+          path: first,
+          skipped: true,
+          message: expect.stringContaining("no longer in this scope"),
+        }),
+      },
+    ]);
+    expect(git(first, "rev-parse", "origin/main")).not.toBe(git(seed, "rev-parse", "HEAD"));
   });
 
-  it("streams how many outcomes to expect, then each one, as JSON lines", async () => {
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
-        { cwd, encoding: "utf8" },
-      ).trim();
-    const seed = path.join(root, "seed");
-    git(root, "init", "-q", "-b", "main", seed);
-    writeFileSync(path.join(seed, "a.txt"), "one\n");
-    git(seed, "add", ".");
-    git(seed, "commit", "-qm", "first");
-    git(root, "clone", "-q", "--bare", seed, "upstream.git");
+  it.each([false, true])(
+    "pulls just the selected targets with the idle default selected = %s",
+    async (includeDefault) => {
+      const seed = seedRepo();
+      git(seed, "push", "-q", "origin", "main:topic");
+      git(root, "clone", "-q", "upstream.git", "app");
+      const clone = path.join(root, "app");
+      const topic = path.join(root, "topic tree");
+      git(clone, "switch", "-qc", "local-only");
+      git(clone, "worktree", "add", "-q", "--track", "-b", "topic", topic, "origin/topic");
+      const previous = git(clone, "rev-parse", "main");
+      git(seed, "commit", "-qm", "second", "--allow-empty");
+      git(seed, "push", "-q", "origin", "main", "main:topic");
+      const next = git(seed, "rev-parse", "HEAD");
+      const { preview, run } = await bulkApp([clone]);
+      const action = { action: "pull" };
+      const rows = await preview(action);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            target: expect.objectContaining({ kind: "worktree", path: clone }),
+            skip: "No usable upstream branch",
+          }),
+          expect.objectContaining({
+            target: expect.objectContaining({ kind: "worktree", path: topic }),
+            upstream: "origin/topic",
+            ahead: 0,
+            behind: 0,
+            skip: null,
+          }),
+          expect.objectContaining({
+            target: expect.objectContaining({ kind: "default", path: clone }),
+            upstream: "origin/main",
+            ahead: 0,
+            behind: 0,
+            skip: null,
+          }),
+        ]),
+      );
+      expect(git(clone, "rev-parse", "origin/main")).toBe(previous);
+      const topicTarget = rows.find((row) => row.target.path === topic)?.target;
+      const idleTarget = rows.find((row) => row.target.kind === "default")?.target;
+      const targets = includeDefault ? [topicTarget, idleTarget] : [topicTarget];
+      expect(await run({ ...action, targets })).toEqual([
+        { total: targets.length },
+        { result: expect.objectContaining({ path: topic, clone, ok: true }) },
+        ...(includeDefault ? [{ result: expect.objectContaining({ path: clone, ok: true }) }] : []),
+      ]);
+      expect(git(topic, "rev-parse", "HEAD")).toBe(next);
+      expect(git(clone, "rev-parse", "main")).toBe(includeDefault ? next : previous);
+      expect(git(clone, "rev-parse", "HEAD")).toBe(previous);
+      if (includeDefault) return;
+
+      const defaultRow = (await preview(action)).find((row) => row.target.kind === "default");
+      expect(defaultRow?.behind).toBe(1);
+      expect(await run({ ...action, targets: [defaultRow?.target] })).toEqual([
+        { total: 1 },
+        { result: expect.objectContaining({ path: clone, name: "app (main, idle default)", ok: true }) },
+      ]);
+      expect(git(clone, "rev-parse", "main")).toBe(next);
+      expect(git(clone, "rev-parse", "HEAD")).toBe(previous);
+    },
+  );
+
+  it.each([
+    ["fetch", "origin"],
+    ["pull", "origin"],
+    ["pull", "upstream"],
+  ])("skips a selected %s after the %s URL is replaced", async (action, remote) => {
+    const seed = seedRepo();
     git(root, "clone", "-q", "upstream.git", "app");
     const clone = path.join(root, "app");
-    const missing = path.join(root, "gone");
-
-    const refreshed: string[] = [];
-    const repo = (dir: string, name: string) => ({ path: dir, name, origin: "upstream", slug: null, worktrees: [] });
-    const board = {
-      snapshot: { local: [repo(clone, "app"), repo(missing, "gone")], remote: {} },
-      config: { hidden: [] },
-      run: async (slice: string) => void refreshed.push(slice),
-      refreshLocal: async (paths: string[], scope: string) => void refreshed.push(`${scope} ${paths.join(",")}`),
-      refreshRemote: async (slugs: string[]) => void refreshed.push(`remote ${slugs.join(",")}`),
-    } as unknown as Board;
-    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
-    const response = await app.request(
-      "/api/git/bulk",
+    if (remote === "upstream") {
+      git(clone, "remote", "add", "upstream", path.join(root, "upstream.git"));
+      git(clone, "fetch", "-q", "upstream");
+      git(clone, "branch", "--set-upstream-to=upstream/main", "main");
+    }
+    const old = git(clone, "rev-parse", "HEAD");
+    git(seed, "commit", "-qm", "change from another remote", "--allow-empty");
+    git(root, "clone", "-q", "--bare", seed, "replacement.git");
+    const { preview, run } = await bulkApp([clone]);
+    const [row] = await preview({ action });
+    expect(row?.skip).toBeNull();
+    git(clone, "remote", "set-url", remote, path.join(root, "replacement.git"));
+    expect(await run({ action, targets: [row?.target] })).toEqual([
+      { total: 1 },
       {
-        method: "POST",
-        headers: { host: "127.0.0.1:4317", "content-type": "application/json" },
-        body: JSON.stringify({ action: "fetch" }),
+        result: expect.objectContaining({
+          path: clone,
+          ok: false,
+          skipped: true,
+          message: expect.stringMatching(/remote/i),
+        }),
       },
-      LOCAL,
-    );
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("application/x-ndjson");
-    const events = (await response.text())
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    expect(events[0]).toEqual({ total: 2 });
-    const outcomes = Object.fromEntries(
-      events.slice(1).map((event: { result: { name: string; ok: boolean } }) => [event.result.name, event.result.ok]),
-    );
-    expect(outcomes).toEqual({ app: true, gone: false });
-    expect(refreshed).toEqual([`clone ${clone},${missing}`]);
+    ]);
+    expect(git(clone, "rev-parse", `${remote}/main`)).toBe(old);
+    expect(git(clone, "rev-parse", "HEAD")).toBe(old);
   });
+
+  it.each(["checkout", "upstream config", "upstream tip", "removed worktree"])(
+    "skips a selected pull after a change to the %s",
+    async (change) => {
+      const seed = seedRepo();
+      git(seed, "push", "-q", "origin", "main:topic");
+      git(root, "clone", "-q", "upstream.git", "app");
+      const clone = path.join(root, "app");
+      const topic = path.join(root, "topic");
+      git(clone, "worktree", "add", "-q", "--track", "-b", "topic", topic, "origin/topic");
+      const action = { action: "pull" };
+      const { preview, run } = await bulkApp([clone]);
+      const targets = (await preview(action)).map((row) => row.target);
+      const head = git(clone, "rev-parse", "HEAD");
+      if (change === "checkout") git(topic, "switch", "-qc", "switched");
+      if (change === "upstream config") git(topic, "branch", "--set-upstream-to=origin/main", "topic");
+      if (change === "removed worktree") git(clone, "worktree", "remove", topic);
+      if (change === "upstream tip") {
+        git(seed, "commit", "-qm", "second", "--allow-empty");
+        git(seed, "push", "-q", "origin", "main:topic");
+        git(clone, "fetch", "-q", "origin");
+      }
+      expect(await run({ ...action, targets })).toEqual([
+        { total: 2 },
+        { result: expect.objectContaining({ path: clone, ok: true }) },
+        {
+          result: expect.objectContaining({
+            path: topic,
+            ok: false,
+            skipped: true,
+            message: expect.stringMatching(/changed since preview|no longer on|missing/),
+          }),
+        },
+      ]);
+      expect(git(clone, "rev-parse", "topic")).toBe(head);
+    },
+  );
 
   it("commits in several worktrees, one failure stopping only its own, and refreshes them together at the end", async () => {
     const git = (cwd: string, ...args: string[]) =>
@@ -1971,6 +2590,44 @@ describe("local actions", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it("reads commit patches and blobs from a bare clone on the board", async () => {
+    git(root, "init", "-q", "-b", "main", "source");
+    const source = path.join(root, "source");
+    const bare = path.join(root, "bare.git");
+    git(source, "config", "user.name", "Test");
+    git(source, "config", "user.email", "test@example.com");
+    git(source, "config", "commit.gpgsign", "false");
+    writeFileSync(path.join(source, "change.md"), "before\n");
+    git(source, "add", "change.md");
+    git(source, "commit", "-qm", "before");
+    writeFileSync(path.join(source, "change.md"), "after\n");
+    git(source, "commit", "-qam", "after");
+    git(root, "clone", "-q", "--bare", source, bare);
+
+    const cache = new Cache(":memory:");
+    const board = new Board(normaliseConfig({ repos: [bare] }), cache, noCi);
+    const app = createApp(board, cache, noCi, noRemote());
+    await board.run("local");
+    expect(board.snapshot.local).toMatchObject([{ path: bare, worktrees: [] }]);
+    const params = new URLSearchParams({
+      path: bare,
+      file: "change.md",
+      sha: git(bare, "rev-parse", "HEAD"),
+      base: git(bare, "rev-parse", "HEAD^"),
+      side: "after",
+    });
+    const get = (route: string) =>
+      app.request(`/api/git/${route}?${params}`, { headers: { host: "localhost" } }, LOCAL);
+    const diff = await get("commit-diff");
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toMatchObject({ patch: expect.stringContaining("-before\n+after") });
+    const blob = await get("blob");
+    expect(blob.status).toBe(200);
+    expect(await blob.text()).toBe("after\n");
+    params.delete("sha");
+    expect((await get("blob")).status).toBe(400);
+  });
+
   it("pulls only the branch the board names after a background fetch", async () => {
     git(root, "init", "-q", "--bare", "-b", "main", "upstream.git");
     git(root, "clone", "-q", "upstream.git", "publisher");
@@ -2004,9 +2661,9 @@ describe("local actions", () => {
     expect(current()).toMatchObject({ branch: "topic", behind: 0 });
     git(publisher, "commit", "--allow-empty", "-qm", "Incoming");
     git(publisher, "push", "-q", "origin", "HEAD:main", "HEAD:topic");
-    const runs = vi.spyOn(Pool.prototype, "run");
+    const runs = vi.spyOn(gitCommands.Pool.prototype, "run");
     const network = await backgroundFetch(clone)
-      .then(() => runs.mock.contexts[0] as Pool)
+      .then(() => runs.mock.contexts[0] as gitCommands.Pool)
       .finally(() => runs.mockRestore());
     await board.run("local");
     expect(current()).toMatchObject({ branch: "topic", behind: 1 });
@@ -2098,5 +2755,14 @@ describe("local actions", () => {
     expect(await post("/api/git/switch", { path: clone, branch: "topic", create: true })).toEqual([
       `worktree ${clone}`,
     ]);
+    expect(await post("/api/git/worktree", { path: clone, branch: "parallel", startRef: "refs/heads/main" })).toEqual([
+      `layout ${clone}`,
+    ]);
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/topic");
+    expect(git(`${clone}-parallel`, "symbolic-ref", "HEAD")).toBe("refs/heads/parallel");
+    const actions = await app.request("/api/actions?type=git.worktree", { headers: { host: "localhost" } }, LOCAL);
+    expect(await actions.json()).toMatchObject({
+      entries: [{ type: "git.worktree", branch: "parallel", path: `${clone}-parallel`, status: "ok" }],
+    });
   });
 });

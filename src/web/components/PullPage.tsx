@@ -14,6 +14,7 @@ import {
   Copy,
   ExternalLink,
   GitBranch,
+  GitBranchPlus,
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
@@ -34,7 +35,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { atPullHead } from "../../shared/board.ts";
+import { atPullHead, worktreeClonePaths } from "../../shared/board.ts";
+import type { FollowUpRequest } from "../../shared/pullFollowUp.ts";
 import type {
   LocalRepo,
   MergeMethod,
@@ -69,7 +71,7 @@ import {
 } from "../api.ts";
 import { useTextDraft } from "../drafts.ts";
 import { takeMergeRequest } from "../listPlace.ts";
-import { pullHref, type Route, runHref, runIdOf } from "../route.ts";
+import { type PullDetailTab, pullHref, type Route, runHref, runIdOf } from "../route.ts";
 import { foundPull, mergedPull, searchesChanged, updateSearches } from "../searchCache.ts";
 import { emitShortcut, shortcutHint, useShortcut } from "../shortcuts.ts";
 import { PULL_ABOUT, setSetting, useSetting } from "../theme.ts";
@@ -82,9 +84,11 @@ import { ErrorText, Field, RestoredDraft, SELECT } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { Markdown, MarkdownRepo } from "./Markdown.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { NewWorktreeDialog } from "./NewWorktreeDialog.tsx";
 import { OverlapNotice, overlapsOf } from "./Overlaps.tsx";
 import { DetailLoading } from "./PageLoading.tsx";
 import { commitsSinceReview, type DiffScope, PullFiles } from "./PullFiles.tsx";
+import { PullFollowUpDialog } from "./PullFollowUpDialog.tsx";
 import { QueuedRetry } from "./RetryQueue.tsx";
 import { Section } from "./Section.tsx";
 import { LabelBadge, LinkTo, Picker } from "./SidePanel.tsx";
@@ -1512,6 +1516,8 @@ export function PullPage({
   local,
   now,
   resumeDraft,
+  initialTab,
+  readOnly = false,
 }: {
   slug: string;
   number: number;
@@ -1520,12 +1526,17 @@ export function PullPage({
   now: number;
   /** Used to reveal the conversation editor when resuming a draft on an already open PR. */
   resumeDraft?: { field: string } | null;
+  initialTab?: PullDetailTab;
+  readOnly?: boolean;
 }) {
   const { data: pull, error, isLoading } = usePull(slug, number);
   const collisions = useCollisions();
   const [scope, setScope] = useState<DiffScope>({ kind: "all" });
+  const [newWorktree, setNewWorktree] = useState(false);
+  const [followUp, setFollowUp] = useState<FollowUpRequest["kind"] | null>(null);
   const tabBar = useRef<HTMLDivElement>(null);
-  const [tab, setTab] = useState<PullTab>("conversation");
+  const [tab, setTab] = useState<PullTab>(initialTab ?? "conversation");
+  useEffect(() => setTab(initialTab ?? "conversation"), [initialTab]);
   useEffect(() => {
     if (resumeDraft && !resumeDraft.field.endsWith(":title")) setTab("conversation");
   }, [resumeDraft]);
@@ -1583,11 +1594,16 @@ export function PullPage({
       <article className="space-y-6">
         <header className="space-y-2">
           {back}
-          <div className="flex min-w-0 items-start gap-1">
+          <div className="flex min-w-0 flex-wrap items-start gap-1">
             <div className="min-w-0">
               <Title pull={pull} />
             </div>
             <GitHubLink href={pull.url} />
+            {!readOnly && local && worktreeClonePaths(local).length > 0 && (
+              <Button className="ml-auto shrink-0" variant="outline" size="sm" onClick={() => setNewWorktree(true)}>
+                <GitBranchPlus /> Check out in new worktree
+              </Button>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <StateBadge pull={pull} />
@@ -1600,6 +1616,19 @@ export function PullPage({
             {pull.mergeable === "CONFLICTING" && <ConflictBadge pull={pull} local={local} />}
           </div>
         </header>
+
+        {newWorktree && !readOnly && local && (
+          <NewWorktreeDialog local={local} pull={pull} onClose={() => setNewWorktree(false)} />
+        )}
+        {followUp && !readOnly && local && pull.state === "MERGED" && (
+          <PullFollowUpDialog
+            key={followUp}
+            kind={followUp}
+            local={local}
+            pull={pull}
+            onClose={() => setFollowUp(null)}
+          />
+        )}
 
         <Tabs.Root value={tab} onValueChange={(value) => setTab(value as PullTab)} className="space-y-4">
           <div ref={tabBar} className="-mx-4 scroll-mt-(--board-header-height) overflow-x-auto px-4">
@@ -1657,6 +1686,16 @@ export function PullPage({
                   </Section>
                 ) : (
                   <Finished pull={pull} />
+                )}
+                {!readOnly && pull.state === "MERGED" && local && worktreeClonePaths(local).length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" size="sm" onClick={() => setFollowUp("revert")}>
+                      Revert pull request
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => setFollowUp("backport")}>
+                      Backport commits
+                    </Button>
+                  </div>
                 )}
                 <Conversation
                   pull={pull}

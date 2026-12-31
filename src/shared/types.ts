@@ -456,6 +456,16 @@ export interface FoundPull extends Omit<FoundIssue, "state"> {
   checks?: CheckState;
   /** Its place in its GitHub stack, read as `mergeable` is; also missing when it is in none. */
   stack?: StackPlace;
+  /** GitHub policy and review details, read for the PR queue. Missing when the read is unavailable. */
+  queue?: {
+    headSha: string;
+    baseRef: string;
+    mergeState: string;
+    reviewDecision: ReviewDecision;
+    reviewRequests: number | null;
+    autoMerge: boolean;
+    canMerge: boolean;
+  };
 }
 
 /** Results per page of the issue and pull request browsers. */
@@ -472,6 +482,8 @@ export interface SearchPage<Item> {
   /** Matches of the search, of which GitHub hands out the first 1000 at most. */
   total: number;
   items: Item[];
+  /** When GitHub was read, set for the PR queue so loading another page does not reset its age. */
+  readAt?: number;
   /** Another page can be read; worked out from what GitHub counts, not from `items`. */
   hasMore: boolean;
   /** GitHub ran out of time and the results may miss some matches. */
@@ -599,6 +611,8 @@ export interface JobSummary {
   id: number;
   /** The run the job is part of, as GitHub names it. */
   runId?: number;
+  /** The attempt that ran this job, when GitHub includes it. */
+  runAttempt?: number;
   name: string;
   status: string;
   conclusion: string | null;
@@ -689,6 +703,8 @@ export interface Config {
   attentionFilters: AttentionFilter[];
   /** Named sets of repos that the board can be narrowed to, in the order the picker lists them. */
   groups: RepoGroup[];
+  /** Expected GitHub release asset filenames, by lower-case repository slug. */
+  releaseAssets?: Record<string, string[]>;
   /** Repo health checks that run (ADR 0023). */
   healthChecks: HealthCheckId[];
   /** Months after the last tag at which a repo's release counts as stale. */
@@ -807,6 +823,8 @@ export interface ReleaseRepo {
   fetchedAt: string | null;
   /** The newest tag reachable from the default branch. */
   tag: string | null;
+  /** The commit of the newest reachable tag, when known. */
+  tagSha?: string | null;
   tagDate: string | null;
   /** Commits on the default branch since the tag, newest first (capped). */
   commits: { sha: string; subject: string }[];
@@ -947,7 +965,7 @@ export const HEALTH_CHECKS = [
 export type HealthCheckId = (typeof HEALTH_CHECKS)[number];
 
 /** How a repo does on one health check; `n/a` when the check does not apply to it. */
-export type HealthStatus = "pass" | "warn" | "fail" | "n/a";
+export type HealthStatus = "pass" | "warn" | "fail" | "n/a" | "unavailable";
 
 /** The outcome of one health check on one repo. */
 export interface HealthResult {
@@ -956,9 +974,11 @@ export interface HealthResult {
   message: string;
   /** Where to see it on GitHub, when the repo is there. */
   url?: string;
+  /** The file and line at the assessed commit, when an edit has a known location. */
+  location?: { file: string; line?: number };
 }
 
-/** The health checks of one clone, read from its default branch as last fetched. */
+/** The health checks of one repo, read from an identified commit when available. */
 export interface RepoHealth {
   /** Board row key. */
   key: string;
@@ -966,12 +986,32 @@ export interface RepoHealth {
   sha: string | null;
   /** Read from HEAD, since the clone has no `origin/<default>`. */
   fromHead: boolean;
+  /** The audited ref, such as origin/main, HEAD or a GitHub-only repo's default branch. */
+  ref?: string;
+  source?: "clone" | "github";
+  /** Why the report may differ from the current default branch. */
+  stale?: string;
   /** The kinds of project the clone is, recognised from its manifests; empty when none is. */
   ecosystems: EcosystemId[];
   /** One per check that is turned on and applies to the clone, in the order of HEALTH_CHECKS; none when `error` is set. */
   results: HealthResult[];
   /** Why the commit could not be read; it is read again on the next request. */
   error?: string;
+}
+
+/** An active ruleset rule GitHub reports for the default branch. */
+export interface HealthBranchRule {
+  type: string;
+  source: string;
+  rulesetId: number;
+  checks?: string[];
+  approvals?: number;
+}
+
+/** The branch name and its effective ruleset rules. */
+export interface HealthBranchRules {
+  branch: string;
+  rules: HealthBranchRule[];
 }
 
 /** Work in one clone that is easy to forget. */
@@ -982,11 +1022,52 @@ export interface ForgottenRepo {
   slug: string | null;
   /** Local branches with commits on no remote. */
   unpushed: { branch: string; ahead: number; date: string; subject: string; checkedOut: boolean }[];
-  stashes: { name: string; message: string; date: string }[];
+  stashes: StashEntry[];
   /** Worktrees whose uncommitted changes nobody touched for a while; `changedAt` is the newest change. */
   stale: { path: string; branch: string | null; changedAt: string; files: number }[];
   /** Local branches already merged into the default branch, not checked out anywhere. */
   merged: string[];
+}
+
+/** A stash reflog entry. Its name can move as entries are added or removed. */
+export interface StashEntry {
+  name: string;
+  oid: string;
+  message: string;
+  date: string;
+}
+
+export type StashFile = Pick<FileChange, "path" | "kind" | "from">;
+
+/** Live status of a target in the selected stash's clone. */
+export interface StashTarget {
+  path: string;
+  branch: string | null;
+  /** Full id of the checked-out commit. */
+  head: string | null;
+  changed: number;
+  untracked: number;
+  conflicted: number;
+  unavailable?: string;
+}
+
+export interface StashPreview {
+  stash: StashEntry;
+  files: StashFile[];
+  targets: StashTarget[];
+}
+
+export interface StashDiff {
+  patch: string;
+  tooLarge: boolean;
+}
+
+/** The outcome of an attempted apply, including any files Git left changed even on failure. */
+export interface StashApplyResult {
+  path: string;
+  files: FileChange[];
+  error?: string;
+  statusError?: string;
 }
 
 /** A branch with work in progress that conflicts with another: an open pull request, a worktree, or both. */
@@ -1409,12 +1490,38 @@ export interface CommitRemote {
   pulls: CommitPull[];
 }
 
-/** Outcome of one repo or worktree in a "fetch all" or "pull all". */
+/** A clone, worktree, or idle default branch selected in a bulk sync preview. */
+export interface BulkSyncTarget {
+  kind: "clone" | "worktree" | "default";
+  clone: string;
+  path: string;
+  branch: string | null;
+  /** Opaque confirmation of the remote configuration and, for a pull, the compared refs. */
+  refs: string | null;
+}
+
+/** Local state shown before confirming a bulk sync. */
+export interface BulkSyncPreview {
+  target: BulkSyncTarget;
+  name: string;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  fetchedAt: string | null;
+  stale: boolean;
+  skip: string | null;
+}
+
+/** Outcome of one clone, worktree, or branch in a bulk action. */
 export interface BulkResult {
   path: string;
   name: string;
   ok: boolean;
   message: string;
+  /** Clone that owns a selected sync target. */
+  clone?: string;
+  /** A selected sync target refused before the Git write. */
+  skipped?: boolean;
   /** Not done but queued to retry after a GitHub rate limit (ADR 0028): when, ISO 8601. */
   queuedAt?: string;
 }
@@ -1554,6 +1661,8 @@ export interface PullPlan {
 
 export interface NewPull {
   path: string;
+  /** The local branch that the composer was opened for, when it was pinned to one. */
+  expectedBranch?: string;
   target: string;
   base: string;
   title: string;

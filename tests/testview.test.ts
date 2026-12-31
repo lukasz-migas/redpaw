@@ -320,11 +320,15 @@ describe("job and run reports", () => {
     };
     const ci: CiProvider = {
       listWorkflows: never,
+      planDispatch: never,
+      dispatch: never,
       listRuns: never,
       listRepoRuns: never,
       tagRuns: never,
+      commitFailures: never,
       getRun: never,
       rerun: never,
+      rerunJob: never,
       cancel: never,
       getJob: async () => job,
       attemptJobs: never,

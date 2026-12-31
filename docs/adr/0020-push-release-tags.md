@@ -30,13 +30,14 @@ full YAML parser: it reads the `push: tags:` patterns and looks for known steps.
   `twine upload`, `uv publish`, `npm publish`), the same way, but nothing creates a GitHub release.
 - `manual`: anything else.
 
-The card shows the mode. Both actions stay available on every card; the mode only picks the main
-button: "Push tag" for `ci-release` and `ci-publish`, the release page for `manual`. For
-`ci-publish` the release page can still be opened after the tag is pushed, with the pushed tag.
+The card shows the mode. "Push tag" remains the main action for `ci-release` and `ci-publish`.
+For `manual` and `ci-publish` repos, Redpaw can also save a GitHub release draft for the assessed
+tag, including after that tag is pushed. For `ci-release` repos, the workflow owns the release.
+Redpaw shows its draft or published release and links to GitHub.
 
 ## Write scope
 
-One write: `git push --no-follow-tags origin <sha>:refs/tags/<tag>`, run in the clone. This makes
+The tag write is `git push --no-follow-tags origin <sha>:refs/tags/<tag>`, run in the clone. This makes
 a lightweight tag on origin at the commit the card assesses, without a local tag; the next fetch
 brings it down. `--no-follow-tags` keeps a `push.followTags` setting from sending local annotated
 tags along, which could start release workflows of their own. A push that fails leaves nothing
@@ -50,11 +51,20 @@ page reads it (hidden repos left out), before anything is recorded:
 - the request's sha is still the commit assessed;
 - the tag is a valid ref name (`git check-ref-format`) and exists neither locally nor on origin
   (`git ls-remote --tags origin`);
+- an existing GitHub draft for the tag targets the assessed commit;
 - for `ci-release` and `ci-publish`, the tag matches one of the workflow's tag patterns, since a
   tag no workflow listens for would release nothing.
 
-Still never: annotated or signed tags, force-pushing a tag, moving or deleting tags locally or on
-GitHub, creating releases through the GitHub API, pushing branches from the release train.
+The train saves drafts through the GitHub API with the user's GitHub credentials. A new draft is
+pinned to the assessed commit. Redpaw checks the current GitHub default-branch commit for a new tag,
+or the GitHub tag's commit for an existing tag. When editing a draft, Redpaw checks that its notes,
+target and draft state still match what the user saw, then sends only the new notes. Tag pushes and
+successful or failed draft writes are recorded in action history. Publication is a separate action
+on GitHub. GitHub's release API does not document a conditional update, so an external change can
+still race with the write after Redpaw's check.
+
+Annotated or signed tag creation, force-pushing, moving or deleting tags, and pushing branches
+remain out of scope for the release train.
 
 ## Consequences
 
@@ -66,7 +76,8 @@ GitHub, creating releases through the GitHub API, pushing branches from the rele
   runs for the tag.
 - A run that fails after the tag is pushed leaves the tag on GitHub with no release. Deleting tags
   stays out of scope, so the way on is to fix and push the next version.
-- The changelog draft is not put in the tag. It stays for the release page; for `ci-release`
-  repos GitHub writes its own notes from the pull requests.
+- Prepared notes go into the GitHub draft for `manual` and `ci-publish` repos. Reopening the train
+  reads release state from GitHub, including notes and uploaded asset names for the selected tag.
+  An optional list of exact asset filenames in the repository's Redpaw settings flags missing assets.
 - The mode comes from the last fetch, so a workflow changed on GitHub since then shows after a
   fetch, which the release train already offers.

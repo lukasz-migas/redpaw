@@ -9,14 +9,17 @@
  */
 
 import { execFile, spawn } from "node:child_process";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
-import { copyFile, lstat, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, rmdir, utimes } from "node:fs/promises";
 import os from "node:os";
 import path, { win32 } from "node:path";
-import { worktreeDir } from "../shared/board.ts";
+import { localKey, worktreeDir } from "../shared/board.ts";
 import { blobType, MAX_BLOB_BYTES } from "../shared/files.ts";
 import {
   type BulkResult,
+  type BulkSyncPreview,
+  type BulkSyncTarget,
   EDITORS,
   type EditorId,
   type FileChange,
@@ -28,8 +31,20 @@ import {
   type WorktreeState,
 } from "../shared/types.ts";
 import { listRefs, MissingFile, readBlob } from "./commits.ts";
-import { failureText, git, NO_PROMPT_ENV, networkEnv, parseStatus, runProcess, succeeded } from "./git.ts";
-import { commandText, noteCommand } from "./history.ts";
+import {
+  failureText,
+  git,
+  lastFetch,
+  NO_PROMPT_ENV,
+  networkEnv,
+  parseSlug,
+  parseStatus,
+  parseWorktreeList,
+  readTrackedClone,
+  runProcess,
+  succeeded,
+} from "./git.ts";
+import { commandText, noteCommand, Refusal } from "./history.ts";
 import { checkSubmoduleWorktree } from "./pruneWorktree.ts";
 
 /** Hooks, signing and network round trips can be slow. */
@@ -48,9 +63,16 @@ const WRITE_ENV = {
 };
 
 /** Run a git write. A timeout stops its hooks with it (see `group` in git.ts). */
-function write(cwd: string, args: string[], expectedBranch?: string): Promise<string> {
+function write(
+  cwd: string,
+  args: string[],
+  expectedBranch?: string,
+  beforeNetwork?: () => Promise<void>,
+  reflogAction?: string,
+): Promise<string> {
   const timeout = args[0] === "commit" || args[0] === "push" ? HOOKED_TIMEOUT_MS : WRITE_TIMEOUT_MS;
-  return git(cwd, args, { timeout, env: WRITE_ENV, group: true, expectedBranch });
+  const env = reflogAction ? { ...WRITE_ENV, GIT_REFLOG_ACTION: reflogAction } : WRITE_ENV;
+  return git(cwd, args, { timeout, env, group: true, expectedBranch, beforeNetwork });
 }
 
 /** Everything after the first `count` space-separated fields. Paths may contain spaces. */
@@ -329,11 +351,13 @@ export async function push(cwd: string): Promise<string> {
 }
 
 /**
- * Push HEAD to `branch` on origin, whatever `push.default` says, for a branch whose upstream has
- * another name. Never forces.
+ * Push HEAD or an explicit local branch to `branch` on origin. An explicit same-name push sets
+ * the upstream. Never forces.
  */
-export async function pushTo(cwd: string, branch: string): Promise<void> {
-  await write(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+export async function pushTo(cwd: string, branch: string, fromBranch?: string): Promise<void> {
+  const from = fromBranch === undefined ? "HEAD" : `refs/heads/${fromBranch}`;
+  const track = fromBranch === branch ? ["--set-upstream"] : [];
+  await write(cwd, ["push", ...track, "origin", `${from}:refs/heads/${branch}`]);
 }
 
 /**
@@ -358,7 +382,7 @@ export async function switchBranch(cwd: string, branch: string, create: boolean)
 }
 
 /** Refuse a name `git check-ref-format --branch` would change, such as `@{-1}`, or one that reads as a flag. */
-async function checkBranchName(cwd: string, branch: string): Promise<void> {
+export async function checkBranchName(cwd: string, branch: string): Promise<void> {
   const valid = await git(cwd, ["check-ref-format", "--branch", branch]).then(
     (output) => output.trim() === branch,
     () => false,
@@ -402,6 +426,106 @@ export async function startBranch(
   else await write(clone, ["worktree", "add", "--no-track", "-b", branch, dir, start]);
   const sha = (await git(dir, ["rev-parse", "--verify", "HEAD"])).trim();
   return { path: dir, sha };
+}
+
+/** Local branches, remote-tracking branches and tags available as worktree starting refs. */
+export async function worktreeRefs(clone: string): Promise<string[]> {
+  const refs = await git(clone, [
+    "for-each-ref",
+    "--format=%(refname)%00%(symref)",
+    "refs/heads",
+    "refs/remotes",
+    "refs/tags",
+  ]);
+  return refs.split("\n").flatMap((line) => {
+    const [ref, symbolic] = line.split("\0");
+    return ref && !symbolic ? [ref] : [];
+  });
+}
+
+type PullStart = { slug: string; number: number; sha: string };
+
+/** Add a worktree on a local branch, or create one at a ref, verified commit or PR head. */
+export async function createWorktree(
+  clone: string,
+  branch: string,
+  start: string | PullStart | { pinnedSha: string } | null,
+): Promise<{ path: string }> {
+  await checkBranchName(clone, branch);
+  const dir = worktreeDir(clone, branch);
+  const entries = parseWorktreeList(await git(clone, ["worktree", "list", "--porcelain"]));
+  const checkedOut = entries.find((entry) => entry.branch === branch);
+  if (checkedOut) throw new Refusal(`${branch} is already checked out in ${checkedOut.path}.`);
+  if (entries.some((entry) => entry.path === dir)) throw new Refusal(`${dir} is already registered as a worktree.`);
+  const exists = (await worktreeRefs(clone)).includes(`refs/heads/${branch}`);
+  if (start === null && !exists) throw new Refusal(`The local branch ${branch} no longer exists.`);
+  if (start !== null && exists) throw new Refusal(`A local branch named ${branch} already exists.`);
+
+  try {
+    await mkdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Refusal(`The destination ${dir} already exists.`);
+    throw error;
+  }
+  try {
+    if (start === null) {
+      await write(clone, ["worktree", "add", "--no-guess-remote", "--", dir, branch]);
+    } else {
+      const sha =
+        typeof start === "string"
+          ? await resolveWorktreeStart(clone, start)
+          : "pinnedSha" in start
+            ? start.pinnedSha
+            : await fetchPullStart(clone, start);
+      await write(clone, ["worktree", "add", "--no-track", "-b", branch, "--", dir, sha]);
+    }
+  } catch (error) {
+    // Only remove the empty directory we reserved. A failed checkout or hook can leave files.
+    await rmdir(dir).catch(() => undefined);
+    throw error;
+  }
+  return { path: dir };
+}
+
+async function resolveWorktreeStart(clone: string, ref: string): Promise<string> {
+  if (ref !== "HEAD") {
+    const valid =
+      /^refs\/(heads|remotes|tags)\/.+/.test(ref) &&
+      (await git(clone, ["check-ref-format", ref]).then(
+        () => true,
+        () => false,
+      ));
+    if (!valid) throw new Refusal("Choose a branch or tag from the selected clone.");
+  }
+  const sha = await git(clone, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).catch(() => "");
+  if (!sha) throw new Refusal(`${ref} no longer points to a commit in the selected clone.`);
+  return sha.trim();
+}
+
+async function fetchPullStart(clone: string, { slug, number, sha }: PullStart): Promise<string> {
+  const origin = await git(clone, ["config", "--get", "remote.origin.url"]).catch(() => "");
+  if (parseSlug(origin)?.toLowerCase() !== slug.toLowerCase()) {
+    throw new Refusal("The selected clone's origin no longer matches this pull request's repository.");
+  }
+  // GitHub publishes the head in the base repository for fork and same-repository PRs alike.
+  const ref = `refs/redpaw/worktree/${randomUUID()}`;
+  try {
+    await write(clone, [
+      "fetch",
+      "--no-write-fetch-head",
+      "--no-tags",
+      "--no-prune",
+      "--no-recurse-submodules",
+      "--refmap=",
+      "origin",
+      `refs/pull/${number}/head:${ref}`,
+    ]);
+    const fetched = (await git(clone, ["rev-parse", "--verify", ref])).trim();
+    if (fetched !== sha) throw new Refusal("The pull request head changed. Reload the pull request and try again.");
+  } finally {
+    await write(clone, ["update-ref", "-d", ref]);
+  }
+  return sha;
 }
 
 /**
@@ -474,8 +598,8 @@ export async function pushTag(cwd: string, sha: string, tag: string): Promise<vo
 }
 
 /** Fetch every remote of a repo. */
-export async function fetchRepo(cwd: string): Promise<void> {
-  await write(cwd, ["fetch", "--all"]);
+export async function fetchRepo(cwd: string, beforeNetwork?: () => Promise<void>): Promise<void> {
+  await write(cwd, ["fetch", "--all"], undefined, beforeNetwork);
 }
 
 /**
@@ -491,8 +615,13 @@ export async function backgroundFetch(cwd: string): Promise<void> {
 }
 
 /** Fast-forward the current branch, checking its name when supplied. Returns git's one-line summary. */
-export async function pull(cwd: string, expectedBranch?: string): Promise<string> {
-  const output = await write(cwd, ["pull", "--ff-only"], expectedBranch);
+export async function pull(
+  cwd: string,
+  expectedBranch?: string,
+  beforeNetwork?: () => Promise<void>,
+  reflogAction?: string,
+): Promise<string> {
+  const output = await write(cwd, ["pull", "--ff-only"], expectedBranch, beforeNetwork, reflogAction);
   return (
     output
       .split("\n")
@@ -506,7 +635,12 @@ export async function pull(cwd: string, expectedBranch?: string): Promise<string
  * upstream into it. Git refuses when the branch is checked out somewhere or the move is not a
  * fast-forward, so local commits on it are never lost.
  */
-export async function pullBranch(clone: string, branch: string): Promise<void> {
+export async function pullBranch(
+  clone: string,
+  branch: string,
+  beforeNetwork?: (remote: string, ref: string) => Promise<void>,
+  reflogAction?: string,
+): Promise<void> {
   const [remote = "", ref = ""] = (
     await git(clone, [
       "for-each-ref",
@@ -517,84 +651,317 @@ export async function pullBranch(clone: string, branch: string): Promise<void> {
     .trim()
     .split("\0");
   if (!remote || !ref) throw new Error(`${branch} has no upstream branch to pull from`);
-  await write(clone, ["fetch", "--no-tags", remote, `${ref}:refs/heads/${branch}`]);
-}
-
-/** The repos a bulk action covers: those with a remote that git could read. */
-function bulkRepos(repos: LocalRepo[]): LocalRepo[] {
-  return repos.filter((repo) => repo.origin && !repo.error);
-}
-
-/**
- * How many outcomes `bulk` will report: one per repo for fetch; for pull, one per worktree with an
- * upstream plus one for a default branch no worktree has checked out, when it has an upstream.
- */
-export function bulkSize(action: "fetch" | "pull", repos: LocalRepo[]): number {
-  const covered = bulkRepos(repos);
-  if (action === "fetch") return covered.length;
-  return covered.reduce(
-    (sum, repo) =>
-      sum +
-      repo.worktrees.filter((worktree) => !worktree.error && worktree.upstream).length +
-      (repo.idleDefault?.upstream ? 1 : 0),
-    0,
+  await write(
+    clone,
+    ["fetch", "--no-tags", remote, `${ref}:refs/heads/${branch}`],
+    undefined,
+    beforeNetwork ? () => beforeNetwork(remote, ref) : undefined,
+    reflogAction,
   );
 }
 
-/**
- * Fetch every given repo, or fast-forward every worktree that tracks an upstream branch, and the
- * default branch when no worktree has it checked out.
- * One failure never stops the rest; each repo or worktree reports its own outcome, also to
- * `onResult` as soon as it is known, for showing progress. `around` runs the work of each one,
- * for recording it as an action.
- */
-export async function bulk(
+const syncKey = randomBytes(32);
+
+/** Bind the confirmation to effective remote config without exposing URLs or credentials. */
+async function syncConfirmation(cwd: string) {
+  const config = await git(cwd, ["config", "--null", "--get-regexp", "^(remote\\.|url\\..*\\.insteadof$)"], {
+    okCodes: [1],
+  });
+  return (refs?: unknown[]) =>
+    createHmac("sha256", syncKey)
+      .update(JSON.stringify([cwd, config, refs]))
+      .digest("hex");
+}
+
+/** The compared tips and tracking configuration, read from local refs only. */
+async function syncRefs(cwd: string, branch: string) {
+  const local = `refs/heads/${branch}`;
+  const read = { env: { GIT_NO_LAZY_FETCH: "1" } };
+  const output = await git(
+    cwd,
+    [
+      "for-each-ref",
+      "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)",
+      local,
+    ],
+    read,
+  );
+  const [, head, upstreamRef, upstream, remote, remoteRef] =
+    output
+      .split("\n")
+      .find((line) => line.startsWith(`${local}\0`))
+      ?.split("\0") ?? [];
+  if (!head || !upstreamRef || !remote || !remoteRef) return { upstream: upstream || null, refs: null };
+  const tip = (await git(cwd, ["rev-parse", "--verify", "--end-of-options", upstreamRef], read).catch(() => "")).trim();
+  if (!tip) return { upstream: upstream || null, refs: null };
+  const count = (
+    await git(cwd, ["rev-list", "--left-right", "--count", `${head}...${tip}`], read).catch(() => "")
+  ).trim();
+  const pair = /^(\d+)\s+(\d+)$/.exec(count);
+  const confirm = await syncConfirmation(cwd);
+  const atTip = (oid: string) => confirm([branch, head, upstreamRef, oid, remote, remoteRef]);
+  return {
+    upstream: upstream || null,
+    ahead: pair ? Number(pair[1]) : null,
+    behind: pair ? Number(pair[2]) : null,
+    refs: atTip(tip),
+    atTip,
+    tip,
+    upstreamRef,
+    remote,
+    remoteRef,
+  };
+}
+
+/** Reconstruct the preview only across upstream updates made by this run's own pulls. */
+async function matchesBatchFetch(
+  cwd: string,
+  state: Awaited<ReturnType<typeof syncRefs>>,
+  refs: string | null,
+  action: string,
+): Promise<boolean> {
+  if (!state.atTip || !state.upstreamRef.startsWith("refs/remotes/")) return false;
+  const { upstreamRef, atTip } = state;
+  const lines = (
+    await git(cwd, ["reflog", "show", "--format=%H%x00%gs", upstreamRef], {
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    }).catch(() => "")
+  )
+    .trimEnd()
+    .split("\n");
+  if (!lines[0]?.startsWith(`${state.tip}\0`)) return false;
+  let updates = 0;
+  for (const line of lines) {
+    if (!line.split("\0")[1]?.startsWith(`${action}: `)) break;
+    updates += 1;
+    const prior =
+      lines[updates]?.split("\0")[0] ??
+      (await git(cwd, ["rev-parse", "--verify", `${upstreamRef}@{${updates}}`]).catch(() => "")).trim();
+    if (prior && atTip(prior) === refs) return true;
+  }
+  return false;
+}
+
+/** Preview tracked clones and their pull targets, comparing only local refs. */
+export async function bulkSyncPreview(
   action: "fetch" | "pull",
   repos: LocalRepo[],
-  onResult?: (result: BulkResult) => void,
-  around: (repo: LocalRepo, worktree: WorktreeState | null, run: () => Promise<string>) => Promise<string> = (
-    _repo,
-    _worktree,
-    run,
-  ) => run(),
-): Promise<BulkResult[]> {
-  const attempt = async (
-    repo: LocalRepo,
-    worktree: WorktreeState | null,
-    name: string,
-    run: () => Promise<string>,
-  ): Promise<BulkResult> => {
-    const path = worktree?.path ?? repo.path;
-    let result: BulkResult;
-    try {
-      result = { path, name, ok: true, message: await around(repo, worktree, run) };
-    } catch (error) {
-      result = { path, name, ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
-    onResult?.(result);
-    return result;
-  };
-  const perRepo = await Promise.all(
-    bulkRepos(repos).map(async (repo): Promise<BulkResult[]> => {
-      if (action === "fetch") {
-        return [await attempt(repo, null, repo.name, () => fetchRepo(repo.path).then(() => "Fetched"))];
-      }
-      const results: BulkResult[] = [];
-      // one worktree at a time: they share the repo's refs, and parallel pulls would fight over locks
-      for (const worktree of repo.worktrees) {
-        if (worktree.error || !worktree.upstream) continue;
-        const name = repo.worktrees.length > 1 ? `${repo.name} (${worktree.branch})` : repo.name;
-        results.push(await attempt(repo, worktree, name, () => pull(worktree.path)));
-      }
-      const idle = repo.idleDefault;
-      if (idle?.upstream) {
-        const name = `${repo.name} (${idle.name})`;
-        results.push(await attempt(repo, null, name, () => pullBranch(repo.path, idle.name).then(() => "Pulled")));
-      }
-      return results;
+  staleAfterMs: number,
+): Promise<BulkSyncPreview[]> {
+  const now = Date.now();
+  const rows = await Promise.all(
+    repos.map(async (repo): Promise<BulkSyncPreview[]> => {
+      const clone = repo.path;
+      const layout =
+        repo.origin && !repo.error ? await readTrackedClone(clone, action === "pull").catch(() => null) : null;
+      const fetchedAt = layout
+        ? (
+            await Promise.all(
+              [
+                clone,
+                ...layout.worktrees.filter((worktree) => worktree.path !== clone).map((worktree) => worktree.path),
+              ].map(lastFetch),
+            )
+          ).reduce<string | null>((latest, date) => (date && (!latest || date > latest) ? date : latest), null)
+        : null;
+      const stale = fetchedAt !== null && now - Date.parse(fetchedAt) > staleAfterMs;
+      const blocked =
+        repo.error || (repo.origin && !layout)
+          ? "The clone could not be read"
+          : !layout?.origin
+            ? "No origin remote"
+            : localKey(layout) !== localKey(repo)
+              ? "The clone's origin changed"
+              : null;
+      const name = repo.slug ?? repo.name;
+      const preview = async (
+        kind: BulkSyncTarget["kind"],
+        path: string,
+        branch: string | null,
+        problem: string | null,
+      ): Promise<BulkSyncPreview> => {
+        const state = branch && !blocked ? await syncRefs(path, branch).catch(() => null) : null;
+        let skip = problem;
+        const refs =
+          kind === "clone" && !skip
+            ? ((await syncConfirmation(path).catch(() => null))?.() ?? null)
+            : (state?.refs ?? null);
+        if (kind === "clone" && !skip && !refs) skip = "The remote configuration could not be read";
+        if (!skip && kind !== "clone") {
+          if (!branch) skip = "Detached HEAD";
+          else if (!state) skip = "The branch refs could not be read";
+          else if (!state.refs)
+            skip = state.upstream ? "Upstream ref is unavailable locally" : "No usable upstream branch";
+          else if (state.ahead && state.behind) skip = "Branch and upstream have diverged";
+        }
+        return {
+          target: { kind, path, clone, branch, refs },
+          name,
+          upstream: state?.upstream ?? null,
+          ahead: state?.ahead ?? null,
+          behind: state?.behind ?? null,
+          fetchedAt,
+          stale,
+          skip,
+        };
+      };
+      if (action === "fetch") return [await preview("clone", clone, null, blocked)];
+      const targets = repo.worktrees.map((worktree) => {
+        const fresh = layout?.worktrees.find((entry) => entry.path === worktree.path);
+        const problem =
+          blocked ??
+          (!fresh
+            ? "The worktree is missing"
+            : worktree.error
+              ? "The worktree could not be read"
+              : worktree.conflicted
+                ? "Unresolved conflicts"
+                : null);
+        return preview("worktree", worktree.path, fresh?.branch ?? null, problem);
+      });
+      const idle = layout?.idleDefault ?? repo.idleDefault;
+      if (idle)
+        targets.push(
+          preview(
+            "default",
+            clone,
+            idle.name,
+            blocked ?? (layout?.idleDefault ? null : "The default branch is no longer idle"),
+          ),
+        );
+      return Promise.all(targets);
     }),
   );
-  return perRepo.flat();
+  return rows.flat();
+}
+
+/** Run a selected target after checking the clone, checkout and compared refs in its network slot. */
+async function syncSelectedTarget(
+  target: BulkSyncTarget,
+  repo: LocalRepo,
+  checkScope: () => void,
+  reflogAction: string,
+): Promise<string> {
+  const read = async () => {
+    checkScope();
+    const actual = await readTrackedClone(repo.path, target.kind === "default").catch(() => {
+      throw new Refusal("The tracked clone is missing or could not be read");
+    });
+    if (!actual.origin || localKey(actual) !== localKey(repo)) throw new Refusal("The clone's origin changed");
+    return actual;
+  };
+  if (target.kind === "clone") {
+    await fetchRepo(repo.path, async () => {
+      await read();
+      const confirm = await syncConfirmation(repo.path);
+      if (confirm() !== target.refs) throw new Refusal("The remote configuration changed since preview");
+      checkScope();
+    });
+    return "Fetched";
+  }
+  const { branch } = target;
+  if (!branch) throw new Refusal("Select a branch to pull");
+  const validate = async () => {
+    const actual = await read();
+    const worktree = target.kind === "worktree" ? actual.worktrees.find((entry) => entry.path === target.path) : null;
+    if (target.kind === "worktree" && !worktree) {
+      throw new Refusal("The selected worktree is missing or could not be read");
+    }
+    if (target.kind === "default" && actual.idleDefault?.name !== branch) {
+      throw new Refusal("The selected default branch is checked out, missing, or no longer the default");
+    }
+    if (worktree && worktree.branch !== branch) throw new Refusal(`The worktree is no longer on ${branch}`);
+    if (worktree) {
+      const [root, worktreeGit] = (
+        await git(worktree.path, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"])
+      )
+        .trimEnd()
+        .split("\n");
+      const cloneGit = (await git(repo.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trimEnd();
+      if (root !== worktree.path || worktreeGit !== cloneGit)
+        throw new Refusal("The worktree no longer belongs to this clone");
+      const status = await git(worktree.path, ["status", "--porcelain=v2", "--untracked-files=no"], {
+        env: { GIT_NO_LAZY_FETCH: "1" },
+      });
+      if (parseStatus(status).conflicted) throw new Refusal("The worktree has unresolved conflicts");
+    }
+    const cwd = worktree?.path ?? repo.path;
+    const refs = await syncRefs(cwd, branch);
+    if (!refs.refs) throw new Refusal("The selected branch no longer has a usable upstream");
+    if (refs.refs !== target.refs && !(await matchesBatchFetch(cwd, refs, target.refs, reflogAction))) {
+      throw new Refusal("The branch, upstream, remote configuration or compared tips changed since preview");
+    }
+    if (refs.ahead && refs.behind) throw new Refusal("Branch and upstream have diverged");
+    checkScope();
+    return refs;
+  };
+  if (target.kind === "worktree")
+    return pull(
+      target.path,
+      branch,
+      async () => {
+        await validate();
+      },
+      reflogAction,
+    );
+  // Read the configured upstream before preparing the fetch and confirm that the prepared
+  // arguments still match when the write gets its network slot.
+  const expected = await validate();
+  await pullBranch(
+    repo.path,
+    branch,
+    async (remote, ref) => {
+      await validate();
+      if (remote !== expected.remote || ref !== expected.remoteRef) throw new Refusal("The selected upstream changed");
+    },
+    reflogAction,
+  );
+  return "Pulled";
+}
+
+/**
+ * Execute only the confirmed targets. Run a clone's targets in sequence because they share refs,
+ * and report each outcome immediately without letting it stop the rest.
+ */
+export async function bulk(
+  selection: Map<string, BulkSyncTarget[]>,
+  resolve: (target: BulkSyncTarget) => { repo: LocalRepo; worktree: WorktreeState | null },
+  around: (
+    target: BulkSyncTarget,
+    repo: LocalRepo,
+    worktree: WorktreeState | null,
+    run: () => Promise<string>,
+  ) => Promise<string>,
+  onResult: (result: BulkResult) => Promise<void>,
+): Promise<void> {
+  await Promise.all(
+    [...selection.values()].map(async (targets) => {
+      const reflogAction = `redpaw bulk pull ${randomUUID()}`;
+      for (const target of targets) {
+        const { path: dir, clone, branch } = target;
+        const qualifier = branch ? ` (${branch}${target.kind === "default" ? ", idle default" : ""})` : "";
+        const result: BulkResult = {
+          path: dir,
+          clone,
+          name: `${path.basename(clone)}${qualifier}`,
+          ok: false,
+          message: "",
+        };
+        try {
+          const { repo, worktree } = resolve(target);
+          result.name = `${repo.slug ?? repo.name}${qualifier}`;
+          result.message = await around(target, repo, worktree, () =>
+            syncSelectedTarget(target, repo, () => resolve(target), reflogAction),
+          );
+          result.ok = true;
+        } catch (error) {
+          result.message = error instanceof Error ? error.message : String(error);
+          if (error instanceof Refusal) result.skipped = true;
+        }
+        await onResult(result);
+      }
+    }),
+  );
 }
 
 /**

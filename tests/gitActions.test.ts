@@ -20,9 +20,10 @@ import { readLocalRepos } from "../src/server/git.ts";
 import {
   backgroundFetch,
   bulk,
-  bulkSize,
+  bulkSyncPreview,
   checkoutPull,
   commit,
+  createWorktree,
   editorUrl,
   fetchRepo,
   fileDiff,
@@ -37,8 +38,32 @@ import {
   startBranch,
   switchBranch,
   worktreeBlob,
+  worktreeRefs,
 } from "../src/server/gitActions.ts";
 import { worktreeDir } from "../src/shared/board.ts";
+import type { BulkResult, BulkSyncPreview, BulkSyncTarget, LocalRepo } from "../src/shared/types.ts";
+
+async function runSync(repos: LocalRepo[], rows: BulkSyncPreview[]): Promise<BulkResult[]> {
+  const selected = new Map<string, BulkSyncTarget[]>();
+  for (const { target, skip } of rows) {
+    if (skip) continue;
+    selected.set(target.clone, [...(selected.get(target.clone) ?? []), target]);
+  }
+  const results: BulkResult[] = [];
+  await bulk(
+    selected,
+    (target) => {
+      const repo = repos.find((repo) => repo.path === target.clone);
+      if (!repo) throw new Error("Missing clone in fixture");
+      return { repo, worktree: repo.worktrees.find((worktree) => worktree.path === target.path) ?? null };
+    },
+    (_target, _repo, _worktree, run) => run(),
+    async (result) => {
+      results.push(result);
+    },
+  );
+  return results;
+}
 
 describe("parseChanges", () => {
   it("reports a copy as an addition without selecting the source", () => {
@@ -446,6 +471,87 @@ describe("startBranch", () => {
   });
 });
 
+describe("createWorktree", () => {
+  let root: string;
+  let clone: string;
+  let initial: string;
+  let prHead: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const commitArgs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit"];
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-worktree-")));
+    const upstream = path.join(root, "upstream.git");
+    git(root, "init", "--bare", "-q", "-b", "main", upstream);
+    git(root, "clone", "-q", upstream, "app");
+    clone = path.join(root, "app");
+    writeFileSync(path.join(clone, "a.txt"), "original\n");
+    git(clone, "add", "a.txt");
+    git(clone, ...commitArgs, "-qm", "initial");
+    initial = git(clone, "rev-parse", "HEAD");
+    git(clone, "push", "-q", "-u", "origin", "HEAD:main");
+    git(clone, "tag", "release");
+    git(clone, "branch", "topic");
+
+    git(root, "clone", "-q", upstream, "fork");
+    const fork = path.join(root, "fork");
+    git(fork, ...commitArgs, "--allow-empty", "-qm", "fork contribution");
+    prHead = git(fork, "rev-parse", "HEAD");
+    git(fork, "push", "-q", "origin", "HEAD:refs/pull/17/head");
+    const githubUrl = "https://github.com/Org/App.git";
+    git(clone, "remote", "set-url", "origin", githubUrl);
+    git(clone, "config", `url.${upstream}.insteadOf`, githubUrl);
+    writeFileSync(path.join(clone, "a.txt"), "local edits\n");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("opens an existing branch while preserving the main checkout and its changes", async () => {
+    expect(await worktreeRefs(clone)).toEqual(
+      expect.arrayContaining(["refs/heads/topic", "refs/remotes/origin/main", "refs/tags/release"]),
+    );
+    const result = await createWorktree(clone, "topic", null);
+    expect(result.path).toBe(path.join(root, "app-topic"));
+    expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/topic");
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("local edits\n");
+    expect(readFileSync(path.join(result.path, "a.txt"), "utf8")).toBe("original\n");
+  });
+
+  it("creates a branch from a tagged commit without setting an upstream", async () => {
+    const result = await createWorktree(clone, "fix/release", "refs/tags/release");
+    expect(result.path).toBe(path.join(root, "app-fix-release"));
+    expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/fix/release");
+    expect(git(result.path, "rev-parse", "HEAD")).toBe(initial);
+    expect(git(clone, "for-each-ref", "--format=%(upstream)", "refs/heads/fix/release")).toBe("");
+  });
+
+  it("refuses occupied branches, existing destinations and refs outside the picker", async () => {
+    const occupied = worktreeDir(clone, "occupied");
+    mkdirSync(occupied);
+    await expect(createWorktree(clone, "main", null)).rejects.toThrow(`already checked out in ${clone}`);
+    await expect(createWorktree(clone, "occupied", "HEAD")).rejects.toThrow("destination");
+    await expect(createWorktree(clone, "wrong-ref", "refs/heads/main~0")).rejects.toThrow("Choose a branch or tag");
+    expect(git(clone, "branch", "--list", "occupied", "wrong-ref")).toBe("");
+    expect(statSync(occupied).isDirectory()).toBe(true);
+  });
+
+  it("uses the base repository's PR ref for a fork head and refuses a stale preview", async () => {
+    const pull = { slug: "org/app", number: 17, sha: prHead };
+    git(clone, "fetch", "origin", "main");
+    const fetchHead = git(clone, "rev-parse", "FETCH_HEAD");
+    await expect(createWorktree(clone, "pr-stale", { ...pull, sha: initial })).rejects.toThrow("head changed");
+    expect(git(clone, "branch", "--list", "pr-stale")).toBe("");
+    const result = await createWorktree(clone, "pr-17", pull);
+    expect(git(result.path, "rev-parse", "HEAD")).toBe(prHead);
+    expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/pr-17");
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(git(clone, "rev-parse", "FETCH_HEAD")).toBe(fetchHead);
+    expect(git(clone, "for-each-ref", "refs/redpaw")).toBe("");
+    expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("local edits\n");
+  });
+});
+
 describe("editorUrl", () => {
   it("builds the address each editor opens at a line", () => {
     expect(editorUrl("vscode", "/r/my app/a#b.ts", 12)).toBe("vscode://file/r/my%20app/a%23b.ts:12");
@@ -674,24 +780,28 @@ describe("write actions on real repos", () => {
     renameSync(path.join(root, "fresh"), path.join(root, "zz-fresh")); // no origin: skipped
 
     const repos = await readLocalRepos([root], []);
-    const reported: string[] = [];
-    const fetched = await bulk("fetch", repos, (result) => reported.push(result.name));
-    expect(bulkSize("fetch", repos)).toBe(3);
-    expect(reported.sort()).toEqual(["app", "behind", "other"]);
-    expect(fetched.map((result) => [result.name, result.ok])).toEqual([
+    const fetchPlan = await bulkSyncPreview("fetch", repos, 300_000);
+    expect(fetchPlan.find((row) => row.name === "zz-fresh")?.skip).toBe("No origin remote");
+    const fetched = await runSync(repos, fetchPlan);
+    expect(fetched.map((result) => [result.name, result.ok]).sort()).toEqual([
       ["app", true],
       ["behind", true],
       ["other", true],
     ]);
 
     const again = await readLocalRepos([root], []);
-    const pulled = await bulk("pull", again);
-    expect(bulkSize("pull", again)).toBe(pulled.length);
-    const byName = Object.fromEntries(pulled.map((result) => [result.name, result]));
-    expect(byName.behind?.ok).toBe(true);
+    const pullPlan = await bulkSyncPreview("pull", again, 300_000);
+    expect(pullPlan.find((row) => row.name === "app")).toMatchObject({
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 2,
+      skip: "Branch and upstream have diverged",
+    });
+    const pulled = await runSync(again, pullPlan);
+    expect(pulled.find((result) => result.clone === behind)?.ok).toBe(true);
     expect(git(behind, "log", "-1", "--format=%s")).toBe("third from other");
-    expect(byName.other).toMatchObject({ ok: true, message: "Already up to date." });
-    expect(byName.app?.ok).toBe(false); // diverged, so not a fast-forward
+    expect(pulled.find((result) => result.clone === other)).toMatchObject({ ok: true, message: "Already up to date." });
+    expect(pulled.some((result) => result.clone === app)).toBe(false);
     expect(git(app, "log", "-1", "--format=%s")).toBe("local only");
   });
 });
@@ -726,14 +836,23 @@ describe("pullBranch", () => {
     expect(git(app, "branch", "--show-current")).toBe("topic");
   });
 
-  it("is part of pull all, and fetches what was not fetched yet", async () => {
+  it("is selectable on its own, and fetches what was not fetched yet", async () => {
     git(other, ...commitAs, "commit", "-q", "--allow-empty", "-m", "not fetched");
     git(other, "push", "-q", "origin", "HEAD:main");
     const repos = await readLocalRepos([], [app]);
     expect(repos[0]?.idleDefault).toMatchObject({ name: "main", behind: 0 });
-    expect(bulkSize("pull", repos)).toBe(1);
-    const results = await bulk("pull", repos);
-    expect(results).toEqual([{ path: app, name: "app (main)", ok: true, message: "Pulled" }]);
+    const preview = await bulkSyncPreview("pull", repos, 300_000);
+    expect(preview).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: expect.objectContaining({ kind: "worktree", branch: "topic" }),
+          skip: "No usable upstream branch",
+        }),
+        expect.objectContaining({ target: expect.objectContaining({ kind: "default", branch: "main" }), skip: null }),
+      ]),
+    );
+    const results = await runSync(repos, preview);
+    expect(results).toEqual([{ clone: app, path: app, name: "app (main, idle default)", ok: true, message: "Pulled" }]);
     expect(git(app, "rev-parse", "main")).toBe(git(other, "rev-parse", "HEAD"));
   });
 

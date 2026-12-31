@@ -5,10 +5,8 @@
  * tag (ADR 0020), is in gitActions.ts.
  */
 
-import { stat } from "node:fs/promises";
-import path from "node:path";
 import { buildRows, mainReadError, type RepoRow } from "../shared/board.ts";
-import { matchesTagFilter, nextTag } from "../shared/releases.ts";
+import { draftTagRefusal, matchesTagFilter, nextTag } from "../shared/releases.ts";
 import type {
   CheckState,
   ReleaseLink,
@@ -19,8 +17,9 @@ import type {
   RemoteRepo,
   Snapshot,
 } from "../shared/types.ts";
-import { isRecord } from "./config.ts";
-import { git } from "./git.ts";
+import { isRecord, isSlug } from "./config.ts";
+import { git, lastFetch } from "./git.ts";
+import { releaseDraftStatus } from "./releaseDrafts.ts";
 
 /** Commits since a tag listed per repo, at most. */
 export const MAX_RELEASE_COMMITS = 100;
@@ -103,6 +102,7 @@ export function parsePyproject(
   name: string | null;
   version: string | null;
   requiresPython: string | null;
+  requiresPythonLine: number | null;
   dependencies: string[];
   optional: string[];
 } {
@@ -110,6 +110,7 @@ export function parsePyproject(
     name: null as string | null,
     version: null as string | null,
     requiresPython: null as string | null,
+    requiresPythonLine: null as number | null,
     dependencies: [] as string[],
     optional: [] as string[],
   };
@@ -133,8 +134,10 @@ export function parsePyproject(
     if (table === "project") {
       if (key === "name") result.name = tomlStrings(value)[0] ?? null;
       else if (key === "version") result.version = tomlStrings(value)[0] ?? null;
-      else if (key === "requires-python") result.requiresPython = tomlStrings(value)[0] ?? null;
-      else if (key === "dependencies")
+      else if (key === "requires-python") {
+        result.requiresPython = tomlStrings(value)[0] ?? null;
+        result.requiresPythonLine = firstLine;
+      } else if (key === "dependencies")
         result.dependencies.push(
           ...tomlStrings(value, (requirement, offset) =>
             onDependency?.(requirement, false, firstLine + value.slice(0, offset).split("\n").length - 1),
@@ -187,8 +190,8 @@ export interface ManifestFile {
   declarations: ManifestDeclaration[];
 }
 
-/** Property locations inside the top-level npm dependency objects. The JSON is already parsed. */
-function npmDependencyLines(text: string): Map<string, number> {
+/** Property locations one level inside a package.json field. The JSON is already parsed. */
+export function npmPropertyLines(text: string): Map<string, number> {
   const lines = new Map<string, number>();
   let field = "";
   let depth = 0;
@@ -242,7 +245,7 @@ export function manifestFile(text: string, ecosystem: Ecosystem): ManifestFile |
     return null;
   }
   if (!isRecord(json)) return null;
-  const lines = npmDependencyLines(text);
+  const lines = npmPropertyLines(text);
   const peerMeta = isRecord(json.peerDependenciesMeta) ? json.peerDependenciesMeta : {};
   const optionalDeps = isRecord(json.optionalDependencies) ? json.optionalDependencies : {};
   for (const field of NPM_DEPENDENCY_FIELDS) {
@@ -529,10 +532,14 @@ export function releaseMode(workflows: { name: string; text: string }[]): {
 
 /**
  * Why `tag` cannot be pushed from the clone at `cwd` (ADR 0020), or null when it can: a name git
- * does not take for a tag (400), or a tag that exists in the clone or on origin (409). Throws when
- * origin cannot be asked.
+ * does not take for a tag (400), a tag in the clone or on origin, or a GitHub draft at a different
+ * target (409). Throws if a remote check fails.
  */
-export async function newTagProblem(cwd: string, tag: string): Promise<{ status: 400 | 409; error: string } | null> {
+export async function newTagProblem(
+  cwd: string,
+  tag: string,
+  release: Pick<ReleaseRepo, "slug" | "sha">,
+): Promise<{ status: 400 | 409; error: string } | null> {
   const ref = `refs/tags/${tag}`;
   const valid = await git(cwd, ["check-ref-format", ref]).then(
     () => true,
@@ -545,7 +552,11 @@ export async function newTagProblem(cwd: string, tag: string): Promise<{ status:
   const remote = await git(cwd, ["ls-remote", "--tags", "origin", ref], {
     timeout: 60_000,
   });
-  return remote.trim() ? { status: 409, error: `${tag} already exists on origin` } : null;
+  if (remote.trim()) return { status: 409, error: `${tag} already exists on origin` };
+  if (!isSlug(release.slug)) return null;
+  const draft = await releaseDraftStatus(release.slug, tag);
+  const error = draftTagRefusal(draft.release, release.sha);
+  return error ? { status: 409, error } : null;
 }
 
 /**
@@ -675,14 +686,6 @@ async function releaseModeAt(cwd: string, ref: string, sha: string | null): Prom
   return mode;
 }
 
-/** When the clone was last fetched, from the time FETCH_HEAD was written; null when it never was. */
-async function lastFetch(cwd: string): Promise<string | null> {
-  const file = await git(cwd, ["rev-parse", "--git-path", "FETCH_HEAD"]).catch(() => null);
-  if (!file) return null;
-  const info = await stat(path.resolve(cwd, file.trim())).catch(() => null);
-  return info ? info.mtime.toISOString() : null;
-}
-
 /** The local copy of the default branch on origin, else HEAD; and the branch's name. */
 export async function defaultRef(cwd: string, known: string | null): Promise<{ ref: string; branch: string | null }> {
   const branch =
@@ -735,8 +738,8 @@ export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] 
   const only = ((await releaseTags(cwd, ref, tagFilters)) ?? []).flatMap((name) => ["--match", name]);
   const tag = (await git(cwd, ["describe", "--tags", "--abbrev=0", ...only, ref]).catch(() => "")).trim() || null;
   const range = tag ? `refs/tags/${tag}..${ref}` : ref;
-  const [tagDate, log, count] = await Promise.all([
-    tag ? git(cwd, ["log", "-1", "--format=%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
+  const [tagCommit, log, count] = await Promise.all([
+    tag ? git(cwd, ["log", "-1", "--format=%H%x1f%cI", `refs/tags/${tag}`]).then((out) => out.trim()) : null,
     git(cwd, ["log", "--no-merges", `--max-count=${MAX_RELEASE_COMMITS}`, "--format=%H%x1f%s", range]),
     git(cwd, ["rev-list", "--count", "--no-merges", range]),
   ]);
@@ -747,7 +750,8 @@ export async function sinceTag(cwd: string, ref: string, tagFilters: string[][] 
       const [sha = "", subject = ""] = line.split("\x1f");
       return { sha, subject };
     });
-  return { tag, tagDate, commits, commitCount: parseCount(count) };
+  const [tagSha = null, tagDate = null] = tagCommit?.split("\x1f") ?? [];
+  return { tag, tagSha, tagDate, commits, commitCount: parseCount(count) };
 }
 
 interface Read {
@@ -879,6 +883,7 @@ export async function releaseTrain(snapshot: Snapshot, hidden: string[]): Promis
       sha: read.sha,
       fetchedAt: read.fetchedAt,
       tag,
+      tagSha: read.since?.tagSha ?? null,
       tagDate: read.since?.tagDate ?? null,
       commits,
       commitCount,

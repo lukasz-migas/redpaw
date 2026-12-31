@@ -3,11 +3,12 @@
 import type { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
-import { localKey } from "../../shared/board.ts";
+import { localKey, mainReadError, worktreeDir } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
 import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
   BulkEvent,
+  BulkSyncTarget,
   CommitCheckout,
   CommitDraft,
   CommitReview,
@@ -19,7 +20,6 @@ import type {
   PruneList,
   PruneRequest,
   Summary,
-  WorktreeState,
 } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
@@ -33,11 +33,13 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
-import { git, hasCommit, parseStatus } from "../git.ts";
+import { isRecord } from "../config.ts";
+import { git, hasCommit, type LocalScope, parseStatus } from "../git.ts";
 import {
   bulk,
-  bulkSize,
+  bulkSyncPreview,
   commit,
+  createWorktree,
   diffForChange,
   fetchRepo,
   fileDiff,
@@ -54,12 +56,14 @@ import {
   runPreCommit,
   switchBranch,
   worktreeBlob,
+  worktreeRefs,
 } from "../gitActions.ts";
 import { listBranches, mergedPullHeads } from "../github.ts";
 import { headline, newBatch, Refusal } from "../history.ts";
 import { commitPushPull } from "../multiCommit.ts";
 import { createPull } from "../newPull.ts";
 import { pruneCandidates } from "../prune.ts";
+import { isStashOid, previewStash, recoverStash, StashApplyError, stashFileDiff } from "../stash.ts";
 import {
   COMMIT_DIFF_BUDGET,
   COMMIT_INSTRUCTIONS,
@@ -86,14 +90,66 @@ import {
   sideOf,
   strings,
   unknownWorktree,
+  unreadableWorktree,
   worktreeFields,
 } from "./shared.ts";
+
+/** Validate and group the explicit set. Paths and refs still need to match tracked Git targets. */
+function readSyncTargets(action: "fetch" | "pull", input: unknown): Map<string, BulkSyncTarget[]> {
+  if (!Array.isArray(input) || input.length === 0) throw new Refusal("Select at least one sync target");
+  const byClone = new Map<string, BulkSyncTarget[]>();
+  for (const entry of input) {
+    if (!isRecord(entry)) throw new Refusal("Invalid sync target");
+    const { kind, path, clone, branch, refs } = entry;
+    if (typeof path !== "string" || !path || typeof clone !== "string" || !clone) {
+      throw new Refusal("A sync target must name its clone and path");
+    }
+    if (typeof refs !== "string" || !refs) throw new Refusal("A sync target must come from a preview");
+    const target: BulkSyncTarget | null =
+      action === "fetch"
+        ? kind === "clone" && path === clone && branch === null
+          ? { kind, clone, path, branch, refs }
+          : null
+        : (kind === "worktree" || (kind === "default" && path === clone)) && typeof branch === "string" && branch
+          ? { kind, clone, path, branch, refs }
+          : null;
+    if (!target) throw new Refusal("Invalid sync target for this action");
+    const entries = byClone.get(clone) ?? [];
+    if (entries.some((other) => other.kind === kind && other.path === path)) {
+      throw new Refusal("Select each sync target only once");
+    }
+    entries.push(target);
+    byClone.set(clone, entries);
+  }
+  return byClone;
+}
 
 /** Register the routes of local git. Every one names a worktree on the board. */
 export function gitRoutes(
   app: Hono<AppEnv>,
-  { board, cache, ai, findWorktree, claimWorktree, withWorktree, trackedSlug, record, history }: RouteContext,
+  {
+    board,
+    cache,
+    ai,
+    findWorktree,
+    claimWorktree,
+    withWorktree,
+    trackedSlug,
+    pullTarget,
+    record,
+    history,
+  }: RouteContext,
 ): void {
+  const findClone = (dir: unknown) => {
+    const clone = board.snapshot.local.find((repo) => repo.path === dir);
+    if (!clone) return null;
+    const error = mainReadError(clone);
+    if (error) throw unreadableWorktree(error);
+    return clone;
+  };
+  // Commit objects are readable directly from a bare clone as well as a checked-out worktree.
+  const commitPath = (dir: unknown) => findWorktree(dir)?.worktree.path ?? findClone(dir)?.path;
+
   /** Changed and untracked files of one worktree, for the commit dialog. */
   app.get("/api/git/changes", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -153,6 +209,13 @@ export function gitRoutes(
     return attempt(c, 500, () => listRefs(found.worktree.path));
   });
 
+  /** Fully qualified refs the chosen clone can open in a new worktree. */
+  app.get("/api/git/worktree-refs", async (c) => {
+    const clone = findClone(c.req.query("path"));
+    if (!clone) return unknownWorktree(c);
+    return attempt(c, 500, async () => ({ refs: await worktreeRefs(clone.path) }));
+  });
+
   /** Commit count of a worktree's HEAD and how far it is ahead of and behind the default branch. */
   app.get("/api/git/branch-stats", async (c) => {
     const found = findWorktree(c.req.query("path"));
@@ -165,15 +228,13 @@ export function gitRoutes(
    * (compared with `base` when given, for a range of commits); without, as in HEAD or on disk now.
    */
   app.get("/api/git/blob", async (c) => {
-    const found = findWorktree(c.req.query("path"));
-    if (!found) return unknownWorktree(c);
-    const { sha, file = "", base } = c.req.query();
+    const { path, sha, file = "", base } = c.req.query();
+    const cwd = sha ? commitPath(path) : findWorktree(path)?.worktree.path;
+    if (!cwd) return unknownWorktree(c);
     const side = sideOf(c.req.query("side"));
     if (!side) return c.json({ error: "side must be before or after" }, 400);
     return blob(c, file, Boolean(sha), () =>
-      sha
-        ? commitBlob(found.worktree.path, sha, file, side, base || undefined)
-        : worktreeBlob(found.worktree.path, file, side),
+      sha ? commitBlob(cwd, sha, file, side, base || undefined) : worktreeBlob(cwd, file, side),
     );
   });
 
@@ -198,16 +259,16 @@ export function gitRoutes(
 
   /** The diff of one file a commit changed, or a range of commits changed when `base` is given. */
   app.get("/api/git/commit-diff", async (c) => {
-    const found = findWorktree(c.req.query("path"));
-    if (!found) return unknownWorktree(c);
-    const { sha = "", file = "", base } = c.req.query();
+    const { path, sha = "", file = "", base } = c.req.query();
+    const cwd = commitPath(path);
+    if (!cwd) return unknownWorktree(c);
     return attempt(c, 500, async () => ({
-      patch: await commitFileDiff(found.worktree.path, sha, file, base || undefined),
+      patch: await commitFileDiff(cwd, sha, file, base || undefined),
     }));
   });
 
   /** Refresh even after a failure, since hooks can leave changes or a commit can precede a failed push. */
-  const writeWorktree = <T>(path: string, scope: "clone" | "worktree", work: () => Promise<T>): Promise<T> =>
+  const writeWorktree = <T>(path: string, scope: LocalScope, work: () => Promise<T>): Promise<T> =>
     withWorktree(path, async () => {
       try {
         return await work();
@@ -216,6 +277,91 @@ export function gitRoutes(
         await board.refreshLocal([path], scope).catch(() => undefined);
       }
     });
+
+  /** Create a parallel checkout in the clone's usual worktree location. */
+  app.post("/api/git/worktree", async (c) => {
+    const body = await readBody(c);
+    const clone = findClone(body.path);
+    if (!clone) return unknownWorktree(c);
+    const { branch, startRef, headSha } = body;
+    if (typeof branch !== "string" || !branch) return c.json({ error: "Choose a branch name." }, 400);
+    const target = pullTarget(body.slug, body.number);
+    let start: Parameters<typeof createWorktree>[2];
+    if (target) {
+      if (
+        clone.slug?.toLowerCase() !== target.slug.toLowerCase() ||
+        typeof headSha !== "string" ||
+        !/^[a-f0-9]{40}$/.test(headSha)
+      ) {
+        return c.json({ error: "Choose a clone of this pull request's repository and reload the pull request." }, 400);
+      }
+      start = { ...target, sha: headSha };
+    } else {
+      if (body.slug !== undefined || body.number !== undefined || (startRef !== null && typeof startRef !== "string")) {
+        return c.json({ error: "Choose a local branch, starting ref, or pull request." }, 400);
+      }
+      start = startRef;
+    }
+    const fields = {
+      type: "git.worktree" as const,
+      summary: target ? `Created worktree for #${target.number} on ${branch}` : `Created worktree on ${branch}`,
+      repo: repoName(clone),
+      path: worktreeDir(clone.path, branch),
+      branch,
+      link: target ? { page: "pull" as const, ...target } : undefined,
+    };
+    return attempt(c, 500, () =>
+      writeWorktree(clone.path, "layout", () => record(c, fields, () => createWorktree(clone.path, branch, start))),
+    );
+  });
+
+  /** Use the clone's exact path since a GitHub repo may have several independent clones on the board. */
+  const stashClone = (clone: unknown) => board.snapshot.local.find((repo) => repo.path === clone && !repo.error);
+
+  app.get("/api/git/stash", async (c) => {
+    const { clone, oid } = c.req.query();
+    const repo = stashClone(clone);
+    if (!repo || !isStashOid(oid)) return c.json({ error: "Choose a stash in a clone on the board" }, 400);
+    return attempt(c, 500, () => previewStash(repo, oid));
+  });
+
+  app.get("/api/git/stash-diff", async (c) => {
+    const { clone, oid, file, untracked } = c.req.query();
+    const repo = stashClone(clone);
+    if (!repo || !isStashOid(oid) || !file || file.includes("\0")) {
+      return c.json({ error: "Choose a file in a stash on the board" }, 400);
+    }
+    return attempt(c, 500, () => stashFileDiff(repo.path, oid, file, untracked === "1"));
+  });
+
+  app.post("/api/git/stash-apply", async (c) => {
+    const { clone, oid, path, head, branch } = await readBody(c);
+    const repo = stashClone(clone);
+    if (!repo || !isStashOid(oid) || !isStashOid(head) || (branch !== null && typeof branch !== "string")) {
+      return c.json({ error: "Choose a stash and a previewed worktree on the board" }, 400);
+    }
+    const target = repo.worktrees.find((worktree) => worktree.path === path);
+    if (!target) return c.json({ error: "Choose a worktree in the same clone as the stash" }, 400);
+
+    return attempt(c, 500, async () => {
+      const fields = {
+        ...worktreeFields(repo, target),
+        branch,
+        type: "git.stash-apply" as const,
+        summary: `Applied stash ${oid.slice(0, 12)}`,
+        target: oid,
+      };
+      try {
+        return await writeWorktree(target.path, "worktree", () =>
+          record(c, fields, () => recoverStash(repo.path, oid, { path: target.path, head, branch })),
+        );
+      } catch (error) {
+        // A failed Git apply is a completed attempt with an outcome to display, including partial changes.
+        if (error instanceof StashApplyError) return error.result;
+        throw error;
+      }
+    });
+  });
 
   /**
    * Commit the chosen files, whole, and optionally push. With `pull` (a base and a title) a pushed
@@ -705,70 +851,82 @@ export function gitRoutes(
     });
   });
 
-  /** What the history records for one outcome of a bulk action. */
-  const bulkFields = (action: "fetch" | "pull", repo: LocalRepo, worktree: WorktreeState | null) => {
-    if (action === "fetch") return { summary: `Fetched ${repoName(repo)}`, ...worktreeFields(repo, null) };
-    // no worktree for a pull: the default branch no worktree has checked out
-    const branch = worktree ? worktree.branch : (repo.idleDefault?.name ?? null);
-    return { summary: `Pulled ${branch ?? "HEAD"}`, ...worktreeFields(repo, worktree), branch };
+  /** Resolve the current board or group scope, including changes made while a bulk run waits. */
+  const syncScope = (name: unknown): LocalRepo[] => {
+    const group = findGroup(board.config.groups, typeof name === "string" ? name : null);
+    if (name != null && !group) throw new Refusal(`There is no repository group named ${String(name)}`);
+    const hidden = new Set(board.config.hidden);
+    const excluded = new Set(board.config.excluded);
+    return board.snapshot.local.filter(
+      (repo) => !excluded.has(repo.path) && !hidden.has(localKey(repo)) && (!group || inGroup(group, localKey(repo))),
+    );
   };
 
-  /**
-   * "Fetch all" and "pull all" across every repo that is not hidden, or only those of the repo
-   * group `group` names. The answer is JSON lines (see BulkEvent), each outcome sent as soon as it
-   * is known so the page can show progress.
-   */
-  app.post("/api/git/bulk", async (c) => {
-    const { action, group: groupName } = await readBody(c);
-    if (action !== "fetch" && action !== "pull") {
-      return c.json({ error: "action must be fetch or pull" }, 400);
-    }
-    const group = findGroup(board.config.groups, typeof groupName === "string" ? groupName : null);
-    // a group that is gone must not turn into every repo
-    if (groupName !== undefined && groupName !== null && !group) {
-      return c.json({ error: `There is no repository group named ${String(groupName)}` }, 400);
-    }
-    const hidden = new Set(board.config.hidden);
-    const repos = board.snapshot.local.filter(
-      (repo) => !hidden.has(localKey(repo)) && (!group || inGroup(group, localKey(repo))),
+  /** Preview the selectable targets in the current scope without contacting a remote. */
+  app.post("/api/git/bulk/preview", async (c) => {
+    const { action, group } = await readBody(c);
+    if (action !== "fetch" && action !== "pull") return c.json({ error: "action must be fetch or pull" }, 400);
+    return attempt(c, 500, () =>
+      bulkSyncPreview(action, syncScope(group), (board.config.autoFetchMinutes ?? 5) * 60_000),
     );
+  });
+
+  /** Run the confirmed set and stream the outcome of every target. */
+  app.post("/api/git/bulk", async (c) => {
+    const { action, group, targets } = await readBody(c);
+    if (action !== "fetch" && action !== "pull") return c.json({ error: "action must be fetch or pull" }, 400);
+    let repos: LocalRepo[];
+    let selection: Map<string, BulkSyncTarget[]>;
+    try {
+      repos = syncScope(group);
+      selection = readSyncTargets(action, targets);
+    } catch (error) {
+      return c.json({ error: message(error) }, 400);
+    }
+    const refresh = repos.filter((repo) => selection.has(repo.path)).map((repo) => repo.path);
+    const resolve = (target: BulkSyncTarget) => {
+      const repo = syncScope(group).find((entry) => entry.path === target.clone);
+      if (!repo) throw new Refusal("The selected clone is no longer in this scope");
+      if (!repo.origin || repo.error) throw new Refusal("The selected clone is unreadable or has no origin");
+      const worktree = repo.worktrees.find((entry) => entry.path === target.path);
+      if (target.kind === "worktree" && !worktree) throw new Refusal("The selected worktree is no longer tracked");
+      return { repo, worktree: target.kind === "worktree" ? (worktree ?? null) : null };
+    };
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
-      const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
-      const total = bulkSize(action, repos);
-      await send({ total });
-      const batch = newBatch(action === "fetch" ? "Fetch all" : "Pull all");
+      const total = [...selection.values()].reduce((sum, items) => sum + items.length, 0);
+      await out.writeln(JSON.stringify({ total } satisfies BulkEvent));
+      const batch = newBatch(action === "fetch" ? "Fetch selected" : "Pull selected");
       history.startBatch(batch, total);
       try {
-        // the writes queue in order, so an outcome never waits for the next repo
         await bulk(
-          action,
-          repos,
-          (result) => void send({ result }),
-          (repo, worktree, run) => {
+          selection,
+          resolve,
+          (target, repo, worktree, run) => {
             const write = () =>
               record(
                 c,
                 {
                   type: `git.${action}`,
-                  ...bulkFields(action, repo, worktree),
+                  summary: action === "fetch" ? `Fetched ${repoName(repo)}` : `Pulled ${target.branch}`,
+                  ...worktreeFields(repo, worktree),
+                  branch: target.branch,
                   batch,
                 },
                 run,
               );
-            return action === "pull" && worktree ? withWorktree(worktree.path, write) : write();
+            return withWorktree(repo.path, () =>
+              target.path !== repo.path ? withWorktree(target.path, write) : write(),
+            );
+          },
+          async (result) => {
+            await out.writeln(JSON.stringify({ result } satisfies BulkEvent));
           },
         );
       } finally {
         history.endBatch(batch);
       }
-      // every outcome is sent; a failed refresh of the board only delays what it shows
-      await board
-        .refreshLocal(
-          repos.map((repo) => repo.path),
-          "clone",
-        )
-        .catch(() => undefined);
+      if (refresh.length) await board.refreshLocal(refresh, "clone").catch(() => undefined);
     });
   });
 

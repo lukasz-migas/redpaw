@@ -179,13 +179,33 @@ describe("creating a pull request from a worktree", () => {
     expect(material).not.toContain("main.txt");
   });
 
+  it("refuses to publish a different branch after the composer planned the follow-up", async () => {
+    const plan = await planPull(cache, dir, "org/app");
+    const input = { ...request(), expectedBranch: plan.head };
+    run(dir, "switch", "-qc", "unrelated", "main");
+    try {
+      await expect(createPull(cache, dir, "org/app", input)).rejects.toThrow(`no longer on ${plan.head}`);
+      expect(run(bare, "branch", "--list", "unrelated")).toBe("");
+      expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+    } finally {
+      run(dir, "switch", "-q", "feature/add-login");
+      if (run(bare, "branch", "--list", "unrelated")) run(bare, "branch", "-D", "unrelated");
+    }
+  });
+
   it("pushes a new branch, creates the pull request, and reports the steps GitHub refused", async () => {
     refuseReviewers = true;
     const created = await createPull(
       cache,
       dir,
       "org/app",
-      request({ draft: true, reviewers: ["ann"], labels: ["bug"], assignees: ["bo"] }),
+      request({
+        expectedBranch: "feature/add-login",
+        draft: true,
+        reviewers: ["ann"],
+        labels: ["bug"],
+        assignees: ["bo"],
+      }),
     );
     expect(created).toEqual({
       slug: "org/app",
