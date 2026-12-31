@@ -81,6 +81,7 @@ import type {
 } from "../shared/types.ts";
 import { describeRetry, MERGE_BATCH_LIMIT } from "../shared/types.ts";
 import type { DriftBoard, DriftTarget } from "../shared/versionDrift.ts";
+import type { WorkflowDispatchPlan } from "../shared/workflowDispatch.ts";
 import {
   invalidateSearches,
   mergedPull,
@@ -1617,6 +1618,19 @@ export function useWorkflows(slug: string | null) {
       json<{ workflows: Workflow[]; branches: string[] }>(`/api/workflows?slug=${encodeURIComponent(slug ?? "")}`),
     enabled: slug !== null,
     staleTime: 60_000,
+  });
+}
+
+/** Load the input form for a specific branch or tag chosen in the workflow dialog. */
+export function useWorkflowDispatchPlan(slug: string | null, workflowId: number | null, ref: string | null) {
+  return useQuery({
+    queryKey: ["workflow-dispatch", slug, workflowId, ref],
+    queryFn: ({ signal }) => {
+      const query = new URLSearchParams({ slug: slug ?? "", workflowId: String(workflowId), ref: ref ?? "" });
+      return json<WorkflowDispatchPlan>(`/api/workflows/dispatch?${query}`, { signal });
+    },
+    enabled: Boolean(slug && workflowId && ref),
+    retry: false,
   });
 }
 

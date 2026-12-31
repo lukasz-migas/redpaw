@@ -4,8 +4,11 @@
  */
 
 import type { Annotation, JobSummary, RepoRun, RunDetail, RunSummary, Workflow } from "../shared/types.ts";
+import type { WorkflowDispatchPlan, WorkflowDispatchResult } from "../shared/workflowDispatch.ts";
 import type { Cache } from "./config.ts";
-import { type Json, restDownload, restGet, restSend } from "./github.ts";
+import { GitHubError, type Json, restDownload, restGet, restSend } from "./github.ts";
+import { Refusal } from "./history.ts";
+import { parseDispatchInputs } from "./workflowDispatch.ts";
 import { unzip } from "./zip.ts";
 
 /** A file with test results that a run stored, for example JUnit XML. */
@@ -26,6 +29,15 @@ export interface AttemptJob extends JobSummary {
 export interface CiProvider {
   /** Workflows (pipelines) defined in a repo. */
   listWorkflows(slug: string): Promise<Workflow[]>;
+  /** Read the registered workflow and the inputs it declares on a branch or tag. */
+  planDispatch(slug: string, workflowId: number, ref: string): Promise<WorkflowDispatchPlan>;
+  /** Start a workflow on the selected ref and ask GitHub for the resulting run ID. */
+  dispatch(
+    slug: string,
+    workflowId: number,
+    ref: string,
+    inputs: Record<string, string>,
+  ): Promise<WorkflowDispatchResult>;
   /** Recent runs of one workflow on one branch, newest first, with jobs for runs still in flight. */
   listRuns(slug: string, workflowId: number, branch: string): Promise<RunSummary[]>;
   /** Recent runs of every workflow of a repo, newest first, without jobs. */
@@ -150,6 +162,57 @@ export function githubActions(cache: Cache): CiProvider {
           state: workflow.state,
         }),
       );
+    },
+
+    async planDispatch(slug, workflowId, ref) {
+      const workflow = await restGet(null, `/repos/${slug}/actions/workflows/${workflowId}`);
+      if (workflow.state !== "active") throw new Refusal("This workflow is disabled on GitHub.");
+      if (typeof workflow.path !== "string" || !/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(workflow.path)) {
+        throw new Refusal("GitHub did not provide a workflow file.");
+      }
+      const path = workflow.path.split("/").map(encodeURIComponent).join("/");
+      const file = await restGet(null, `/repos/${slug}/contents/${path}?ref=${encodeURIComponent(ref)}`).catch(
+        (error) => {
+          if (error instanceof GitHubError && error.status === 404) {
+            throw new Refusal("This workflow file was not found on the selected branch or tag.");
+          }
+          throw error;
+        },
+      );
+      if (
+        file.type !== "file" ||
+        file.encoding !== "base64" ||
+        typeof file.content !== "string" ||
+        typeof file.sha !== "string" ||
+        file.content.length > 512_000
+      ) {
+        throw new Refusal("GitHub did not return a readable workflow file.");
+      }
+      const inputs = parseDispatchInputs(Buffer.from(file.content, "base64").toString("utf8"));
+      if (inputs === null) throw new Refusal("This workflow does not declare workflow_dispatch on the selected ref.");
+      if (inputs.some(({ type }) => type === "environment")) {
+        const environments: string[] = [];
+        for (let page = 1; ; page += 1) {
+          const data = await restGet(null, `/repos/${slug}/environments?per_page=100&page=${page}`);
+          const listed: Json[] = data.environments ?? [];
+          environments.push(...listed.map((environment) => environment.name));
+          if (listed.length < 100 || environments.length >= data.total_count) break;
+        }
+        for (const input of inputs) {
+          if (input.type === "environment") input.options = environments;
+        }
+      }
+      return { name: String(workflow.name ?? workflow.path), sha: file.sha, inputs };
+    },
+
+    async dispatch(slug, workflowId, ref, inputs) {
+      const result = await restSend("POST", `/repos/${slug}/actions/workflows/${workflowId}/dispatches`, {
+        ref,
+        inputs,
+        return_run_details: true,
+      });
+      const runId = result?.workflow_run_id;
+      return { runId: Number.isSafeInteger(runId) && runId > 0 ? runId : null };
     },
 
     async listRuns(slug, workflowId, branch) {

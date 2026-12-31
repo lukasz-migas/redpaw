@@ -61,6 +61,7 @@ export const ACTION_TYPES = [
   "issue.assignees",
   "issue.edit",
   "issue.link",
+  "ci.dispatch",
   "ci.rerun",
   "ci.rerun-failed",
   "ci.cancel",

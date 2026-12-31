@@ -147,6 +147,7 @@ export function RepoPage({
   signedIn,
   onToggleHidden,
   onPin,
+  onRunWorkflow,
   onNewIssue,
   resumePullBranch,
   resumeReleaseVersion,
@@ -172,6 +173,7 @@ export function RepoPage({
   onToggleHidden: () => void;
   /** Open the pin picker for this repo. */
   onPin: () => void;
+  onRunWorkflow?: (slug: string) => void;
   onNewIssue: () => void;
   /** A resumed PR draft must still belong to this branch after the plan refreshes. */
   resumePullBranch?: string;
@@ -486,7 +488,14 @@ export function RepoPage({
 
       {shown === "actions" && remote && (
         <div role="tabpanel">
-          <RepoActions remote={remote} now={now} pinnedIds={pinnedIds} onPin={onPinRun} onPinWorkflow={onPin} />
+          <RepoActions
+            remote={remote}
+            now={now}
+            pinnedIds={pinnedIds}
+            onPin={onPinRun}
+            onPinWorkflow={onPin}
+            onRunWorkflow={onRunWorkflow && (() => onRunWorkflow(remote.slug))}
+          />
         </div>
       )}
 

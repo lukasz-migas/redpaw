@@ -90,6 +90,7 @@ import type { Category as SettingsCategory } from "./components/SettingsDialog.t
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
 import { Toaster } from "./components/Toaster.tsx";
 import { WhatsNewDialog } from "./components/WhatsNewDialog.tsx";
+import type { WorkflowDispatchSelection } from "./components/WorkflowDispatchDialog.tsx";
 import { type DraftDestination, useDraftEditorFocus } from "./draftResume.ts";
 import { goToPullBeside, requestMerge } from "./listPlace.ts";
 import {
@@ -188,6 +189,10 @@ const OperationsDialog = operations.Dialog;
 const SettingsDialog = settings.Dialog;
 const IssueDialog = newIssue.Dialog;
 const RemoteDialog = remote.Dialog;
+const WorkflowDispatchDialog = lazyDialog(
+  () => import("./components/WorkflowDispatchDialog.tsx").then((m) => m.WorkflowDispatchDialog),
+  "the workflow form",
+).Dialog;
 /** How long after the board shows that the dialogs' chunks start loading in the background. */
 const PRELOAD_DIALOGS_MS = 2_000;
 /** No sections by group while one is picked; one array, so the memo of the table holds. */
@@ -293,6 +298,7 @@ function Board({
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | undefined>();
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [pinDialog, setPinDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
+  const [workflowDispatch, setWorkflowDispatch] = useState<WorkflowDispatchSelection | null>(null);
   const [issueDialog, setIssueDialog] = useState<{ open: boolean; key: string | null }>({ open: false, key: null });
   const [bulk, setBulk] = useState<"fetch" | "pull" | null>(null);
   const [pruning, setPruning] = useState(false);
@@ -586,8 +592,8 @@ function Board({
   const activeTab = route ? (route.page === "repo" ? route.tab : undefined) : tab;
   const listTab = activeTab === "pulls" || activeTab === "issues" ? activeTab : undefined;
   const paletteContext = useMemo<PaletteContext>(
-    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, listTab }),
-    [routeRowForPalette, route?.page, routePull, listTab],
+    () => ({ current: routeRowForPalette, onRepoPage: route?.page === "repo", pull: routePull, listTab, readOnly }),
+    [routeRowForPalette, route?.page, routePull, listTab, readOnly],
   );
 
   if (!snapshot || !config) {
@@ -924,6 +930,7 @@ function Board({
                     saveConfig({ ...config, hidden: next });
                   }}
                   onPin={() => setPinDialog({ open: true, key: routeKey })}
+                  onRunWorkflow={readOnly ? undefined : (slug) => setWorkflowDispatch({ slug })}
                   onNewIssue={() => setIssueDialog({ open: true, key: routeKey })}
                   resumePullBranch={activeDraft?.branch}
                   resumeReleaseVersion={activeDraft?.releaseReportVersion}
@@ -1062,6 +1069,7 @@ function Board({
                   now={now}
                   onAdd={() => setPinDialog({ open: true, key: null })}
                   onRemove={(id) => saveConfig({ ...config, pins: config.pins.filter((pin) => pin.id !== id) })}
+                  onRunWorkflow={readOnly ? undefined : (pin) => setWorkflowDispatch(pin)}
                 />
               )}
             </>
@@ -1121,7 +1129,10 @@ function Board({
           if (id === "tour") setTourOpen(true);
           else if (id === "groups") editGroups();
           else if (id === "drafts") setDraftsOpen(true);
-          else setWhatsNew([]);
+          else if (id === "run-workflow") {
+            const repo = routeRowForPalette?.remote;
+            setWorkflowDispatch(repo && !repo.isArchived ? { slug: repo.slug } : {});
+          } else setWhatsNew([]);
         }}
         onShortcut={runShortcut}
         onBulk={setBulk}
@@ -1151,6 +1162,16 @@ function Board({
         onClose={() => setPinDialog((state) => ({ ...state, open: false }))}
         onPin={(pin) => addPin({ ...pin, id: pinId(pin.slug, pin.workflowId, pin.branch) })}
       />
+      {workflowDispatch && !readOnly && (
+        <Suspense fallback={<DialogLoading />}>
+          <WorkflowDispatchDialog
+            open
+            initial={workflowDispatch}
+            rows={onGitHub.filter((row) => !row.remote?.isArchived)}
+            onClose={() => setWorkflowDispatch(null)}
+          />
+        </Suspense>
+      )}
       {issueLoaded && (
         <Suspense fallback={<DialogLoading />}>
           <IssueDialog
