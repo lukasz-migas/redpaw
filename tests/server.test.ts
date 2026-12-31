@@ -720,6 +720,7 @@ describe("write routes", () => {
       "/api/git/pull-default",
       "/api/git/switch",
       "/api/git/fetch",
+      "/api/git/worktree",
       "/api/open",
     ]) {
       const response = await post(url, { path: "/etc", files: ["passwd"], message: "x", target: "editor" });
@@ -734,6 +735,7 @@ describe("write routes", () => {
       "/api/git/commit?path=/etc&sha=abcdef1",
       "/api/git/commit-diff?path=/etc&sha=abcdef1&file=passwd",
       "/api/git/refs?path=/etc",
+      "/api/git/worktree-refs?path=/etc",
       `/api/git/has-commit?path=/etc&sha=${"a".repeat(40)}`,
       "/api/git/has-commit?path=/r/app&sha=HEAD",
       "/api/git/blob?path=/etc&file=a.png&side=after",
@@ -2171,5 +2173,14 @@ describe("local actions", () => {
     expect(await post("/api/git/switch", { path: clone, branch: "topic", create: true })).toEqual([
       `worktree ${clone}`,
     ]);
+    expect(await post("/api/git/worktree", { path: clone, branch: "parallel", startRef: "refs/heads/main" })).toEqual([
+      `layout ${clone}`,
+    ]);
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/topic");
+    expect(git(`${clone}-parallel`, "symbolic-ref", "HEAD")).toBe("refs/heads/parallel");
+    const actions = await app.request("/api/actions?type=git.worktree", { headers: { host: "localhost" } }, LOCAL);
+    expect(await actions.json()).toMatchObject({
+      entries: [{ type: "git.worktree", branch: "parallel", path: `${clone}-parallel`, status: "ok" }],
+    });
   });
 });

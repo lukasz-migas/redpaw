@@ -34,6 +34,11 @@ Switching to a branch, or creating one at HEAD, with the uncommitted changes com
 Starting a branch for an issue from origin's default branch, in a worktree without changes to
 tracked files or in a new worktree next to the clone (ADR 0017).
 
+Creating a linked worktree next to a clone on the board uses `git worktree add`. It can check out
+an existing local branch or start a new branch from a local ref. For a pull request, Git fetches
+`refs/pull/<number>/head` from the clone's origin and checks that it matches the commit shown.
+New branches start without an upstream.
+
 Removing a finished branch, one whose work landed in the default branch, with its worktree
 (ADR 0018).
 
@@ -61,5 +66,5 @@ Removing a finished branch, one whose work landed in the default branch, with it
 - Every write names a worktree by path, and the path must be a worktree already on the board.
 - "Open in" starts one of a fixed list of editors and terminals, chosen in the settings by id. The
   command line is never taken from a request or from the config file.
-- Checking out a pull request runs `gh pr checkout` in the main clone, because it handles forks. It
+- Checking out a pull request in the main clone runs `gh pr checkout`, because it handles forks. It
   is the one write that does not go through `git` directly.

@@ -10,7 +10,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, globSync, statSync } from "node:fs";
-import { copyFile, lstat, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, rmdir, utimes } from "node:fs/promises";
 import os from "node:os";
 import path, { win32 } from "node:path";
 import { worktreeDir } from "../shared/board.ts";
@@ -28,8 +28,18 @@ import {
   type WorktreeState,
 } from "../shared/types.ts";
 import { listRefs, MissingFile, readBlob } from "./commits.ts";
-import { failureText, git, NO_PROMPT_ENV, networkEnv, parseStatus, runProcess, succeeded } from "./git.ts";
-import { commandText, noteCommand } from "./history.ts";
+import {
+  failureText,
+  git,
+  NO_PROMPT_ENV,
+  networkEnv,
+  parseSlug,
+  parseStatus,
+  parseWorktreeList,
+  runProcess,
+  succeeded,
+} from "./git.ts";
+import { commandText, noteCommand, Refusal } from "./history.ts";
 import { checkSubmoduleWorktree } from "./pruneWorktree.ts";
 
 /** Hooks, signing and network round trips can be slow. */
@@ -402,6 +412,96 @@ export async function startBranch(
   else await write(clone, ["worktree", "add", "--no-track", "-b", branch, dir, start]);
   const sha = (await git(dir, ["rev-parse", "--verify", "HEAD"])).trim();
   return { path: dir, sha };
+}
+
+/** Local branches, remote-tracking branches and tags available as worktree starting refs. */
+export async function worktreeRefs(clone: string): Promise<string[]> {
+  const refs = await git(clone, [
+    "for-each-ref",
+    "--format=%(refname)%00%(symref)",
+    "refs/heads",
+    "refs/remotes",
+    "refs/tags",
+  ]);
+  return refs.split("\n").flatMap((line) => {
+    const [ref, symbolic] = line.split("\0");
+    return ref && !symbolic ? [ref] : [];
+  });
+}
+
+type PullStart = { slug: string; number: number; sha: string };
+
+/** Add a worktree on an existing local branch, or create a branch at a local ref or a PR head. */
+export async function createWorktree(
+  clone: string,
+  branch: string,
+  start: string | PullStart | null,
+): Promise<{ path: string }> {
+  await checkBranchName(clone, branch);
+  const dir = worktreeDir(clone, branch);
+  const entries = parseWorktreeList(await git(clone, ["worktree", "list", "--porcelain"]));
+  const checkedOut = entries.find((entry) => entry.branch === branch);
+  if (checkedOut) throw new Refusal(`${branch} is already checked out in ${checkedOut.path}.`);
+  if (entries.some((entry) => entry.path === dir)) throw new Refusal(`${dir} is already registered as a worktree.`);
+  const exists = (await worktreeRefs(clone)).includes(`refs/heads/${branch}`);
+  if (start === null && !exists) throw new Refusal(`The local branch ${branch} no longer exists.`);
+  if (start !== null && exists) throw new Refusal(`A local branch named ${branch} already exists.`);
+
+  try {
+    await mkdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Refusal(`The destination ${dir} already exists.`);
+    throw error;
+  }
+  try {
+    if (start === null) {
+      await write(clone, ["worktree", "add", "--no-guess-remote", "--", dir, branch]);
+    } else {
+      const sha =
+        typeof start === "string" ? await resolveWorktreeStart(clone, start) : await fetchPullStart(clone, start);
+      await write(clone, ["worktree", "add", "--no-track", "-b", branch, "--", dir, sha]);
+    }
+  } catch (error) {
+    // Only remove the empty directory we reserved. A failed checkout or hook can leave files.
+    await rmdir(dir).catch(() => undefined);
+    throw error;
+  }
+  return { path: dir };
+}
+
+async function resolveWorktreeStart(clone: string, ref: string): Promise<string> {
+  if (ref !== "HEAD") {
+    const valid =
+      /^refs\/(heads|remotes|tags)\/.+/.test(ref) &&
+      (await git(clone, ["check-ref-format", ref]).then(
+        () => true,
+        () => false,
+      ));
+    if (!valid) throw new Refusal("Choose a branch or tag from the selected clone.");
+  }
+  const sha = await git(clone, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]).catch(() => "");
+  if (!sha) throw new Refusal(`${ref} no longer points to a commit in the selected clone.`);
+  return sha.trim();
+}
+
+async function fetchPullStart(clone: string, { slug, number, sha }: PullStart): Promise<string> {
+  const origin = await git(clone, ["config", "--get", "remote.origin.url"]).catch(() => "");
+  if (parseSlug(origin)?.toLowerCase() !== slug.toLowerCase()) {
+    throw new Refusal("The selected clone's origin no longer matches this pull request's repository.");
+  }
+  // GitHub publishes the head in the base repository for fork and same-repository PRs alike.
+  await write(clone, [
+    "fetch",
+    "--no-tags",
+    "--no-prune",
+    "--no-recurse-submodules",
+    "--refmap=",
+    "origin",
+    `refs/pull/${number}/head`,
+  ]);
+  const fetched = (await git(clone, ["rev-parse", "--verify", "FETCH_HEAD"])).trim();
+  if (fetched !== sha) throw new Refusal("The pull request head changed. Reload the pull request and try again.");
+  return sha;
 }
 
 /**

@@ -23,6 +23,7 @@ export const ACTION_TYPES = [
   "git.fetch",
   "git.switch",
   "git.branch",
+  "git.worktree",
   "git.merge",
   "git.prune",
   "git.prune-remote",

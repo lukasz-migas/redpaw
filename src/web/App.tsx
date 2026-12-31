@@ -893,6 +893,7 @@ function Board({
                   local={rows.find((row) => row.key === routeKey)?.local ?? null}
                   now={now}
                   resumeDraft={activeDraft}
+                  readOnly={readOnly}
                 />
               ) : route.page === "issue" ? (
                 <IssuePage

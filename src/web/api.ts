@@ -218,6 +218,15 @@ export function useRefs(path: string | null, stamp = "") {
   });
 }
 
+/** Starting refs for a new worktree in the chosen clone. */
+export function useWorktreeRefs(path: string | null) {
+  return useQuery({
+    queryKey: ["worktree-refs", path],
+    queryFn: () => json<{ refs: string[] }>(`/api/git/worktree-refs?path=${encodeURIComponent(path ?? "")}`),
+    enabled: path !== null,
+  });
+}
+
 /** The query of a worktree's commit count, newest commit and comparison with the default branch. */
 function branchStatsQuery(worktree: WorktreeState | null) {
   // read again when HEAD or its upstream counts move; a fetch of origin invalidates it as well

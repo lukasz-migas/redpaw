@@ -23,6 +23,7 @@ import {
   bulkSize,
   checkoutPull,
   commit,
+  createWorktree,
   editorUrl,
   fetchRepo,
   fileDiff,
@@ -37,6 +38,7 @@ import {
   startBranch,
   switchBranch,
   worktreeBlob,
+  worktreeRefs,
 } from "../src/server/gitActions.ts";
 import { worktreeDir } from "../src/shared/board.ts";
 
@@ -443,6 +445,83 @@ describe("startBranch", () => {
     await expect(startBranch(dir, dir, "16-nobase", "nope")).rejects.toThrow("origin has no branch nope");
     expect(git(dir, "branch", "--list", "15-folder", "16-nobase")).toBe("");
     expect(branchOf(dir)).toBe("13-in-place");
+  });
+});
+
+describe("createWorktree", () => {
+  let root: string;
+  let clone: string;
+  let initial: string;
+  let prHead: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  const commitArgs = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit"];
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-worktree-")));
+    const upstream = path.join(root, "upstream.git");
+    git(root, "init", "--bare", "-q", "-b", "main", upstream);
+    git(root, "clone", "-q", upstream, "app");
+    clone = path.join(root, "app");
+    writeFileSync(path.join(clone, "a.txt"), "original\n");
+    git(clone, "add", "a.txt");
+    git(clone, ...commitArgs, "-qm", "initial");
+    initial = git(clone, "rev-parse", "HEAD");
+    git(clone, "push", "-q", "-u", "origin", "HEAD:main");
+    git(clone, "tag", "release");
+    git(clone, "branch", "topic");
+
+    git(root, "clone", "-q", upstream, "fork");
+    const fork = path.join(root, "fork");
+    git(fork, ...commitArgs, "--allow-empty", "-qm", "fork contribution");
+    prHead = git(fork, "rev-parse", "HEAD");
+    git(fork, "push", "-q", "origin", "HEAD:refs/pull/17/head");
+    const githubUrl = "https://github.com/Org/App.git";
+    git(clone, "remote", "set-url", "origin", githubUrl);
+    git(clone, "config", `url.${upstream}.insteadOf`, githubUrl);
+    writeFileSync(path.join(clone, "a.txt"), "local edits\n");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("opens an existing branch while preserving the main checkout and its changes", async () => {
+    expect(await worktreeRefs(clone)).toEqual(
+      expect.arrayContaining(["refs/heads/topic", "refs/remotes/origin/main", "refs/tags/release"]),
+    );
+    const result = await createWorktree(clone, "topic", null);
+    expect(result.path).toBe(path.join(root, "app-topic"));
+    expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/topic");
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("local edits\n");
+    expect(readFileSync(path.join(result.path, "a.txt"), "utf8")).toBe("original\n");
+  });
+
+  it("creates a branch from a tagged commit without setting an upstream", async () => {
+    const result = await createWorktree(clone, "fix/release", "refs/tags/release");
+    expect(result.path).toBe(path.join(root, "app-fix-release"));
+    expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/fix/release");
+    expect(git(result.path, "rev-parse", "HEAD")).toBe(initial);
+    expect(git(clone, "for-each-ref", "--format=%(upstream)", "refs/heads/fix/release")).toBe("");
+  });
+
+  it("refuses occupied branches, existing destinations and refs outside the picker", async () => {
+    const occupied = worktreeDir(clone, "occupied");
+    mkdirSync(occupied);
+    await expect(createWorktree(clone, "main", null)).rejects.toThrow(`already checked out in ${clone}`);
+    await expect(createWorktree(clone, "occupied", "HEAD")).rejects.toThrow("destination");
+    await expect(createWorktree(clone, "wrong-ref", "refs/heads/main~0")).rejects.toThrow("Choose a branch or tag");
+    expect(git(clone, "branch", "--list", "occupied", "wrong-ref")).toBe("");
+    expect(statSync(occupied).isDirectory()).toBe(true);
+  });
+
+  it("uses the base repository's PR ref for a fork head and refuses a stale preview", async () => {
+    const pull = { slug: "org/app", number: 17, sha: prHead };
+    await expect(createWorktree(clone, "pr-stale", { ...pull, sha: initial })).rejects.toThrow("head changed");
+    expect(git(clone, "branch", "--list", "pr-stale")).toBe("");
+    const result = await createWorktree(clone, "pr-17", pull);
+    expect(git(result.path, "rev-parse", "HEAD")).toBe(prHead);
+    expect(git(result.path, "symbolic-ref", "HEAD")).toBe("refs/heads/pr-17");
+    expect(git(clone, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(readFileSync(path.join(clone, "a.txt"), "utf8")).toBe("local edits\n");
   });
 });
 

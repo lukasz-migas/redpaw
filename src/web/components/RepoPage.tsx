@@ -10,7 +10,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { clonePaths, localKey, type RepoRow } from "../../shared/board.ts";
+import { clonePaths, localKey, type RepoRow, worktreeClonePaths } from "../../shared/board.ts";
 import { healthSummary } from "../../shared/health.ts";
 import type { Pin as PinEntry, RepoGroup, ShortcutAction, Snapshot, WorktreeState } from "../../shared/types.ts";
 import { post, repoRunsKey, useConfig, useHealth } from "../api.ts";
@@ -23,6 +23,7 @@ import { ErrorText } from "./form.tsx";
 import { GitHubLink } from "./GitHubLink.tsx";
 import { RepoGroupsButton } from "./GroupPicker.tsx";
 import { NewPullDialog } from "./NewPullDialog.tsx";
+import { NewWorktreeDialog } from "./NewWorktreeDialog.tsx";
 import { InsightsLoading } from "./PageLoading.tsx";
 import { PruneDialog } from "./PruneDialog.tsx";
 import { ReadStatus } from "./ReadStatus.tsx";
@@ -261,6 +262,7 @@ export function RepoPage({
   const canPruneLocal = Boolean(local?.origin && prunePaths.length > 0);
   const canPruneGitHub = Boolean(signedIn && onGitHub && !onGitHub.isArchived);
   const [committing, setCommitting] = useState(false);
+  const [newWorktree, setNewWorktree] = useState(false);
   const back = <Breadcrumbs />;
   const refreshButton = (
     <Button
@@ -344,6 +346,11 @@ export function RepoPage({
             </div>
             <div className="flex flex-wrap gap-2 sm:ml-auto">
               {refreshButton}
+              {!readOnly && local && worktreeClonePaths(local).length > 0 && (
+                <Button variant="outline" size="sm" onClick={() => setNewWorktree(true)}>
+                  <CirclePlus /> New worktree
+                </Button>
+              )}
               {local?.origin && !local.error && (
                 <Button
                   variant="outline"
@@ -428,6 +435,8 @@ export function RepoPage({
         {remote?.error && <p className="text-sm text-bad">GitHub: {remote.error}</p>}
         {remote?.stale && <p className="text-sm text-warn">GitHub data is out of date: {remote.stale}</p>}
       </header>
+
+      {newWorktree && !readOnly && local && <NewWorktreeDialog local={local} onClose={() => setNewWorktree(false)} />}
 
       {tabs.length > 0 && (
         // the border sits on the inner row, so the tabs' -mb-px overlap stays inside the scroll area
