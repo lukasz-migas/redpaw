@@ -266,6 +266,7 @@ function hookedOutput(outcome: Outcome): string | undefined {
  * with networkEnv. `expectedBranch` guards a pull against checkout changes while waiting for its
  * network slot. `onOutput` receives bounded terminal output from commands that run hooks.
  * `onStdout` streams raw stdout to the caller and leaves the returned string empty.
+ * `beforeNetwork` can revalidate the target in its network slot, using only local reads.
  */
 export async function git(
   cwd: string,
@@ -278,6 +279,7 @@ export async function git(
     onOutput?: (output: string) => void;
     onStdout?: (chunk: Buffer) => void;
     expectedBranch?: string;
+    beforeNetwork?: () => Promise<void>;
   } = {},
 ): Promise<string> {
   const command = subcommand(args);
@@ -289,6 +291,7 @@ export async function git(
   const pool = hooked ? hookedPool : network ? networkPool : localPool;
   return pool.run(async () => {
     const env = network ? await networkEnv(cwd, options.env) : options.env;
+    if (network) await options.beforeNetwork?.();
     const { expectedBranch } = options;
     if (command === "pull" && expectedBranch !== undefined) {
       const head = await git(cwd, ["symbolic-ref", "-q", "HEAD"], { okCodes: [1] });
@@ -509,24 +512,29 @@ async function readIdleDefault(
   mainPath: string,
   originHead: string | null,
   hasRemote: boolean,
-  worktrees: WorktreeState[],
+  worktrees: Pick<WorktreeState, "path" | "branch" | "error">[],
   held: string[],
+  env?: Record<string, string>,
 ): Promise<IdleDefaultBranch | undefined> {
   if (!hasRemote || worktrees.some((worktree) => worktree.error !== undefined)) return undefined;
   const names = originHead ? [originHead] : FALLBACK_DEFAULTS;
-  const detached = worktrees.filter((worktree) => worktree.branch === null && worktree.head !== null);
+  const detached = worktrees.filter((worktree) => worktree.branch === null);
   const busy = [
     ...held,
     ...worktrees.flatMap((worktree) => worktree.branch ?? []),
     ...(await Promise.all(detached.map((worktree) => busyBranch(worktree.path)))).flatMap((name) => name ?? []),
   ];
   if (busy.some((name) => names.includes(name))) return undefined;
-  const output = await git(mainPath, [
-    "for-each-ref",
-    "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:track)",
-    // origin's branches too, for the commit the upstream is at
-    ...names.flatMap((name) => [`refs/heads/${name}`, `refs/remotes/origin/${name}`]),
-  ]).catch(() => "");
+  const output = await git(
+    mainPath,
+    [
+      "for-each-ref",
+      "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:track)",
+      // origin's branches too, for the commit the upstream is at
+      ...names.flatMap((name) => [`refs/heads/${name}`, `refs/remotes/origin/${name}`]),
+    ],
+    { env },
+  ).catch(() => "");
   return parseIdleDefault(output, names);
 }
 
@@ -653,12 +661,17 @@ async function withIdleDefault(repo: LocalRepo, clone: Pick<CloneState, "originH
   return idleDefault ? { ...rest, idleDefault } : rest;
 }
 
-async function readClone(read: CandidateRead): Promise<CloneState> {
-  const { mainPath, entries } = read;
-  const origin = await git(mainPath, ["config", "--get", "remote.origin.url"]).then(
+/** The configured origin URL, kept on the server. */
+async function originOf(cwd: string): Promise<string | null> {
+  return git(cwd, ["config", "--get", "remote.origin.url"]).then(
     (out) => out.trim() || null,
     () => null,
   );
+}
+
+async function readClone(read: CandidateRead): Promise<CloneState> {
+  const { mainPath, entries } = read;
+  const origin = await originOf(mainPath);
   const [last, reads, originHead] = await Promise.all([
     readLastCommit(mainPath),
     Promise.all(
@@ -689,6 +702,28 @@ async function readClone(read: CandidateRead): Promise<CloneState> {
     originHead,
     held,
   };
+}
+
+/** Read a tracked clone's layout without refreshing each checkout's status or contacting a remote. */
+export async function readTrackedClone(cwd: string, includeDefault: boolean) {
+  const entries = parseWorktreeList(await git(cwd, ["worktree", "list", "--porcelain"]));
+  if (entries[0]?.path !== cwd) throw new Refusal("This path no longer names the tracked clone");
+  const origin = await originOf(cwd);
+  const worktrees = entries.filter((entry) => !entry.bare && !entry.prunable);
+  const held = entries.flatMap((entry) => (entry.prunable && entry.branch ? [entry.branch] : []));
+  const idleDefault =
+    includeDefault && origin !== null
+      ? await readIdleDefault(cwd, await readOriginHead(cwd), true, worktrees, held, { GIT_NO_LAZY_FETCH: "1" })
+      : undefined;
+  return { path: cwd, origin: origin !== null, slug: parseSlug(origin), worktrees, idleDefault };
+}
+
+/** Last known fetch time from FETCH_HEAD. Remote-tracking refs are shared by the worktrees. */
+export async function lastFetch(cwd: string): Promise<string | null> {
+  const file = await git(cwd, ["rev-parse", "--git-path", "FETCH_HEAD"]).catch(() => null);
+  if (!file) return null;
+  const info = await stat(path.resolve(cwd, file.trim())).catch(() => null);
+  return info?.mtime.toISOString() ?? null;
 }
 
 function failedClone(candidate: string, error: unknown): CloneState {

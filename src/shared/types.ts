@@ -1449,12 +1449,38 @@ export interface CommitRemote {
   pulls: CommitPull[];
 }
 
-/** Outcome of one repo or worktree in a "fetch all" or "pull all". */
+/** A clone, worktree, or idle default branch selected in a bulk sync preview. */
+export interface BulkSyncTarget {
+  kind: "clone" | "worktree" | "default";
+  clone: string;
+  path: string;
+  branch: string | null;
+  /** Opaque confirmation of the remote configuration and, for a pull, the compared refs. */
+  refs: string | null;
+}
+
+/** Local state shown before confirming a bulk sync. */
+export interface BulkSyncPreview {
+  target: BulkSyncTarget;
+  name: string;
+  upstream: string | null;
+  ahead: number | null;
+  behind: number | null;
+  fetchedAt: string | null;
+  stale: boolean;
+  skip: string | null;
+}
+
+/** Outcome of one clone, worktree, or branch in a bulk action. */
 export interface BulkResult {
   path: string;
   name: string;
   ok: boolean;
   message: string;
+  /** Clone that owns a selected sync target. */
+  clone?: string;
+  /** A selected sync target refused before the Git write. */
+  skipped?: boolean;
   /** Not done but queued to retry after a GitHub rate limit (ADR 0028): when, ISO 8601. */
   queuedAt?: string;
 }

@@ -20,7 +20,7 @@ import { readLocalRepos } from "../src/server/git.ts";
 import {
   backgroundFetch,
   bulk,
-  bulkSize,
+  bulkSyncPreview,
   checkoutPull,
   commit,
   createWorktree,
@@ -41,6 +41,29 @@ import {
   worktreeRefs,
 } from "../src/server/gitActions.ts";
 import { worktreeDir } from "../src/shared/board.ts";
+import type { BulkResult, BulkSyncPreview, BulkSyncTarget, LocalRepo } from "../src/shared/types.ts";
+
+async function runSync(repos: LocalRepo[], rows: BulkSyncPreview[]): Promise<BulkResult[]> {
+  const selected = new Map<string, BulkSyncTarget[]>();
+  for (const { target, skip } of rows) {
+    if (skip) continue;
+    selected.set(target.clone, [...(selected.get(target.clone) ?? []), target]);
+  }
+  const results: BulkResult[] = [];
+  await bulk(
+    selected,
+    (target) => {
+      const repo = repos.find((repo) => repo.path === target.clone);
+      if (!repo) throw new Error("Missing clone in fixture");
+      return { repo, worktree: repo.worktrees.find((worktree) => worktree.path === target.path) ?? null };
+    },
+    (_target, _repo, _worktree, run) => run(),
+    async (result) => {
+      results.push(result);
+    },
+  );
+  return results;
+}
 
 describe("parseChanges", () => {
   it("reports a copy as an addition without selecting the source", () => {
@@ -757,24 +780,28 @@ describe("write actions on real repos", () => {
     renameSync(path.join(root, "fresh"), path.join(root, "zz-fresh")); // no origin: skipped
 
     const repos = await readLocalRepos([root], []);
-    const reported: string[] = [];
-    const fetched = await bulk("fetch", repos, (result) => reported.push(result.name));
-    expect(bulkSize("fetch", repos)).toBe(3);
-    expect(reported.sort()).toEqual(["app", "behind", "other"]);
-    expect(fetched.map((result) => [result.name, result.ok])).toEqual([
+    const fetchPlan = await bulkSyncPreview("fetch", repos, 300_000);
+    expect(fetchPlan.find((row) => row.name === "zz-fresh")?.skip).toBe("No origin remote");
+    const fetched = await runSync(repos, fetchPlan);
+    expect(fetched.map((result) => [result.name, result.ok]).sort()).toEqual([
       ["app", true],
       ["behind", true],
       ["other", true],
     ]);
 
     const again = await readLocalRepos([root], []);
-    const pulled = await bulk("pull", again);
-    expect(bulkSize("pull", again)).toBe(pulled.length);
-    const byName = Object.fromEntries(pulled.map((result) => [result.name, result]));
-    expect(byName.behind?.ok).toBe(true);
+    const pullPlan = await bulkSyncPreview("pull", again, 300_000);
+    expect(pullPlan.find((row) => row.name === "app")).toMatchObject({
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 2,
+      skip: "Branch and upstream have diverged",
+    });
+    const pulled = await runSync(again, pullPlan);
+    expect(pulled.find((result) => result.clone === behind)?.ok).toBe(true);
     expect(git(behind, "log", "-1", "--format=%s")).toBe("third from other");
-    expect(byName.other).toMatchObject({ ok: true, message: "Already up to date." });
-    expect(byName.app?.ok).toBe(false); // diverged, so not a fast-forward
+    expect(pulled.find((result) => result.clone === other)).toMatchObject({ ok: true, message: "Already up to date." });
+    expect(pulled.some((result) => result.clone === app)).toBe(false);
     expect(git(app, "log", "-1", "--format=%s")).toBe("local only");
   });
 });
@@ -809,14 +836,23 @@ describe("pullBranch", () => {
     expect(git(app, "branch", "--show-current")).toBe("topic");
   });
 
-  it("is part of pull all, and fetches what was not fetched yet", async () => {
+  it("is selectable on its own, and fetches what was not fetched yet", async () => {
     git(other, ...commitAs, "commit", "-q", "--allow-empty", "-m", "not fetched");
     git(other, "push", "-q", "origin", "HEAD:main");
     const repos = await readLocalRepos([], [app]);
     expect(repos[0]?.idleDefault).toMatchObject({ name: "main", behind: 0 });
-    expect(bulkSize("pull", repos)).toBe(1);
-    const results = await bulk("pull", repos);
-    expect(results).toEqual([{ path: app, name: "app (main)", ok: true, message: "Pulled" }]);
+    const preview = await bulkSyncPreview("pull", repos, 300_000);
+    expect(preview).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          target: expect.objectContaining({ kind: "worktree", branch: "topic" }),
+          skip: "No usable upstream branch",
+        }),
+        expect.objectContaining({ target: expect.objectContaining({ kind: "default", branch: "main" }), skip: null }),
+      ]),
+    );
+    const results = await runSync(repos, preview);
+    expect(results).toEqual([{ clone: app, path: app, name: "app (main, idle default)", ok: true, message: "Pulled" }]);
     expect(git(app, "rev-parse", "main")).toBe(git(other, "rev-parse", "HEAD"));
   });
 

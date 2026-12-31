@@ -8,6 +8,7 @@ import { parseCommitQuery } from "../../shared/commitSearch.ts";
 import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
   BulkEvent,
+  BulkSyncTarget,
   CommitCheckout,
   CommitDraft,
   CommitReview,
@@ -19,7 +20,6 @@ import type {
   PruneList,
   PruneRequest,
   Summary,
-  WorktreeState,
 } from "../../shared/types.ts";
 import { MAX_COMMITS } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
@@ -33,10 +33,11 @@ import {
   listCommits,
   listRefs,
 } from "../commits.ts";
+import { isRecord } from "../config.ts";
 import { git, hasCommit, type LocalScope, parseStatus } from "../git.ts";
 import {
   bulk,
-  bulkSize,
+  bulkSyncPreview,
   commit,
   createWorktree,
   diffForChange,
@@ -91,6 +92,36 @@ import {
   unreadableWorktree,
   worktreeFields,
 } from "./shared.ts";
+
+/** Validate and group the explicit set. Paths and refs still need to match tracked Git targets. */
+function readSyncTargets(action: "fetch" | "pull", input: unknown): Map<string, BulkSyncTarget[]> {
+  if (!Array.isArray(input) || input.length === 0) throw new Refusal("Select at least one sync target");
+  const byClone = new Map<string, BulkSyncTarget[]>();
+  for (const entry of input) {
+    if (!isRecord(entry)) throw new Refusal("Invalid sync target");
+    const { kind, path, clone, branch, refs } = entry;
+    if (typeof path !== "string" || !path || typeof clone !== "string" || !clone) {
+      throw new Refusal("A sync target must name its clone and path");
+    }
+    if (typeof refs !== "string" || !refs) throw new Refusal("A sync target must come from a preview");
+    const target: BulkSyncTarget | null =
+      action === "fetch"
+        ? kind === "clone" && path === clone && branch === null
+          ? { kind, clone, path, branch, refs }
+          : null
+        : (kind === "worktree" || (kind === "default" && path === clone)) && typeof branch === "string" && branch
+          ? { kind, clone, path, branch, refs }
+          : null;
+    if (!target) throw new Refusal("Invalid sync target for this action");
+    const entries = byClone.get(clone) ?? [];
+    if (entries.some((other) => other.kind === kind && other.path === path)) {
+      throw new Refusal("Select each sync target only once");
+    }
+    entries.push(target);
+    byClone.set(clone, entries);
+  }
+  return byClone;
+}
 
 /** Register the routes of local git. Every one names a worktree on the board. */
 export function gitRoutes(
@@ -771,70 +802,82 @@ export function gitRoutes(
     });
   });
 
-  /** What the history records for one outcome of a bulk action. */
-  const bulkFields = (action: "fetch" | "pull", repo: LocalRepo, worktree: WorktreeState | null) => {
-    if (action === "fetch") return { summary: `Fetched ${repoName(repo)}`, ...worktreeFields(repo, null) };
-    // no worktree for a pull: the default branch no worktree has checked out
-    const branch = worktree ? worktree.branch : (repo.idleDefault?.name ?? null);
-    return { summary: `Pulled ${branch ?? "HEAD"}`, ...worktreeFields(repo, worktree), branch };
+  /** Resolve the current board or group scope, including changes made while a bulk run waits. */
+  const syncScope = (name: unknown): LocalRepo[] => {
+    const group = findGroup(board.config.groups, typeof name === "string" ? name : null);
+    if (name != null && !group) throw new Refusal(`There is no repository group named ${String(name)}`);
+    const hidden = new Set(board.config.hidden);
+    const excluded = new Set(board.config.excluded);
+    return board.snapshot.local.filter(
+      (repo) => !excluded.has(repo.path) && !hidden.has(localKey(repo)) && (!group || inGroup(group, localKey(repo))),
+    );
   };
 
-  /**
-   * "Fetch all" and "pull all" across every repo that is not hidden, or only those of the repo
-   * group `group` names. The answer is JSON lines (see BulkEvent), each outcome sent as soon as it
-   * is known so the page can show progress.
-   */
-  app.post("/api/git/bulk", async (c) => {
-    const { action, group: groupName } = await readBody(c);
-    if (action !== "fetch" && action !== "pull") {
-      return c.json({ error: "action must be fetch or pull" }, 400);
-    }
-    const group = findGroup(board.config.groups, typeof groupName === "string" ? groupName : null);
-    // a group that is gone must not turn into every repo
-    if (groupName !== undefined && groupName !== null && !group) {
-      return c.json({ error: `There is no repository group named ${String(groupName)}` }, 400);
-    }
-    const hidden = new Set(board.config.hidden);
-    const repos = board.snapshot.local.filter(
-      (repo) => !hidden.has(localKey(repo)) && (!group || inGroup(group, localKey(repo))),
+  /** Preview the selectable targets in the current scope without contacting a remote. */
+  app.post("/api/git/bulk/preview", async (c) => {
+    const { action, group } = await readBody(c);
+    if (action !== "fetch" && action !== "pull") return c.json({ error: "action must be fetch or pull" }, 400);
+    return attempt(c, 500, () =>
+      bulkSyncPreview(action, syncScope(group), (board.config.autoFetchMinutes ?? 5) * 60_000),
     );
+  });
+
+  /** Run the confirmed set and stream the outcome of every target. */
+  app.post("/api/git/bulk", async (c) => {
+    const { action, group, targets } = await readBody(c);
+    if (action !== "fetch" && action !== "pull") return c.json({ error: "action must be fetch or pull" }, 400);
+    let repos: LocalRepo[];
+    let selection: Map<string, BulkSyncTarget[]>;
+    try {
+      repos = syncScope(group);
+      selection = readSyncTargets(action, targets);
+    } catch (error) {
+      return c.json({ error: message(error) }, 400);
+    }
+    const refresh = repos.filter((repo) => selection.has(repo.path)).map((repo) => repo.path);
+    const resolve = (target: BulkSyncTarget) => {
+      const repo = syncScope(group).find((entry) => entry.path === target.clone);
+      if (!repo) throw new Refusal("The selected clone is no longer in this scope");
+      if (!repo.origin || repo.error) throw new Refusal("The selected clone is unreadable or has no origin");
+      const worktree = repo.worktrees.find((entry) => entry.path === target.path);
+      if (target.kind === "worktree" && !worktree) throw new Refusal("The selected worktree is no longer tracked");
+      return { repo, worktree: target.kind === "worktree" ? (worktree ?? null) : null };
+    };
     c.header("Content-Type", "application/x-ndjson");
     return stream(c, async (out) => {
-      const send = (event: BulkEvent) => out.writeln(JSON.stringify(event));
-      const total = bulkSize(action, repos);
-      await send({ total });
-      const batch = newBatch(action === "fetch" ? "Fetch all" : "Pull all");
+      const total = [...selection.values()].reduce((sum, items) => sum + items.length, 0);
+      await out.writeln(JSON.stringify({ total } satisfies BulkEvent));
+      const batch = newBatch(action === "fetch" ? "Fetch selected" : "Pull selected");
       history.startBatch(batch, total);
       try {
-        // the writes queue in order, so an outcome never waits for the next repo
         await bulk(
-          action,
-          repos,
-          (result) => void send({ result }),
-          (repo, worktree, run) => {
+          selection,
+          resolve,
+          (target, repo, worktree, run) => {
             const write = () =>
               record(
                 c,
                 {
                   type: `git.${action}`,
-                  ...bulkFields(action, repo, worktree),
+                  summary: action === "fetch" ? `Fetched ${repoName(repo)}` : `Pulled ${target.branch}`,
+                  ...worktreeFields(repo, worktree),
+                  branch: target.branch,
                   batch,
                 },
                 run,
               );
-            return action === "pull" && worktree ? withWorktree(worktree.path, write) : write();
+            return withWorktree(repo.path, () =>
+              target.path !== repo.path ? withWorktree(target.path, write) : write(),
+            );
+          },
+          async (result) => {
+            await out.writeln(JSON.stringify({ result } satisfies BulkEvent));
           },
         );
       } finally {
         history.endBatch(batch);
       }
-      // every outcome is sent; a failed refresh of the board only delays what it shows
-      await board
-        .refreshLocal(
-          repos.map((repo) => repo.path),
-          "clone",
-        )
-        .catch(() => undefined);
+      if (refresh.length) await board.refreshLocal(refresh, "clone").catch(() => undefined);
     });
   });
 

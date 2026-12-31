@@ -23,7 +23,7 @@ export interface RepoRow {
 }
 
 /** Row key of a local clone: lower-cased slug, or the path when it has no GitHub origin. */
-export function localKey(local: LocalRepo): string {
+export function localKey(local: Pick<LocalRepo, "path" | "slug">): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 

@@ -258,37 +258,41 @@ export async function toastWhile<T>(
  * End the toast `id` of work done in steps: `done` when every step worked, else how many failed,
  * with the first few failures by name and the first line of their message. Steps of `total` that
  * never answered, as when the stream broke off, count as failed. Steps queued to retry after a
- * GitHub rate limit (`queuedAt`, ADR 0028) are counted apart, as they did not fail. Some failed or
- * queued is a warning, all failed an error; both link to the action history, which records every step.
+ * GitHub rate limit (`queuedAt`, ADR 0028) or skipped before a write are counted separately.
  */
 export function finishSteps(
   id: number,
-  results: { name: string; ok: boolean; message: string; queuedAt?: string }[],
+  results: { name: string; ok: boolean; message: string; queuedAt?: string; skipped?: boolean }[],
   done: string,
   total: number | null = null,
 ): void {
-  const failed = results.filter((result) => !result.ok && !result.queuedAt);
+  const failed = results.filter((result) => !result.ok && !result.queuedAt && !result.skipped);
+  const skipped = results.filter((result) => result.skipped);
   const queued = results.flatMap((result) => (!result.ok && result.queuedAt ? [result.queuedAt] : [])).sort();
   const missing = total === null ? 0 : Math.max(0, total - results.length);
-  if (failed.length === 0 && missing === 0 && queued.length === 0) {
+  if (failed.length === 0 && missing === 0 && queued.length === 0 && skipped.length === 0) {
     showToast("success", done, id);
     return;
   }
   const all = results.length + missing;
   const retried = queued[0] ? `queued for a GitHub rate limit, retried from ${timeOfDay(queued[0])}` : "";
   const count = failed.length + missing;
-  if (count === 0) {
+  if (count === 0 && skipped.length === 0) {
     showToast("warning", `${queued.length} of ${all} ${retried}`, id, { history: true });
     return;
   }
-  const lines = failed
+  const issues = [...failed, ...skipped];
+  const lines = issues
     .slice(0, LISTED_FAILURES)
     .map((result) => `${result.name}: ${result.message.split("\n")[0] ?? ""}`);
-  if (failed.length > LISTED_FAILURES) lines.push(`and ${failed.length - LISTED_FAILURES} more`);
+  if (issues.length > LISTED_FAILURES) lines.push(`and ${issues.length - LISTED_FAILURES} more`);
   if (missing > 0) lines.push(`${missing} never answered`);
   if (queued.length > 0) lines.push(`${queued.length} ${retried}`);
   const kind = count < all ? "warning" : "error";
-  showToast(kind, [`${count} of ${all} failed`, ...lines].join("\n"), id, { history: true });
+  const summary = [count > 0 ? `${count} of ${all} failed` : "", skipped.length ? `${skipped.length} skipped` : ""]
+    .filter(Boolean)
+    .join(", ");
+  showToast(kind, [summary, ...lines].join("\n"), id, { history: count > 0 || queued.length > 0 });
 }
 
 function subscribe(onChange: () => void): () => void {

@@ -5,8 +5,6 @@
  * tag (ADR 0020), is in gitActions.ts.
  */
 
-import { stat } from "node:fs/promises";
-import path from "node:path";
 import { buildRows, mainReadError, type RepoRow } from "../shared/board.ts";
 import { draftTagRefusal, matchesTagFilter, nextTag } from "../shared/releases.ts";
 import type {
@@ -20,7 +18,7 @@ import type {
   Snapshot,
 } from "../shared/types.ts";
 import { isRecord, isSlug } from "./config.ts";
-import { git } from "./git.ts";
+import { git, lastFetch } from "./git.ts";
 import { releaseDraftStatus } from "./releaseDrafts.ts";
 
 /** Commits since a tag listed per repo, at most. */
@@ -686,14 +684,6 @@ async function releaseModeAt(cwd: string, ref: string, sha: string | null): Prom
     modes.set(sha, mode);
   }
   return mode;
-}
-
-/** When the clone was last fetched, from the time FETCH_HEAD was written; null when it never was. */
-async function lastFetch(cwd: string): Promise<string | null> {
-  const file = await git(cwd, ["rev-parse", "--git-path", "FETCH_HEAD"]).catch(() => null);
-  if (!file) return null;
-  const info = await stat(path.resolve(cwd, file.trim())).catch(() => null);
-  return info ? info.mtime.toISOString() : null;
 }
 
 /** The local copy of the default branch on origin, else HEAD; and the branch's name. */
