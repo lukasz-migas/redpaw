@@ -84,6 +84,7 @@ import { PairPage } from "./components/PairPage.tsx";
 import { PinDialog } from "./components/PinDialog.tsx";
 import { PinsTab } from "./components/PinsTab.tsx";
 import { PruneDialog } from "./components/PruneDialog.tsx";
+import { HealthRepairQueue } from "./components/RepoHealth.tsx";
 import { RepoTable } from "./components/RepoTable.tsx";
 import type { Category as SettingsCategory } from "./components/SettingsDialog.tsx";
 import { NothingFoundPanel, SetupPanel } from "./components/SetupPanel.tsx";
@@ -346,6 +347,7 @@ function Board({
   // the Repositories tab keeps its filter and "show hidden" in its address, so back and reload keep them
   // elsewhere, the address the tab had last; "show hidden" also lets the palette list hidden repos
   const query = useHashQuery();
+  const attentionView = query.get("view") === "health-queue" ? "health-queue" : "inbox";
   const reposQuery = !route && tab === "repos" ? query : hashQuery(lastTabHref("repos"));
   const filter = reposQuery.get("q") ?? "";
   const showHidden = reposQuery.get("hidden") === "1";
@@ -978,16 +980,31 @@ function Board({
               )}
               {tab === "attention" && (
                 <div className="space-y-6">
-                  <AttentionTab
-                    queue={queue}
-                    rows={grouped}
-                    seen={snapshot.inboxSeen}
-                    marks={snapshot.queueMarks ?? {}}
-                    inboxError={snapshot.inboxError}
-                    leftOut={snapshot.inboxLeftOut}
-                    now={now}
+                  <Segmented
+                    label="Needs attention view"
+                    value={attentionView}
+                    options={[
+                      { value: "inbox", label: "Inbox" },
+                      { value: "health-queue", label: "Health queue" },
+                    ]}
+                    onChange={(view) => setHashQuery({ view: view === "inbox" ? undefined : view })}
                   />
-                  <ForgottenWork now={now} group={group} />
+                  {attentionView === "health-queue" ? (
+                    <HealthRepairQueue rows={grouped} readOnly={readOnly} />
+                  ) : (
+                    <>
+                      <AttentionTab
+                        queue={queue}
+                        rows={grouped}
+                        seen={snapshot.inboxSeen}
+                        marks={snapshot.queueMarks ?? {}}
+                        inboxError={snapshot.inboxError}
+                        leftOut={snapshot.inboxLeftOut}
+                        now={now}
+                      />
+                      <ForgottenWork now={now} group={group} />
+                    </>
+                  )}
                 </div>
               )}
               {tab === "local" && <LocalTab rows={attention.localWork} onCommitMany={() => setCommitMany({})} />}

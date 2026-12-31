@@ -12,11 +12,11 @@ actions on current majors. Nothing showed where one had drifted. Issue 108.
 ## What is checked
 
 Read with git from each clone's `origin/<default>` as last fetched, the same way the release train
-reads its manifests (ADR 0020): `git ls-tree` for the root and `.github`, `git cat-file` for
+reads its manifests (ADR 0020). Use `git ls-tree` for the root and `.github`, and `git cat-file` for
 `pyproject.toml`, `package.json` and the workflow files. When the clone has no copy of origin's
-default branch, HEAD is read and the repo page says so. No GitHub API call is made. A git read
-that fails shows as an error on the repo and is tried again on the next request; only a path the
-commit does not have counts as missing.
+default branch, use HEAD. GitHub-only repos use the board's last known default-branch commit SHA
+to read the same trees and blobs from the GitHub API. Failed reads show as unavailable and are
+retried on the next request. A missing file counts as a finding only after reading its directory.
 
 | Check | Fails or warns when | Outcome |
 | --- | --- | --- |
@@ -53,17 +53,19 @@ and Docker pins are left out.
 
 ## Which repos
 
-Visible clones only. GitHub-only repos have no files to read without the contents API, so they
-show a dash; that can come later. Hidden repos are neither checked nor counted in a baseline.
-Local-only clones are checked, without links.
+Visible clones and visible GitHub-only repos. Hidden repos are excluded from checks and baselines.
+Local-only clones have in-app links and can open known files in the editor. Release age is
+unavailable for packages without a clone because the check uses the nearest reachable Git tag.
 
 ## Where it shows
 
-A Health column on the Repositories tab: the worst outcome and how many checks warn or fail, a
-tooltip listing them, sortable (fail, then warn, then pass, then none, more issues first). A
-Health tab on the repo page (shortcut `h`) lists every check with its message and a link to the
-file or page on GitHub. Report only: nothing is fixed from redpaw, apart from the
-`branch-cleanup` setting (ADR 0026).
+The Health column on the Repositories tab shows the worst outcome and how many checks warn or
+fail. Its tooltip shows unavailable checks and stale assessments. The repo's Health tab
+(shortcut `h`) shows the assessed ref and commit, every check, and links to source or settings.
+The Health queue under Needs attention groups findings by check and follows the board's repo
+group and the queue's severity filter (issue 190). Open a manifest or workflow at its line on
+GitHub, use the editor for a local checkout, or turn on branch cleanup with the existing
+confirmation (ADR 0026).
 
 Settings, Health: a checkbox per check, grouped by the kind of repo it runs on, with the months
 after which a release is stale and the pinned Python and Node floors next to their checks. A floor
@@ -75,9 +77,11 @@ bound is flagged in settings and the board's is used.
 - `GET /api/repo-health` computes everything on each request (`/api/health` is the tray app's
   probe, ADR 0015); the page asks again when the board's local or GitHub state changes, and once
   saved health settings reach the server. What a commit holds is read once per sha and kept in
-  memory; the newest tag is read each time, since a fetch can tag a commit.
+  memory. The newest tag in a clone is read each time, since a fetch can tag a commit.
 - Each check is a pure function of what was read, the board and the settings, so it is tested on
   fixtures without git.
-- Results follow the last fetch, as on the release train.
-- Branch protection is left out for now: reading it needs admin rights on most repos and one API
-  call per repo.
+- Clone results follow the last fetch. Assessments show when the fetched commit differs from
+  GitHub's reported default-branch commit, or the GitHub state is cached after a failed refresh.
+- A repo's Health tab fetches the effective rules for its default branch on demand. The GitHub
+  endpoint reports active repository and organization rulesets. Classic branch protection needs
+  a separate API and is outside this report's scope.

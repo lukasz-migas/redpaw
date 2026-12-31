@@ -2,8 +2,8 @@
  * Repo health checks (ADR 0023): files every repo should have, version floors that agree across
  * the board, releases that are not stale, and actions on the board's newest major. A repo is
  * recognised as Python, Node and so on from its manifests, and a language's checks run on its repos
- * only. Read with git from each clone's `origin/<default>` as last fetched, like the release train,
- * and from what the board last read of the repo on GitHub; read only.
+ * only. Read a clone's fetched default branch, or the default-branch commit from GitHub when
+ * there is no clone.
  */
 
 import { buildRows, type RepoRow } from "../shared/board.ts";
@@ -18,20 +18,23 @@ import {
 import {
   type Config,
   HEALTH_CHECKS,
+  type HealthBranchRules,
   type HealthCheckId,
   type HealthResult,
   type ReleaseMode,
   type RepoHealth,
   type Snapshot,
 } from "../shared/types.ts";
-import { git } from "./git.ts";
-import { defaultRef, parsePyproject, releaseMode, stripYamlComment } from "./releases.ts";
+import { git, Pool } from "./git.ts";
+import { type Json, restGet } from "./github.ts";
+import { defaultRef, npmPropertyLines, parsePyproject, releaseMode, stripYamlComment } from "./releases.ts";
 
 /** An action a workflow uses at a version tag, such as `actions/checkout@v4`. */
 export interface ActionUse {
   /** `owner/repo`, lower case; a path inside the repo is left out. */
   action: string;
   major: number;
+  location?: HealthResult["location"];
 }
 
 /** What the checks read from one commit. A commit never changes, so each is read once. */
@@ -49,6 +52,7 @@ export interface HealthFacts {
   python: { name: string | null; requiresPython: string | null } | null;
   /** From package.json; null when there is none or it is not JSON. */
   node: { name: string | null; private: boolean; engines: string | null; renovate: boolean } | null;
+  floorLines?: Partial<Record<EcosystemId, number>>;
 }
 
 /** The newest tag of a clone's default branch and the date of its commit. */
@@ -86,7 +90,7 @@ export interface CheckInput {
   /** Whether the viewer may change the repo's settings on GitHub; null when not known. */
   canAdminister: boolean | null;
   /** The address of a file of the commit on GitHub, or undefined when the repo is not there. */
-  link: (file: string) => string | undefined;
+  link: (file: string, line?: number) => string | undefined;
   /** The address of a page of the repo on GitHub, such as "actions". */
   page: (name: string) => string | undefined;
 }
@@ -97,9 +101,9 @@ type Outcome = Omit<HealthResult, "id">;
 export const MIN_BASELINE_REPOS = 3;
 
 /** The actions a workflow uses at a version tag (`@v4`, `@v4.1.0`); local, Docker, SHA and branch pins are left out. */
-export function parseUses(text: string): ActionUse[] {
+export function parseUses(text: string, file?: string): ActionUse[] {
   const uses: ActionUse[] = [];
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     const match = /^\s*(?:-\s+)?uses:\s*(["']?)([^"'\s]+)\1\s*$/.exec(stripYamlComment(line));
     const value = match?.[2];
     if (!value || value.startsWith("./") || value.startsWith("docker://")) continue;
@@ -108,7 +112,11 @@ export function parseUses(text: string): ActionUse[] {
     const [owner, repo] = value.slice(0, at).split("/");
     const major = /^v?(\d+)(?:\.\d+){0,2}$/.exec(value.slice(at + 1))?.[1];
     if (owner && repo && major !== undefined)
-      uses.push({ action: `${owner}/${repo}`.toLowerCase(), major: Number(major) });
+      uses.push({
+        action: `${owner}/${repo}`.toLowerCase(),
+        major: Number(major),
+        ...(file ? { location: { file, line: index + 1 } } : {}),
+      });
   }
   return uses;
 }
@@ -263,7 +271,7 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
     };
   },
 
-  actions: ({ facts, board, page }) => {
+  actions: ({ facts, board, link, page }) => {
     const used = new Map<string, number>();
     for (const use of facts.uses) used.set(use.action, Math.min(used.get(use.action) ?? use.major, use.major));
     if (used.size === 0) return { status: "n/a", message: "No actions at a version tag" };
@@ -276,7 +284,13 @@ export const CHECKS: Record<HealthCheckId, (input: CheckInput) => Outcome> = {
         message: `${used.size} action${used.size === 1 ? "" : "s"}, all on the board's newest major`,
       };
     }
-    return { status: "warn", message: behind.join(", "), url: page("tree/HEAD/.github/workflows") };
+    const location = facts.uses.find(({ action, major }) => major < (board.actions.get(action) ?? major))?.location;
+    return {
+      status: "warn",
+      message: behind.join(", "),
+      url: location ? link(location.file, location.line) : page("actions"),
+      location,
+    };
   },
 
   "branch-cleanup": ({ deletesBranches, archived, canAdminister, page }) => {
@@ -301,7 +315,11 @@ function floorCheck(id: EcosystemId): (input: CheckInput) => Outcome {
   const { label, manifest, floorField, parseFloor } = ECOSYSTEMS[id];
   return ({ facts, board, link }) => {
     if (!ECOSYSTEM_DETECTORS[id](facts)) return { status: "n/a", message: `No ${label} project` };
-    return floorOutcome(floorField, DECLARED_RANGE[id](facts), parseFloor, board[id], link(manifest));
+    const line = facts.floorLines?.[id];
+    return {
+      ...floorOutcome(floorField, DECLARED_RANGE[id](facts), parseFloor, board[id], link(manifest, line)),
+      location: { file: manifest, line },
+    };
   };
 }
 
@@ -339,13 +357,22 @@ const MAX_FACTS = 1000;
 
 /** Largest manifest or workflow file read. */
 const MAX_FILE_BYTES = 256 * 1024;
+const githubHealthPool = new Pool(4);
+const MAX_REMOTE_WORKFLOWS = 100;
+
+interface TreeEntry {
+  name: string;
+  type: string;
+  sha?: string;
+  size?: number;
+}
 
 /**
  * What sits directly in a folder of a commit ("" for the root): each entry's name and git type
  * ("blob", "tree"). A folder the commit does not have is empty; any other git error throws, so a
  * failed read is never taken for a missing file.
  */
-async function entriesAt(cwd: string, ref: string, folder: string): Promise<{ name: string; type: string }[]> {
+async function entriesAt(cwd: string, ref: string, folder: string): Promise<TreeEntry[]> {
   const out = await git(cwd, ["ls-tree", "-z", ref, ...(folder ? ["--", `${folder}/`] : [])]);
   return out
     .split("\0")
@@ -357,10 +384,10 @@ async function entriesAt(cwd: string, ref: string, folder: string): Promise<{ na
     });
 }
 
-/** A file the commit is known to have, or null when it is too large to read. Throws on a git error. */
-async function blobAt(cwd: string, ref: string, file: string): Promise<string | null> {
+/** Read a file the commit is known to have. */
+async function blobAt(cwd: string, ref: string, file: string): Promise<string> {
   const size = Number(await git(cwd, ["cat-file", "-s", `${ref}:${file}`]));
-  if (size > MAX_FILE_BYTES) return null;
+  if (size > MAX_FILE_BYTES) throw new Error(`${file} is too large for the health checks.`);
   return git(cwd, ["cat-file", "blob", `${ref}:${file}`]);
 }
 
@@ -371,19 +398,28 @@ export async function readFacts(cwd: string, ref: string): Promise<HealthFacts> 
     entriesAt(cwd, ref, ".github"),
     entriesAt(cwd, ref, ".github/workflows"),
   ]);
-  const has = (name: string) => root.some((entry) => entry.type === "blob" && entry.name === name);
-  const names = inWorkflows
-    .filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name))
-    .map((entry) => entry.name);
-  const [pyproject, packageJson, texts] = await Promise.all([
-    has("pyproject.toml") ? blobAt(cwd, ref, "pyproject.toml") : null,
-    has("package.json") ? blobAt(cwd, ref, "package.json") : null,
-    Promise.all(names.map((name) => blobAt(cwd, ref, `.github/workflows/${name}`))),
+  return readFiles(root, github, inWorkflows, (file) => blobAt(cwd, ref, file));
+}
+
+async function readFiles(
+  root: TreeEntry[],
+  github: TreeEntry[],
+  inWorkflows: TreeEntry[],
+  read: (file: string, entry: TreeEntry) => Promise<string>,
+): Promise<HealthFacts> {
+  const manifest = (file: string) => {
+    const entry = root.find((entry) => entry.type === "blob" && entry.name === file);
+    return entry ? read(file, entry) : null;
+  };
+  const files = inWorkflows.filter((entry) => entry.type === "blob" && /\.ya?ml$/.test(entry.name));
+  const floorLines: NonNullable<HealthFacts["floorLines"]> = {};
+  const [pyproject, packageJson, workflows] = await Promise.all([
+    manifest("pyproject.toml"),
+    manifest("package.json"),
+    Promise.all(
+      files.map(async (entry) => ({ name: entry.name, text: await read(`.github/workflows/${entry.name}`, entry) })),
+    ),
   ]);
-  const workflows = names.flatMap((name, index) => {
-    const text = texts[index];
-    return text == null ? [] : [{ name, text }];
-  });
   let node: HealthFacts["node"] = null;
   if (packageJson !== null) {
     try {
@@ -395,29 +431,67 @@ export async function readFacts(cwd: string, ref: string): Promise<HealthFacts> 
         engines: typeof engines?.node === "string" ? engines.node : null,
         renovate: "renovate" in json,
       };
+      floorLines.node = npmPropertyLines(packageJson).get("engines:node");
     } catch {
       // not JSON, so not a manifest the checks can read
     }
   }
   const project = pyproject === null ? null : parsePyproject(pyproject);
+  if (project?.requiresPythonLine) floorLines.python = project.requiresPythonLine;
   return {
     root: root.map((entry) => entry.name),
     github: github.map((entry) => entry.name),
-    workflowCount: names.length,
-    uses: workflows.flatMap((workflow) => parseUses(workflow.text)),
+    workflowCount: files.length,
+    uses: workflows.flatMap(({ name, text }) => parseUses(text, `.github/workflows/${name}`)),
     releaseMode: releaseMode(workflows).mode,
     python: project ? { name: project.name, requiresPython: project.requiresPython } : null,
     node,
+    floorLines,
   };
 }
 
-/** The facts of a commit, read once per sha. */
-async function factsAt(cwd: string, ref: string, sha: string): Promise<HealthFacts> {
-  const known = factsBySha.get(sha);
+/** Read the immutable tree of a GitHub commit, walking only the folders used by the checks. */
+async function readGitHubFacts(slug: string, sha: string): Promise<HealthFacts> {
+  const base = `/repos/${slug}/git`;
+  const tree = async (oid: string): Promise<TreeEntry[]> => {
+    const data = await restGet(null, `${base}/trees/${encodeURIComponent(oid)}`);
+    if (data?.truncated || !Array.isArray(data?.tree)) throw new Error("GitHub did not return the complete directory.");
+    return data.tree.map((entry: Json): TreeEntry => {
+      if (typeof entry?.path !== "string" || typeof entry?.type !== "string" || typeof entry?.sha !== "string") {
+        throw new Error("GitHub returned an unreadable directory entry.");
+      }
+      return { name: entry.path, type: entry.type, sha: entry.sha, size: entry.size };
+    });
+  };
+  const commit = await restGet(null, `${base}/commits/${encodeURIComponent(sha)}`);
+  if (typeof commit?.tree?.sha !== "string") throw new Error("GitHub did not return the default-branch tree.");
+  const root = await tree(commit.tree.sha);
+  const githubOid = root.find(({ name, type }) => name === ".github" && type === "tree")?.sha;
+  const github = githubOid ? await tree(githubOid) : [];
+  const workflowsOid = github.find(({ name, type }) => name === "workflows" && type === "tree")?.sha;
+  const workflows = workflowsOid ? await tree(workflowsOid) : [];
+  if (workflows.filter(({ name, type }) => type === "blob" && /\.ya?ml$/.test(name)).length > MAX_REMOTE_WORKFLOWS) {
+    throw new Error("Too many workflow files to audit through GitHub.");
+  }
+  return readFiles(root, github, workflows, async (file, entry) => {
+    if (!entry.sha || (entry.size ?? 0) > MAX_FILE_BYTES)
+      throw new Error(`${file} could not be read for health checks.`);
+    const data = await restGet(null, `${base}/blobs/${encodeURIComponent(entry.sha)}`);
+    if (data?.encoding !== "base64" || typeof data.content !== "string")
+      throw new Error(`GitHub did not provide the contents of ${file}.`);
+    const content = Buffer.from(data.content, "base64");
+    if (content.length > MAX_FILE_BYTES) throw new Error(`${file} is too large for the health checks.`);
+    return content.toString("utf8");
+  });
+}
+
+/** The facts of a commit, reused when the audited commit stays the same. */
+async function factsAt(key: string, read: () => Promise<HealthFacts>): Promise<HealthFacts> {
+  const known = factsBySha.get(key);
   if (known) return known;
-  const facts = await readFacts(cwd, ref);
+  const facts = await read();
   if (factsBySha.size >= MAX_FACTS) factsBySha.clear();
-  factsBySha.set(sha, facts);
+  factsBySha.set(key, facts);
   return facts;
 }
 
@@ -433,6 +507,8 @@ interface Read {
   row: RepoRow;
   sha: string | null;
   fromHead: boolean;
+  source: "clone" | "github";
+  ref?: string;
   facts: HealthFacts | null;
   tag: TagInfo | null;
   /** The branch or commit links point at. */
@@ -442,22 +518,40 @@ interface Read {
 }
 
 async function readRow(row: RepoRow): Promise<Read> {
-  const cwd = row.local?.path ?? "";
+  const blank = { row, sha: null, fromHead: false, facts: null, tag: null, linkRef: null };
+  if (!row.local) {
+    const remote = row.remote;
+    const sha = remote?.defaultBranchSha ?? null;
+    const ref = remote?.defaultBranch ?? undefined;
+    const read = { ...blank, sha, ref, source: "github" as const };
+    if (!remote || !sha || !ref)
+      return { ...read, error: remote?.error ?? "GitHub has no readable default-branch commit." };
+    try {
+      const facts = await githubHealthPool.run(() =>
+        factsAt(`${row.key}:${sha}`, () => readGitHubFacts(remote.slug, sha)),
+      );
+      return { ...read, facts, linkRef: sha };
+    } catch (error) {
+      return { ...read, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  const cwd = row.local.path;
   const { ref, branch } = await defaultRef(cwd, row.remote?.defaultBranch ?? null);
   const fromHead = ref === "HEAD";
   const sha = await git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
     .then((out) => out.trim() || null)
     .catch(() => null);
-  if (!sha) return { row, sha, fromHead, facts: null, tag: null, linkRef: null };
+  const read = { ...blank, sha, ref: fromHead ? "HEAD" : `origin/${branch}`, fromHead, source: "clone" as const };
+  if (!sha || row.local.error) return { ...read, error: row.local.error ?? "The clone has no readable commit." };
   let facts: HealthFacts;
   try {
-    facts = await factsAt(cwd, ref, sha);
+    facts = await factsAt(sha, () => readFacts(cwd, sha));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { row, sha, fromHead, facts: null, tag: null, linkRef: null, error: message };
+    return { ...read, error: message };
   }
-  const tag = publishes(facts) ? await tagAt(cwd, ref) : null;
-  return { row, sha, fromHead, facts, tag, linkRef: fromHead ? sha : (branch ?? sha) };
+  const tag = publishes(facts) ? await tagAt(cwd, sha) : null;
+  return { ...read, facts, tag, linkRef: fromHead ? sha : (branch ?? sha) };
 }
 
 /** The GitHub address of a repo, or null when it is not on GitHub. */
@@ -466,26 +560,36 @@ function githubUrl(row: RepoRow): string | null {
   return row.local?.slug ? `https://github.com/${row.local.slug}` : null;
 }
 
-/** The health of every visible clone on the board, with the checks turned on in `config`. */
-export async function repoHealth(snapshot: Snapshot, config: Config, now = Date.now()): Promise<RepoHealth[]> {
+/** The health of every visible repo on the board, with the checks turned on in `config`. */
+export async function repoHealth(
+  snapshot: Pick<Snapshot, "local" | "remote" | "remoteReads">,
+  config: Config,
+  now = Date.now(),
+): Promise<RepoHealth[]> {
   const enabled = HEALTH_CHECKS.filter((id) => config.healthChecks.includes(id));
-  const rows = buildRows(snapshot).filter((row) => row.local && !config.hidden.includes(row.key));
+  const rows = buildRows(snapshot).filter((row) => !config.hidden.includes(row.key));
+  if (enabled.length === 0) {
+    return rows.map(({ key }) => ({ key, sha: null, fromHead: false, ecosystems: [], results: [] }));
+  }
   const reads = await Promise.all(rows.map(readRow));
   const board = boardContext(
     reads.flatMap((read) => (read.facts ? [read.facts] : [])),
     config,
   );
   return reads.map((read): RepoHealth => {
-    const { row, sha, fromHead, facts, tag, linkRef, error } = read;
-    if (error) return { key: row.key, sha, fromHead, ecosystems: [], results: [], error };
+    const { row, sha, fromHead, facts, tag, linkRef, error, source, ref } = read;
+    const githubRead = snapshot.remoteReads?.[row.key];
+    const stale =
+      fromHead && (row.local?.origin || row.remote)
+        ? "The clone has no fetched default branch. Assessed from local HEAD."
+        : source === "clone" && sha && row.remote?.defaultBranchSha && sha !== row.remote.defaultBranchSha
+          ? "The fetched commit differs from the last default-branch commit reported by GitHub."
+          : row.remote?.stale || row.remote?.error || githubRead?.cached || githubRead?.error
+            ? "The latest GitHub state is unavailable. The report uses the last known repository data."
+            : undefined;
+    const provenance = { key: row.key, sha, fromHead, source, ref, stale };
     if (!facts) {
-      return {
-        key: row.key,
-        sha,
-        fromHead,
-        ecosystems: [],
-        results: enabled.map((id) => ({ id, status: "n/a", message: "No commit to read" })),
-      };
+      return { ...provenance, ecosystems: [], results: [], error };
     }
     const base = githubUrl(row);
     const input: CheckInput = {
@@ -497,16 +601,58 @@ export async function repoHealth(snapshot: Snapshot, config: Config, now = Date.
       deletesBranches: row.remote?.deleteBranchOnMerge ?? null,
       archived: row.remote?.isArchived === true,
       canAdminister: row.remote?.viewerCanAdminister ?? null,
-      link: (file) => (base && linkRef ? `${base}/blob/${linkRef}/${file}` : undefined),
+      link: (file, line) => {
+        const path = file.split("/").map(encodeURIComponent).join("/");
+        return base && linkRef ? `${base}/blob/${line ? sha : linkRef}/${path}${line ? `#L${line}` : ""}` : undefined;
+      },
       page: (name) => (base ? `${base}/${name}` : undefined),
     };
     const ecosystems = ecosystemsOf(facts);
     const results = enabled
       .filter((id) => checkApplies(id, ecosystems))
       .map((id): HealthResult => {
+        if (source === "github" && id === "release-age" && publishes(facts)) {
+          return {
+            id,
+            status: "unavailable",
+            message: "Checking the nearest tag reachable from the default branch requires a clone.",
+            url: input.page("tags"),
+          };
+        }
+        if (row.remote && id === "branch-cleanup" && input.deletesBranches === null) {
+          return { id, status: "unavailable", message: "The GitHub branch deletion setting is unavailable." };
+        }
         const { url, ...outcome } = CHECKS[id](input);
         return { id, ...outcome, ...(url ? { url } : {}) };
       });
-    return { key: row.key, sha, fromHead, ecosystems, results };
+    return { ...provenance, ecosystems, results };
   });
+}
+
+/** Active repository and organization rulesets that apply to the default branch. */
+export async function healthBranchRules(slug: string, branch: string): Promise<HealthBranchRules> {
+  const rules: HealthBranchRules["rules"] = [];
+  for (let page = 1; page <= 10; page++) {
+    const path = `/repos/${slug}/rules/branches/${encodeURIComponent(branch)}?per_page=100&page=${page}`;
+    const data = await restGet(null, path);
+    if (!Array.isArray(data)) throw new Error("GitHub did not return the branch rules.");
+    for (const rule of data) {
+      if (typeof rule?.type !== "string" || !Number.isSafeInteger(rule.ruleset_id)) {
+        throw new Error("GitHub returned an unreadable branch rule.");
+      }
+      const checks = rule.parameters?.required_status_checks;
+      const approvals = rule.parameters?.required_approving_review_count;
+      rules.push({
+        type: rule.type,
+        source: String(rule.ruleset_source ?? ""),
+        rulesetId: rule.ruleset_id,
+        ...(Array.isArray(checks)
+          ? { checks: checks.flatMap((check) => (typeof check?.context === "string" ? [check.context] : [])) }
+          : {}),
+        ...(typeof approvals === "number" ? { approvals } : {}),
+      });
+    }
+    if (data.length < 100) return { branch, rules };
+  }
+  throw new Error("GitHub returned more branch rules than Redpaw can display.");
 }

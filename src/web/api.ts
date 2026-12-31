@@ -40,6 +40,7 @@ import type {
   FoundPull,
   GitHubUsage,
   GreenMerge,
+  HealthBranchRules,
   InboxItem,
   IssueFilters,
   IssueLookup,
@@ -665,11 +666,21 @@ export function useBumpAction() {
  * The repo health checks (ADR 0023), by row key, and why they could not be read; read again when
  * the board changes, and after the health settings are saved.
  */
-export function useHealth(): { health: Map<string, RepoHealth> | undefined; error: Error | null } {
+export function useHealth() {
   // the settings are not part of the key: they change on the page before the server has them, so
   // useSaveConfig refetches once the server answers
   const { report, lastError } = useBoardReport("health", "/api/repo-health", healthByKey);
-  return { health: report.data, error: report.error ?? lastError };
+  return { health: report.data, error: report.error ?? lastError, updating: report.isPlaceholderData };
+}
+
+/** Load one GitHub repo's effective ruleset rules when its Health tab is shown. */
+export function useHealthBranchRules(slug: string, branch: string | null) {
+  return useQuery({
+    queryKey: ["health-branch-rules", slug, branch],
+    queryFn: () => json<HealthBranchRules>(`/api/repo/health-rules?slug=${encodeURIComponent(slug)}`),
+    staleTime: 60_000,
+    retry: false,
+  });
 }
 
 /** Settings the health checks read; hiding a repo changes the board baselines too. */

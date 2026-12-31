@@ -112,6 +112,9 @@ export async function refreshRepoPage(
     await client.refetchQueries({ queryKey: ["insights", key], type: "active" });
   } else if (tab === "release" || tab === "health") {
     await client.refetchQueries({ queryKey: [tab === "release" ? "releases" : "health"], type: "active" });
+    if (tab === "health") {
+      await client.refetchQueries({ queryKey: ["health-branch-rules"], type: "active" });
+    }
   } else if (tab === "worktrees" || tab === "commits") {
     const paths = new Set(worktrees.map((tree) => tree.path));
     await client.refetchQueries(
@@ -191,7 +194,8 @@ export function RepoPage({
   const tabs: RepoTab[] = [
     ...(local ? (["worktrees", "commits"] as const) : []),
     ...(onGitHub ? (["pulls", "issues", "actions"] as const) : []),
-    ...(local ? (["release", "health"] as const) : []),
+    ...(local ? (["release"] as const) : []),
+    ...(local || remote ? (["health"] as const) : []),
     ...(local || onGitHub ? (["insights"] as const) : []),
   ];
   // a tab the repo does not have (no clone, or no GitHub data) falls back to the first one
@@ -236,7 +240,7 @@ export function RepoPage({
       if (!connected) return queryClient.invalidateQueries({ queryKey: ["snapshot"], exact: true });
     },
   });
-  const { health: allHealth, error: healthError } = useHealth();
+  const { health: allHealth, error: healthError, updating: healthUpdating } = useHealth();
   const health = allHealth?.get(repoKey);
   const fetchRemotes = useMutation({
     mutationFn: (path: string) => {
@@ -492,9 +496,16 @@ export function RepoPage({
         </div>
       )}
 
-      {shown === "health" && local && (
+      {shown === "health" && (
         <div role="tabpanel">
-          <RepoHealthPanel health={health} error={healthError} hidden={hidden} remote={remote} />
+          <RepoHealthPanel
+            health={health}
+            error={healthError}
+            updating={healthUpdating}
+            hidden={hidden}
+            row={row}
+            readOnly={readOnly}
+          />
         </div>
       )}
 

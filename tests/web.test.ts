@@ -36,6 +36,7 @@ import {
   type ReleaseRepo,
   type ReleaseRun,
   type RemoteRepo,
+  type RepoHealth,
   type RunDetail,
   type RunRepo,
   type Snapshot,
@@ -111,7 +112,7 @@ import { planList, RunPanel } from "../src/web/components/ReleaseRun.tsx";
 import { filterReleases, ReleaseCard } from "../src/web/components/ReleasesTab.tsx";
 import { RepoActions } from "../src/web/components/RepoActions.tsx";
 import { RepoCommits } from "../src/web/components/RepoCommits.tsx";
-import { recognised } from "../src/web/components/RepoHealth.tsx";
+import { HealthRepairQueue, recognised } from "../src/web/components/RepoHealth.tsx";
 import { leaveTabHref, refreshRepoPage } from "../src/web/components/RepoPage.tsx";
 import { queryOfSort, RepoTable, type Sort, sortOfQuery, sortRows } from "../src/web/components/RepoTable.tsx";
 import { isClean, matchesWorktree, sortWorktrees } from "../src/web/components/RepoWorktrees.tsx";
@@ -367,10 +368,20 @@ describe("focused repo reports", () => {
     });
     await client.fetchQuery(options);
     const stop = new QueryObserver(client, options).subscribe(() => undefined);
+    const rules = {
+      queryKey: ["health-branch-rules", "org/app", "main"],
+      queryFn: async () => order.push("rules"),
+      staleTime: Infinity,
+    };
+    await client.fetchQuery(rules);
+    const stopRules = new QueryObserver(client, rules).subscribe(() => undefined);
     try {
       await refreshRepoPage(client, "org/app", tab);
-      expect(order).toEqual(["report", "repo", "report"]);
+      expect(order).toEqual(
+        tab === "health" ? ["report", "rules", "repo", "report", "rules"] : ["report", "rules", "repo", "report"],
+      );
     } finally {
+      stopRules();
       stop();
       client.clear();
     }
@@ -4510,6 +4521,56 @@ describe("ErrorText", () => {
     // no answer at all, so the server may never have heard of it
     expect(rendered(new TypeError("Failed to fetch"), true)).not.toContain("View in history");
     expect(rendered(null, true)).toBe("");
+  });
+});
+
+describe("health repair queue", () => {
+  it("groups findings for the supplied repos and displays provenance and unavailable reads", () => {
+    const client = new QueryClient();
+    client.setQueryData(["snapshot"], { localAt: null, remoteAt: null });
+    const base = { sha: "0123456789", ref: "main", fromHead: false, source: "github", ecosystems: [] } as const;
+    const warning = (key: string, message: string): RepoHealth => ({
+      ...base,
+      ecosystems: ["python"],
+      key,
+      stale: "GitHub is showing cached data.",
+      results: [
+        {
+          id: "python",
+          status: "warn",
+          message,
+          url: `https://github.com/${key}/blob/${base.sha}/pyproject.toml#L3`,
+          location: { file: "pyproject.toml", line: 3 },
+        },
+      ],
+    });
+    client.setQueryData(["health", "0|null"], [
+      warning("org/one", "Old Python floor"),
+      warning("org/two", "Another old Python floor"),
+      warning("org/other", "Outside this group"),
+      { ...base, ecosystems: [], key: "org/denied", results: [], error: "GitHub responded 403 Forbidden" },
+    ] satisfies RepoHealth[]);
+    const rows = ["one", "two", "denied"].map(
+      (name): RepoRow => ({
+        key: `org/${name}`,
+        owner: "org",
+        name,
+        local: null,
+        remote: null,
+      }),
+    );
+    const html = renderToString(
+      createElement(QueryClientProvider, { client }, createElement(HealthRepairQueue, { rows, readOnly: true })),
+    );
+    expect(html.match(/>Python version</g)).toHaveLength(1);
+    expect(html).toContain("Old Python floor");
+    expect(html).toContain("Another old Python floor");
+    expect(html).toContain("/blob/0123456789/pyproject.toml#L3");
+    expect(html).toContain("GitHub is showing cached data.");
+    expect(html).toContain("Default-branch contents unavailable");
+    expect(html).toContain("GitHub responded 403 Forbidden");
+    expect(html).not.toContain("Outside this group");
+    client.clear();
   });
 });
 
