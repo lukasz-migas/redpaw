@@ -23,9 +23,13 @@
     <ul>
       <li>Add folders suggested during setup, add individual clones, or track GitHub repos without cloning them.</li>
       <li>Create repository groups in Settings and choose one in the header to narrow the board and its bulk actions.</li>
-      <li>See branches, uncommitted changes, unpushed commits, and default-branch checks across the board. Open a repo for its worktrees, issues, pull requests, and Actions.</li>
-      <li>Use Needs attention to find assigned issues, review requests, and mentions. Save filters and use seen marks shared across paired devices. The board also surfaces stale worktrees, local branches with unpushed commits, and stashes.</li>
-      <li>Check each repo's license, README, CI, and dependency update tooling in its Health tab.</li>
+      <li>See branches, uncommitted changes, unpushed commits, and default-branch checks across the board. Open a repo for its worktrees, commits, issues, pull requests, and Actions.</li>
+      <li>Commits and branch switches made outside redpaw show within about a second. While a page is open, clones are fetched in the background, every 5 minutes by default.</li>
+      <li>Work through Needs attention from the top. One ranked list holds failing CI, reviews, pull requests to fix or merge, mentions, and assigned issues, each with its next action. Mark an item done until it changes, or snooze it. Marks are shared across paired devices.</li>
+      <li>Switch Needs attention to the PR queue, Health queue, or CI failures to see that work on its own. Save filters for the inbox.</li>
+      <li>Find forgotten work, such as stale worktrees, local branches with unpushed commits, and stashes. Preview a stash and apply it to a clean worktree; the stash is kept.</li>
+      <li>Check each repo's license, README, CI, and dependency update tooling in its Health tab, with or without a clone.</li>
+      <li>Get alerts for pinned workflows, review requests, issue assignments, mentions, and new commits to pull. A dot on the browser tab marks changes made while you were away.</li>
     </ul>
     <p><a class="guide-link" href="../guides/#first-repo">Add your first repo</a></p>
   </div>
@@ -36,11 +40,13 @@
   <div>
     <h2 id="worktrees">Worktrees and Git</h2>
     <ul>
-      <li>Start work from an issue in a new or existing worktree. Switch or create branches, or open a worktree in your editor or terminal.</li>
-      <li>Pick whole files for a commit with the mouse or keyboard. Push, fetch, or fast-forward pull a worktree, and fetch or pull across multiple repos.</li>
+      <li>Start work from an issue in a new or existing worktree, or create a worktree from a branch, tag, or pull request. Switch or create branches.</li>
+      <li>Open a worktree in your editor, terminal, or file manager on macOS, Windows, or Linux.</li>
+      <li>Pick whole files for a commit with the mouse or keyboard. Commit, push, and open a pull request in one action. Push, fetch, or fast-forward pull a worktree, and fetch or pull across multiple repos.</li>
+      <li>See which worktree branches and open pull requests would conflict with each other, and in which files. This compares committed work and needs Git 2.38 or newer.</li>
       <li>Commit across several repos with optional pushes and pull requests. Retry a failed repo from the step that failed.</li>
       <li>Choose files and messages for individual worktrees in the multi-commit dialog, with optional AI-written messages.</li>
-      <li>Prune finished local branches and clean worktrees, including branches merged by squash.</li>
+      <li>Prune finished local branches and clean worktrees, including branches merged by squash and worktrees with submodules. Review and delete merged branches on GitHub from a repo's page.</li>
     </ul>
   </div>
   <div class="feature-media">
@@ -58,11 +64,15 @@
       <li>Search issues and pull requests across the board. Filter by repo, state, author, assignee, or label.</li>
       <li>Create issues from the board. Edit titles and descriptions, comment, update labels and assignees, or close and reopen issues.</li>
       <li>Select issues on the board or a repository page to comment, close, reopen, or change labels and assignees together. Sort results and filter for issues without a label or assignee.</li>
-      <li>Open pull requests from worktrees. Read the timeline and checks, comment, approve, request changes, merge, or check out the branch locally.</li>
-      <li>Browse commits and files, mark files viewed, hide whitespace changes, and find unresolved review threads or changes since your last review.</li>
-      <li>Optionally queue a pull request to merge when checks pass. Choose whether a merge deletes its GitHub branch, and configure local default-branch updates and cleanup after merging.</li>
+      <li>Open pull requests from worktrees. Read the timeline and checks, comment, approve, request changes, merge, or check out the branch locally or in a new worktree.</li>
+      <li>Comment on changed lines, suggest a replacement, and submit pending comments with your review. Reply to, resolve, or reopen review threads.</li>
+      <li>Browse commits and files, mark files viewed, hide whitespace changes, and find unresolved review threads or changes since your last review. Expand unchanged lines around a change.</li>
+      <li>Change the base branch of an open pull request. Stack pull requests on GitHub, see the whole stack, and merge it from the bottom up.</li>
+      <li>Revert a merged pull request or backport its commits in a new worktree, then open the follow-up pull request.</li>
+      <li>Optionally queue a pull request to merge when checks pass, and rerun failed workflows first. Update a branch that is behind its base. Choose whether a merge deletes its GitHub branch, and configure local default-branch updates and cleanup after merging.</li>
+      <li>Select several pull requests and merge the green ones after one confirmation. Merges that hit a GitHub rate limit are queued and retried.</li>
       <li>Group Renovate and Dependabot pull requests by dependency update. Merge green pull requests in a batch or enable auto-merge while checks run.</li>
-      <li>Keep unsent commit messages, comments, pull request and issue drafts, and release notes in the browser across tabs and reloads, with Discard to start over. Drafts left untouched for 30 days are dropped.</li>
+      <li>Keep unsent commit messages, comments, pull request and issue drafts, and release notes in the browser across tabs and reloads, with Discard to start over. Resume, copy, or discard them from Drafts. Drafts left untouched for 30 days are dropped.</li>
     </ul>
   </div>
   {{media:reviews|Pull request checks and review}}
@@ -72,7 +82,7 @@
   <div>
     <h2 id="diffs">Commit history and diffs</h2>
     <ul>
-      <li>Browse a local or remote branch's commits. Search recent history by message, and open commit diffs and linked pull requests.</li>
+      <li>Browse a local or remote branch's commits with a graph of branches and merges. Search recent history by message, and open commit diffs and linked pull requests.</li>
       <li>Read syntax-highlighted unified or side-by-side diffs. Compare images and see rendered previews for Markdown, notebooks, and tabular files.</li>
       <li>Jump to a changed line in a supported editor. Choose a diff theme and a colour-blind-friendly change palette.</li>
     </ul>
@@ -84,9 +94,11 @@
   <div>
     <h2 id="ci">GitHub Actions and test failures</h2>
     <ul>
-      <li>Pin workflows and watch jobs and steps update while a run is in progress. Rerun failed jobs, rerun the whole workflow, or cancel it.</li>
+      <li>Pin workflows and watch jobs and steps update while a run is in progress. Rerun one job, all failed jobs, or the whole workflow, or cancel the run.</li>
+      <li>Start a workflow on a branch or tag and fill in its inputs.</li>
+      <li>See failing default branches, pull requests of yours, and pinned workflows together in the CI failures view.</li>
       <li>Search job logs and inspect failed steps, annotations, and test results. redpaw reads logs from common test runners and JUnit XML artifacts when available.</li>
-      <li>Compare failed tests across reruns and jump to the relevant job or step. The notification bell tracks pinned runs and requested reviews.</li>
+      <li>Compare failed tests across reruns and jump to the relevant job or step.</li>
     </ul>
     <p><a class="guide-link" href="../guides/#failed-ci">Find out why CI failed</a></p>
   </div>
@@ -99,7 +111,8 @@
     <ul>
       <li>See which repos are ready to release in dependency order. The board compares commits since the last tag with CI for the exact commit it assesses.</li>
       <li>Follow a guided run when releasing a dependency and the repos that use it.</li>
-      <li>Push a version tag for a supported publishing workflow, or open a draft release on GitHub with notes from the commits since the last tag.</li>
+      <li>Push a version tag for a supported publishing workflow, or save a draft release on GitHub with notes from the commits since the last tag. See attached files, and list the filenames you expect to have missing ones flagged.</li>
+      <li>Find Python and npm requirements that exclude a package's latest stable release, and track the repos to update in a checklist.</li>
     </ul>
   </div>
   {{media:releases|Release readiness and dependency order}}
@@ -109,9 +122,10 @@
   <div>
     <h2 id="activity">Activity and action history</h2>
     <ul>
-      <li>See your commits, pull requests, reviews, and issues over a date range. My activity shows a timeline and charts by time and repo.</li>
-      <li>Send longer batches to the background and track their progress from the board. If a batch fails, open Action history from its notification.</li>
-      <li>Search or filter Action history to see Git commands, GitHub requests, and AI calls, including actions from paired devices.</li>
+      <li>See your commits, pull requests, reviews, and issues for the past 24 hours, 7 days, 30 days, or a date range. My activity shows a timeline and charts by time and repo.</li>
+      <li>Open a repo's Insights tab to chart commits, changed lines, pull requests, issues, and comments against the period before. See how fast pull requests merge, which files change most, and who did what.</li>
+      <li>Send longer batches to the background and follow them in Operations, with the last 24 hours of actions and any queued retries.</li>
+      <li>Search or filter Action history to see Git commands, commit hook output, GitHub requests, and AI calls, including actions from paired devices.</li>
     </ul>
   </div>
   {{media:activity|My activity charts and timeline}}
@@ -123,6 +137,7 @@
     <ul>
       <li>Ask for an explanation of a commit or CI failure, or a summary of a pull request.</li>
       <li>Draft commit messages, pull request descriptions, release notes, or a standup from My activity.</li>
+      <li>Hand a failed run, a failed test, or an issue to Claude Code or Codex in a terminal, with a prompt you can edit first. This is off by default and works on macOS and Linux.</li>
       <li>Use Claude Code, Codex, GitHub Copilot CLI, or a local Ollama model. Set a provider and instructions in <strong>Settings &gt; AI</strong>.</li>
     </ul>
   </div>
@@ -133,7 +148,7 @@
   <div>
     <h2 id="shortcuts-and-phone-access">Keyboard shortcuts and phone access</h2>
     <ul>
-      <li>Use the command palette to find repos, issues, and commits or run common actions. Use shortcuts to move through lists and open the selected item.</li>
+      <li>Use the command palette to find repos, issues, and commits or run common actions. Use shortcuts to move through lists, switch pull request tabs, mark files viewed, approve, and merge. Approving and merging ask first.</li>
       <li>Pair a phone with a QR code. Check the board on a local network or use Tailscale to read and make changes over HTTPS.</li>
       <li>Choose a light or dark theme, change the text size and page width, and adjust diff colours in <strong>Settings &gt; Appearance</strong>.</li>
     </ul>

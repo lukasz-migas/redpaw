@@ -17,6 +17,7 @@ import type {
   Snapshot,
   StepSummary,
 } from "../src/shared/types.ts";
+import type { DriftBoard } from "../src/shared/versionDrift.ts";
 import { WHATS_NEW } from "../src/web/whatsNew.ts";
 
 const at = (hours = 0) => new Date(Date.now() - hours * 3600000).toISOString();
@@ -224,6 +225,8 @@ const snapshot: Snapshot = {
   localAt: now,
   remoteAt: now,
   pinsAt: now,
+  localReads: Object.fromEntries(local.map(({ path }) => [path, { at: now }])),
+  remoteReads: Object.fromEntries(Object.keys(remote).map((key) => [key, { at: now }])),
 };
 const config = normaliseConfig({
   roots: ["/workspaces"],
@@ -276,7 +279,11 @@ const pull: PullDetail = {
   commitCount: 1,
   reviewedSha: null,
   forcePushes: [],
-  files: files.map((file, i) => ({ ...file, viewed: i === 2 ? "VIEWED" : "UNVIEWED" })),
+  files: files.map((file, i) => ({
+    ...file,
+    viewed: i === 2 ? "VIEWED" : "UNVIEWED",
+    reviewPatchId: `sample-patch-${i}`,
+  })),
   mergeMethods: ["squash", "merge"],
   autoMergeAllowed: true,
   autoMerge: null,
@@ -386,6 +393,7 @@ const responses: Record<string, unknown> = {
   ] satisfies Collision[],
   "/api/activity": { items: activity, problems: [] },
   "/api/releases": releases,
+  "/api/releases/drift": { groups: [], run: null } satisfies DriftBoard,
   "/api/run": { slug, workflowName: "CI", branch: "fix/workspace-drafts", attempt: 2, run, jobs },
   "/api/run/reports": [],
   "/api/run/compare": {

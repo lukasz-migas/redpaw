@@ -36,6 +36,158 @@ export interface WhatsNewRelease {
 /** Newest first. */
 export const WHATS_NEW: WhatsNewRelease[] = [
   {
+    id: "2027-01-01",
+    items: [
+      {
+        title: "Work through Needs attention from the top",
+        image: "/whats-new/next-up-light.webp",
+        imageDark: "/whats-new/next-up-dark.webp",
+        pullRequests: [234],
+        text: "Needs attention opens on Next up, one ranked list of failing default branches, reviews, pull requests to fix or merge, mentions and assigned issues, each with its next action. Mark an item done (d) to hide it until it changes, or snooze it (z) until a time you pick. Paired devices share the marks.",
+      },
+      {
+        title: "Review pull requests line by line",
+        pullRequests: [271],
+        text: "Select a changed line number in Files changed to add a pending comment or suggest a replacement, then submit everything with your review decision. Reply to, resolve and reopen review threads too. Where a diff does not support this, redpaw links to GitHub.",
+      },
+      {
+        title: "Find CI failures and rerun one job",
+        pullRequests: [268],
+        text: "CI failures, a view of Needs attention, lists failing checks on default branches, your pull requests and pinned workflows. Each opens at the failed job when there is one. On a run page, Rerun job reruns only that job after you confirm.",
+      },
+      {
+        title: "Pull requests and health checks grouped by what to do",
+        pullRequests: [155, 270],
+        text: "PR queue, in Needs attention, groups your pull requests and review requests by next step, such as Fix CI, Update branch or Ready to merge. Health queue groups health findings across repositories by check, including repositories without a clone. Python and Node checks now run only on projects of that kind.",
+      },
+      {
+        title: "Run a workflow with inputs",
+        pullRequests: [270],
+        text: "Run workflow starts a GitHub Actions workflow on a branch or tag, with a form for its inputs. Find it in a repository's Actions tab, on a pinned workflow or in the search.",
+      },
+      {
+        title: "Create a worktree from any branch or pull request",
+        pullRequests: [270],
+        text: "New worktree on a repository page checks out a local branch, or creates one from a branch or tag, in a folder next to the clone. On a pull request, use Check out in new worktree.",
+      },
+      {
+        title: "Revert or backport a merged pull request",
+        pullRequests: [267],
+        text: "A merged pull request with a local clone offers Revert pull request and Backport commits. Preview the change, then apply it in a new worktree. A clean result opens the pull request form; a conflict lists the files and opens your editor or terminal.",
+      },
+      {
+        title: "Change a base branch and stack pull requests",
+        pullRequests: [253, 257],
+        text: "Change the base branch of an open pull request from its page; any auto-merge is stopped first. When the base is another open pull request's branch, you can stack the two on GitHub. Lists show the position in the stack, the page shows all of it, and redpaw merges a stack from the bottom up.",
+      },
+      {
+        title: "Merge several pull requests together",
+        pullRequests: [243],
+        text: "Select open pull requests in a list and choose Merge. redpaw reads them again, shows which are ready and why others are left out, then merges the green ones after you confirm. Only Renovate and Dependabot pull requests are approved for you.",
+      },
+      {
+        title: "Rerun checks and update branches before merging",
+        pullRequests: [173, 175, 205, 273],
+        text: "Your open pull requests show Update PR branch when they are behind their base and have no conflicts. When checks have failed, the auto-merge dialog can rerun the failed GitHub Actions workflows first.",
+      },
+      {
+        title: "A clearer pull request page",
+        pullRequests: [206, 219, 220, 244],
+        text: "Conversation, Files changed and Checks are now tabs, with commits shown in the conversation. Expand the unchanged lines around a change, and return to the file you were reading when you come back to a pull request.",
+      },
+      {
+        title: "Review and merge from the keyboard",
+        pullRequests: [239, 244],
+        text: "On a pull request, 1, 2 and 3 switch tabs, v marks a file viewed, c goes to the next unresolved thread, a approves and m merges, both after asking. Shift+J and Shift+K step through the list you came from. In lists, 1 to 4 filter by state. Change any of them in Settings, Shortcuts.",
+      },
+      {
+        title: "Know which branches will conflict",
+        pullRequests: [226, 234],
+        text: "Needs attention, pull request pages and worktree rows warn when open pull requests or worktree branches would conflict with each other, and name the files. This compares committed work and needs Git 2.38 or newer. A worktree with conflicts lists the files, with buttons for your editor, terminal and a prompt for a coding agent.",
+      },
+      {
+        title: "Recover a stash",
+        pullRequests: [269],
+        text: "Open a stash under Forgotten work to see its files and diffs, then apply it to a clean worktree of the same clone. The stash is kept.",
+      },
+      {
+        title: "Commit, push and open a pull request at once",
+        pullRequests: [153, 177, 209, 218],
+        text: "The menu beside Commit and push can also open a pull request with the commit's title and description. redpaw suggests a title when you change one to three files, # finds issues and pull requests in the dialog for several commits, and new files in untracked folders are listed one by one.",
+      },
+      {
+        title: "See why a commit or push failed",
+        pullRequests: [203],
+        text: "Action history keeps the output of commit and push hooks. Open a failed entry to read it or copy a prompt for a coding agent. A failed commit or push also offers Open in terminal.",
+      },
+      {
+        title: "Repository insights",
+        pullRequests: [231, 233, 237],
+        text: "The Insights tab of a repository (s) charts commits, changed lines, pull requests, issues and comments, compared with the period before. It also shows how fast pull requests merge, the files that change most and who did what. Lock files, generated files and bots are left out unless you include them. Select a number to see the list behind it.",
+      },
+      {
+        title: "New commits appear without fetching",
+        pullRequests: [199, 208, 221, 234],
+        text: "While a page is open, redpaw fetches each clone every 5 minutes and alerts you to new commits to pull. Change the interval or turn it off in Settings, General. Commits and branch switches made outside redpaw show within about a second, and a repository that is behind has a Pull button on its row.",
+      },
+      {
+        title: "More alerts, and a dot on the browser tab",
+        pullRequests: [179, 252],
+        text: "The bell now covers issues assigned to you and mentions in issues, each with its own switch. The browser tab shows a dot when an alert arrives or GitHub activity changes the board while you are away.",
+      },
+      {
+        title: "Save release drafts on GitHub",
+        pullRequests: [266],
+        text: "The Release train can create a GitHub release draft and save changes to its notes, for repositories whose workflow does not create the release itself. It also shows attached files, and flags missing ones if you list the filenames you expect. You publish on GitHub.",
+      },
+      {
+        title: "Find packages held back by a version range",
+        pullRequests: [164],
+        text: "Version drift, on the Release train, lists Python and npm requirements that exclude the latest stable release of another package on your board. Bump everywhere keeps a checklist of the repositories to update until each default branch accepts it.",
+      },
+      {
+        title: "Hand a failure or an issue to a coding agent",
+        pullRequests: [158],
+        text: "Hand to agent opens Claude Code or Codex in a terminal, in a worktree, with a prompt you can edit first. It works for failed runs, failed tests and issues on macOS and Linux. Turn it on in Settings, AI.",
+      },
+      {
+        title: "Follow bulk runs and retry rate-limited merges",
+        pullRequests: [178, 196],
+        text: "Operations, in the repository actions menu, shows bulk runs in progress and the last 24 hours of actions, even after a reload. Merges, branch updates and auto-merges that hit a GitHub rate limit are queued there, checked again and sent once the limit resets.",
+      },
+      {
+        title: "All your unsent drafts in one place",
+        pullRequests: [248],
+        text: "Drafts, in the repository actions menu, lists unsent text saved in this browser. Resume a draft in its form, copy it or discard it.",
+      },
+      {
+        title: "Prune more of what is finished",
+        pullRequests: [254, 258, 272],
+        text: "Prune, on a repository page, can now delete branches on GitHub whose latest commit was merged into the default branch through a pull request. Pruning worktrees also works when they contain submodules, and keeps any with unsaved or unpushed work in a submodule.",
+      },
+      {
+        title: "A graph of the commit history",
+        pullRequests: [213],
+        text: "The Commits tab of a repository draws branches and merges beside the list. Graph turns it off.",
+      },
+      {
+        title: "A new layout for the board",
+        pullRequests: [204, 206, 225, 251],
+        text: "Board views are in a sidebar you can collapse, or in a bar at the bottom on a phone. Fetch, pull, prune, Operations and Action history share one menu in the header, and toolbars stay on one row in narrow windows. Uncommitted or unpushed is now called Changes.",
+      },
+      {
+        title: "Activity for the past 24 hours, 7 days or 30 days",
+        pullRequests: [230],
+        text: "My activity uses these periods in place of today, yesterday and this or last week. You can still pick dates.",
+      },
+      {
+        title: "More editors and terminals",
+        pullRequests: [197, 223],
+        text: "Open a worktree in an editor or terminal on Windows and Linux as well as macOS, or open its folder in the file manager.",
+      },
+    ],
+  },
+  {
     id: "2026-12-11",
     items: [
       {
