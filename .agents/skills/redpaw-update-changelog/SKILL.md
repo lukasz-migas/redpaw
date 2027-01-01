@@ -1,5 +1,5 @@
 ---
-name: update-redpaw-docs
+name: redpaw-update-changelog
 description: Update redpaw's website changelog, in-app What's new, and Features page when preparing a release or when asked to sync the docs with product changes.
 ---
 
