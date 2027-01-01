@@ -1150,16 +1150,6 @@ function Actions({
               <GitPullRequest /> Ready for review
             </Button>
           )}
-          {canUpdateBranch && (
-            <UpdatePullBranch
-              key={pull.baseRef}
-              slug={pull.slug}
-              pull={pull}
-              behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
-              disabled={busy}
-              size="control"
-            />
-          )}
           {pull.mergeMethods.length > 1 && (
             <Segmented
               label="Merge method"
@@ -1251,6 +1241,17 @@ function Actions({
             </span>
           )}
           {blocked && <span className="text-xs text-muted-foreground">{blocked}</span>}
+          {/* last, as it shows up late: it must not move Merge from under the pointer */}
+          {canUpdateBranch && (
+            <UpdatePullBranch
+              key={pull.baseRef}
+              slug={pull.slug}
+              pull={pull}
+              behind={behind[greenMergeKey(pull.slug, pull.number)] ?? null}
+              disabled={busy}
+              size="control"
+            />
+          )}
         </div>
       </div>
 

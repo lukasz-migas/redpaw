@@ -1980,6 +1980,9 @@ describe("PullPage", () => {
     const behind = render(branch, null, 2);
     expect(behind).toContain("Update PR branch");
     expect(behind).toContain('title="Merge master into thing on GitHub"');
+    // it shows up late, so it comes after the merge buttons instead of pushing them aside
+    const withAutoMerge = render({ ...branch, autoMergeAllowed: true }, null, 2);
+    expect(withAutoMerge).toMatch(/> Merge<\/button>.*> Auto-merge<\/button>.*> Update PR branch<\/button>/s);
     expect(render(branch, null, 0)).not.toContain("Update PR branch");
     expect(render(branch, null)).not.toContain("Update PR branch");
     expect(render({ ...branch, mergeable: "CONFLICTING" }, null, 2)).not.toContain("Update PR branch");
