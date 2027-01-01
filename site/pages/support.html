@@ -21,8 +21,8 @@
     <p>If GitHub can see the repo, check that the clone path or GitHub repo is listed in <strong>Settings &gt; Repositories</strong>. If you hid the row, tick its checkbox under <strong>On the board</strong>. See <a href="../guides/#first-repo">how to add a repo to the board</a>.</p>
 
     <h2 id="stale-ci">CI results are stale</h2>
-    <p>Compare the branch and commit with the run on GitHub, then use <strong>Refresh now</strong> in the board header. When the refresh succeeds, the GitHub update time in the header advances.</p>
-    <p>If the update time stays old or redpaw reports a GitHub error, open <strong>Settings &gt; Maintenance</strong>. Check <strong>GitHub rate limits</strong> and recent refusals. If you've hit a limit, wait until the listed reset time before refreshing again. If the run is current and you need to inspect a failure, <a href="../guides/#failed-ci">open the failed job and check its log</a>.</p>
+    <p>Compare the branch and commit with the run on GitHub, then open the run in redpaw and choose <strong>Refresh run</strong>. When the refresh succeeds, the read time beside the button advances. To refresh the whole board, use <strong>Refresh now</strong> in the header.</p>
+    <p>If the read time stays old or redpaw reports a GitHub error, open <strong>Settings &gt; Maintenance</strong>. Check <strong>GitHub rate limits</strong> and recent refusals. If you've hit a limit, wait until the listed reset time before refreshing again. If the run is current and you need to inspect a failure, <a href="../guides/#failed-ci">open the failed job and check its log</a>.</p>
 
     <h2 id="phone-wont-pair">My phone won't pair</h2>
     <p>On the host, keep redpaw running and open the phone icon. For Tailscale, check that both devices are connected to the same Tailscale network and that the dialog shows an HTTPS address. For local-network access, connect the phone to the same local network as the host and turn on <strong>Local network</strong>.</p>
