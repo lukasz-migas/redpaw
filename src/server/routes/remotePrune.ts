@@ -12,14 +12,14 @@ import { attempt, message, type RouteContext, readBody, unknownRepo } from "./sh
 export function remotePruneRoutes(app: Hono<AppEnv>, { cache, history, record, trackedSlug }: RouteContext): void {
   app.get("/api/repo/prune-branches", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, () => remotePruneCandidates(cache, slug));
   });
 
   app.post("/api/repo/prune-branches", async (c) => {
     const body = await readBody(c);
     const slug = trackedSlug(body.slug);
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [body.slug], trackedSlug);
     const items: unknown[] = Array.isArray(body.items) ? body.items : [];
     if (items.length === 0 || items.length > REMOTE_PRUNE_BATCH_LIMIT) {
       return c.json({ error: `items must list 1 to ${REMOTE_PRUNE_BATCH_LIMIT} GitHub branches` }, 400);

@@ -27,6 +27,17 @@ export function localKey(local: Pick<LocalRepo, "path" | "slug">): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 
+/**
+ * The key under which `remote` holds the repo `slug`. A repo renamed or moved on GitHub stays under
+ * the name its clone or the settings use, while GitHub answers with the new one; both find it. The
+ * lower-cased slug when the repo is not there.
+ */
+export function remoteKey(remote: Record<string, RemoteRepo>, slug: string): string {
+  const key = slug.toLowerCase();
+  if (remote[key]) return key;
+  return Object.keys(remote).find((other) => remote[other]?.slug?.toLowerCase() === key) ?? key;
+}
+
 /** One readable worktree of each clone, which names that clone; a repo row can hold several clones. */
 export function clonePaths(local: LocalRepo): string[] {
   return [

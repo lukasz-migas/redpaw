@@ -6,6 +6,7 @@
 
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
+import { remoteKey } from "../../shared/board.ts";
 import { blobType } from "../../shared/files.ts";
 import type { AiChoice, LocalRepo, NewPull, SearchFilters, WorktreeState } from "../../shared/types.ts";
 import { LOGIN_FILTER, SCOPE_QUALIFIER, SEARCH_SORTS } from "../../shared/types.ts";
@@ -78,8 +79,10 @@ export function routeContext(
     return null;
   };
 
-  const trackedSlug = (slug: unknown): string | null =>
-    isSlug(slug) ? (board.snapshot.remote[slug.toLowerCase()]?.slug ?? null) : null;
+  const trackedSlug = (slug: unknown): string | null => {
+    const { remote } = board.snapshot;
+    return isSlug(slug) ? (remote[remoteKey(remote, slug)]?.slug ?? null) : null;
+  };
 
   const numbered = (slug: unknown, id: unknown): { slug: string; id: number } | null => {
     const tracked = trackedSlug(slug);
@@ -186,8 +189,14 @@ export function unreadableWorktree(error: string): HTTPException {
   return new HTTPException(409, { message: error, res: Response.json({ error }, { status: 409 }) });
 }
 
-/** Answer 400: the request names a slug that is not a repository on the board. */
-export const unknownRepo = (c: Context) => c.json({ error: "slug is not a repository on the board" }, 400);
+/** Answer 400, naming those of the `asked` repos that are not on the board, or saying that none was given. */
+export const unknownRepo = (c: Context, asked: unknown[], trackedSlug: RouteContext["trackedSlug"]) => {
+  const unknown = asked.filter((slug) => isSlug(slug) && !trackedSlug(slug));
+  if (unknown.length === 0) return c.json({ error: "Choose a GitHub repository, as owner/name" }, 400);
+  const are = unknown.length === 1 ? "is" : "are";
+  const error = `${unknown.join(", ")} ${are} not on the board. Check Settings > Repositories, then refresh the board.`;
+  return c.json({ error }, 400);
+};
 /** Answer 400: the request names no repository on the board, or no positive run, job or item number. */
 export const unknownNumbered = (c: Context) =>
   c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
@@ -242,8 +251,9 @@ export function searchRequest<State extends string>(
   states: readonly State[],
   trackedSlug: RouteContext["trackedSlug"],
 ): { filters: SearchFilters<State>; page: number } | Response {
-  const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
-  if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c);
+  const asked = c.req.queries("repo") ?? [];
+  const slugs = asked.map(trackedSlug);
+  if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c, asked, trackedSlug);
   const state = states.find((name) => name === (c.req.query("state") ?? "open"));
   if (!state) return c.json({ error: `state must be ${states.join(", ")}` }, 400);
   const assignee = c.req.query("assignee")?.trim() ?? "";

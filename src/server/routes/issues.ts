@@ -31,7 +31,7 @@ export function issueRoutes(
   /** Labels and assignable people of one repo, for the new-issue dialog. */
   app.get("/api/issue-options", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, () => issueOptions(cache, slug));
   });
 
@@ -45,14 +45,14 @@ export function issueRoutes(
   /** Recently updated issues and pull requests of a repo, for the "#" list of a text box. */
   app.get("/api/mentions", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, () => listMentions(cache, slug));
   });
 
   app.post("/api/issues", async (c) => {
     const body = await readBody(c);
     const slug = trackedSlug(body.slug);
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [body.slug], trackedSlug);
     const title = typeof body.title === "string" ? body.title.trim() : "";
     if (!title) return c.json({ error: "The issue needs a title" }, 400);
     const fields = { type: "issue.create" as const, summary: `Opened an issue: ${headline(title)}`, repo: slug };

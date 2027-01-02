@@ -28,6 +28,7 @@ import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
 import { claimWorktree } from "../src/server/worktreeWrites.ts";
+import { remoteKey } from "../src/shared/board.ts";
 import {
   type BulkEvent,
   type BulkSyncPreview,
@@ -801,6 +802,15 @@ it("keeps cached clones while their root is inaccessible and removes them after 
   }
 });
 
+it("keys a GitHub repo by the board's name, preferring a repo that has the name itself", () => {
+  const repo = (slug: string) => ({ slug }) as Snapshot["remote"][string];
+  const renamed = { "old/app": repo("New/App") };
+  expect(remoteKey(renamed, "Old/App")).toBe("old/app");
+  expect(remoteKey(renamed, "new/APP")).toBe("old/app");
+  expect(remoteKey(renamed, "Other/Repo")).toBe("other/repo");
+  expect(remoteKey({ ...renamed, "new/app": repo("New/App") }, "New/App")).toBe("new/app");
+});
+
 describe("write routes", () => {
   const refreshed: string[] = [];
   const ciCalls: unknown[][] = [];
@@ -906,6 +916,30 @@ describe("write routes", () => {
     expect(refreshed).toEqual([]);
   });
 
+  it("names the repos that are not on the board", async () => {
+    const error = async (url: string) =>
+      (await (await app.request(url, { headers: { host: "localhost" } }, LOCAL)).json()).error;
+    const hint = "not on the board. Check Settings > Repositories, then refresh the board.";
+    for (const url of ["/api/issues/search", "/api/pulls/search", "/api/deps"]) {
+      expect(await error(`${url}?repo=org/app&repo=other/repo`)).toBe(`other/repo is ${hint}`);
+      expect(await error(`${url}?repo=other/a&repo=other/b`)).toBe(`other/a, other/b are ${hint}`);
+      expect(await error(url)).toBe("Choose a GitHub repository, as owner/name");
+    }
+    expect(await error("/api/runs?slug=other/repo")).toBe(`other/repo is ${hint}`);
+  });
+
+  it("finds a repo renamed on GitHub by its old and its new name", async () => {
+    const runs = vi.fn(async () => []);
+    const remote = { "old/app": { slug: "New/App" } };
+    const renamed = { snapshot: { local: [], remote }, config: { hidden: [] } } as unknown as Board;
+    const other = createApp(renamed, new Cache(":memory:"), { ...noCi, listRepoRuns: runs }, noRemote());
+    for (const slug of ["new/app", "old/app"]) {
+      const response = await other.request(`/api/runs?slug=${slug}`, { headers: { host: "localhost" } }, LOCAL);
+      expect([slug, response.status]).toEqual([slug, 200]);
+      expect(runs).toHaveBeenLastCalledWith("New/App");
+    }
+  });
+
   it("refuses repos that are not on the board", async () => {
     for (const [url, body] of [
       ["/api/runs/rerun", { slug: "other/repo", runId: 1 }],
@@ -995,7 +1029,11 @@ describe("write routes", () => {
       ],
       ["/api/pull/auto-merge", { slug: "org/app", number: 1, method: "squash" }, "headSha is missing"],
       ["/api/pull/delete-branch", { slug: "org/app", number: 1 }, "branch is missing"],
-      ["/api/repo/delete-merged-branches", { slug: "org/elsewhere" }, "slug must be a repository on the board"],
+      [
+        "/api/repo/delete-merged-branches",
+        { slug: "org/elsewhere" },
+        "org/elsewhere is not on the board. Check Settings > Repositories, then refresh the board.",
+      ],
       [
         "/api/repo/prune-branches",
         { slug: "org/app", items: [{ branch: "old", sha: "main" }] },

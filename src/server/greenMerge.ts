@@ -5,6 +5,7 @@
  * user saw, from the board's polling, so only while a page is open.
  */
 
+import { remoteKey } from "../shared/board.ts";
 import type { CheckState, GreenMerge, MergeMethod } from "../shared/types.ts";
 import { afterMergeInBackground } from "./afterMerge.ts";
 import type { Board } from "./board.ts";
@@ -344,7 +345,8 @@ export class GreenMerger {
     const merged: string[] = [];
     for (const merge of this.list()) {
       if (merge.state !== "waiting") continue;
-      if (!this.board.snapshot.remote[merge.slug.toLowerCase()]) {
+      const { remote } = this.board.snapshot;
+      if (!remote[remoteKey(remote, merge.slug)]) {
         this.end(merge, "stopped", "Its repository is no longer on the board");
         continue;
       }

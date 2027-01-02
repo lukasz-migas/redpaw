@@ -7,7 +7,7 @@
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { stream } from "hono/streaming";
-import { atPullHead, mainReadError, worktreeClonePaths, worktreeDir } from "../../shared/board.ts";
+import { atPullHead, mainReadError, remoteKey, worktreeClonePaths, worktreeDir } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
 import type { FollowUpRequest } from "../../shared/pullFollowUp.ts";
 import {
@@ -68,6 +68,7 @@ import {
   searchRequest,
   sideOf,
   strings,
+  unknownRepo,
   unreadableWorktree,
 } from "./shared.ts";
 
@@ -599,7 +600,7 @@ export function pullRoutes(
   /** Branches of a repo on the board, for changing the base of a pull request. */
   app.get("/api/pull/bases", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return c.json({ error: "slug must be a repository on the board" }, 400);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, async () => ({ branches: await listBranches(cache, slug) }));
   });
 
@@ -831,12 +832,12 @@ export function pullRoutes(
 
   /** Open Renovate and Dependabot pull requests of the repos asked for (as `repo`, repeated), grouped by update. */
   app.get("/api/deps", async (c) => {
-    const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
-    if (slugs.length === 0 || slugs.some((slug) => slug === null)) {
-      return c.json({ error: "repo must name repositories on the board" }, 400);
-    }
+    const asked = c.req.queries("repo") ?? [];
+    const slugs = asked.map(trackedSlug);
+    if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c, asked, trackedSlug);
     // a repo whose default branch has checks runs CI; one the board has not read counts as running it
-    const hasChecks = (slug: string) => board.snapshot.remote[slug.toLowerCase()]?.defaultBranchChecks !== null;
+    const { remote } = board.snapshot;
+    const hasChecks = (slug: string) => remote[remoteKey(remote, slug)]?.defaultBranchChecks !== null;
     return attempt(c, 502, () => fetchDepUpdates([...new Set(slugs as string[])], hasChecks));
   });
 

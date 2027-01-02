@@ -6,6 +6,7 @@
  * merge up.
  */
 
+import { remoteKey } from "../shared/board.ts";
 import type { LocalRepo } from "../shared/types.ts";
 import type { Board } from "./board.ts";
 import { git } from "./git.ts";
@@ -18,9 +19,9 @@ import { withWorktree } from "./worktreeWrites.ts";
 const reason = (error: unknown): string =>
   (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
 
-/** The local clones of `slug`, whichever way the board spells it. */
+/** The local clones of `slug`, whichever way the board spells it, also under its name before a rename. */
 function clonesOf(board: Board, slug: string): LocalRepo[] {
-  const key = slug.toLowerCase();
+  const key = remoteKey(board.snapshot.remote, slug);
   return board.snapshot.local.filter((candidate) => candidate.slug?.toLowerCase() === key);
 }
 
@@ -46,7 +47,7 @@ async function liveState(worktree: string): Promise<{ branch: string | null; dir
  */
 export async function pullBaseAfterMerge(board: Board, slug: string, base: string | null): Promise<Step | null> {
   if (!board.config.pullDefaultAfterMerge) return null;
-  const branch = base ?? board.snapshot.remote[slug.toLowerCase()]?.defaultBranch ?? null;
+  const branch = base ?? board.snapshot.remote[remoteKey(board.snapshot.remote, slug)]?.defaultBranch ?? null;
   const notes: string[] = [];
   const touched: string[] = [];
   for (const repo of clonesOf(board, slug)) {
@@ -113,7 +114,7 @@ export async function pruneAfterMerge(
   if (!board.config.pruneAfterMerge) return null;
   if (!pullBranches || pullBranches.crossRepository) return { note: null, touched: [] };
   const { headRef: branch, baseRef } = pullBranches;
-  const defaultBranch = board.snapshot.remote[slug.toLowerCase()]?.defaultBranch ?? null;
+  const defaultBranch = board.snapshot.remote[remoteKey(board.snapshot.remote, slug)]?.defaultBranch ?? null;
   if (branch === baseRef || branch === defaultBranch) return { note: null, touched: [] };
   const notes: string[] = [];
   const touched: string[] = [];

@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { localKey } from "../shared/board.ts";
+import { localKey, remoteKey } from "../shared/board.ts";
 import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Config,
@@ -514,7 +514,12 @@ export class Board {
     { inbox = false, searchRefresh }: { inbox?: boolean; searchRefresh?: string } = {},
   ): Promise<void> {
     if (slugs.length === 0) return Promise.resolve();
-    const keys = slugs.map((slug) => [slug.toLowerCase(), slug] as const);
+    // a repo renamed on GitHub is asked for by its new name, and read and kept under the board's
+    const known = this.boardSlugs();
+    const keys = slugs.map((slug) => {
+      const key = remoteKey(this.snapshot.remote, slug);
+      return [key, key === slug.toLowerCase() ? slug : (known.get(key) ?? slug)] as const;
+    });
     const waiting = this.waitingRemote;
     if (waiting) {
       for (const [key, slug] of keys) {

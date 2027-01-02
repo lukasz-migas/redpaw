@@ -25,7 +25,7 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
   /** Workflows and branches of a repo on the board, for the pin picker. */
   app.get("/api/workflows", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, async () => {
       const [workflows, branches] = await Promise.all([ci.listWorkflows(slug), listBranches(cache, slug)]);
       return { workflows, branches };
@@ -93,7 +93,7 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
   /** Check state and pull requests of commits of a repo on the board, by full sha (comma separated). */
   app.get("/api/commit-info", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     const shas = (c.req.query("shas") ?? "").split(",").filter(Boolean);
     if (shas.length > MAX_COMMITS || shas.some((sha) => !/^[0-9a-f]{40}$/.test(sha))) {
       return c.json({ error: `shas must be up to ${MAX_COMMITS} full commit shas` }, 400);
@@ -104,7 +104,7 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
   /** Failed checks of a commit that the CI failures view already knows about. */
   app.get("/api/commit-ci-failures", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     const sha = c.req.query("sha") ?? "";
     if (!/^[0-9a-f]{40}$/.test(sha)) return c.json({ error: "A full commit SHA is required." }, 400);
     return attempt(c, 502, () => ci.commitFailures(slug, sha));
@@ -113,7 +113,7 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
   /** Recent runs of every workflow of a repo on the board, for its page. */
   app.get("/api/runs", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, () => ci.listRepoRuns(slug));
   });
 
@@ -131,7 +131,7 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
     app.post(`/api/runs/${name}`, async (c) => {
       const body = await readBody(c);
       const slug = trackedSlug(body.slug);
-      if (!slug) return unknownRepo(c);
+      if (!slug) return unknownRepo(c, [body.slug], trackedSlug);
       const runId = body.runId;
       if (typeof runId !== "number" || !Number.isSafeInteger(runId)) {
         return c.json({ error: "runId must be a number" }, 400);
