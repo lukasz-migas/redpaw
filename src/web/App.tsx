@@ -33,7 +33,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
-import { buildAttention, buildRows, clonePaths, localKey, pinId, type RepoRow, reuseRows } from "../shared/board.ts";
+import {
+  buildAttention,
+  buildRows,
+  clonePaths,
+  findRow,
+  localKey,
+  pinId,
+  type RepoRow,
+  remoteKey,
+  reuseRows,
+} from "../shared/board.ts";
 import { findGroup, groupRows, inGroup } from "../shared/groups.ts";
 import { buildQueue, isPutAway, isWaiting } from "../shared/nextUp.ts";
 import { waitingForYou } from "../shared/releaseRun.ts";
@@ -408,7 +418,10 @@ function Board({
   useEffect(() => {
     committedRows.current = rows;
   }, [rows]);
-  const boardSlugs = useMemo(() => new Set(Object.keys(remoteRepos ?? {})), [remoteRepos]);
+  const boardSlugs = useMemo(
+    () => new Set(Object.entries(remoteRepos ?? {}).flatMap(([key, repo]) => [key, repo.slug.toLowerCase()])),
+    [remoteRepos],
+  );
   const hiddenKeys = config?.hidden;
   const hidden = useMemo(() => new Set(hiddenKeys ?? []), [hiddenKeys]);
   const shown = useMemo(() => rows.filter((row) => !hidden.has(row.key)), [rows, hidden]);
@@ -475,7 +488,8 @@ function Board({
   useTabMark(snapshot?.remoteAt ? shown : null, alerts);
 
   /** Row key of the repo the current page is about, if any. */
-  const routeKey = route ? (route.page === "repo" ? route.key : route.slug.toLowerCase()) : null;
+  const addressKey = route ? (route.page === "repo" ? route.key : route.slug.toLowerCase()) : null;
+  const routeKey = findRow(rows, addressKey)?.key ?? addressKey;
 
   const routeId = route
     ? route.page === "pull" || route.page === "issue"
@@ -613,7 +627,14 @@ function Board({
   // pins the user just removed disappear at once, before the server confirms
   const pinIds = new Set(config.pins.map((pin) => pin.id));
   const pins = snapshot.pins.filter(
-    (state) => pinIds.has(state.pin.id) && (!group || inGroup(group, state.pin.slug.toLowerCase())),
+    (state) => pinIds.has(state.pin.id) && (!group || inGroup(group, remoteKey(snapshot.remote, state.pin.slug))),
+  );
+  // a pin of a repo renamed on GitHub since also counts under the new name, which its run pages use
+  const pinnedIds = new Set(
+    config.pins.flatMap(({ id, slug, workflowId, branch }) => {
+      const current = snapshot.remote[remoteKey(snapshot.remote, slug)]?.slug ?? slug;
+      return [id, pinId(current, workflowId, branch)];
+    }),
   );
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const resumeDraft = (destination: DraftDestination, field: string) => {
@@ -644,7 +665,7 @@ function Board({
   const waiting = waitingForYou(snapshot.releaseRun ?? null).length;
   if (waiting > 0) counts.releases = waiting;
   const addPin = (pin: Pin) => {
-    if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
+    if (!pinnedIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
   };
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   // folders to scan are set, the first scan is done, and they hold nothing: say why, not an empty board
@@ -897,7 +918,7 @@ function Board({
             <Suspense fallback={<DetailLoading route={route} />}>
               {route.page === "pull" ? (
                 <PullPage
-                  key={`${routeKey}#${route.number}`}
+                  key={`${addressKey}#${route.number}`}
                   slug={route.slug}
                   number={route.number}
                   local={rows.find((row) => row.key === routeKey)?.local ?? null}
@@ -908,7 +929,7 @@ function Board({
                 />
               ) : route.page === "issue" ? (
                 <IssuePage
-                  key={`${routeKey}#${route.number}`}
+                  key={`${addressKey}#${route.number}`}
                   slug={route.slug}
                   number={route.number}
                   now={now}
@@ -916,7 +937,7 @@ function Board({
                 />
               ) : route.page === "run" ? (
                 <RunPage
-                  key={`${routeKey}#${route.runId}:${route.failure ?? ""}`}
+                  key={`${addressKey}#${route.runId}:${route.failure ?? ""}`}
                   slug={route.slug}
                   runId={route.runId}
                   failure={route.failure}
@@ -927,7 +948,7 @@ function Board({
               ) : (
                 <RepoPage
                   key={route.key}
-                  repoKey={route.key}
+                  repoKey={routeKey ?? route.key}
                   params={route}
                   row={routeRow}
                   snapshot={snapshot}
@@ -951,7 +972,7 @@ function Board({
                   groups={config.groups}
                   onSaveGroups={(next) => saveConfig({ ...config, groups: next })}
                   onEditGroups={editGroups}
-                  pinnedIds={pinIds}
+                  pinnedIds={pinnedIds}
                   onPinRun={addPin}
                 />
               )}
@@ -1042,7 +1063,7 @@ function Board({
               {(tab === "activity" || tab === "releases") && (
                 <Suspense fallback={tab === "activity" ? <ActivityLoading /> : <ReleaseLoading />}>
                   {tab === "activity" ? (
-                    <ActivityTab key={group?.name} group={group} />
+                    <ActivityTab key={group?.name} group={group} remote={snapshot.remote} />
                   ) : (
                     <ReleasesTab now={now} rows={rows} group={group} />
                   )}

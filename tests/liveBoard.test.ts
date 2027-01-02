@@ -464,6 +464,31 @@ describe("Board polling", () => {
     expect(github.fetchRepos).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes a repo renamed on GitHub when asked by its new name", async () => {
+    const board = new Board(normaliseConfig({ remoteOnly: ["Old/App"] }), new Cache(":memory:"), ci);
+    const repos = { "old/app": { slug: "New/App" } };
+    github.fetchRepos.mockResolvedValue({ viewer: "me", repos });
+    await board.refreshRemote(["Old/App"]);
+    await board.refreshRemote(["New/App"]);
+    expect(github.fetchRepos.mock.calls.map(([slugs]) => slugs)).toEqual([["Old/App"], ["Old/App"]]);
+    expect(board.snapshot.remote).toEqual(repos);
+  });
+
+  it("asks for the inbox and alerts of a repo renamed on GitHub by its new name too", async () => {
+    const config = normaliseConfig({ remoteOnly: ["Old/App", "Old/Hidden"], hidden: ["old/hidden"] });
+    const board = new Board(config, new Cache(":memory:"), ci);
+    const remote = { "old/app": { slug: "New/App" }, "old/hidden": { slug: "New/Hidden" } };
+    github.fetchRepos.mockResolvedValue({ viewer: "me", repos: remote });
+    await board.run("remote");
+    await board.run("remote");
+    expect(github.fetchInbox.mock.lastCall?.[1]).toEqual(["Old/App", "Old/Hidden", "New/App", "New/Hidden"]);
+    const alert = { threadId: "1", slug: "New/App", number: 2 } as IssueNotification;
+    github.fetchIssueNotifications.mockResolvedValueOnce([alert]);
+    await board.run("issueNotifications");
+    expect(github.fetchIssueNotifications).toHaveBeenLastCalledWith(["old/app", "new/app"]);
+    expect(board.snapshot.issueNotifications?.items).toEqual([alert]);
+  });
+
   it("merges only repos still on the board, clears the GitHub error, and reads the inbox after a write", async () => {
     const board = new Board(normaliseConfig({ remoteOnly: ["Org/App", "Org/Lib"] }), new Cache(":memory:"), ci);
     board.snapshot.githubError = "GitHub responded 502";

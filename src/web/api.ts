@@ -1429,7 +1429,9 @@ function takeRepoSearchRefreshes(client: QueryClient, previous: Snapshot | undef
       if (read.searchRefresh && read.searchRefresh !== previous.remoteReads?.[slug]?.searchRefresh) slugs.add(slug);
     }
   }
-  if (slugs.size) refreshRepoSearches(client, slugs);
+  // searches name a repo as GitHub does, which differs from its key once it was renamed
+  const named = new Set([...slugs].map((key) => snapshot.remote[key]?.slug.toLowerCase() ?? key));
+  if (named.size) refreshRepoSearches(client, named);
   return slugs;
 }
 
@@ -1445,11 +1447,15 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
     const before = new Set(old.pulls.map((pull) => pull.number));
     const after = new Set(repo.pulls.map((pull) => pull.number));
     if (old.pullCount !== repo.pullCount || before.size !== after.size || [...before].some((id) => !after.has(id))) {
-      if (focused.has(slug)) focusedChanges.add(slug);
+      if (focused.has(slug)) focusedChanges.add(repo.slug.toLowerCase());
       else changed = true;
       // Disappearing from this capped list does not prove a merge: it may have closed or moved out of the list.
       for (const number of before) {
-        if (!after.has(number)) void client.invalidateQueries({ queryKey: ["pull", slug.toLowerCase(), number] });
+        if (after.has(number)) continue;
+        // a page can be open under the repo's name from before a rename
+        for (const name of new Set([slug, repo.slug.toLowerCase()])) {
+          void client.invalidateQueries({ queryKey: ["pull", name, number] });
+        }
       }
     }
   }

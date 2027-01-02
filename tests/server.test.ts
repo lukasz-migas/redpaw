@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
@@ -27,15 +28,19 @@ import { ActionHistory } from "../src/server/history.ts";
 import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
+import { searchRequest } from "../src/server/routes/shared.ts";
 import { claimWorktree } from "../src/server/worktreeWrites.ts";
+import { remoteKey } from "../src/shared/board.ts";
 import {
   type BulkEvent,
   type BulkSyncPreview,
   type Config,
   DEFAULT_SHORTCUTS,
   HEALTH_CHECKS,
+  ISSUE_STATES,
   type JobSummary,
   type ReleaseRepo,
+  type RemoteRepo,
   type RunDetail,
   type Snapshot,
   type StashPreview,
@@ -801,6 +806,15 @@ it("keeps cached clones while their root is inaccessible and removes them after 
   }
 });
 
+it("keys a GitHub repo by the board's name, preferring a repo that has the name itself", () => {
+  const repo = (slug: string) => ({ slug }) as Snapshot["remote"][string];
+  const renamed = { "old/app": repo("New/App") };
+  expect(remoteKey(renamed, "Old/App")).toBe("old/app");
+  expect(remoteKey(renamed, "new/APP")).toBe("old/app");
+  expect(remoteKey(renamed, "Other/Repo")).toBe("other/repo");
+  expect(remoteKey({ ...renamed, "new/app": repo("New/App") }, "New/App")).toBe("new/app");
+});
+
 describe("write routes", () => {
   const refreshed: string[] = [];
   const ciCalls: unknown[][] = [];
@@ -906,6 +920,55 @@ describe("write routes", () => {
     expect(refreshed).toEqual([]);
   });
 
+  it("names the repos that are not on the board", async () => {
+    const error = async (url: string) =>
+      (await (await app.request(url, { headers: { host: "localhost" } }, LOCAL)).json()).error;
+    const hint = "not on the board. Check Settings > Repositories, then refresh the board.";
+    for (const url of ["/api/issues/search", "/api/pulls/search", "/api/deps"]) {
+      expect(await error(`${url}?repo=org/app&repo=other/repo`)).toBe(`other/repo is ${hint}`);
+      expect(await error(`${url}?repo=other/a&repo=other/b`)).toBe(`other/a, other/b are ${hint}`);
+      expect(await error(url)).toBe("Choose a GitHub repository, as owner/name");
+    }
+    expect(await error("/api/runs?slug=other/repo")).toBe(`other/repo is ${hint}`);
+  });
+
+  it("says in plain words that an item's repo may be missing from the board", async () => {
+    const error = async (url: string) =>
+      (await (await app.request(url, { headers: { host: "localhost" } }, LOCAL)).json()).error;
+    for (const [url, item] of [
+      ["/api/pull?slug=other/repo&number=1", "pull request number"],
+      ["/api/issue?slug=other/repo&number=1", "issue number"],
+      ["/api/run?slug=other/repo&runId=1", "number"],
+    ] as const) {
+      expect(await error(url)).toBe(
+        `This repository is not on the board, or the ${item} is not valid. Check Settings > Repositories, then refresh the board.`,
+      );
+    }
+  });
+
+  it("searches a repo once when it is asked for by its old and its new name", async () => {
+    const remote = { "old/app": { slug: "New/App" } as RemoteRepo, "org/lib": { slug: "Org/Lib" } as RemoteRepo };
+    const tracked = (slug: unknown) => remote[remoteKey(remote, String(slug)) as keyof typeof remote]?.slug ?? null;
+    const search = new Hono().get("/", (c) => {
+      const asked = searchRequest(c, ISSUE_STATES, tracked);
+      return asked instanceof Response ? asked : c.json(asked.filters.repos);
+    });
+    const response = await search.request("/?repo=Old/App&repo=New/App&repo=org/lib&q=42");
+    expect(await response.json()).toEqual(["New/App", "Org/Lib"]);
+  });
+
+  it("finds a repo renamed on GitHub by its old and its new name", async () => {
+    const runs = vi.fn(async () => []);
+    const remote = { "old/app": { slug: "New/App" } };
+    const renamed = { snapshot: { local: [], remote }, config: { hidden: [] } } as unknown as Board;
+    const other = createApp(renamed, new Cache(":memory:"), { ...noCi, listRepoRuns: runs }, noRemote());
+    for (const slug of ["new/app", "old/app"]) {
+      const response = await other.request(`/api/runs?slug=${slug}`, { headers: { host: "localhost" } }, LOCAL);
+      expect([slug, response.status]).toEqual([slug, 200]);
+      expect(runs).toHaveBeenLastCalledWith("New/App");
+    }
+  });
+
   it("refuses repos that are not on the board", async () => {
     for (const [url, body] of [
       ["/api/runs/rerun", { slug: "other/repo", runId: 1 }],
@@ -995,7 +1058,11 @@ describe("write routes", () => {
       ],
       ["/api/pull/auto-merge", { slug: "org/app", number: 1, method: "squash" }, "headSha is missing"],
       ["/api/pull/delete-branch", { slug: "org/app", number: 1 }, "branch is missing"],
-      ["/api/repo/delete-merged-branches", { slug: "org/elsewhere" }, "slug must be a repository on the board"],
+      [
+        "/api/repo/delete-merged-branches",
+        { slug: "org/elsewhere" },
+        "org/elsewhere is not on the board. Check Settings > Repositories, then refresh the board.",
+      ],
       [
         "/api/repo/prune-branches",
         { slug: "org/app", items: [{ branch: "old", sha: "main" }] },
@@ -2765,4 +2832,103 @@ describe("local actions", () => {
       entries: [{ type: "git.worktree", branch: "parallel", path: `${clone}-parallel`, status: "ok" }],
     });
   });
+});
+
+it("acts on a pull request in a clone whose repo was renamed on GitHub", async () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-renamed-")));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  try {
+    const bare = path.join(root, "upstream.git");
+    const clone = path.join(root, "app");
+    git(root, "init", "-q", "--bare", "-b", "main", bare);
+    git(root, "init", "-q", "-b", "main", clone);
+    for (const [key, value] of [
+      ["user.name", "t"],
+      ["user.email", "t@example.com"],
+      ["commit.gpgsign", "false"],
+    ] as const)
+      git(clone, "config", key, value);
+    const commit = (text: string) => {
+      writeFileSync(path.join(clone, "a.txt"), `${text}\n`);
+      git(clone, "add", "a.txt");
+      git(clone, "commit", "-qm", text);
+      return git(clone, "rev-parse", "HEAD");
+    };
+    const first = commit("first");
+    // the address keeps the old name; git reads the local repo in its place
+    git(clone, "remote", "add", "origin", "https://github.com/Old/App.git");
+    git(clone, "config", `url.${bare}.insteadOf`, "https://github.com/Old/App.git");
+    // #8 is open and changes the same line as #7, which is merged as its one commit
+    const open = commit("open");
+    git(clone, "push", "-q", "origin", "HEAD:refs/pull/8/head", `${first}:refs/heads/maintenance`);
+    git(clone, "reset", "-q", "--hard", first);
+    const head = commit("merged");
+    git(clone, "push", "-q", "origin", "main", "HEAD:refs/pull/7/head");
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "gh"),
+      `#!/bin/sh\n[ "$1" = auth ] && echo token && exit\necho "$@" > "${root}/args"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+
+    const refreshLocal = vi.fn(async () => undefined);
+    const local = [{ path: clone, name: "app", origin: true, slug: "Old/App", worktrees: [{ path: clone }] }];
+    const snapshot = { local, remote: { "old/app": { slug: "New/App" } } };
+    const board = { snapshot, config: { hidden: [] }, refreshLocal } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = async (url: string, body: unknown) => {
+      const headers = { host: "localhost", "content-type": "application/json" };
+      const response = await app.request(url, { method: "POST", headers, body: JSON.stringify(body) }, LOCAL);
+      return [response.status, await response.json()];
+    };
+
+    const pull = { slug: "New/App", number: 7 };
+    expect(await post("/api/git/worktree", { ...pull, path: clone, branch: "pr-7", headSha: head })).toEqual([
+      200,
+      { path: `${clone}-pr-7` },
+    ]);
+    expect(git(`${clone}-pr-7`, "rev-parse", "HEAD")).toBe(head);
+
+    expect(await post("/api/pull/checkout", pull)).toEqual([200, { ok: true }]);
+    expect(readFileSync(path.join(root, "args"), "utf8").trim()).toBe("pr checkout 7 --repo Old/App");
+    expect(refreshLocal).toHaveBeenLastCalledWith([clone], "layout");
+
+    const conflicts = new URLSearchParams({ slug: "New/App", number: "8", base: "main", branch: "open", head: open });
+    const listed = await app.request(`/api/pull/conflicts?${conflicts}`, { headers: { host: "localhost" } }, LOCAL);
+    expect([listed.status, await listed.json()]).toEqual([200, { files: ["a.txt"], inProgress: false }]);
+
+    const asked = vi.fn();
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      asked(JSON.parse(String(init.body)).variables);
+      const commits = {
+        totalCount: 1,
+        nodes: [{ commit: { oid: head, messageHeadline: "merged" } }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      };
+      const merged = { state: "MERGED", baseRefName: "main", headRefOid: head, mergeCommit: { oid: head }, commits };
+      return Response.json({ data: { repository: { pullRequest: merged } } });
+    });
+    for (const [kind, target, commits, text] of [
+      ["revert", "main", [], "first"],
+      ["backport", "maintenance", [head], "merged"],
+    ] as const) {
+      const request = { ...pull, path: clone, kind, headSha: head, target, branch: `${kind}-7`, commits };
+      const [status, plan] = await post("/api/pull/follow-up/preview", request);
+      expect([status, plan.changes]).toEqual([200, [expect.objectContaining({ sha: head })]]);
+      const confirmed = { ...request, confirmation: plan.confirmation };
+      expect(await post("/api/pull/follow-up/prepare", confirmed)).toEqual([
+        200,
+        expect.objectContaining({ status: "ready", path: `${clone}-${kind}-7` }),
+      ]);
+      expect(readFileSync(path.join(`${clone}-${kind}-7`, "a.txt"), "utf8")).toBe(`${text}\n`);
+    }
+    // GitHub still answers to the old name, which the clone's origin is checked against
+    expect(asked).toHaveBeenCalledWith({ owner: "Old", name: "App", number: 7, after: null });
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

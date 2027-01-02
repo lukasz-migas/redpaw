@@ -30,7 +30,13 @@ import {
   summarizeActivity,
 } from "../../shared/activity.ts";
 import { activityInGroup } from "../../shared/groups.ts";
-import { type ActivityItem, type ActivityKind, AI_PROVIDERS, type RepoGroup } from "../../shared/types.ts";
+import {
+  type ActivityItem,
+  type ActivityKind,
+  AI_PROVIDERS,
+  type RepoGroup,
+  type Snapshot,
+} from "../../shared/types.ts";
 import { post, useActivity, useConfig } from "../api.ts";
 import { BoardSlugs } from "../boardSlugs.ts";
 import { useListPlace } from "../listPlace.ts";
@@ -121,7 +127,14 @@ export function activityRange(query: URLSearchParams, today: Date): { from: stri
  * The "My activity" tab: your commits, pull requests, reviews and issues by day, with a copy and an
  * AI standup; only in the repos of `group` when one is picked.
  */
-export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
+export function ActivityTab({
+  group = null,
+  remote,
+}: {
+  group?: RepoGroup | null;
+  /** The GitHub repos of the board, to find the row of a renamed one. */
+  remote?: Snapshot["remote"];
+}) {
   const config = useConfig();
   const slugs = useContext(BoardSlugs);
   // in the address, so back and reload keep the period; a preset is kept by name, so it moves with the days
@@ -147,7 +160,7 @@ export function ActivityTab({ group = null }: { group?: RepoGroup | null }) {
   // dates typed in are used as they are; only the named past 24 hours start mid-day, so they are trimmed
   const preset = activityPreset(query);
   const since = preset ? presetStart(preset, new Date()) : null;
-  const items = activityInGroup(activity.data?.items ?? [], group).filter(
+  const items = activityInGroup(activity.data?.items ?? [], group, remote).filter(
     (item) => since === null || Date.parse(item.date) >= since,
   );
   const aiOn = config !== undefined && config.summaryAi.provider !== "none";

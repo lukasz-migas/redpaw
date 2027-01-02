@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { localKey } from "../shared/board.ts";
+import { localKey, remoteKey } from "../shared/board.ts";
 import type { LocalChanges, RemoteChanges, SnapshotPatch } from "../shared/snapshotPatch.ts";
 import type {
   Config,
@@ -514,7 +514,12 @@ export class Board {
     { inbox = false, searchRefresh }: { inbox?: boolean; searchRefresh?: string } = {},
   ): Promise<void> {
     if (slugs.length === 0) return Promise.resolve();
-    const keys = slugs.map((slug) => [slug.toLowerCase(), slug] as const);
+    // a repo renamed on GitHub is asked for by its new name, and read and kept under the board's
+    const known = this.boardSlugs();
+    const keys = slugs.map((slug) => {
+      const key = remoteKey(this.snapshot.remote, slug);
+      return [key, key === slug.toLowerCase() ? slug : (known.get(key) ?? slug)] as const;
+    });
     const waiting = this.waitingRemote;
     if (waiting) {
       for (const [key, slug] of keys) {
@@ -746,7 +751,15 @@ export class Board {
   /** The board repos eligible for issue alerts. */
   private issueAlertRepos(): string[] {
     const hidden = new Set(this.config.hidden);
-    return [...this.boardSlugs().keys()].filter((slug) => !hidden.has(slug));
+    const shown = [...this.boardSlugs().keys()].filter((slug) => !hidden.has(slug));
+    return this.withNewNames(shown).flatMap((slug) => (hidden.has(slug.toLowerCase()) ? [] : [slug.toLowerCase()]));
+  }
+
+  /** `slugs`, and the new names of those renamed or moved on GitHub, which is what its searches and alerts answer with. */
+  private withNewNames(slugs: string[]): string[] {
+    const known = new Set(slugs.map((slug) => slug.toLowerCase()));
+    const renamed = slugs.flatMap((slug) => this.snapshot.remote[slug.toLowerCase()]?.slug ?? []);
+    return [...slugs, ...renamed.filter((slug) => !known.has(slug.toLowerCase()))];
   }
 
   /** Refresh issue alerts on their own queue, keeping the previous read if GitHub is unavailable. */
@@ -774,7 +787,7 @@ export class Board {
   /** The inbox read again. Never throws: when the search fails, the last inbox stays with the reason. */
   private async inbox(slugs: string[]): Promise<Partial<Snapshot>> {
     try {
-      const { items, leftOut } = await fetchInbox(this.cache, slugs);
+      const { items, leftOut } = await fetchInbox(this.cache, this.withNewNames(slugs));
       return { inbox: items, inboxLeftOut: leftOut, inboxError: null };
     } catch (error) {
       return { inboxError: message(error) };

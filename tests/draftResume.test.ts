@@ -131,6 +131,15 @@ describe("resolving a target", () => {
     });
     expect(await resolveDraft({ ...target, kind: "pull-comment" }, rows, snapshot, client)).toContain("closed");
   });
+
+  it("finds the repo of a draft after it was renamed on GitHub", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ issue: { can: { comment: true } } }));
+    const renamed = { ...snapshot, remote: { "org/app": { slug: "New/App" } as RemoteRepo } };
+    const comment = (slug: string) =>
+      resolveDraft({ kind: "issue-comment", slug, number: 7 }, buildRows(renamed), renamed, client);
+    expect(await comment("New/App")).toEqual({ kind: "page", href: "#/issue/New/App/7" });
+    expect(await comment("other/app")).toContain("no longer on the board");
+  });
 });
 
 function select(option: HTMLSelectElement, value: string): void {
@@ -539,6 +548,39 @@ describe("the Drafts dialog", () => {
     expect(editor?.value).toBe("Half written issue");
     expect(document.querySelector("select")?.value).toBe("");
     await vi.waitFor(() => expect(document.activeElement).toBe(editor));
+  });
+
+  describe("for a repo renamed on GitHub since", () => {
+    const old = "redpaw:draft:issue:old/app#7:comment";
+    const moved = "redpaw:draft:issue:new/app#7:comment";
+    const onResume = vi.fn();
+    const open = async () => {
+      onResume.mockReset();
+      vi.stubGlobal("fetch", async () => Response.json({ issue: { can: { comment: true } } }));
+      const renamed = { ...snapshot, local: [], remote: { "old/app": { slug: "New/App" } as RemoteRepo } };
+      const props = { open: true, rows: buildRows(renamed), snapshot: renamed, now, onClose: () => {}, onResume };
+      const dialog = createElement(DraftsDialog, props);
+      await act(async () => root.render(createElement(QueryClientProvider, { client }, dialog)));
+      const resume = document.querySelector<HTMLButtonElement>('[aria-label="Resume issue comment for old/app #7"]');
+      await act(async () => resume?.click());
+    };
+
+    it("moves the draft to the form under the new name", async () => {
+      localStorage.setItem(old, JSON.stringify("Half written"));
+      await open();
+      expect(onResume).toHaveBeenCalledExactlyOnceWith(expect.anything(), "issue:new/app#7:comment");
+      expect([localStorage.getItem(old), localStorage.getItem(moved)]).toEqual([null, JSON.stringify("Half written")]);
+    });
+
+    it("keeps both drafts when the new name has one of its own", async () => {
+      localStorage.setItem(old, JSON.stringify({ draft: "Older", savedAt: now - 1000 }));
+      localStorage.setItem(moved, JSON.stringify({ draft: "Newer", savedAt: now }));
+      await open();
+      expect(onResume).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain("already has a draft under the new name");
+      expect(button("Copy text")).toBeDefined();
+      expect(listDrafts().map((draft) => draftText(draft))).toEqual(["Newer", "Older"]);
+    });
   });
 
   it("discards a draft even when its original form is still mounted", async () => {

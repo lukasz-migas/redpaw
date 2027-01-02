@@ -27,6 +27,39 @@ export function localKey(local: Pick<LocalRepo, "path" | "slug">): string {
   return local.slug?.toLowerCase() ?? local.path;
 }
 
+/**
+ * The key under which `remote` holds the repo `slug`. A repo renamed or moved on GitHub stays under
+ * the name its clone or the settings use, while GitHub answers with the new one; both find it. The
+ * lower-cased slug when the repo is not there.
+ */
+export function remoteKey(remote: Record<string, RemoteRepo>, slug: string): string {
+  const key = slug.toLowerCase();
+  if (remote[key]) return key;
+  return Object.keys(remote).find((other) => remote[other]?.slug?.toLowerCase() === key) ?? key;
+}
+
+/** Whether two slugs name the same repo, one of them perhaps its name before it was renamed or moved on GitHub. */
+export function sameRepo(remote: Record<string, RemoteRepo>, a: string | null | undefined, b: string): boolean {
+  const name = (slug: string) => (remote[remoteKey(remote, slug)]?.slug ?? slug).toLowerCase();
+  return !!a && name(a) === name(b);
+}
+
+/** The row with the key `key`, otherwise the one GitHub now gives that name (see `remoteKey`). */
+export function findRow(rows: readonly RepoRow[], key: string | null): RepoRow | null {
+  const wanted = key?.toLowerCase();
+  return (
+    rows.find((row) => row.key === key) ??
+    rows.find((row) => row.key === wanted) ??
+    rows.find((row) => wanted !== undefined && row.remote?.slug.toLowerCase() === wanted) ??
+    null
+  );
+}
+
+/** The lower-cased names of a row's repo: its key, and the name GitHub now gives it, which differs after a rename. */
+export function namesOf({ key, remote }: RepoRow): string[] {
+  return [key, remote?.slug.toLowerCase() ?? key];
+}
+
 /** One readable worktree of each clone, which names that clone; a repo row can hold several clones. */
 export function clonePaths(local: LocalRepo): string[] {
   return [
@@ -211,7 +244,9 @@ export function buildAttention(rows: RepoRow[], viewer: string | null, inbox: In
     localWork: [],
     inbox: [],
   };
-  const byKey = new Map(rows.map((row) => [row.key, row]));
+  // by GitHub's name too, which is the one an item has when its repo was renamed
+  const byKey = new Map(rows.map((row) => [row.remote?.slug.toLowerCase() ?? row.key, row]));
+  for (const row of rows) byKey.set(row.key, row);
   for (const item of inbox) {
     const row = byKey.get(item.slug.toLowerCase());
     if (row) attention.inbox.push({ row, item });

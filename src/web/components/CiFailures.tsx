@@ -1,7 +1,7 @@
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import type { RepoRow } from "../../shared/board.ts";
+import { findRow, type RepoRow } from "../../shared/board.ts";
 import { ciFailures, commitFailureSources } from "../../shared/ciFailures.ts";
 import type { PinState } from "../../shared/types.ts";
 import { readCommitFailures, usePullSearch } from "../api.ts";
@@ -68,8 +68,11 @@ export function CiFailures({
     if (searchScope && oldestSearchRead < boardReadAt) void refreshPulls({ cancelRefetch: false });
   }, [boardReadAt, oldestSearchRead, refreshPulls, searchScope]);
 
-  const slugs = new Set(rows.map(({ key }) => key));
-  const scopedPins = pins.filter(({ pin }) => slugs.has(pin.slug.toLowerCase()));
+  // a pin keeps the name its repo had when it was pinned; the failures go by the name GitHub gives it now
+  const scopedPins = pins.flatMap((state) => {
+    const row = findRow(rows, state.pin.slug);
+    return row ? [{ ...state, pin: { ...state.pin, slug: row.remote?.slug ?? state.pin.slug } }] : [];
+  });
   const failures = ciFailures(sources, new Map(commits.map(([key], index) => [key, reads[index] ?? {}])), scopedPins);
   const loading = reads.some((read) => read.isPending) || older.isLoading;
   const partial =

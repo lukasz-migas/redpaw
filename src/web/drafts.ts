@@ -282,6 +282,23 @@ export function listDrafts(now = Date.now()): SavedDraft[] {
   );
 }
 
+/**
+ * Move a draft of an issue or pull request to the keys its form uses now that its repo is called
+ * `slug`. Null, with nothing moved, when that form has a draft of its own.
+ */
+export function renameDraft(draft: SavedDraft, slug: string): SavedDraft | null {
+  const { target } = draft;
+  if (!("slug" in target) || target.slug.toLowerCase() === slug.toLowerCase()) return draft;
+  const rename = (key: string) => key.replace(`${target.slug}#`, `${slug.toLowerCase()}#`);
+  const id = rename(draft.id);
+  if (listDrafts().some((other) => other.id === id)) return null;
+  for (const key of draft.fields) {
+    localStorage.setItem(PREFIX + rename(key), localStorage.getItem(PREFIX + key) ?? "null");
+    localStorage.removeItem(PREFIX + key);
+  }
+  return { ...draft, id, target: { ...target, slug }, fields: draft.fields.map(rename) };
+}
+
 /** Read the current text for recovery, including titles and descriptions in form order. */
 export function draftText(draft: SavedDraft, now = Date.now()): string | null {
   const fields = draft.fields.flatMap((key) => {

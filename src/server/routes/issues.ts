@@ -1,6 +1,7 @@
 /** Issues: the issue browser, new issues, one issue and its writes (ADR 0014), and starting work (ADR 0017). */
 
 import type { Context, Hono } from "hono";
+import { remoteKey, sameRepo } from "../../shared/board.ts";
 import type { BulkIssueResult, LocalRepo, StartedWork } from "../../shared/types.ts";
 import { BULK_ISSUE_ACTIONS, BULK_ISSUE_LIMIT, ISSUE_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
@@ -19,7 +20,16 @@ import {
   linkBranch,
   reopenIssue,
 } from "../issues.ts";
-import { attempt, message, type RouteContext, readBody, searchRequest, strings, unknownRepo } from "./shared.ts";
+import {
+  attempt,
+  message,
+  type RouteContext,
+  readBody,
+  searchRequest,
+  strings,
+  unknownNumbered,
+  unknownRepo,
+} from "./shared.ts";
 
 /** Register the routes of issues. Every one names a repo on the board. */
 export function issueRoutes(
@@ -31,7 +41,7 @@ export function issueRoutes(
   /** Labels and assignable people of one repo, for the new-issue dialog. */
   app.get("/api/issue-options", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, () => issueOptions(cache, slug));
   });
 
@@ -45,14 +55,14 @@ export function issueRoutes(
   /** Recently updated issues and pull requests of a repo, for the "#" list of a text box. */
   app.get("/api/mentions", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, () => listMentions(cache, slug));
   });
 
   app.post("/api/issues", async (c) => {
     const body = await readBody(c);
     const slug = trackedSlug(body.slug);
-    if (!slug) return unknownRepo(c);
+    if (!slug) return unknownRepo(c, [body.slug], trackedSlug);
     const title = typeof body.title === "string" ? body.title.trim() : "";
     if (!title) return c.json({ error: "The issue needs a title" }, 400);
     const fields = { type: "issue.create" as const, summary: `Opened an issue: ${headline(title)}`, repo: slug };
@@ -77,8 +87,7 @@ export function issueRoutes(
 
   // ---- one issue (ADR 0014) ----
 
-  const unknownIssue = (c: Context) =>
-    c.json({ error: "slug must be a repository on the board and number an issue number" }, 400);
+  const unknownIssue = (c: Context) => unknownNumbered(c, "issue number");
 
   app.get("/api/issue", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));
@@ -249,7 +258,7 @@ export function issueRoutes(
     if (!target) return unknownIssue(c);
     if (typeof body.branch !== "string" || !body.branch) return c.json({ error: "branch must be a name" }, 400);
     const branch = body.branch;
-    const ofRepo = (repo: LocalRepo) => repo.slug?.toLowerCase() === target.slug.toLowerCase();
+    const ofRepo = (repo: LocalRepo) => sameRepo(board.snapshot.remote, repo.slug, target.slug);
     let clone: string;
     let worktree: string | null = null;
     if (body.worktree === null || body.worktree === undefined) {
@@ -266,7 +275,7 @@ export function issueRoutes(
       clone = found.repo.path;
       worktree = found.worktree.path;
     }
-    const base = board.snapshot.remote[target.slug.toLowerCase()]?.defaultBranch;
+    const base = board.snapshot.remote[remoteKey(board.snapshot.remote, target.slug)]?.defaultBranch;
     if (!base) return c.json({ error: "The default branch of this repository is not known yet" }, 400);
     const issueLink = { page: "issue" as const, slug: target.slug, number: target.number };
     const fields = {

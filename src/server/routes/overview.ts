@@ -65,7 +65,7 @@ export function overviewRoutes(app: Hono<AppEnv>, { board, cache, ai, record }: 
     };
     return attempt(c, 502, () =>
       record(c, fields, async () => {
-        const items = activityInGroup((await activity(from, to)).items, group).filter(
+        const items = activityInGroup((await activity(from, to)).items, group, board.snapshot.remote).filter(
           (item) => since === null || Date.parse(item.date) >= since,
         );
         if (items.length === 0) throw new Refusal("There is no activity to write about");

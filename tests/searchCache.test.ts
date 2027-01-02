@@ -153,6 +153,12 @@ it("updates the PR browser and removes the board's stale open entry after a conf
 
   expect(client.getQueryData(["pulls-search", all])).toMatchObject({ pages: [{ items: [{ state: "merged" }] }] });
   expect(client.getQueryData(["snapshot"])).toMatchObject({ remote: { "org/app": { pulls: [], pullCount: 0 } } });
+
+  // a repo renamed on GitHub stays under its old name
+  const pulls = [{ number: 1 }];
+  client.setQueryData(["snapshot"], { remote: { "old/app": { slug: "Org/App", pulls, pullCount: 1 } } });
+  mergedPull(client, "Org/App", 1);
+  expect(client.getQueryData(["snapshot"])).toMatchObject({ remote: { "old/app": { pulls: [], pullCount: 0 } } });
   expect(client.getQueryData(["pull", "org/app", 1])).toMatchObject({ state: "MERGED", can: { close: false } });
   invalidateSearches(client);
   client.clear();

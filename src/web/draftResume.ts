@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { canCommit, type RepoRow } from "../shared/board.ts";
+import { canCommit, findRow, type RepoRow } from "../shared/board.ts";
 import type { Snapshot } from "../shared/types.ts";
 import { changesQuery, issueQuery, pullPlanQuery, pullQuery, RequestError, readReleases } from "./api.ts";
 import type { DraftTarget } from "./drafts.ts";
@@ -42,7 +42,7 @@ function findWorktree(rows: readonly RepoRow[], path: string) {
 /** Why a draft can't resume, when its target can be checked from the board alone. */
 export function unavailableDraft(target: DraftTarget, rows: readonly RepoRow[]): string | null {
   if (target.kind === "legacy") return "This draft uses an older key whose form could not be identified.";
-  if ("slug" in target && !rows.some((row) => row.key === target.slug.toLowerCase())) {
+  if ("slug" in target && !findRow(rows, target.slug)) {
     return "This repository is no longer on the board.";
   }
   if (target.kind === "release" && !rows.some((row) => row.key === target.repoKey && row.local)) {

@@ -3,7 +3,8 @@
  * which filters every tab, and the server, which narrows bulk actions and standups to a group.
  */
 
-import type { ActivityItem, RepoGroup } from "./types.ts";
+import { remoteKey } from "./board.ts";
+import type { ActivityItem, RemoteRepo, RepoGroup } from "./types.ts";
 
 /** Longest name of a group. */
 export const MAX_GROUP_NAME = 40;
@@ -76,15 +77,16 @@ export function groupNameProblem(groups: readonly RepoGroup[], name: string, cur
   return null;
 }
 
-/** The board row key of the repo an activity item belongs to: its clone for a commit, else its slug. */
-export function activityKey(item: Pick<ActivityItem, "key" | "repo">): string {
-  return item.key ?? item.repo.toLowerCase();
+/** The board row key of the repo an activity item belongs to: its clone for a commit, else its slug in `remote`. */
+export function activityKey(item: Pick<ActivityItem, "key" | "repo">, remote: Record<string, RemoteRepo> = {}): string {
+  return item.key ?? remoteKey(remote, item.repo);
 }
 
 /** The activity items of the repos in `group`, or every item when there is no group. */
 export function activityInGroup<T extends Pick<ActivityItem, "key" | "repo">>(
   items: T[],
   group: RepoGroup | null,
+  remote?: Record<string, RemoteRepo>,
 ): T[] {
-  return group ? items.filter((item) => inGroup(group, activityKey(item))) : items;
+  return group ? items.filter((item) => inGroup(group, activityKey(item, remote))) : items;
 }

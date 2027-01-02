@@ -108,7 +108,7 @@ export async function refreshRepoPage(
 ): Promise<void> {
   await post("/api/repo/refresh", { key });
   if (tab === "actions") {
-    await client.refetchQueries({ queryKey: repoRunsKey(key), type: "active", exact: true }, { cancelRefetch: false });
+    await client.refetchQueries({ queryKey: repoRunsKey(slug), type: "active", exact: true }, { cancelRefetch: false });
   } else if (tab === "insights") {
     await client.refetchQueries({ queryKey: ["insights", key], type: "active" });
   } else if (tab === "release" || tab === "health") {

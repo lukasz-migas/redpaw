@@ -7,7 +7,7 @@
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { stream } from "hono/streaming";
-import { atPullHead, mainReadError, worktreeClonePaths, worktreeDir } from "../../shared/board.ts";
+import { atPullHead, mainReadError, remoteKey, sameRepo, worktreeClonePaths, worktreeDir } from "../../shared/board.ts";
 import { isAttachmentUrl } from "../../shared/markdown.ts";
 import type { FollowUpRequest } from "../../shared/pullFollowUp.ts";
 import {
@@ -68,6 +68,8 @@ import {
   searchRequest,
   sideOf,
   strings,
+  unknownNumbered,
+  unknownRepo,
   unreadableWorktree,
 } from "./shared.ts";
 
@@ -100,6 +102,10 @@ export function pullRoutes(
     retries,
   }: RouteContext,
 ): void {
+  /** The first clone of the repo `slug` on this machine. */
+  const cloneOf = (slug: string) =>
+    board.snapshot.local.find((repo) => sameRepo(board.snapshot.remote, repo.slug, slug));
+
   // ---- new pull requests (ADR 0013) ----
 
   /** A worktree on the board whose repo is on GitHub and on the board, for opening a pull request. */
@@ -192,8 +198,7 @@ export function pullRoutes(
     return attempt(c, 502, () => searchPulls(asked.filters, asked.page, c.req.query("queue") === "1"));
   });
 
-  const unknownPull = (c: Context) =>
-    c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);
+  const unknownPull = (c: Context) => unknownNumbered(c, "pull request number");
 
   /** The pull requests a request names as `pull`, repeated, each `slug#number`, or the answer that refuses it. */
   const namedPulls = (c: Context, max: number): { slug: string; number: number }[] | Response => {
@@ -254,8 +259,8 @@ export function pullRoutes(
     if (!target) return unknownPull(c);
     const clone = board.snapshot.local.find((repo) => repo.path === body.path);
     if (
-      !clone ||
-      clone.slug?.toLowerCase() !== target.slug.toLowerCase() ||
+      !clone?.slug ||
+      !sameRepo(board.snapshot.remote, clone.slug, target.slug) ||
       !worktreeClonePaths(clone).includes(clone.path)
     )
       return c.json({ error: "Choose a readable clone of the pull request's repository." }, 400);
@@ -275,11 +280,12 @@ export function pullRoutes(
       return c.json({ error: "Choose a target, follow-up branch and, for a backport, pull request commits." }, 400);
 
     const request: FollowUpRequest = { kind, headSha, target: base, branch, commits };
-    const path = clone.path;
+    // read under the clone's own name, which its origin is checked against
+    const { path, slug } = clone;
     return attempt(c, 502, () =>
       withWorktree(path, async () => {
         try {
-          const source = await readMergedPullSource(target.slug, target.number);
+          const source = await readMergedPullSource(slug, target.number);
           if (!confirm || typeof confirmation !== "string") return await previewFollowUp(path, source, request);
           const verb = kind === "revert" ? "revert" : "backport";
           const destination = worktreeDir(path, branch);
@@ -327,7 +333,7 @@ export function pullRoutes(
     if (!base || !/^[0-9a-f]{40}$/.test(head)) {
       return c.json({ error: "base must be a branch name and head a full commit id" }, 400);
     }
-    const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
+    const clone = cloneOf(target.slug);
     if (!clone) return c.json({ error: "This repository has no clone on this machine" }, 404);
     if (clone.error) return c.json({ error: "The clone could not be read" }, 409);
     const worktree =
@@ -531,13 +537,14 @@ export function pullRoutes(
       };
     },
     checkout: (slug, number) => {
-      const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === slug.toLowerCase());
+      const clone = cloneOf(slug);
       if (!clone) throw new Error("This repository has no clone on this machine");
       const error = mainReadError(clone);
       if (error) throw unreadableWorktree(error);
       return {
         summary: `Checked out #${number}`,
-        run: () => withWorktree(clone.path, () => checkoutPull(clone.path, number, slug)),
+        // by the clone's own name, so gh finds its origin also after a rename on GitHub
+        run: () => withWorktree(clone.path, () => checkoutPull(clone.path, number, clone.slug ?? slug)),
       };
     },
     base: (slug, number, body) => {
@@ -599,7 +606,7 @@ export function pullRoutes(
   /** Branches of a repo on the board, for changing the base of a pull request. */
   app.get("/api/pull/bases", async (c) => {
     const slug = trackedSlug(c.req.query("slug"));
-    if (!slug) return c.json({ error: "slug must be a repository on the board" }, 400);
+    if (!slug) return unknownRepo(c, [c.req.query("slug")], trackedSlug);
     return attempt(c, 502, async () => ({ branches: await listBranches(cache, slug) }));
   });
 
@@ -643,7 +650,7 @@ export function pullRoutes(
           afterMergeInBackground(board, history, { ...target, headSha: body.headSha }, device);
         }
         // after the action, so the board's own reads are not recorded as part of it
-        const clone = board.snapshot.local.find((repo) => repo.slug?.toLowerCase() === target.slug.toLowerCase());
+        const clone = cloneOf(target.slug);
         if (name === "checkout" && clone) await board.refreshLocal([clone.path], "layout");
         else if (name !== "checkout") void board.refreshRemote([target.slug], { inbox: true }).catch(() => undefined);
       } catch (error) {
@@ -831,12 +838,12 @@ export function pullRoutes(
 
   /** Open Renovate and Dependabot pull requests of the repos asked for (as `repo`, repeated), grouped by update. */
   app.get("/api/deps", async (c) => {
-    const slugs = (c.req.queries("repo") ?? []).map(trackedSlug);
-    if (slugs.length === 0 || slugs.some((slug) => slug === null)) {
-      return c.json({ error: "repo must name repositories on the board" }, 400);
-    }
+    const asked = c.req.queries("repo") ?? [];
+    const slugs = asked.map(trackedSlug);
+    if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c, asked, trackedSlug);
     // a repo whose default branch has checks runs CI; one the board has not read counts as running it
-    const hasChecks = (slug: string) => board.snapshot.remote[slug.toLowerCase()]?.defaultBranchChecks !== null;
+    const { remote } = board.snapshot;
+    const hasChecks = (slug: string) => remote[remoteKey(remote, slug)]?.defaultBranchChecks !== null;
     return attempt(c, 502, () => fetchDepUpdates([...new Set(slugs as string[])], hasChecks));
   });
 

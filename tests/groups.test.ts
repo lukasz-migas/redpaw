@@ -13,7 +13,7 @@ import {
   replaceGroup,
   withMember,
 } from "../src/shared/groups.ts";
-import type { RepoGroup } from "../src/shared/types.ts";
+import type { RemoteRepo, RepoGroup } from "../src/shared/types.ts";
 import { groupItems } from "../src/web/components/CommandPalette.tsx";
 import { NO_GROUP, sectionsOf } from "../src/web/components/RepoTable.tsx";
 import {
@@ -86,6 +86,10 @@ describe("repo group membership", () => {
     expect(activityKey(review)).toBe("org/app");
     expect(activityInGroup([commit, review, elsewhere], stack)).toEqual([commit, review]);
     expect(activityInGroup([elsewhere], null)).toEqual([elsewhere]);
+    const renamed = { "org/app": { slug: "New/App" } as RemoteRepo };
+    const moved = { ...review, repo: "New/App" };
+    expect(activityInGroup([moved], stack)).toEqual([]);
+    expect(activityInGroup([moved], stack, renamed)).toEqual([moved]);
   });
 });
 

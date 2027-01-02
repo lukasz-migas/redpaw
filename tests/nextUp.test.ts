@@ -127,6 +127,13 @@ describe("buildQueue", () => {
     ]);
   });
 
+  it.each(["Old/App", "Org/App"])("leaves out one set to merge when green as %s in a renamed repo", (slug) => {
+    const rows = buildRows({ local: [], remote: { "old/app": remote({ pulls: [pull(1), pull(7)] }) } });
+    const greenMerges = [{ slug, number: 7, state: "waiting" } as GreenMerge];
+    const items = buildQueue(buildAttention(rows, "Me", []), rows, { viewer: "Me", greenMerges });
+    expect(listed(items)).toEqual([["merge", 1]]);
+  });
+
   it("lists something once, under its first action, and unseen before seen before older", () => {
     const seen = { [url(5)]: "2026-12-05T00:00:00Z" };
     const items = queue(
@@ -179,6 +186,12 @@ describe("buildQueue", () => {
     expect(numbers({ repos: ["ORG/LIB"] })).toEqual([9]);
     expect(numbers({ reasons: ["assigned"] })).toEqual([8]);
     expect(numbers({ unseen: true })).toEqual([1, 9]);
+  });
+
+  it.each(["Old/App", "Org/App"])("filters by a repo renamed on GitHub as %s", (slug) => {
+    const rows = buildRows({ local: [], remote: { "old/app": remote({ pulls: [pull(1)] }) } });
+    const items = buildQueue(buildAttention(rows, "Me", []), rows, { viewer: "Me" });
+    expect(listed(scopeQueue(items, { repos: [slug], reasons: [], unseen: false }, {}))).toEqual([["merge", 1]]);
   });
 });
 
