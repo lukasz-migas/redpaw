@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiProvider } from "../src/server/ai.ts";
 import { createApp } from "../src/server/app.ts";
@@ -27,6 +28,7 @@ import { ActionHistory } from "../src/server/history.ts";
 import * as releaseDrafts from "../src/server/releaseDrafts.ts";
 import { Remote } from "../src/server/remote.ts";
 import { eventSender } from "../src/server/routes/board.ts";
+import { searchRequest } from "../src/server/routes/shared.ts";
 import { claimWorktree } from "../src/server/worktreeWrites.ts";
 import { remoteKey } from "../src/shared/board.ts";
 import {
@@ -35,8 +37,10 @@ import {
   type Config,
   DEFAULT_SHORTCUTS,
   HEALTH_CHECKS,
+  ISSUE_STATES,
   type JobSummary,
   type ReleaseRepo,
+  type RemoteRepo,
   type RunDetail,
   type Snapshot,
   type StashPreview,
@@ -926,6 +930,31 @@ describe("write routes", () => {
       expect(await error(url)).toBe("Choose a GitHub repository, as owner/name");
     }
     expect(await error("/api/runs?slug=other/repo")).toBe(`other/repo is ${hint}`);
+  });
+
+  it("says in plain words that an item's repo may be missing from the board", async () => {
+    const error = async (url: string) =>
+      (await (await app.request(url, { headers: { host: "localhost" } }, LOCAL)).json()).error;
+    for (const [url, item] of [
+      ["/api/pull?slug=other/repo&number=1", "pull request number"],
+      ["/api/issue?slug=other/repo&number=1", "issue number"],
+      ["/api/run?slug=other/repo&runId=1", "number"],
+    ] as const) {
+      expect(await error(url)).toBe(
+        `This repository is not on the board, or the ${item} is not valid. Check Settings > Repositories, then refresh the board.`,
+      );
+    }
+  });
+
+  it("searches a repo once when it is asked for by its old and its new name", async () => {
+    const remote = { "old/app": { slug: "New/App" } as RemoteRepo, "org/lib": { slug: "Org/Lib" } as RemoteRepo };
+    const tracked = (slug: unknown) => remote[remoteKey(remote, String(slug)) as keyof typeof remote]?.slug ?? null;
+    const search = new Hono().get("/", (c) => {
+      const asked = searchRequest(c, ISSUE_STATES, tracked);
+      return asked instanceof Response ? asked : c.json(asked.filters.repos);
+    });
+    const response = await search.request("/?repo=Old/App&repo=New/App&repo=org/lib&q=42");
+    expect(await response.json()).toEqual(["New/App", "Org/Lib"]);
   });
 
   it("finds a repo renamed on GitHub by its old and its new name", async () => {

@@ -1451,7 +1451,11 @@ function refreshChangedPulls(client: QueryClient, previous: Snapshot | undefined
       else changed = true;
       // Disappearing from this capped list does not prove a merge: it may have closed or moved out of the list.
       for (const number of before) {
-        if (!after.has(number)) void client.invalidateQueries({ queryKey: ["pull", repo.slug.toLowerCase(), number] });
+        if (after.has(number)) continue;
+        // a page can be open under the repo's name from before a rename
+        for (const name of new Set([slug, repo.slug.toLowerCase()])) {
+          void client.invalidateQueries({ queryKey: ["pull", name, number] });
+        }
       }
     }
   }

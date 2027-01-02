@@ -221,6 +221,21 @@ it("lists the failure of a workflow pinned under either name of a repo renamed o
   expect([...mount.querySelectorAll("li > div > a")].map((link) => link.textContent).sort()).toEqual(["CI 1", "CI 2"]);
 });
 
+it("lists a run once when its pin has the old name of a repo renamed on GitHub", async () => {
+  const now = new Date().toISOString();
+  const { run } = failedRun(now);
+  const sha = "a".repeat(40);
+  const failing = { ...remote, slug: "New/App", defaultBranchSha: sha, defaultBranchChecks: "FAILURE" } as RemoteRepo;
+  const renamed = buildRows({ local: [], remote: { "old/app": { ...failing, pulls: [], pullCount: 0 } } });
+  const url = "https://github.com/New/App/actions/runs/3";
+  const pin = { id: "old", slug: "Old/App", workflowId: 1, workflowName: "CI", branch: "main" };
+  client.setQueryData(["ci-failure-checks", `new/app@${sha}`], { checks: [{ name: "Tests", url }] });
+  await show(
+    createElement(CiFailures, { rows: renamed, pins: [{ pin, runs: [{ ...run, url }] }], viewer: null, remoteAt: now }),
+  );
+  expect(mount.querySelectorAll("li")).toHaveLength(1);
+});
+
 async function loadInputs(plan: WorkflowDispatchPlan, submit = vi.fn()) {
   client.setQueryData(["workflows", slug], {
     workflows: [{ id: 42, name: "Deploy", state: "active" }],

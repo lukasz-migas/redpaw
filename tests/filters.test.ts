@@ -79,6 +79,12 @@ describe("searchFilters", () => {
     expect(searchFilters(fields, "gone/away", rows).repos).toEqual(["Org/App", "Org/Lib"]);
   });
 
+  it("keeps to a repo renamed on GitHub when the address has either name", () => {
+    const board = [{ ...row("Old", "App"), remote: { slug: "New/App" } } as RepoRow, row("Org", "Lib")];
+    for (const name of ["Old/App", "new/app"]) expect(searchFilters(fields, name, board).repos).toEqual(["New/App"]);
+    expect(reposNotShown(["Old/App", "New/App", "Gone/Away"], board)).toEqual(["Gone/Away"]);
+  });
+
   it("searches every item of the repos the text names in full, as GitHub search does not match repo names", () => {
     const board = [...rows, row("Org", "napari-plot"), row("Other", "napari-plot")];
     expect(searchFilters({ ...fields, text: " NAPARI-plot " }, null, board)).toMatchObject({

@@ -224,7 +224,7 @@ export function ciRoutes(app: Hono<AppEnv>, { board, cache, ci, trackedSlug, num
     const target = numbered(c.req.query("slug"), c.req.query("runId"));
     const tries = Number(c.req.query("attempt"));
     if (!target || !Number.isSafeInteger(tries) || tries < 2) {
-      return c.json({ error: "slug must be a repository on the board, runId a number and attempt 2 or more" }, 400);
+      return unknownNumbered(c, "run number or attempt");
     }
     return attempt(c, 502, () => compareAttempts(ci, cache, target.slug, target.id, tries));
   });

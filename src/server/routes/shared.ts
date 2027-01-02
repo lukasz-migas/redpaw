@@ -197,9 +197,11 @@ export const unknownRepo = (c: Context, asked: unknown[], trackedSlug: RouteCont
   const error = `${unknown.join(", ")} ${are} not on the board. Check Settings > Repositories, then refresh the board.`;
   return c.json({ error }, 400);
 };
-/** Answer 400: the request names no repository on the board, or no positive run, job or item number. */
-export const unknownNumbered = (c: Context) =>
-  c.json({ error: "slug must be a repository on the board and the id a number" }, 400);
+/** Answer 400: the request names no repository on the board, or no valid `item`, such as a positive run number. */
+export const unknownNumbered = (c: Context, item = "number") => {
+  const error = `This repository is not on the board, or the ${item} is not valid. Check Settings > Repositories, then refresh the board.`;
+  return c.json({ error }, 400);
+};
 
 /**
  * Answer with the action's result, or with its error under the given status; a `Refusal` under
@@ -254,6 +256,8 @@ export function searchRequest<State extends string>(
   const asked = c.req.queries("repo") ?? [];
   const slugs = asked.map(trackedSlug);
   if (slugs.length === 0 || slugs.some((slug) => slug === null)) return unknownRepo(c, asked, trackedSlug);
+  // the old and the new name of a renamed repo are one repo
+  const repos = [...new Set(slugs as string[])];
   const state = states.find((name) => name === (c.req.query("state") ?? "open"));
   if (!state) return c.json({ error: `state must be ${states.join(", ")}` }, 400);
   const assignee = c.req.query("assignee")?.trim() ?? "";
@@ -274,6 +278,6 @@ export function searchRequest<State extends string>(
   // a label or assignee wins over "no label" or "no assignee", which would match nothing with it
   const noLabel = c.req.query("nolabel") === "1" && !label.trim();
   const noAssignee = c.req.query("noassignee") === "1" && !assignee;
-  const filters = { repos: slugs as string[], state, text, label, assignee, author, noLabel, noAssignee, sort };
+  const filters = { repos, state, text, label, assignee, author, noLabel, noAssignee, sort };
   return { filters, page };
 }

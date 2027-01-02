@@ -20,7 +20,16 @@ import {
   linkBranch,
   reopenIssue,
 } from "../issues.ts";
-import { attempt, message, type RouteContext, readBody, searchRequest, strings, unknownRepo } from "./shared.ts";
+import {
+  attempt,
+  message,
+  type RouteContext,
+  readBody,
+  searchRequest,
+  strings,
+  unknownNumbered,
+  unknownRepo,
+} from "./shared.ts";
 
 /** Register the routes of issues. Every one names a repo on the board. */
 export function issueRoutes(
@@ -78,8 +87,7 @@ export function issueRoutes(
 
   // ---- one issue (ADR 0014) ----
 
-  const unknownIssue = (c: Context) =>
-    c.json({ error: "slug must be a repository on the board and number an issue number" }, 400);
+  const unknownIssue = (c: Context) => unknownNumbered(c, "issue number");
 
   app.get("/api/issue", async (c) => {
     const target = pullTarget(c.req.query("slug"), c.req.query("number"));

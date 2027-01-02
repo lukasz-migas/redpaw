@@ -68,6 +68,7 @@ import {
   searchRequest,
   sideOf,
   strings,
+  unknownNumbered,
   unknownRepo,
   unreadableWorktree,
 } from "./shared.ts";
@@ -197,8 +198,7 @@ export function pullRoutes(
     return attempt(c, 502, () => searchPulls(asked.filters, asked.page, c.req.query("queue") === "1"));
   });
 
-  const unknownPull = (c: Context) =>
-    c.json({ error: "slug must be a repository on the board and number a pull request number" }, 400);
+  const unknownPull = (c: Context) => unknownNumbered(c, "pull request number");
 
   /** The pull requests a request names as `pull`, repeated, each `slug#number`, or the answer that refuses it. */
   const namedPulls = (c: Context, max: number): { slug: string; number: number }[] | Response => {

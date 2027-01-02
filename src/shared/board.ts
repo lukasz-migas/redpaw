@@ -55,6 +55,11 @@ export function findRow(rows: readonly RepoRow[], key: string | null): RepoRow |
   );
 }
 
+/** The lower-cased names of a row's repo: its key, and the name GitHub now gives it, which differs after a rename. */
+export function namesOf({ key, remote }: RepoRow): string[] {
+  return [key, remote?.slug.toLowerCase() ?? key];
+}
+
 /** One readable worktree of each clone, which names that clone; a repo row can hold several clones. */
 export function clonePaths(local: LocalRepo): string[] {
   return [

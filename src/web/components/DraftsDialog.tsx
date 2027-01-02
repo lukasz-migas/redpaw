@@ -2,11 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import type { RepoRow } from "../../shared/board.ts";
+import { findRow, type RepoRow } from "../../shared/board.ts";
 import type { Snapshot } from "../../shared/types.ts";
 import { ago } from "../api.ts";
 import { type DraftDestination, draftLabel, resolveDraft, unavailableDraft } from "../draftResume.ts";
-import { discardDraft, draftText, listDrafts, reloadDraftForm, type SavedDraft } from "../drafts.ts";
+import { discardDraft, draftText, listDrafts, reloadDraftForm, renameDraft, type SavedDraft } from "../drafts.ts";
 import { errorMessage, showToast } from "../toast.ts";
 import { TEXTAREA } from "./form.tsx";
 
@@ -53,9 +53,16 @@ export function DraftsDialog({
       if (pending.current !== request) return;
       if (typeof destination === "string") return failed(destination, false);
       const current = listDrafts();
-      const field = current.find(({ id }) => id === draft.id)?.fields[0];
-      if (!field) return setDrafts(current);
-      reloadDraftForm(draft.id);
+      const found = current.find(({ id }) => id === draft.id);
+      if (!found) return setDrafts(current);
+      const slug = "slug" in found.target ? findRow(rows, found.target.slug)?.remote?.slug : undefined;
+      const moved = slug ? renameDraft(found, slug) : found;
+      if (!moved) {
+        return failed("The repository was renamed, and this item already has a draft under the new name.", false);
+      }
+      const field = moved.fields[0];
+      if (!field) return;
+      reloadDraftForm(moved.id);
       resumed.current = true;
       onResume(destination, field);
     } catch (error) {

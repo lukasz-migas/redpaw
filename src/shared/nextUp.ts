@@ -3,7 +3,7 @@
  * viewer, each with its next action. Pure functions, so the page and the tests share them.
  */
 
-import { type Attention, type AttentionScope, isFailing, isUnseen, type RepoRow } from "./board.ts";
+import { type Attention, type AttentionScope, isFailing, isUnseen, namesOf, type RepoRow } from "./board.ts";
 import type { Collision, CollisionSide, GreenMerge, InboxItem, PullSummary, QueueMark } from "./types.ts";
 
 /** What to do about an item, most pressing first: the order of the queue. */
@@ -134,7 +134,9 @@ export function buildQueue(
     greenMerges.filter(({ state }) => state === "waiting").map(({ slug, number }) => `${slug.toLowerCase()}#${number}`),
   );
   for (const { row, pull } of myPulls) {
-    const action = ownPullAction(pull, merging.has(`${row.remote?.slug.toLowerCase() ?? row.key}#${pull.number}`));
+    // a merge keeps the name its repo had when it was set, perhaps before a rename
+    const waiting = namesOf(row).some((name) => merging.has(`${name}#${pull.number}`));
+    const action = ownPullAction(pull, waiting);
     if (action) drafts.push(ofPull(row, pull, action, action === "address-review" ? pull.updatedAt : pull.headSha));
   }
   for (const { row, item } of inbox) {
@@ -215,7 +217,7 @@ export function scopeQueue(queue: QueueItem[], scope: AttentionScope, seen: Reco
   const repos = new Set(scope.repos.map((slug) => slug.toLowerCase()));
   return queue.filter(
     ({ row, inbox }) =>
-      (repos.size === 0 || repos.has(row.key)) &&
+      (repos.size === 0 || namesOf(row).some((name) => repos.has(name))) &&
       (scope.reasons.length === 0 || inbox?.reasons.some((reason) => scope.reasons.includes(reason))) &&
       (!scope.unseen || !inbox || isUnseen(inbox, seen)),
   );

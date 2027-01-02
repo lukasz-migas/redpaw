@@ -34,7 +34,15 @@ import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { cn } from "@/lib/utils";
 import type { Attention, AttentionScope, RepoRow } from "../../shared/board.ts";
-import { canCommit, commitManyLabel, hasLocalWork, isUnseen, pullNudges } from "../../shared/board.ts";
+import {
+  canCommit,
+  commitManyLabel,
+  findRow,
+  hasLocalWork,
+  isUnseen,
+  namesOf,
+  pullNudges,
+} from "../../shared/board.ts";
 import { isGreenUpdate } from "../../shared/depUpdates.ts";
 import {
   isPutAway,
@@ -698,7 +706,7 @@ function SnoozeMenu({
 
 /** The slugs of `chosen` that are not a GitHub repo among `rows`, whatever their case. */
 export function reposNotShown(chosen: string[], rows: RepoRow[]): string[] {
-  const shown = new Set(rows.flatMap((row) => (row.remote ? [row.key] : [])));
+  const shown = new Set(rows.flatMap((row) => (row.remote ? namesOf(row) : [])));
   return chosen.filter((slug) => !shown.has(slug.toLowerCase()));
 }
 
@@ -716,12 +724,8 @@ function RepoPicker({
   onChange: (repos: string[]) => void;
 }) {
   const picked = new Set(chosen.map((slug) => slug.toLowerCase()));
-  const toggle = (slug: string) =>
-    onChange(
-      picked.has(slug.toLowerCase())
-        ? chosen.filter((other) => other.toLowerCase() !== slug.toLowerCase())
-        : [...chosen, slug],
-    );
+  const isPicked = (row: RepoRow) => namesOf(row).some((name) => picked.has(name));
+  const without = (names: string[]) => chosen.filter((slug) => !names.includes(slug.toLowerCase()));
   const gone = reposNotShown(chosen, rows);
   return (
     <FilterPopover label="Repositories" icon={FolderGit2} count={chosen.length} className="p-2">
@@ -735,7 +739,13 @@ function RepoPicker({
               key={row.key}
               className="flex items-center gap-2 rounded-md px-1 py-1 hover:bg-muted pointer-coarse:min-h-11"
             >
-              <input type="checkbox" checked={picked.has(row.key)} onChange={() => toggle(row.remote?.slug ?? "")} />
+              <input
+                type="checkbox"
+                checked={isPicked(row)}
+                onChange={() =>
+                  onChange(isPicked(row) ? without(namesOf(row)) : [...chosen, row.remote?.slug ?? row.key])
+                }
+              />
               <span className="truncate">
                 {row.owner}/{row.name}
               </span>
@@ -749,7 +759,7 @@ function RepoPicker({
             key={slug}
             className="flex items-center gap-2 rounded-md px-1 py-1 text-muted-foreground hover:bg-muted pointer-coarse:min-h-11"
           >
-            <input type="checkbox" checked onChange={() => toggle(slug)} />
+            <input type="checkbox" checked onChange={() => onChange(without([slug.toLowerCase()]))} />
             <span className="truncate">{slug} (not on the board)</span>
           </label>
         ))}
@@ -959,10 +969,9 @@ export function searchFieldsOfQuery<State extends string>(
   };
 }
 
-/** The slug of the repo `repo` names (in any case) among `rows`, or null when it is not on the board. */
+/** The slug of the repo `repo` names (in any case, or as before a rename) among `rows`, or null when it is not on the board. */
 function chosenRepo(repo: string | null, rows: RepoRow[]): string | null {
-  const wanted = repo?.toLowerCase();
-  return rows.find((row) => wanted && row.remote?.slug.toLowerCase() === wanted)?.remote?.slug ?? null;
+  return findRow(rows, repo)?.remote?.slug ?? null;
 }
 
 /**

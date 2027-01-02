@@ -18,6 +18,11 @@ import type {
 } from "../src/shared/types.ts";
 import { App } from "../src/web/App.tsx";
 import { SettingsDialog } from "../src/web/components/SettingsDialog.tsx";
+// App loads these on first use; loaded here, so that no test waits for it on a busy machine
+import "../src/web/components/IssuePage.tsx";
+import "../src/web/components/PullPage.tsx";
+import "../src/web/components/RepoPage.tsx";
+import "../src/web/components/RunPage.tsx";
 
 // the board keeps a repo renamed on GitHub under its old name, from its clone or the settings
 const renamed = { slug: "New/App", url: "https://github.com/New/App", defaultBranch: "main" } as RemoteRepo;
@@ -72,7 +77,7 @@ const button = (text: string) =>
   [...document.querySelectorAll("button")].find((element) => element.textContent?.trim() === text);
 
 /** Show the whole app at `hash`, with the board's data in place and every other read unanswered. */
-async function open(hash: string, board = snapshot): Promise<void> {
+async function open(hash: string, board = snapshot, settings = config): Promise<void> {
   vi.stubGlobal("__APP_VERSION__", "0.0.0");
   vi.stubGlobal(
     "EventSource",
@@ -84,7 +89,7 @@ async function open(hash: string, board = snapshot): Promise<void> {
   vi.stubGlobal("fetch", () => new Promise(() => undefined));
   client.setQueryData(["session"], { local: true, paired: true, readOnly: false });
   client.setQueryData(["snapshot"], board);
-  client.setQueryData(["config"], { ...config, agentHandoff: true });
+  client.setQueryData(["config"], { ...settings, agentHandoff: true });
   window.location.hash = hash;
   await show(createElement(App));
 }
@@ -114,6 +119,33 @@ it.each(["old/app", "new/app"])("opens the repo's page at %s", async (key) => {
     expect(mount.querySelector("h1")?.textContent).toBe("New/App");
   });
   expect(mount.textContent).toContain("Not cloned on this machine");
+});
+
+it("shows a workflow pinned under the old name as pinned", async () => {
+  const url = "https://github.com/New/App/actions/runs/3";
+  const run = { id: 3, workflowId: 1, workflowName: "Tests", branch: "main", title: "Fix", status: "queued", url };
+  client.setQueryData(["repo-runs", "new/app"], [run, { ...run, id: 4, workflowId: 2 }]);
+  const board = { ...snapshot, pins: [pin("Old/App")] };
+  await open("#/repo/old/app?tab=actions", board, { ...config, pins: board.pins.map((state) => state.pin) });
+  await vi.waitFor(async () => {
+    await act(async () => undefined);
+    expect(mount.querySelectorAll('button[aria-label^="Pin"]')).toHaveLength(2);
+  });
+  expect(mount.querySelectorAll('button[aria-label="Pinned"]')).toHaveLength(1);
+});
+
+it("filters the attention list by a repo picked under its new name", async () => {
+  const mine = { number: 7, title: "Add a feature", author: "ann", checks: "FAILURE", reviewRequested: [] };
+  const repo = { ...remote["old/app"], pulls: [mine], pullCount: 1 } as unknown as RemoteRepo;
+  await open("#/?repos=New/App", { ...snapshot, remote: { "old/app": repo } });
+  expect(mount.textContent).toContain("Add a feature");
+  await act(async () =>
+    [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Repositories1"))?.click(),
+  );
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')];
+  expect(boxes().map((box) => box.checked)).toEqual([true]);
+  await act(async () => boxes()[0]?.click());
+  expect(window.location.hash).not.toContain("repos=");
 });
 
 describe.each(["Old/App", "New/App"])("the pages of a cloned repo opened as %s", (slug) => {

@@ -629,6 +629,13 @@ function Board({
   const pins = snapshot.pins.filter(
     (state) => pinIds.has(state.pin.id) && (!group || inGroup(group, remoteKey(snapshot.remote, state.pin.slug))),
   );
+  // a pin of a repo renamed on GitHub since also counts under the new name, which its run pages use
+  const pinnedIds = new Set(
+    config.pins.flatMap(({ id, slug, workflowId, branch }) => {
+      const current = snapshot.remote[remoteKey(snapshot.remote, slug)]?.slug ?? slug;
+      return [id, pinId(current, workflowId, branch)];
+    }),
+  );
   const routeRow = rows.find((row) => row.key === routeKey) ?? null;
   const resumeDraft = (destination: DraftDestination, field: string) => {
     setDraftsOpen(false);
@@ -658,7 +665,7 @@ function Board({
   const waiting = waitingForYou(snapshot.releaseRun ?? null).length;
   if (waiting > 0) counts.releases = waiting;
   const addPin = (pin: Pin) => {
-    if (!pinIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
+    if (!pinnedIds.has(pin.id)) saveConfig({ ...config, pins: [...config.pins, pin] });
   };
   const unconfigured = config.roots.length + config.repos.length + config.remoteOnly.length === 0;
   // folders to scan are set, the first scan is done, and they hold nothing: say why, not an empty board
@@ -965,7 +972,7 @@ function Board({
                   groups={config.groups}
                   onSaveGroups={(next) => saveConfig({ ...config, groups: next })}
                   onEditGroups={editGroups}
-                  pinnedIds={pinIds}
+                  pinnedIds={pinnedIds}
                   onPinRun={addPin}
                 />
               )}

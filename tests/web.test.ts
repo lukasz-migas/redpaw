@@ -262,15 +262,17 @@ describe("GitHub pull request changes", () => {
     const repo = { slug: "New/App", pulls: [{ number: 7 }], pullCount: 1 } as RemoteRepo;
     const searchKey = ["pulls-search", { repos: ["New/App"] }];
     const pullKey = ["pull", "new/app", 7];
+    const oldPullKey = ["pull", "old/app", 7]; // of a page opened at its old address
     const stale = (key: unknown[]) => client.getQueryState(key)?.isInvalidated;
     client.setQueryData(searchKey, { pages: [], pageParams: [] });
     client.setQueryData(pullKey, { state: "OPEN" });
+    client.setQueryData(oldPullKey, { state: "OPEN" });
     takeStreamSnapshot(client, { remote: { "old/app": repo } } as unknown as Snapshot);
     takeStreamPatch(client, {
       remoteReads: { "old/app": { at: null, searchRefresh: "focused" } },
       remoteChanges: { changed: { "old/app": { ...repo, pulls: [], pullCount: 0 } }, removed: [] },
     });
-    expect([stale(searchKey), stale(pullKey)]).toEqual([true, true]);
+    expect([stale(searchKey), stale(pullKey), stale(oldPullKey)]).toEqual([true, true, true]);
     // once more when GitHub search has had time to index the change
     client.setQueryData(searchKey, { pages: [], pageParams: [] });
     expect(stale(searchKey)).toBe(false);
