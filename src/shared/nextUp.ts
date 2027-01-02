@@ -134,7 +134,7 @@ export function buildQueue(
     greenMerges.filter(({ state }) => state === "waiting").map(({ slug, number }) => `${slug.toLowerCase()}#${number}`),
   );
   for (const { row, pull } of myPulls) {
-    const action = ownPullAction(pull, merging.has(`${row.key}#${pull.number}`));
+    const action = ownPullAction(pull, merging.has(`${row.remote?.slug.toLowerCase() ?? row.key}#${pull.number}`));
     if (action) drafts.push(ofPull(row, pull, action, action === "address-review" ? pull.updatedAt : pull.headSha));
   }
   for (const { row, item } of inbox) {

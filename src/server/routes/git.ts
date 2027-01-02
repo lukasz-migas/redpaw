@@ -3,7 +3,7 @@
 import type { Hono } from "hono";
 import { stream } from "hono/streaming";
 import { commitChoice } from "../../shared/ai.ts";
-import { localKey, mainReadError, worktreeDir } from "../../shared/board.ts";
+import { localKey, mainReadError, sameRepo, worktreeDir } from "../../shared/board.ts";
 import { parseCommitQuery } from "../../shared/commitSearch.ts";
 import { findGroup, inGroup } from "../../shared/groups.ts";
 import type {
@@ -289,13 +289,15 @@ export function gitRoutes(
     let start: Parameters<typeof createWorktree>[2];
     if (target) {
       if (
-        clone.slug?.toLowerCase() !== target.slug.toLowerCase() ||
+        !clone.slug ||
+        !sameRepo(board.snapshot.remote, clone.slug, target.slug) ||
         typeof headSha !== "string" ||
         !/^[a-f0-9]{40}$/.test(headSha)
       ) {
         return c.json({ error: "Choose a clone of this pull request's repository and reload the pull request." }, 400);
       }
-      start = { ...target, sha: headSha };
+      // the clone's own name, which its origin is checked against
+      start = { ...target, slug: clone.slug, sha: headSha };
     } else {
       if (body.slug !== undefined || body.number !== undefined || (startRef !== null && typeof startRef !== "string")) {
         return c.json({ error: "Choose a local branch, starting ref, or pull request." }, 400);

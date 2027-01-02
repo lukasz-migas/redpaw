@@ -165,6 +165,16 @@ describe("creating a pull request from a worktree", () => {
     expect(calls.some((call) => call.url.includes(`head=${encodeURIComponent("org:feature/add-login")}`))).toBe(true);
   });
 
+  it("compares with origin's base when the repo was renamed on GitHub after it was cloned", async () => {
+    const main = run(dir, "rev-parse", "main");
+    run(dir, "branch", "-f", "main", "main~1"); // behind origin/main
+    try {
+      expect(await planPull(cache, dir, "new/app")).toMatchObject({ slug: "new/app", behind: 1 });
+    } finally {
+      run(dir, "branch", "-f", "main", main);
+    }
+  });
+
   it("refuses a base or a target GitHub does not list", async () => {
     await expect(planPull(cache, dir, "org/app", { base: "nope" })).rejects.toThrow("No such branch in org/app: nope");
     await expect(planPull(cache, dir, "org/app", { target: "evil/repo" })).rejects.toThrow("can go to org/app");

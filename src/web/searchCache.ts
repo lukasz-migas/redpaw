@@ -6,6 +6,7 @@
  */
 
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import { remoteKey } from "../shared/board.ts";
 import type {
   FoundIssue,
   FoundPull,
@@ -133,13 +134,15 @@ export function mergedPull(client: QueryClient, slug: string, number: number): v
     pull ? { ...pull, state: "MERGED", updatedAt, can: { ...pull.can, close: false, reopen: false } } : undefined,
   );
   client.setQueryData<Snapshot>(["snapshot"], (snapshot) => {
-    const repo = snapshot?.remote[slug.toLowerCase()];
-    if (!snapshot || !repo?.pulls.some((pull) => pull.number === number)) return snapshot;
+    if (!snapshot) return snapshot;
+    const repoKey = remoteKey(snapshot.remote, slug);
+    const repo = snapshot.remote[repoKey];
+    if (!repo?.pulls.some((pull) => pull.number === number)) return snapshot;
     return {
       ...snapshot,
       remote: {
         ...snapshot.remote,
-        [slug.toLowerCase()]: {
+        [repoKey]: {
           ...repo,
           pulls: repo.pulls.filter((pull) => pull.number !== number),
           pullCount: Math.max(0, repo.pullCount - 1),

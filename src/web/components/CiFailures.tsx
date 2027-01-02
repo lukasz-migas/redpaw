@@ -68,7 +68,7 @@ export function CiFailures({
     if (searchScope && oldestSearchRead < boardReadAt) void refreshPulls({ cancelRefetch: false });
   }, [boardReadAt, oldestSearchRead, refreshPulls, searchScope]);
 
-  const slugs = new Set(rows.map(({ key }) => key));
+  const slugs = new Set(rows.flatMap(({ key, remote }) => [key, remote?.slug.toLowerCase() ?? key]));
   const scopedPins = pins.filter(({ pin }) => slugs.has(pin.slug.toLowerCase()));
   const failures = ciFailures(sources, new Map(commits.map(([key], index) => [key, reads[index] ?? {}])), scopedPins);
   const loading = reads.some((read) => read.isPending) || older.isLoading;

@@ -105,19 +105,25 @@ async function branchState(cwd: string) {
   };
 }
 
-/** The local copy of a branch of `target`: a remote-tracking branch of a remote pointing at it. */
+/**
+ * The local copy of a branch of `target`: a remote-tracking branch of a remote pointing at it. Origin
+ * is the clone's own repo `slug`, also when its address still has the name from before a rename.
+ */
 async function localBase(cwd: string, slug: string, target: string, base: string): Promise<string | null> {
   const [config, refs] = await Promise.all([
     git(cwd, ["config", "--get-regexp", "^remote\\..*\\.url$"]).catch(() => ""),
     listRefs(cwd),
   ]);
+  const own = target.toLowerCase() === slug.toLowerCase();
   for (const line of config.split("\n")) {
     const match = /^remote\.(.+)\.url (.+)$/.exec(line);
-    if (!match || parseSlug(match[2] ?? null)?.toLowerCase() !== target.toLowerCase()) continue;
+    if (!match) continue;
+    const named = parseSlug(match[2] ?? null)?.toLowerCase() === target.toLowerCase();
+    if (!named && !(own && match[1] === "origin")) continue;
     const ref = `${match[1]}/${base}`;
     if (refs.remote.includes(ref)) return ref;
   }
-  return target.toLowerCase() === slug.toLowerCase() && refs.local.includes(base) ? base : null;
+  return own && refs.local.includes(base) ? base : null;
 }
 
 interface Prepared extends Omit<PullPlan, "stackPlan"> {

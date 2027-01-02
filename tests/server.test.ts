@@ -2804,3 +2804,102 @@ describe("local actions", () => {
     });
   });
 });
+
+it("acts on a pull request in a clone whose repo was renamed on GitHub", async () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "redpaw-renamed-")));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" }).toString().trim();
+  try {
+    const bare = path.join(root, "upstream.git");
+    const clone = path.join(root, "app");
+    git(root, "init", "-q", "--bare", "-b", "main", bare);
+    git(root, "init", "-q", "-b", "main", clone);
+    for (const [key, value] of [
+      ["user.name", "t"],
+      ["user.email", "t@example.com"],
+      ["commit.gpgsign", "false"],
+    ] as const)
+      git(clone, "config", key, value);
+    const commit = (text: string) => {
+      writeFileSync(path.join(clone, "a.txt"), `${text}\n`);
+      git(clone, "add", "a.txt");
+      git(clone, "commit", "-qm", text);
+      return git(clone, "rev-parse", "HEAD");
+    };
+    const first = commit("first");
+    // the address keeps the old name; git reads the local repo in its place
+    git(clone, "remote", "add", "origin", "https://github.com/Old/App.git");
+    git(clone, "config", `url.${bare}.insteadOf`, "https://github.com/Old/App.git");
+    // #8 is open and changes the same line as #7, which is merged as its one commit
+    const open = commit("open");
+    git(clone, "push", "-q", "origin", "HEAD:refs/pull/8/head", `${first}:refs/heads/maintenance`);
+    git(clone, "reset", "-q", "--hard", first);
+    const head = commit("merged");
+    git(clone, "push", "-q", "origin", "main", "HEAD:refs/pull/7/head");
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      path.join(bin, "gh"),
+      `#!/bin/sh\n[ "$1" = auth ] && echo token && exit\necho "$@" > "${root}/args"\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+
+    const refreshLocal = vi.fn(async () => undefined);
+    const local = [{ path: clone, name: "app", origin: true, slug: "Old/App", worktrees: [{ path: clone }] }];
+    const snapshot = { local, remote: { "old/app": { slug: "New/App" } } };
+    const board = { snapshot, config: { hidden: [] }, refreshLocal } as unknown as Board;
+    const app = createApp(board, new Cache(":memory:"), noCi, noRemote());
+    const post = async (url: string, body: unknown) => {
+      const headers = { host: "localhost", "content-type": "application/json" };
+      const response = await app.request(url, { method: "POST", headers, body: JSON.stringify(body) }, LOCAL);
+      return [response.status, await response.json()];
+    };
+
+    const pull = { slug: "New/App", number: 7 };
+    expect(await post("/api/git/worktree", { ...pull, path: clone, branch: "pr-7", headSha: head })).toEqual([
+      200,
+      { path: `${clone}-pr-7` },
+    ]);
+    expect(git(`${clone}-pr-7`, "rev-parse", "HEAD")).toBe(head);
+
+    expect(await post("/api/pull/checkout", pull)).toEqual([200, { ok: true }]);
+    expect(readFileSync(path.join(root, "args"), "utf8").trim()).toBe("pr checkout 7 --repo Old/App");
+    expect(refreshLocal).toHaveBeenLastCalledWith([clone], "layout");
+
+    const conflicts = new URLSearchParams({ slug: "New/App", number: "8", base: "main", branch: "open", head: open });
+    const listed = await app.request(`/api/pull/conflicts?${conflicts}`, { headers: { host: "localhost" } }, LOCAL);
+    expect([listed.status, await listed.json()]).toEqual([200, { files: ["a.txt"], inProgress: false }]);
+
+    const asked = vi.fn();
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      asked(JSON.parse(String(init.body)).variables);
+      const commits = {
+        totalCount: 1,
+        nodes: [{ commit: { oid: head, messageHeadline: "merged" } }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      };
+      const merged = { state: "MERGED", baseRefName: "main", headRefOid: head, mergeCommit: { oid: head }, commits };
+      return Response.json({ data: { repository: { pullRequest: merged } } });
+    });
+    for (const [kind, target, commits, text] of [
+      ["revert", "main", [], "first"],
+      ["backport", "maintenance", [head], "merged"],
+    ] as const) {
+      const request = { ...pull, path: clone, kind, headSha: head, target, branch: `${kind}-7`, commits };
+      const [status, plan] = await post("/api/pull/follow-up/preview", request);
+      expect([status, plan.changes]).toEqual([200, [expect.objectContaining({ sha: head })]]);
+      const confirmed = { ...request, confirmation: plan.confirmation };
+      expect(await post("/api/pull/follow-up/prepare", confirmed)).toEqual([
+        200,
+        expect.objectContaining({ status: "ready", path: `${clone}-${kind}-7` }),
+      ]);
+      expect(readFileSync(path.join(`${clone}-${kind}-7`, "a.txt"), "utf8")).toBe(`${text}\n`);
+    }
+    // GitHub still answers to the old name, which the clone's origin is checked against
+    expect(asked).toHaveBeenCalledWith({ owner: "Old", name: "App", number: 7, after: null });
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

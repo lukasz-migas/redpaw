@@ -127,6 +127,13 @@ describe("buildQueue", () => {
     ]);
   });
 
+  it("leaves out a pull request set to merge when green in a repo renamed on GitHub", () => {
+    const rows = buildRows({ local: [], remote: { "old/app": remote({ pulls: [pull(1), pull(7)] }) } });
+    const greenMerges = [{ slug: "Org/App", number: 7, state: "waiting" } as GreenMerge];
+    const items = buildQueue(buildAttention(rows, "Me", []), rows, { viewer: "Me", greenMerges });
+    expect(listed(items)).toEqual([["merge", 1]]);
+  });
+
   it("lists something once, under its first action, and unseen before seen before older", () => {
     const seen = { [url(5)]: "2026-12-05T00:00:00Z" };
     const items = queue(

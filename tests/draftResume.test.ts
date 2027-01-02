@@ -131,6 +131,15 @@ describe("resolving a target", () => {
     });
     expect(await resolveDraft({ ...target, kind: "pull-comment" }, rows, snapshot, client)).toContain("closed");
   });
+
+  it("finds the repo of a draft after it was renamed on GitHub", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ issue: { can: { comment: true } } }));
+    const renamed = { ...snapshot, remote: { "org/app": { slug: "New/App" } as RemoteRepo } };
+    const comment = (slug: string) =>
+      resolveDraft({ kind: "issue-comment", slug, number: 7 }, buildRows(renamed), renamed, client);
+    expect(await comment("New/App")).toEqual({ kind: "page", href: "#/issue/New/App/7" });
+    expect(await comment("other/app")).toContain("no longer on the board");
+  });
 });
 
 function select(option: HTMLSelectElement, value: string): void {

@@ -5,7 +5,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildRows } from "../src/shared/board.ts";
-import type { LocalRepo, PullDetail, RemoteRepo, RunDetail, WorktreeState } from "../src/shared/types.ts";
+import type { LocalRepo, PinState, PullDetail, RemoteRepo, RunDetail, WorktreeState } from "../src/shared/types.ts";
 import type { WorkflowDispatchPlan } from "../src/shared/workflowDispatch.ts";
 import { PullQueueTab } from "../src/web/components/BoardTabs.tsx";
 import { CiFailures } from "../src/web/components/CiFailures.tsx";
@@ -203,6 +203,22 @@ it("refreshes cached authored PR results that predate the board when opening CI 
   await show(null);
   await show(ciInbox(now, now, false));
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("lists the failure of a workflow pinned under either name of a repo renamed on GitHub", async () => {
+  const now = new Date().toISOString();
+  const { run } = failedRun(now);
+  const pinned = (slug: string, id: number): PinState => ({
+    pin: { id: slug, slug, workflowId: id, workflowName: `CI ${id}`, branch: "main" },
+    runs: [{ ...run, id }],
+  });
+  const renamed = buildRows({
+    local: [],
+    remote: { "old/app": { ...remote, slug: "New/App", pulls: [], pullCount: 0 } },
+  });
+  const pins = [pinned("Old/App", 1), pinned("New/App", 2), pinned("other/app", 3)];
+  await show(createElement(CiFailures, { rows: renamed, pins, viewer: null, remoteAt: now }));
+  expect([...mount.querySelectorAll("li > div > a")].map((link) => link.textContent).sort()).toEqual(["CI 1", "CI 2"]);
 });
 
 async function loadInputs(plan: WorkflowDispatchPlan, submit = vi.fn()) {

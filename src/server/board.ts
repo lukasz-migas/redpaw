@@ -751,7 +751,15 @@ export class Board {
   /** The board repos eligible for issue alerts. */
   private issueAlertRepos(): string[] {
     const hidden = new Set(this.config.hidden);
-    return [...this.boardSlugs().keys()].filter((slug) => !hidden.has(slug));
+    const shown = [...this.boardSlugs().keys()].filter((slug) => !hidden.has(slug));
+    return this.withNewNames(shown).flatMap((slug) => (hidden.has(slug.toLowerCase()) ? [] : [slug.toLowerCase()]));
+  }
+
+  /** `slugs`, and the new names of those renamed or moved on GitHub, which is what its searches and alerts answer with. */
+  private withNewNames(slugs: string[]): string[] {
+    const known = new Set(slugs.map((slug) => slug.toLowerCase()));
+    const renamed = slugs.flatMap((slug) => this.snapshot.remote[slug.toLowerCase()]?.slug ?? []);
+    return [...slugs, ...renamed.filter((slug) => !known.has(slug.toLowerCase()))];
   }
 
   /** Refresh issue alerts on their own queue, keeping the previous read if GitHub is unavailable. */
@@ -779,7 +787,7 @@ export class Board {
   /** The inbox read again. Never throws: when the search fails, the last inbox stays with the reason. */
   private async inbox(slugs: string[]): Promise<Partial<Snapshot>> {
     try {
-      const { items, leftOut } = await fetchInbox(this.cache, slugs);
+      const { items, leftOut } = await fetchInbox(this.cache, this.withNewNames(slugs));
       return { inbox: items, inboxLeftOut: leftOut, inboxError: null };
     } catch (error) {
       return { inboxError: message(error) };

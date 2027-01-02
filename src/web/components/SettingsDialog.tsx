@@ -668,11 +668,10 @@ function BoardRepos({ config, onSave, rows }: CategoryProps & { rows: RepoRow[] 
       hidden: hide ? [...new Set([...config.hidden, row.key])] : config.hidden.filter((key) => key !== row.key),
     });
   const removeRow = (row: RepoRow) => {
-    const slug = row.remote?.slug.toLowerCase();
     onSave({
       ...config,
       excluded: [...new Set([...config.excluded, ...clonePaths(row)])],
-      remoteOnly: config.remoteOnly.filter((item) => item.toLowerCase() !== slug),
+      remoteOnly: config.remoteOnly.filter((item) => item.toLowerCase() !== row.key),
       hidden: config.hidden.filter((key) => key !== row.key),
     });
   };

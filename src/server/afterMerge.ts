@@ -6,7 +6,7 @@
  * merge up.
  */
 
-import { remoteKey } from "../shared/board.ts";
+import { remoteKey, sameRepo } from "../shared/board.ts";
 import type { LocalRepo } from "../shared/types.ts";
 import type { Board } from "./board.ts";
 import { git } from "./git.ts";
@@ -21,8 +21,7 @@ const reason = (error: unknown): string =>
 
 /** The local clones of `slug`, whichever way the board spells it, also under its name before a rename. */
 function clonesOf(board: Board, slug: string): LocalRepo[] {
-  const key = remoteKey(board.snapshot.remote, slug);
-  return board.snapshot.local.filter((candidate) => candidate.slug?.toLowerCase() === key);
+  return board.snapshot.local.filter((candidate) => sameRepo(board.snapshot.remote, candidate.slug, slug));
 }
 
 /** The result of one step: what to say, and the clones it changed. */

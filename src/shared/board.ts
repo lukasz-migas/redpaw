@@ -38,6 +38,23 @@ export function remoteKey(remote: Record<string, RemoteRepo>, slug: string): str
   return Object.keys(remote).find((other) => remote[other]?.slug?.toLowerCase() === key) ?? key;
 }
 
+/** Whether two slugs name the same repo, one of them perhaps its name before it was renamed or moved on GitHub. */
+export function sameRepo(remote: Record<string, RemoteRepo>, a: string | null | undefined, b: string): boolean {
+  const name = (slug: string) => (remote[remoteKey(remote, slug)]?.slug ?? slug).toLowerCase();
+  return !!a && name(a) === name(b);
+}
+
+/** The row with the key `key`, otherwise the one GitHub now gives that name (see `remoteKey`). */
+export function findRow(rows: readonly RepoRow[], key: string | null): RepoRow | null {
+  const wanted = key?.toLowerCase();
+  return (
+    rows.find((row) => row.key === key) ??
+    rows.find((row) => row.key === wanted) ??
+    rows.find((row) => wanted !== undefined && row.remote?.slug.toLowerCase() === wanted) ??
+    null
+  );
+}
+
 /** One readable worktree of each clone, which names that clone; a repo row can hold several clones. */
 export function clonePaths(local: LocalRepo): string[] {
   return [
@@ -222,7 +239,9 @@ export function buildAttention(rows: RepoRow[], viewer: string | null, inbox: In
     localWork: [],
     inbox: [],
   };
-  const byKey = new Map(rows.map((row) => [row.key, row]));
+  // by GitHub's name too, which is the one an item has when its repo was renamed
+  const byKey = new Map(rows.map((row) => [row.remote?.slug.toLowerCase() ?? row.key, row]));
+  for (const row of rows) byKey.set(row.key, row);
   for (const item of inbox) {
     const row = byKey.get(item.slug.toLowerCase());
     if (row) attention.inbox.push({ row, item });

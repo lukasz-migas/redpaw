@@ -3,9 +3,11 @@ import {
   atPullHead,
   buildAttention,
   buildRows,
+  findRow,
   isUnseen,
   localTotals,
   reuseRows,
+  sameRepo,
   slugFromInput,
 } from "../src/shared/board.ts";
 import type { InboxItem, LocalRepo, PullSummary, RemoteRepo, Snapshot, WorktreeState } from "../src/shared/types.ts";
@@ -280,6 +282,19 @@ describe("the inbox on the attention tab", () => {
       ["App", 1],
       ["Lib", 2],
     ]);
+  });
+
+  it("finds the row of a repo renamed on GitHub by either name", () => {
+    const renamed = { "old/app": remote({ slug: "New/App" }) };
+    const moved = buildRows(snapshot({ remote: renamed }));
+    const items = [entry(1, "New/App", ["assigned"]), entry(2, "Old/App", ["mentioned"])];
+    expect(buildAttention(moved, "me", items).inbox.map(({ item }) => item.number)).toEqual([1, 2]);
+    for (const name of ["old/app", "new/app", "New/App"]) expect(findRow(moved, name)).toBe(moved[0]);
+    expect(findRow(moved, "other/app")).toBeNull();
+    expect(findRow(moved, null)).toBeNull();
+    expect(sameRepo(renamed, "Old/App", "new/app")).toBe(true);
+    expect(sameRepo(renamed, "Other/App", "new/app")).toBe(false);
+    expect(sameRepo(renamed, null, "new/app")).toBe(false);
   });
 
   it("counts an item as unseen until it is seen at or after its last change", () => {

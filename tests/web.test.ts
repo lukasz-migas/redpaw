@@ -57,6 +57,7 @@ import {
   readClock,
   readReport,
   readSnapshot,
+  repoRunsKey,
   subscribeClock,
   takeStreamPatch,
   takeStreamSnapshot,
@@ -255,6 +256,29 @@ describe("GitHub pull request changes", () => {
     client.clear();
   });
 
+  it("refreshes the searches and PR page of a repo renamed on GitHub, which use its new name", () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const repo = { slug: "New/App", pulls: [{ number: 7 }], pullCount: 1 } as RemoteRepo;
+    const searchKey = ["pulls-search", { repos: ["New/App"] }];
+    const pullKey = ["pull", "new/app", 7];
+    const stale = (key: unknown[]) => client.getQueryState(key)?.isInvalidated;
+    client.setQueryData(searchKey, { pages: [], pageParams: [] });
+    client.setQueryData(pullKey, { state: "OPEN" });
+    takeStreamSnapshot(client, { remote: { "old/app": repo } } as unknown as Snapshot);
+    takeStreamPatch(client, {
+      remoteReads: { "old/app": { at: null, searchRefresh: "focused" } },
+      remoteChanges: { changed: { "old/app": { ...repo, pulls: [], pullCount: 0 } }, removed: [] },
+    });
+    expect([stale(searchKey), stale(pullKey)]).toEqual([true, true]);
+    // once more when GitHub search has had time to index the change
+    client.setQueryData(searchKey, { pages: [], pageParams: [] });
+    expect(stale(searchKey)).toBe(false);
+    vi.advanceTimersByTime(10_000);
+    expect(stale(searchKey)).toBe(true);
+    client.clear();
+  });
+
   it("refreshes searches when the open count changes outside the capped list, including after recovery", () => {
     vi.useFakeTimers();
     const client = new QueryClient();
@@ -338,6 +362,23 @@ describe("focused repo reports", () => {
       }
     },
   );
+
+  it("rereads the runs of a repo renamed on GitHub, kept under its new name", async () => {
+    const client = new QueryClient();
+    const options = { queryKey: repoRunsKey("New/App"), queryFn: vi.fn(async () => []), staleTime: Infinity };
+    await client.fetchQuery(options);
+    const stop = new QueryObserver(client, options).subscribe(() => undefined);
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      await refreshRepoPage(client, "old/app", "actions", [], "New/App");
+      expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toEqual({ key: "old/app" });
+      expect(options.queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
 
   it("uses readable representatives when preparing to prune clones", () => {
     const local = {

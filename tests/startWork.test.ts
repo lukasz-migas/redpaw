@@ -32,12 +32,13 @@ describe("starting work on an issue", () => {
   let mutations: Record<string, unknown>[];
   let refuseLink: boolean;
   let defaultBranch: string | null;
+  let cloneSlug: string;
 
   const board = {
     get snapshot() {
       return {
-        local: [{ path: dir, name: "app", slug: "Org/App", origin: "x", worktrees: [{ path: dir }], lastCommit: null }],
-        remote: { "org/app": { slug: "Org/App", defaultBranch } },
+        local: [{ path: dir, name: "app", slug: cloneSlug, origin: "x", worktrees: [{ path: dir }], lastCommit: null }],
+        remote: { [cloneSlug.toLowerCase()]: { slug: "Org/App", defaultBranch } },
       };
     },
     config: normaliseConfig({}),
@@ -75,6 +76,7 @@ describe("starting work on an issue", () => {
     mutations = [];
     refuseLink = false;
     defaultBranch = "main";
+    cloneSlug = "Org/App";
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit = {}) => {
       const body = JSON.parse(String(init.body));
       const reply = (answer: unknown) => new Response(JSON.stringify(answer), { status: 200 });
@@ -115,6 +117,13 @@ describe("starting work on an issue", () => {
     ]);
     expect(refreshed).toContain(`layout ${dir}`); // a new worktree: the clone's worktree list is read again
     expect(refreshed).toContain("remote Org/App"); // only the linked repo is read from GitHub again
+  });
+
+  it("finds the clone of a repo renamed on GitHub", async () => {
+    cloneSlug = "Old/App";
+    const response = await start({ branch: "renamed" });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(run(`${dir}-renamed`, "symbolic-ref", "HEAD")).toBe("refs/heads/renamed");
   });
 
   it("keeps the branch and says so when GitHub refuses the link", async () => {

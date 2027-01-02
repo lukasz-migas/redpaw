@@ -1,6 +1,7 @@
 /** Issues: the issue browser, new issues, one issue and its writes (ADR 0014), and starting work (ADR 0017). */
 
 import type { Context, Hono } from "hono";
+import { remoteKey, sameRepo } from "../../shared/board.ts";
 import type { BulkIssueResult, LocalRepo, StartedWork } from "../../shared/types.ts";
 import { BULK_ISSUE_ACTIONS, BULK_ISSUE_LIMIT, ISSUE_STATES } from "../../shared/types.ts";
 import type { AppEnv } from "../app.ts";
@@ -249,7 +250,7 @@ export function issueRoutes(
     if (!target) return unknownIssue(c);
     if (typeof body.branch !== "string" || !body.branch) return c.json({ error: "branch must be a name" }, 400);
     const branch = body.branch;
-    const ofRepo = (repo: LocalRepo) => repo.slug?.toLowerCase() === target.slug.toLowerCase();
+    const ofRepo = (repo: LocalRepo) => sameRepo(board.snapshot.remote, repo.slug, target.slug);
     let clone: string;
     let worktree: string | null = null;
     if (body.worktree === null || body.worktree === undefined) {
@@ -266,7 +267,7 @@ export function issueRoutes(
       clone = found.repo.path;
       worktree = found.worktree.path;
     }
-    const base = board.snapshot.remote[target.slug.toLowerCase()]?.defaultBranch;
+    const base = board.snapshot.remote[remoteKey(board.snapshot.remote, target.slug)]?.defaultBranch;
     if (!base) return c.json({ error: "The default branch of this repository is not known yet" }, 400);
     const issueLink = { page: "issue" as const, slug: target.slug, number: target.number };
     const fields = {
